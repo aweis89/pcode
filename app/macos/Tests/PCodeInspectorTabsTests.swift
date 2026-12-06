@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import Testing
@@ -177,7 +178,11 @@ struct PCodeInspectorTabsTests {
             now: t2
         )
         #expect(store.agents[0].nestedCalls.count == 2)
-        #expect(store.agents[0].nestedCalls[1].output == "scanning…")
+        // Output reaches the record and the agent's stream, not a republished list (only
+        // the detail's transcript draws it).
+        #expect(store.agent(for: "agent-1")?.nestedCalls[1].output == "scanning…")
+        #expect(store.streamEvents(for: "agent-1").contains(
+            .commandOutput(callID: "agent-1:child-2", command: "rg token src/", output: "scanning…")))
 
         store.apply(
             .toolSummary(
@@ -869,8 +874,18 @@ struct PCodeInspectorTabsTests {
         store.apply(.childPlan(callID: "unknown", items: planItems), now: t0)
 
         let updated = try #require(store.agent(for: "a-live"))
-        #expect(updated.liveThinking == "Checking files in src/\n\nNext hypothesis")
-        #expect(updated.liveText == "First finding.\n\nSecond finding")
+        #expect(updated.hasLiveOutput)
+        // Streamed text becomes the agent's own transcript stream: each new block closes
+        // the one before it, and consecutive deltas merge.
+        #expect(store.streamEvents(for: "a-live") == [
+            .thinkingDelta("Checking files in src/"),
+            .thinking(text: "Checking files in src/", elapsedSeconds: nil),
+            .thinkingDelta("Next hypothesis"),
+            .thinking(text: "Next hypothesis", elapsedSeconds: nil),
+            .textDelta("First finding."),
+            .message(markdown: ""),
+            .textDelta("Second finding"),
+        ])
         #expect(updated.livePlan == planItems)
         #expect(updated.workerID == "w5")
         #expect(updated.status == .waiting)
@@ -880,12 +895,137 @@ struct PCodeInspectorTabsTests {
         #expect(updated.review == "clean diff")
         #expect(updated.workspaceMode == "isolated")
 
-        // Live text caps at 8,000 chars, preserving the newest suffix.
-        let longChunk = String(repeating: "x", count: 8_500) + "TAIL"
-        store.apply(.childText(callID: "a-live", text: longChunk, thinking: false, start: false), now: t0)
-        let capped = try #require(store.agent(for: "a-live"))
-        #expect(capped.liveText.count == 8_000)
-        #expect(capped.liveText.hasSuffix("TAIL"))
+        #expect(store.streamEvents(for: "unknown").isEmpty)
+    }
+
+    @Test @MainActor
+    func agentStreamFeedInterleavesNestedCallsAndSendsLiveEvents() {
+        let store = PCodeInspectorAgentsStore()
+        let t0 = Date(timeIntervalSince1970: 14_000)
+        store.apply(
+            .toolStarted(
+                callID: "a1", parentCallID: "", name: "delegate_task", detail: "Fix", command: "", purpose: "Fix"),
+            now: t0)
+
+        var live: [PCodeHostEvent] = []
+        var reloads = 0
+        let cancellable = store.streamFeed(for: "a1").updates.sink { update in
+            switch update {
+            case .event(let event): live.append(event)
+            case .reload: reloads += 1
+            }
+        }
+        defer { cancellable.cancel() }
+
+        store.apply(.childText(callID: "a1", text: "Looking", thinking: false, start: true), now: t0)
+        store.apply(
+            .toolStarted(callID: "c1", parentCallID: "a1", name: "shell", detail: "ls", command: "ls", purpose: ""),
+            now: t0)
+        store.apply(.commandOutput(callID: "c1", command: "ls", output: "a"), now: t0)
+        store.apply(.commandOutput(callID: "c1", command: "ls", output: "a\nb"), now: t0)
+        store.apply(
+            .toolSummary(
+                callID: "c1", parentCallID: "a1", name: "shell", detail: "ls", command: "ls", failed: false,
+                elapsedSeconds: 1, error: "", result: "a\nb", isBackgroundJob: false),
+            now: t0)
+        // Another agent's events stay out of this feed.
+        store.apply(.childText(callID: "other", text: "nope", thinking: false, start: true), now: t0)
+        store.apply(
+            .toolSummary(
+                callID: "a1", parentCallID: "", name: "delegate_task", detail: "Fix", command: "", failed: false,
+                elapsedSeconds: 3, error: "", result: "Done", isBackgroundJob: false),
+            now: t0)
+
+        let started = PCodeHostEvent.toolStarted(
+            callID: "c1", parentCallID: "", name: "shell", detail: "ls", command: "ls", purpose: "")
+        let summary = PCodeHostEvent.toolSummary(
+            callID: "c1", parentCallID: "", name: "shell", detail: "ls", command: "ls", failed: false,
+            elapsedSeconds: 1, error: "", result: "a\nb", isBackgroundJob: false)
+        #expect(live == [
+            .textDelta("Looking"),
+            .message(markdown: ""),
+            started,
+            .commandOutput(callID: "c1", command: "ls", output: "a"),
+            .commandOutput(callID: "c1", command: "ls", output: "a\nb"),
+            summary,
+            .turnEnded(status: .complete),
+        ])
+        // The stored log keeps only the latest output snapshot.
+        #expect(store.streamEvents(for: "a1") == [
+            .textDelta("Looking"),
+            .message(markdown: ""),
+            started,
+            .commandOutput(callID: "c1", command: "ls", output: "a\nb"),
+            summary,
+            .turnEnded(status: .complete),
+        ])
+
+        store.reset()
+        #expect(reloads == 1)
+        #expect(store.streamEvents(for: "a1").isEmpty)
+    }
+
+    @Test
+    func transcriptFeedSplitsTheStreamingTail() {
+        let events: [PCodeHostEvent] = [
+            .textDelta("a"), .message(markdown: ""), .thinkingDelta("t"), .textDelta("b"),
+        ]
+        let split = PCodeTranscriptEventFeed.splitOpenTail(events)
+        #expect(split.settled == [.textDelta("a"), .message(markdown: "")])
+        #expect(split.open == [.thinkingDelta("t"), .textDelta("b")])
+        #expect(PCodeTranscriptEventFeed.splitOpenTail([.textDelta("x")]).settled.isEmpty)
+
+        // An update to a shown row after the deltas doesn't strand them in the settled part.
+        let output = PCodeHostEvent.commandOutput(callID: "c", command: "ls", output: "a")
+        let updated = PCodeTranscriptEventFeed.splitOpenTail([.message(markdown: ""), .textDelta("b"), output])
+        #expect(updated.settled == [.message(markdown: "")])
+        #expect(updated.open == [.textDelta("b"), output])
+        // Nothing streaming: it all loads at once.
+        let quiet = PCodeTranscriptEventFeed.splitOpenTail([.textDelta("a"), .message(markdown: ""), output])
+        #expect(quiet.open.isEmpty)
+    }
+
+    @Test
+    func agentStreamLogKeepsLatestUpdatesSkipsBlankThoughtsAndKnowsWhenToFinish() {
+        var log = PCodeAgentStreamLog()
+        #expect(!log.needsFinish)
+        _ = log.text("  \n", thinking: true, start: true)
+        #expect(log.isEmpty)
+        _ = log.tool(
+            .toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "", command: "", purpose: ""),
+            callID: "c1")
+        _ = log.update(.commandOutput(callID: "c1", command: "", output: "1"))
+        _ = log.text("hi", thinking: false, start: true)
+        _ = log.update(.commandOutput(callID: "c1", command: "", output: "1\n2"))
+        // The later snapshot replaces the earlier one where it was; the text stays after it.
+        #expect(log.events == [
+            .toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "", command: "", purpose: ""),
+            .commandOutput(callID: "c1", command: "", output: "1\n2"),
+            .textDelta("hi"),
+        ])
+        #expect(log.needsFinish)
+        _ = log.finish(.complete)
+        #expect(!log.needsFinish)
+    }
+
+    @Test @MainActor
+    func backgroundWorkerSettledByTheTurnStillFinishesItsLaterStream() {
+        let store = PCodeInspectorAgentsStore()
+        let t0 = Date(timeIntervalSince1970: 15_000)
+        store.apply(
+            .toolStarted(callID: "bg", parentCallID: "", name: "delegate_task", detail: "Bg", command: "", purpose: ""),
+            now: t0)
+        store.apply(.turnEnded(status: .complete), now: t0)
+        // It keeps streaming after the main turn settled it.
+        store.apply(.childText(callID: "bg", text: "Final paragraph", thinking: false, start: true), now: t0)
+        store.apply(
+            .toolSummary(
+                callID: "bg", parentCallID: "", name: "delegate_task", detail: "Bg", command: "", failed: false,
+                elapsedSeconds: 9, error: "", result: "Done", isBackgroundJob: false),
+            now: t0)
+        let events = store.streamEvents(for: "bg")
+        #expect(events.last == .turnEnded(status: .complete))
+        #expect(events.filter { $0 == .turnEnded(status: .complete) }.count == 2)
     }
 
     // MARK: - PCodeInspectorCommandsStore
@@ -1677,6 +1817,19 @@ struct PCodeInspectorTabsTests {
         #expect(PCodeInspectorActivityView.statusLabel(for: exited) == "Exited 2")
         let running = PCodeInspectorCommandItem(id: "c", command: "x", status: .running)
         #expect(PCodeInspectorActivityView.statusLabel(for: running) == "Running")
+    }
+
+    @Test func agentReportTypographyIsDenseButFollowsZoom() {
+        func snapshot(_ size: Double) -> PCodeTypographySnapshot {
+            PCodeTypographySnapshot(
+                style: .sansAndMono, size: size, weight: .regular, codeFamilyAvailable: true,
+                proseFamily: "Avenir Next")
+        }
+        let dense = PCodeInspectorActivityView.reportTypography(snapshot(15))
+        #expect(dense.size == 12)
+        #expect(dense.proseFamily == "Avenir Next")
+        #expect(PCodeInspectorActivityView.reportTypography(snapshot(20)).size == 16)
+        #expect(PCodeInspectorActivityView.reportTypography(snapshot(11)).size == PCodeTypography.minSize)
     }
 
     // MARK: - Activity row prominence

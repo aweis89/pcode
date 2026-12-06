@@ -89,13 +89,13 @@ enum PCodeBlankPane {
     static let recentLimit = 4
 
     /// Saved sessions in `project` that aren't open here, newest first, at most `limit`.
-    /// Sessions with no turn (a host still holding an empty one) are left out.
+    /// Unused sessions (no activity) are left out.
     static func recentSessions(
         _ history: [PCodeSessionInfo], project: String, openIDs: Set<String>, limit: Int = recentLimit
     ) -> [PCodeSessionInfo] {
         let project = PCodeWorkspace.normalizePath(project)
         let matching = history.filter {
-            $0.normalizedProjectPath == project && !openIDs.contains($0.id) && $0.turns > 0
+            $0.normalizedProjectPath == project && !openIDs.contains($0.id) && $0.hasActivity
         }
         let sorted = matching.enumerated().sorted { lhs, rhs in
             let lhsDate = lhs.element.updatedDate ?? .distantPast

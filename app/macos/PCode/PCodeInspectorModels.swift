@@ -421,8 +421,8 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
     let review: String?
     let fallback: String?
     let livePlan: [PCodePlanItem]
-    let liveThinking: String
-    let liveText: String
+    /// It has streamed text or thinking; what it streamed is the store's `streamFeed`.
+    let hasLiveOutput: Bool
     let status: Status
     let startedAt: Date?
     let elapsedSeconds: Double?
@@ -457,8 +457,7 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
         review: String? = nil,
         fallback: String? = nil,
         livePlan: [PCodePlanItem] = [],
-        liveThinking: String = "",
-        liveText: String = "",
+        hasLiveOutput: Bool = false,
         status: Status = .running,
         startedAt: Date? = nil,
         elapsedSeconds: Double? = nil,
@@ -489,8 +488,7 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
         self.review = review
         self.fallback = fallback
         self.livePlan = livePlan
-        self.liveThinking = liveThinking
-        self.liveText = liveText
+        self.hasLiveOutput = hasLiveOutput
         self.status = status
         self.startedAt = startedAt
         self.elapsedSeconds = elapsedSeconds

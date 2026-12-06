@@ -82,6 +82,13 @@ enum PCodeActivityState: Int, CaseIterable, Equatable {
             || phase.hasPrefix("session host failed")
             || phase.contains("failed")
     }
+
+    /// The amber pair a morphing spinner's palette shifts to while `isAttention`.
+    static func attentionColors(isLight: Bool) -> (primary: PCodeGyroSpinner.RGB, secondary: PCodeGyroSpinner.RGB) {
+        isLight
+            ? (PCodeGyroSpinner.RGB(r: 0.84, g: 0.46, b: 0.04), PCodeGyroSpinner.RGB(r: 0.92, g: 0.62, b: 0.12))
+            : (PCodeGyroSpinner.RGB(r: 0.98, g: 0.67, b: 0.18), PCodeGyroSpinner.RGB(r: 0.99, g: 0.85, b: 0.44))
+    }
 }
 
 /// Critically-damped state blender with transition dwell debounce so rapid tool
@@ -133,7 +140,8 @@ struct PCodeActivityMorphEngine: Equatable {
         attention: Bool,
         at time: Double,
         reduceMotion: Bool = false,
-        paused: Bool = false
+        paused: Bool = false,
+        dwellSeconds: Double = Self.dwellSeconds
     ) {
         let shouldSnap: Bool
         if let prev = lastTime {
@@ -170,16 +178,17 @@ struct PCodeActivityMorphEngine: Equatable {
 
         // Commit `.responding` and attention states immediately so streaming and
         // retries feel instant; debounce other transitions briefly so fast tool
-        // bursts don't flicker.
+        // bursts don't flicker. When the caller already stabilized the phase
+        // (`dwellSeconds <= 0`), morph on the same frame the label commits.
         if rawTarget == settledTarget {
             pendingTarget = nil
             pendingSince = nil
-        } else if rawTarget == .responding || attention || reduceMotion {
+        } else if dwellSeconds <= 0 || rawTarget == .responding || attention || reduceMotion {
             settledTarget = rawTarget
             pendingTarget = nil
             pendingSince = nil
         } else if pendingTarget == rawTarget, let since = pendingSince {
-            if time - since >= Self.dwellSeconds {
+            if time - since >= dwellSeconds {
                 settledTarget = rawTarget
                 pendingTarget = nil
                 pendingSince = nil
@@ -250,6 +259,151 @@ struct PCodeActivityMorphEngine: Equatable {
     }
 }
 
+/// Entry debounce and minimum display hold for the status strip's phase text and
+/// elapsed clock.
+///
+/// Fast commands (under `entryDebounceSeconds`) never flash onto the status line,
+/// and once a non-urgent phase commits it stays readable for at least
+/// `minHoldSeconds` so a 250ms command does not appear for a single frame and vanish.
+/// Turn start/end, leaving `"Starting"`, `Responding`, and attention/retry phases
+/// bypass both timers so real progress and errors stay immediate.
+struct PCodeStatusPhaseStabilizer: Equatable, Sendable {
+    static let entryDebounceSeconds: TimeInterval = 0.22
+    static let minHoldSeconds: TimeInterval = 0.50
+
+    let entryDebounceSeconds: TimeInterval
+    let minHoldSeconds: TimeInterval
+
+    private(set) var isActive: Bool = false
+    private(set) var displayedPhase: String = ""
+    /// When the displayed phase actually began (its pending arrival time when
+    /// committed after debounce, or commit time when committed immediately).
+    private(set) var phaseStartedAt: Date?
+    /// When `displayedPhase` became visible on screen, for enforcing `minHoldSeconds`.
+    private(set) var committedAt: Date?
+    private(set) var pendingPhase: String?
+    private(set) var pendingSince: Date?
+
+    init(
+        entryDebounceSeconds: TimeInterval = Self.entryDebounceSeconds,
+        minHoldSeconds: TimeInterval = Self.minHoldSeconds
+    ) {
+        self.entryDebounceSeconds = max(0, entryDebounceSeconds)
+        self.minHoldSeconds = max(0, minHoldSeconds)
+    }
+
+    /// Phases that should never wait behind debounce or a previous phase's hold.
+    static func isImmediate(_ phase: String) -> Bool {
+        PCodeActivityState.classify(phase) == .responding
+            || PCodeActivityState.isAttention(phase)
+    }
+
+    /// Startup labels that should yield immediately once real turn work begins.
+    /// Excludes `"Starting command"`, which classifies as `.executing`.
+    static func isStartup(_ phase: String) -> Bool {
+        if phase == PCodeComposerStatus.startupPhase { return true }
+        guard PCodeActivityState.classify(phase) == .waiting else { return false }
+        let lower = phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("starting ") || lower.hasPrefix("resuming ")
+    }
+
+    /// Displayed phases that should clear immediately when a new phase arrives.
+    static func shouldLeaveImmediately(_ phase: String) -> Bool {
+        phase.isEmpty || isStartup(phase) || PCodeActivityState.isAttention(phase)
+    }
+
+    /// The exact wall-clock deadline for the currently pending transition, if any.
+    var nextCommitDeadline: Date? {
+        guard isActive, pendingPhase != nil, let since = pendingSince else { return nil }
+        let committed = committedAt ?? since
+        return max(
+            since.addingTimeInterval(entryDebounceSeconds),
+            committed.addingTimeInterval(minHoldSeconds)
+        )
+    }
+
+    /// Feed the latest raw status into the stabilizer. Returns the delay until the
+    /// next pending commit should be checked with `tick(at:)`, or `nil` when settled.
+    @discardableResult
+    mutating func update(active: Bool, phase rawPhase: String, at now: Date) -> TimeInterval? {
+        guard active else {
+            isActive = false
+            displayedPhase = ""
+            phaseStartedAt = nil
+            committedAt = nil
+            pendingPhase = nil
+            pendingSince = nil
+            return nil
+        }
+
+        guard isActive else {
+            isActive = true
+            displayedPhase = rawPhase
+            phaseStartedAt = now
+            committedAt = now
+            pendingPhase = nil
+            pendingSince = nil
+            return nil
+        }
+
+        // Guard against backward wall-clock jumps (e.g. NTP adjustment).
+        if let committed = committedAt, now < committed {
+            committedAt = now
+        }
+        if let started = phaseStartedAt, now < started {
+            phaseStartedAt = now
+        }
+        if let since = pendingSince, now < since {
+            pendingSince = now
+        }
+
+        if rawPhase == displayedPhase {
+            pendingPhase = nil
+            pendingSince = nil
+            return nil
+        }
+
+        let immediate = Self.isImmediate(rawPhase) || Self.shouldLeaveImmediately(displayedPhase)
+        if immediate {
+            displayedPhase = rawPhase
+            phaseStartedAt = now
+            committedAt = now
+            pendingPhase = nil
+            pendingSince = nil
+            return nil
+        }
+
+        if pendingPhase != rawPhase {
+            pendingPhase = rawPhase
+            pendingSince = now
+        }
+
+        let since = pendingSince ?? now
+        let committed = committedAt ?? now
+        let deadline = max(
+            since.addingTimeInterval(entryDebounceSeconds),
+            committed.addingTimeInterval(minHoldSeconds)
+        )
+        let remaining = deadline.timeIntervalSince(now)
+        if remaining <= 1e-6 {
+            displayedPhase = rawPhase
+            phaseStartedAt = since
+            committedAt = now
+            pendingPhase = nil
+            pendingSince = nil
+            return nil
+        }
+        return remaining
+    }
+
+    /// Re-evaluate any pending transition at `now` (called when the scheduled timer fires).
+    @discardableResult
+    mutating func tick(at now: Date) -> TimeInterval? {
+        guard isActive, let pending = pendingPhase else { return nil }
+        return update(active: true, phase: pending, at: now)
+    }
+}
+
 /// Unified 10-particle 3D activity indicator that morphs seamlessly between states:
 /// - Waiting: calm breathing orbital halo (amber beacon on retries / trust waits)
 /// - Thinking: full-height 3D counter-precessing gyroscope with luminous comet wakes
@@ -260,6 +414,7 @@ struct PCodeMorphSpinner: View {
     let primary: Color
     let secondary: Color
     let isLight: Bool
+    var phaseStabilized: Bool = false
 
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -307,12 +462,7 @@ struct PCodeMorphSpinner: View {
     var body: some View {
         let baseC1 = PCodeGyroSpinner.RGB(primary, isLight: isLight)
         let baseC2 = PCodeGyroSpinner.RGB(secondary, isLight: isLight)
-        let attnC1 = isLight
-            ? PCodeGyroSpinner.RGB(r: 0.84, g: 0.46, b: 0.04)
-            : PCodeGyroSpinner.RGB(r: 0.98, g: 0.67, b: 0.18)
-        let attnC2 = isLight
-            ? PCodeGyroSpinner.RGB(r: 0.92, g: 0.62, b: 0.12)
-            : PCodeGyroSpinner.RGB(r: 0.99, g: 0.85, b: 0.44)
+        let (attnC1, attnC2) = PCodeActivityState.attentionColors(isLight: isLight)
 
         let rawTarget = PCodeActivityState.classify(phase)
         let attention = PCodeActivityState.isAttention(phase)
@@ -329,7 +479,8 @@ struct PCodeMorphSpinner: View {
                     attention: attention,
                     at: now,
                     reduceMotion: reduceMotion,
-                    paused: !onScreen || reduceMotion
+                    paused: !onScreen || reduceMotion,
+                    dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
                 )
 
                 let wWait = engineBox.engine.weight(for: .waiting)

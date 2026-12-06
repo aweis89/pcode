@@ -366,17 +366,24 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject var btwDrawer: PCodeDrawer
     @ObservedObject private var typography = PCodeTypography.shared
+    /// Temporarily yields the right-hand slot to another workspace panel (e.g. docked Conductor)
+    /// without mutating `inspectorState.isOpen`, so the session stays uncovered and the inspector
+    /// returns automatically when that panel closes.
+    let suppressInspector: Bool
     let mainContent: () -> MainContent
 
     @State private var dragStartFraction: CGFloat?
     @State private var dividerHovered = false
     @State private var pollingChangesStore: PCodeSessionChangesStore?
+    @State private var lastPaneID: UUID
 
     init(
         pane: PCodeSessionPane,
+        suppressInspector: Bool = false,
         @ViewBuilder mainContent: @escaping () -> MainContent
     ) {
         self.pane = pane
+        self.suppressInspector = suppressInspector
         self.inspectorState = pane.inspectorState
         self.changesStore = pane.changesStore
         self.filesStore = pane.filesStore
@@ -385,6 +392,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         self.browserStore = pane.browserStore
         self.btwDrawer = pane.composer?.btwDrawer ?? PCodeDrawer.empty
         self.mainContent = mainContent
+        self._lastPaneID = State(initialValue: pane.id)
     }
 
     private func closePanel() {
@@ -495,10 +503,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     var body: some View {
         GeometryReader { geometry in
             let totalWidth = max(1, geometry.size.width)
+            let inspectorVisible = inspectorState.isOpen && !suppressInspector
             let useOverlay = PCodeInspectorState.shouldUseOverlay(containerWidth: totalWidth)
-            let isSplit = inspectorState.isOpen && !inspectorState.isExpanded && !useOverlay
-            let isOverlay = inspectorState.isOpen && !inspectorState.isExpanded && useOverlay
-            let isExpanded = inspectorState.isOpen && inspectorState.isExpanded
+            let isSplit = inspectorVisible && !inspectorState.isExpanded && !useOverlay
+            let isOverlay = inspectorVisible && !inspectorState.isExpanded && useOverlay
+            let isExpanded = inspectorVisible && inspectorState.isExpanded
             let inspectorWidth = isSplit
                 ? PCodeInspectorState.clampedWidth(in: totalWidth, fraction: inspectorState.splitFraction)
                 : 0
@@ -507,10 +516,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             // Keep `mainContent()` at a single invariant structural position across all states
             // so opening/closing/expanding or crossing the overlay width threshold never tears
             // down the live transcript controller or Ghostty terminal surfaces.
-            let isQuickOpenActive = inspectorState.isOpen
+            let isQuickOpenActive = inspectorVisible
                 && inspectorState.activeTab == .files
                 && inspectorState.isQuickOpenPresented
-            let isFileListDropdownActive = inspectorState.isOpen
+            let isFileListDropdownActive = inspectorVisible
                 && inspectorState.activeTab == .files
                 && inspectorState.isFileListDropdownPresented
             // The panel itself also keeps one structural position for split, overlay, and
@@ -518,12 +527,12 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             // out of the window; a `WKWebView` (Browser tab) comes back black until it repaints.
             let panelWidth = isExpanded ? totalWidth : (isOverlay ? drawerWidth : inspectorWidth)
             let btwSession = pane.composer
-            let btwOpen = btwSession != nil && btwDrawer.isOpen
+            let btwOpen = btwSession != nil && btwDrawer.isOpen && !suppressInspector
             let btwUseOverlay = PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: totalWidth)
             // Keep `/btw` all the way on the far right: side-by-side when the inspector is
             // closed and there is room, over the inspector column when the inspector is split
             // open (leaving the main conversation unblocked), or floating when narrow.
-            let btwIsSplit = btwOpen && !inspectorState.isOpen && !btwUseOverlay
+            let btwIsSplit = btwOpen && !inspectorVisible && !btwUseOverlay
             let btwCoversInspector = btwOpen && isSplit
             let btwIsFloatingOverlay = btwOpen && !btwIsSplit && !btwCoversInspector
             let btwCardWidth = PCodeBtwSideChatLayout.cardWidth(
@@ -532,6 +541,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 isOverlay: btwIsFloatingOverlay,
                 inspectorWidth: btwCoversInspector ? inspectorWidth : nil
             )
+            // Only animate inspector and `/btw` panel toggles within the same session pane;
+            // switching between panes snaps directly without spurious slides.
+            let panelAnimation: Animation? = pane.id == lastPaneID
+                ? PCodeMotion.panel(reduceMotion: reduceMotion)
+                : nil
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     mainContent()
@@ -560,21 +574,40 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     }
                 }
 
-                if isOverlay {
-                    Color.black.opacity(colorScheme == .dark ? 0.34 : 0.18)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            closePanel()
-                            pane.focusInput()
-                        }
-                }
+                ZStack(alignment: .trailing) {
+                    if isOverlay {
+                        Color.black.opacity(colorScheme == .dark ? 0.34 : 0.18)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                closePanel()
+                                pane.focusInput()
+                            }
+                            .transition(.opacity)
+                    }
 
-                if inspectorState.isOpen {
-                    inspectorPanel(totalWidth: panelWidth, isOverlay: isOverlay)
-                        .frame(width: panelWidth)
-                        .frame(maxHeight: .infinity)
-                        .shadow(color: Color.black.opacity(isOverlay ? 0.28 : 0), radius: 14, x: -4, y: 0)
+                    if inspectorVisible {
+                        inspectorPanel(totalWidth: panelWidth, isOverlay: isOverlay)
+                            .frame(width: panelWidth)
+                            .frame(maxHeight: .infinity)
+                            .background(
+                                Rectangle()
+                                    .fill(inspectorBackground)
+                                    .shadow(color: Color.black.opacity(isOverlay ? 0.28 : 0), radius: 14, x: -4, y: 0)
+                            )
+                            .transition(
+                                inspectorState.activeTab == .browser
+                                    ? .asymmetric(
+                                        insertion: reduceMotion ? .opacity : .move(edge: .trailing),
+                                        removal: .identity
+                                    )
+                                    : (reduceMotion ? .opacity : .move(edge: .trailing))
+                            )
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                .clipped()
+                .allowsHitTesting(inspectorVisible)
+                .animation(panelAnimation, value: inspectorVisible)
 
                 if (isSplit || isOverlay) && !btwCoversInspector {
                     resizeHandle(
@@ -587,54 +620,60 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     .zIndex(5)
                 }
 
-                if btwIsFloatingOverlay {
-                    Color.black.opacity(colorScheme == .dark ? 0.24 : 0.10)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            btwSession?.closeBtw()
-                            btwSession?.focus()
-                        }
-                        .transition(.opacity)
-                        .zIndex(6)
-                }
-
-                if let btwSession, let thread = btwDrawer.thread, btwDrawer.visible {
-                    PCodeBtwSideChatCard(
-                        session: btwSession,
-                        drawer: btwDrawer,
-                        model: thread,
-                        elevatedShadow: btwIsFloatingOverlay || btwCoversInspector,
-                        usesOverlayClamp: btwIsFloatingOverlay,
-                        totalWidth: totalWidth,
-                        cardWidth: btwCardWidth,
-                        onResizeInspector: btwCoversInspector
-                            ? { nextFraction in
-                                let clamped = min(
-                                    PCodeInspectorState.maxSplitFraction,
-                                    max(PCodeInspectorState.minSplitFraction, nextFraction)
-                                )
-                                inspectorState.splitFraction = clamped
+                ZStack(alignment: .trailing) {
+                    if btwIsFloatingOverlay {
+                        Color.black.opacity(colorScheme == .dark ? 0.24 : 0.10)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                btwSession?.closeBtw()
+                                btwSession?.focus()
                             }
-                            : nil,
-                        onInspectFile: PCodeDrawer.makeInspectFileHandler(
-                            isSessionPane: true,
-                            openInInspector: { [weak pane, weak btwSession] path, startLine, endLine in
-                                guard let pane else { return false }
-                                MainActor.assumeIsolated {
-                                    btwSession?.closeBtw()
-                                    pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+                            .transition(.opacity)
+                    }
+
+                    if let btwSession, let thread = btwDrawer.thread, btwDrawer.visible {
+                        PCodeBtwSideChatCard(
+                            session: btwSession,
+                            drawer: btwDrawer,
+                            model: thread,
+                            elevatedShadow: btwIsFloatingOverlay || btwCoversInspector,
+                            usesOverlayClamp: btwIsFloatingOverlay,
+                            totalWidth: totalWidth,
+                            cardWidth: btwCardWidth,
+                            onResizeInspector: btwCoversInspector
+                                ? { nextFraction in
+                                    let clamped = min(
+                                        PCodeInspectorState.maxSplitFraction,
+                                        max(PCodeInspectorState.minSplitFraction, nextFraction)
+                                    )
+                                    inspectorState.splitFraction = clamped
                                 }
-                                return true
-                            })
-                    )
-                    .id(ObjectIdentifier(thread))
-                    .frame(width: btwCardWidth)
-                    .frame(maxHeight: .infinity)
-                    .padding(.top, PCodeBtwSideChatLayout.verticalTopInset)
-                    .padding(.bottom, PCodeBtwSideChatLayout.verticalBottomInset)
-                    .padding(.trailing, PCodeBtwSideChatLayout.trailingInset)
-                    .zIndex(7)
+                                : nil,
+                            onInspectFile: PCodeDrawer.makeInspectFileHandler(
+                                isSessionPane: true,
+                                openInInspector: { [weak pane, weak btwSession] path, startLine, endLine in
+                                    guard let pane else { return false }
+                                    MainActor.assumeIsolated {
+                                        btwSession?.closeBtw()
+                                        pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+                                    }
+                                    return true
+                                })
+                        )
+                        .id(ObjectIdentifier(thread))
+                        .frame(width: btwCardWidth)
+                        .frame(maxHeight: .infinity)
+                        .padding(.top, PCodeBtwSideChatLayout.verticalTopInset)
+                        .padding(.bottom, PCodeBtwSideChatLayout.verticalBottomInset)
+                        .padding(.trailing, PCodeBtwSideChatLayout.trailingInset)
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                .clipped()
+                .allowsHitTesting(btwOpen)
+                .animation(panelAnimation, value: btwOpen)
+                .zIndex(6)
             }
             .background(
                 PCodeInspectorEscapeMonitor(
@@ -642,8 +681,12 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     allowInTextView: !btwOpen && isFileListDropdownActive
                 ) {
                     if btwOpen {
-                        btwSession?.closeBtw()
-                        btwSession?.focus()
+                        if btwSession?.btwCompletion.isOpen == true {
+                            btwSession?.btwCompletion.dismiss()
+                        } else {
+                            btwSession?.closeBtw()
+                            btwSession?.focus()
+                        }
                     } else if isQuickOpenActive {
                         inspectorState.isQuickOpenPresented = false
                     } else if isFileListDropdownActive {
@@ -666,10 +709,14 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         .onChange(of: inspectorState.isOpen) { _ in
             syncChangesStoreGitPolling()
         }
+        .onChange(of: suppressInspector) { _ in
+            syncChangesStoreGitPolling()
+        }
         .onChange(of: inspectorState.activeTab) { _ in
             syncChangesStoreGitPolling()
         }
-        .onChange(of: pane.id) { _ in
+        .onChange(of: pane.id) { newID in
+            lastPaneID = newID
             dragStartFraction = nil
             syncChangesStoreGitPolling()
         }
@@ -681,7 +728,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             previous.cancelPendingGitRefresh()
             pollingChangesStore = nil
         }
-        let shouldPollGit = inspectorState.isOpen
+        let shouldPollGit = !suppressInspector
+            && inspectorState.isOpen
             && inspectorState.activeTab == .files
             && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch)
         if shouldPollGit {
@@ -911,7 +959,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 actions: resolvedActions,
                 // The Files tab's dense size, not the transcript's: this sits beside 10-11pt chrome.
                 codeFont: typography.snapshot.diffCodeNSFont(),
-                foregroundColor: NSColor(ghostty.config.foregroundColor)
+                foregroundColor: NSColor(ghostty.config.foregroundColor),
+                surfaceBackground: inspectorBackground,
+                sessionDirectory: filesStore.sessionDirectory
             )
             .id(pane.id)
         case .browser:

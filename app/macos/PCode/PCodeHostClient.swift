@@ -99,7 +99,8 @@ enum PCodeHostEvent: Equatable {
         prompt: String,
         isSide: Bool,
         runID: String,
-        continuation: PCodeContinuationKind? = nil)
+        continuation: PCodeContinuationKind? = nil,
+        source: String = "")
     case textDelta(String)
     case message(markdown: String)
     case thinkingDelta(String)
@@ -114,7 +115,8 @@ enum PCodeHostEvent: Equatable {
         arguments: String = "",
         agent: String = "",
         task: String = "",
-        activity: String = "")
+        activity: String = "",
+        isBackgroundJob: Bool = false)
     case toolSummary(
         callID: String,
         parentCallID: String,
@@ -126,7 +128,8 @@ enum PCodeHostEvent: Equatable {
         error: String,
         result: String?,
         isBackgroundJob: Bool,
-        exitCode: Int? = nil)
+        exitCode: Int? = nil,
+        isJobFinished: Bool = false)
     case commandOutput(callID: String, command: String, output: String)
     case editPreview(callID: String, path: String, text: String, kind: String)
     case editCompleted(
@@ -151,7 +154,7 @@ enum PCodeHostEvent: Equatable {
     case childText(callID: String, text: String, thinking: Bool, start: Bool)
     case childPlan(callID: String, items: [PCodePlanItem])
     case turnEnded(status: PCodePeekTurn.Status, error: String? = nil)
-    case user(text: String)
+    case user(text: String, source: String = "")
     case shellResult(command: String, output: String, failed: Bool, elapsedSeconds: Double?)
     case dropOutput(callID: String)
     case note(String)
@@ -168,7 +171,7 @@ enum PCodeHostEvent: Equatable {
     /// `/show-thinking` changed on the host (`thinking_mode`); carries pcode's mode name.
     case thinkingMode(String)
     /// Model, effort, and context window usage for the native window titlebar (`session_metadata`).
-    case sessionMetadata(model: String, effort: String, context: String)
+    case sessionMetadata(model: String, effort: String, context: String, rateLimitFallbackFrom: String = "")
 }
 
 /// Parsing helpers for displaying `session_metadata` in the native title bar.
@@ -374,15 +377,18 @@ enum PCodeHostEventDecoder {
             let runID = (record["run_id"] as? String) ?? ""
             let isSide = isAside || hasSidePayload
             let continuation = isSide ? nil : decodeContinuationKind(from: record, prompt: prompt)
+            let source = (record["source"] as? String) ?? ""
             return .turnStarted(
                 prompt: prompt,
                 isSide: isSide,
                 runID: runID,
-                continuation: continuation)
+                continuation: continuation,
+                source: source)
         case "steering":
             // A message the user sent mid-turn, journaled when it was delivered.
             guard let prompt = record["prompt"] as? String, !prompt.isEmpty else { return nil }
-            return .user(text: prompt)
+            let source = (record["source"] as? String) ?? ""
+            return .user(text: prompt, source: source)
         case "turn_completed":
             return .turnEnded(status: .complete)
         case "turn_cancelled":
@@ -438,11 +444,13 @@ enum PCodeHostEventDecoder {
             let prompt = (args.first as? String) ?? (kwargs["prompt"] as? String) ?? ""
             let isSide = (kwargs["side"] as? Bool) == true || (kwargs["aside"] as? Bool) == true
             let continuation = isSide ? nil : decodeContinuationKind(from: kwargs, prompt: prompt)
+            let source = (kwargs["source"] as? String) ?? ""
             return .turnStarted(
                 prompt: prompt,
                 isSide: isSide,
                 runID: "",
-                continuation: continuation)
+                continuation: continuation,
+                source: source)
         case "cancelled":
             return .turnEnded(status: .cancelled)
         case "after_turn":
@@ -463,7 +471,8 @@ enum PCodeHostEventDecoder {
             return decodeRuntimeEvent(kind: kind, fields: fields)
         case "user":
             if let text = args.first as? String, !text.isEmpty {
-                return .user(text: text)
+                let source = (kwargs["source"] as? String) ?? ""
+                return .user(text: text, source: source)
             }
             return nil
         case "shell_result":
@@ -517,7 +526,12 @@ enum PCodeHostEventDecoder {
             let model = (dict["model"] as? String) ?? ""
             let effort = (dict["effort"] as? String) ?? ""
             let context = (dict["context"] as? String) ?? ""
-            return .sessionMetadata(model: model, effort: effort, context: context)
+            let fallbackFrom = (dict["rate_limit_fallback_from"] as? String) ?? ""
+            return .sessionMetadata(
+                model: model,
+                effort: effort,
+                context: context,
+                rateLimitFallbackFrom: fallbackFrom)
         default:
             // Terminal-only or unknown notifications are ignored safely.
             return nil
@@ -561,7 +575,8 @@ enum PCodeHostEventDecoder {
                 arguments: arguments,
                 agent: (fields["agent"] as? String) ?? "",
                 task: (fields["task"] as? String) ?? "",
-                activity: (fields["activity"] as? String) ?? "")
+                activity: (fields["activity"] as? String) ?? "",
+                isBackgroundJob: (fields["execution"] as? String) == "background")
         case "ToolSummary", "JobFinished":
             let callID = (fields["call_id"] as? String) ?? ""
             return .toolSummary(
@@ -575,7 +590,8 @@ enum PCodeHostEventDecoder {
                 error: (fields["error"] as? String) ?? "",
                 result: fields["result"] as? String,
                 isBackgroundJob: kind == "JobFinished" || (fields["execution"] as? String) == "background",
-                exitCode: PCodePeekToolCall.exitCode(from: fields["exit_code"]))
+                exitCode: PCodePeekToolCall.exitCode(from: fields["exit_code"]),
+                isJobFinished: kind == "JobFinished")
         case "CommandOutput":
             let callID = (fields["call_id"] as? String) ?? ""
             guard !callID.isEmpty else { return nil }
@@ -669,6 +685,12 @@ final class PCodeTranscriptEventReducer {
     private var diffsByCallID: [String: PCodeDiffPayload] = [:]
     private var toolDepthByID: [String: Int] = [:]
     private var pendingChildrenByParent: [String: [PCodeTranscriptItem]] = [:]
+    /// Maps a registry background job ID (e.g. `"j42"`) to the `call_id` that launched it,
+    /// so its later `JobFinished` updates that row in place instead of appending beneath the answer.
+    private var jobCallIDByJobID: [String: String] = [:]
+    /// `call_id`s of background shell jobs still running (kept spinning across `turnEnded`
+    /// until `JobFinished` settles them in place).
+    private var activeBackgroundJobCallIDs: Set<String> = []
 
     init(documentView: PCodeTranscriptDocumentView) {
         self.documentView = documentView
@@ -690,6 +712,8 @@ final class PCodeTranscriptEventReducer {
         diffsByCallID.removeAll()
         toolDepthByID.removeAll()
         pendingChildrenByParent.removeAll()
+        jobCallIDByJobID.removeAll()
+        activeBackgroundJobCallIDs.removeAll()
     }
 
     /// Replace the transcript with settled history and land on its bottom, settling any tools
@@ -701,7 +725,7 @@ final class PCodeTranscriptEventReducer {
             for event in events {
                 apply(event, reveal: false, isLive: false)
             }
-            settleRunningItems(failed: false, in: doc)
+            settleRunningItems(failed: false, includeBackgroundJobs: true, in: doc)
         }
     }
 
@@ -716,7 +740,7 @@ final class PCodeTranscriptEventReducer {
         case .history(let events):
             loadHistory(events)
 
-        case .turnStarted(let prompt, let isSide, let runID, let continuation):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation, let source):
             settleRunningItems(failed: false, in: doc)
             settleActiveThinking(in: doc, reveal: reveal)
             activeShellModeCallID = nil
@@ -730,12 +754,15 @@ final class PCodeTranscriptEventReducer {
                     forcePin: false,
                     reveal: reveal)
             } else {
+                let fromSide = !isSide && source == "side"
                 doc.beginStreamingTurn(
                     prompt: prompt,
                     isSide: isSide,
                     turnID: runID.isEmpty ? nil : runID,
                     forcePin: false,
-                    reveal: reveal)
+                    reveal: reveal,
+                    label: fromSide ? "From side thread" : "",
+                    fromSide: fromSide)
             }
 
         case .textDelta(let delta):
@@ -797,7 +824,7 @@ final class PCodeTranscriptEventReducer {
                 in: doc,
                 reveal: reveal)
 
-        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _, _, _, _):
+        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _, _, _, _, let isBackgroundJob):
             if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 // A retried request can skip the `Thinking` marker; never leave a block pulsing.
                 settleActiveThinking(in: doc, reveal: reveal)
@@ -807,6 +834,9 @@ final class PCodeTranscriptEventReducer {
             if existing == nil {
                 toolCounter += 1
             }
+            let resolvedBackground = isBackgroundJob
+                || (existing?.isBackgroundJob ?? false)
+                || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
             let call = PCodePeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
@@ -817,7 +847,7 @@ final class PCodeTranscriptEventReducer {
                 output: existing?.output ?? "",
                 isRunning: true,
                 startedAt: existing?.startedAt ?? (liveClock ? Date() : nil),
-                isBackgroundJob: existing?.isBackgroundJob ?? false,
+                isBackgroundJob: resolvedBackground,
                 purpose: purpose.isEmpty ? (existing?.purpose ?? "") : purpose)
             toolCallsByID[callID] = call
             let depth = parentCallID.isEmpty ? 0 : 1
@@ -831,7 +861,56 @@ final class PCodeTranscriptEventReducer {
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
             flushOrphans(forParentCallID: callID, reveal: reveal, in: doc)
 
-        case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode):
+        case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode, let isJobFinished):
+            // A delayed `JobFinished` notice updates the launching shell row in place and never
+            // appends a new row beneath later transcript content or the final answer.
+            if isJobFinished || (callID.isEmpty && isBackgroundJob) {
+                if let matchedCallID = matchingBackgroundJobCallID(result: result, detail: detail, command: command),
+                   let existing = toolCallsByID[matchedCallID]
+                {
+                    activeBackgroundJobCallIDs.remove(matchedCallID)
+                    // Clear the job ID mapping once settled so a future host restart reusing
+                    // `j1` cannot overwrite this historical row via an orphan `JobFinished`.
+                    jobCallIDByJobID = jobCallIDByJobID.filter { $0.value != matchedCallID }
+                    let resolvedOutput = result ?? existing.output
+                    let resolvedExitCode = exitCode
+                        ?? existing.exitCode
+                        ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
+                    let mergedDetail: String
+                    if !detail.isEmpty {
+                        mergedDetail = detail
+                    } else if !error.isEmpty {
+                        mergedDetail = error
+                    } else {
+                        mergedDetail = existing.detail
+                    }
+                    let updated = PCodePeekToolCall(
+                        id: existing.id,
+                        name: existing.name,
+                        detail: mergedDetail,
+                        failed: failed,
+                        elapsedSeconds: elapsed ?? existing.elapsedSeconds,
+                        command: command.isEmpty ? existing.command : command,
+                        output: resolvedOutput,
+                        isRunning: false,
+                        startedAt: nil,
+                        isBackgroundJob: true,
+                        isJobFinished: false,
+                        exitCode: resolvedExitCode,
+                        purpose: existing.purpose)
+                    toolCallsByID[matchedCallID] = updated
+                    let itemID = "call-\(matchedCallID)"
+                    let depth = toolDepthByID[matchedCallID] ?? 0
+                    let item = PCodeTranscriptItem(
+                        id: itemID,
+                        payload: .tool(updated, isExpanded: updated.canExpand && doc.isItemExpanded(id: itemID)),
+                        spacingAfter: 5,
+                        depth: depth)
+                    doc.upsertItem(item, reveal: false)
+                }
+                return
+            }
+
             if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             }
@@ -881,24 +960,40 @@ final class PCodeTranscriptEventReducer {
             let resolvedExitCode = exitCode
                 ?? existing?.exitCode
                 ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
+            // A main-session shell launch that returned a still-running background job stays
+            // running in place until its `JobFinished` notice updates it. Sub-agents have their
+            // own `j1..` job registry and do not emit parent-level `JobFinished`, so nested calls
+            // must never enter the main-session job maps or block parent settlement.
+            let launchesJob = ["shell", "start_command", "run_command"].contains(name.lowercased())
+            let leftRunningJobID = (callID.isEmpty || !parentCallID.isEmpty || failed || !launchesJob)
+                ? nil
+                : PCodeInspectorCommandsStore.runningJobID(in: result)
+            if let jobID = leftRunningJobID {
+                jobCallIDByJobID[jobID] = key
+                activeBackgroundJobCallIDs.insert(key)
+            } else {
+                activeBackgroundJobCallIDs.remove(key)
+            }
+            let stillRunningBackgroundJob = leftRunningJobID != nil
             let call = PCodePeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
                 detail: mergedDetail,
                 failed: failed,
-                elapsedSeconds: elapsed,
+                elapsedSeconds: stillRunningBackgroundJob ? nil : elapsed,
                 command: command.isEmpty ? (existing?.command ?? "") : command,
                 output: resolvedOutput,
-                isRunning: false,
-                startedAt: nil,
-                isBackgroundJob: isBackgroundJob,
-                exitCode: resolvedExitCode,
+                isRunning: stillRunningBackgroundJob,
+                startedAt: stillRunningBackgroundJob ? (existing?.startedAt ?? (liveClock ? Date() : nil)) : nil,
+                isBackgroundJob: isBackgroundJob || stillRunningBackgroundJob || (existing?.isBackgroundJob ?? false),
+                isJobFinished: false,
+                exitCode: stillRunningBackgroundJob ? nil : resolvedExitCode,
                 purpose: existing?.purpose ?? "")
             toolCallsByID[key] = call
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .tool(call, isExpanded: call.canExpand && doc.isItemExpanded(id: itemID)),
+                payload: .tool(call, isExpanded: (call.canExpand || call.isDelegate) && doc.isItemExpanded(id: itemID)),
                 spacingAfter: 5,
                 depth: depth)
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
@@ -906,7 +1001,19 @@ final class PCodeTranscriptEventReducer {
                 flushOrphans(forParentCallID: callID, reveal: reveal, in: doc)
             }
 
-        case .commandOutput(let callID, let command, let output):
+        case .commandOutput(let rawCallID, let command, let output):
+            // Watched background-job streams (`job:jN`) update the launching shell row in
+            // place and never append a synthetic row beneath later transcript content.
+            let callID: String
+            if rawCallID.hasPrefix(PCodeInspectorCommandsStore.watchedJobPrefix) {
+                let jobID = PCodeInspectorCommandsStore.registryJobID(for: rawCallID)
+                guard let mapped = jobCallIDByJobID[jobID], toolCallsByID[mapped] != nil else {
+                    return
+                }
+                callID = mapped
+            } else {
+                callID = rawCallID
+            }
             // Cap live command output snapshots to the last N lines so they never pump the conveyor.
             let capped = Self.capTailLines(output, maxLines: Self.maxCommandOutputLines)
             let existing = toolCallsByID[callID]
@@ -1043,19 +1150,22 @@ final class PCodeTranscriptEventReducer {
             let suppressFailedBadge = status == .failed && emittedErrorNoteInCurrentTurn
             doc.finishStreamingTurn(status: status, reveal: reveal, suppressStatusBadge: suppressFailedBadge)
 
-        case .user(let text):
+        case .user(let text, let source):
             // `!command` shell mode emits `user` outside a model turn; a steering
             // message emits it mid-turn, when it joins the next model request.
             // Either way it is a prompt row, and a running turn carries on below it.
             activeShellModeCallID = nil
             settleActiveThinking(in: doc, reveal: reveal)
             streamedTextInCurrentMessage = false
+            let fromSide = source == "side"
             doc.beginStreamingTurn(
                 prompt: text,
                 isSide: false,
                 forcePin: false,
                 reveal: reveal,
-                isMainTurn: false)
+                isMainTurn: false,
+                label: fromSide ? "From side thread" : "",
+                fromSide: fromSide)
 
         case .shellResult(let command, let output, let failed, let elapsedSeconds):
             let key: String
@@ -1089,6 +1199,14 @@ final class PCodeTranscriptEventReducer {
             doc.finishStreamingTurn(status: failed ? .failed : .complete, reveal: reveal)
 
         case .dropOutput(let callID):
+            // Unwatching a running background job also emits `drop_output`; keep its row
+            // running in place until `JobFinished` settles it.
+            if callID.hasPrefix(PCodeInspectorCommandsStore.watchedJobPrefix)
+                || activeBackgroundJobCallIDs.contains(callID)
+                || toolCallsByID[callID]?.isBackgroundJob == true
+            {
+                return
+            }
             // `drop_output` always fires in `run_shell`'s finally block before `shell_result`;
             // stop the spinner without prematurely flashing red (a real failure sets `failed`
             // in `shell_result` or `turnEnded`).
@@ -1104,13 +1222,14 @@ final class PCodeTranscriptEventReducer {
                 isRunning: false,
                 startedAt: nil,
                 isBackgroundJob: existing.isBackgroundJob,
+                isJobFinished: existing.isJobFinished,
                 exitCode: existing.exitCode,
                 purpose: existing.purpose)
             toolCallsByID[callID] = settled
             let itemID = "call-\(callID)"
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .tool(settled, isExpanded: settled.canExpand && doc.isItemExpanded(id: itemID)),
+                payload: .tool(settled, isExpanded: (settled.canExpand || settled.isDelegate) && doc.isItemExpanded(id: itemID)),
                 spacingAfter: 5,
                 depth: toolDepthByID[callID] ?? 0)
             doc.upsertItem(item, reveal: false)
@@ -1149,8 +1268,48 @@ final class PCodeTranscriptEventReducer {
         }
     }
 
-    private func settleRunningItems(failed: Bool, in doc: PCodeTranscriptDocumentView) {
+    private static let detailJobIDRegex = try! NSRegularExpression(pattern: #"→\s*(j\d+)\b"#)
+
+    private func matchingBackgroundJobCallID(result: String?, detail: String, command: String) -> String? {
+        if let jobID = PCodeInspectorCommandsStore.lastJobMarker(in: result)?.id,
+           let callID = jobCallIDByJobID[jobID]
+        {
+            return callID
+        }
+        if !detail.isEmpty {
+            let ns = detail as NSString
+            if let match = Self.detailJobIDRegex.firstMatch(in: detail, range: NSRange(location: 0, length: ns.length)),
+               match.numberOfRanges > 1
+            {
+                let jobID = ns.substring(with: match.range(at: 1))
+                if let callID = jobCallIDByJobID[jobID] {
+                    return callID
+                }
+            }
+        }
+        if !command.isEmpty {
+            let matched = activeBackgroundJobCallIDs
+                .compactMap { id -> (String, Int)? in
+                    guard let call = toolCallsByID[id], call.command == command else { return nil }
+                    return (id, call.id)
+                }
+                .max { $0.1 < $1.1 }?
+                .0
+            if let matched { return matched }
+        }
+        return nil
+    }
+
+    private func settleRunningItems(
+        failed: Bool,
+        includeBackgroundJobs: Bool = false,
+        in doc: PCodeTranscriptDocumentView
+    ) {
         for (callID, call) in toolCallsByID where call.isRunning && diffsByCallID[callID] == nil {
+            if !includeBackgroundJobs && activeBackgroundJobCallIDs.contains(callID) {
+                continue
+            }
+            activeBackgroundJobCallIDs.remove(callID)
             let settled = PCodePeekToolCall(
                 id: call.id,
                 name: call.name,
@@ -1162,13 +1321,14 @@ final class PCodeTranscriptEventReducer {
                 isRunning: false,
                 startedAt: nil,
                 isBackgroundJob: call.isBackgroundJob,
+                isJobFinished: call.isJobFinished,
                 exitCode: call.exitCode,
                 purpose: call.purpose)
             toolCallsByID[callID] = settled
             let itemID = "call-\(callID)"
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .tool(settled, isExpanded: settled.canExpand && doc.isItemExpanded(id: itemID)),
+                payload: .tool(settled, isExpanded: (settled.canExpand || settled.isDelegate) && doc.isItemExpanded(id: itemID)),
                 spacingAfter: 5,
                 depth: toolDepthByID[callID] ?? 0)
             doc.upsertItem(item, reveal: false)
@@ -1306,6 +1466,7 @@ final class PCodeHostSocketClient {
         /// The host's `show_thinking` mode; nil from a host too old to report it.
         var showThinking: String? = nil
         var model: String = ""
+        var rateLimitFallbackFrom: String = ""
         var effort: String = ""
         var context: String = ""
         var queuedPrompts: [String] = []
@@ -1517,6 +1678,7 @@ final class PCodeHostSocketClient {
             pacedScrollback: pace,
             showThinking: obj["show_thinking"] as? String,
             model: (obj["model"] as? String) ?? "",
+            rateLimitFallbackFrom: (obj["rate_limit_fallback_from"] as? String) ?? "",
             effort: (obj["effort"] as? String) ?? "",
             context: (obj["context"] as? String) ?? "",
             queuedPrompts: (obj["queued_prompts"] as? [String]) ?? [],

@@ -238,7 +238,9 @@ struct PCodeSourceViewer: View {
                     },
                     onOpenFileLink: { path, startLine, endLine in
                         actions.openSource(path, startLine, endLine)
-                    }
+                    },
+                    pathBaseDirectories: Self.markdownPathBases(
+                        filePath: buffer.path, sessionDirectory: store.sessionDirectory)
                 )
                 .id("reader:\(buffer.path)#\(store.reloadGeneration)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -419,6 +421,16 @@ struct PCodeSourceViewer: View {
         let startLine = first.start.line
         let endLine = max(startLine, first.end?.line ?? startLine)
         store.updateSelection(startLine...endLine, for: path)
+    }
+
+    /// A Markdown file's relative paths resolve against its own folder first (as links in it
+    /// would), then the session root (as paths the model wrote into it usually are).
+    nonisolated static func markdownPathBases(filePath: String, sessionDirectory: String) -> [String] {
+        let absolute = filePath.hasPrefix("/")
+            ? filePath
+            : (sessionDirectory as NSString).appendingPathComponent(filePath)
+        let folder = (absolute as NSString).deletingLastPathComponent
+        return folder == sessionDirectory ? [folder] : [folder, sessionDirectory]
     }
 
     /// `⌘L`: the open file, or its selected lines, as an `@path` reference in the composer.
@@ -659,7 +671,8 @@ struct PCodeQuickOpenOverlay: View {
 /// TextKit 2 (`PCodeTextKit2BlockView` for inline-code pills, blockquote bars, hanging list
 /// indents, and exact line heights), and `PCodePrismSyntaxHighlighter`.
 ///
-/// Used by both the Inspector Files tab (`.md` Reader view) and the Task Detail sheet.
+/// Used by the Inspector Files tab (`.md` Reader view), the Task Detail sheet, and sub-agent
+/// reports in the Activity tab.
 struct PCodeMarkdownReaderView: View {
     let markdown: String
     let typography: PCodeTypographySnapshot
@@ -672,9 +685,13 @@ struct PCodeMarkdownReaderView: View {
     var emptyMessage: String = "Empty Markdown file"
     let onCopyCode: (String) -> Void
     var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
+    /// Directories that relative paths written as text resolve against, in order.
+    var pathBaseDirectories: [String] = []
 
     @State private var cachedMarkdown: String = ""
     @State private var cachedBlocks: [PCodeMarkdownBlock] = []
+    /// `blockSpacing` for each of `cachedBlocks`: it parses heading blocks, so keep it out of `body`.
+    @State private var cachedSpacings: [CGFloat] = []
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
@@ -683,8 +700,28 @@ struct PCodeMarkdownReaderView: View {
         )
     }
 
-    private var blocks: [PCodeMarkdownBlock] {
-        cachedMarkdown == markdown ? cachedBlocks : Self.parseReaderBlocks(markdown)
+    private var blocks: (blocks: [PCodeMarkdownBlock], spacings: [CGFloat]) {
+        if cachedMarkdown == markdown { return (cachedBlocks, cachedSpacings) }
+        let parsed = Self.parseReaderBlocks(markdown)
+        return (parsed, Self.blockSpacings(parsed))
+    }
+
+    static func blockSpacings(_ blocks: [PCodeMarkdownBlock]) -> [CGFloat] {
+        blocks.indices.map { index in
+            blockSpacing(after: blocks[index], before: index + 1 < blocks.count ? blocks[index + 1] : nil)
+        }
+    }
+
+    /// Block gaps are tuned for the default size; scale them so a denser reader (sub-agent
+    /// reports) or a zoomed one keeps the same rhythm relative to its text.
+    private var spacingScale: CGFloat {
+        CGFloat(typography.size / PCodeTypography.defaultSize)
+    }
+
+    private func cacheBlocks(for markdown: String) {
+        cachedMarkdown = markdown
+        cachedBlocks = Self.parseReaderBlocks(markdown)
+        cachedSpacings = Self.blockSpacings(cachedBlocks)
     }
 
     /// Coalesce chunked code blocks back into single cards so long fenced blocks stay contiguous.
@@ -743,10 +780,12 @@ struct PCodeMarkdownReaderView: View {
     }
 
     @ViewBuilder
-    private func blockListView(resolvedBlocks: [PCodeMarkdownBlock], resolvedTheme: PCodeTranscriptTheme) -> some View {
+    private func blockListView(
+        resolvedBlocks: [PCodeMarkdownBlock], spacings: [CGFloat], resolvedTheme: PCodeTranscriptTheme
+    ) -> some View {
+        let scale = spacingScale
         ForEach(Array(resolvedBlocks.enumerated()), id: \.offset) { index, block in
-            let nextBlock: PCodeMarkdownBlock? = index + 1 < resolvedBlocks.count ? resolvedBlocks[index + 1] : nil
-            let spacing = Self.blockSpacing(after: block, before: nextBlock)
+            let spacing = (spacings.indices.contains(index) ? spacings[index] : 0) * scale
             Group {
                 switch block {
                 case .prose(let slice, let refDefs, let indent, _):
@@ -788,7 +827,7 @@ struct PCodeMarkdownReaderView: View {
 
     @ViewBuilder
     private var readerContent: some View {
-        let resolvedBlocks = blocks
+        let (resolvedBlocks, spacings) = blocks
         let resolvedTheme = theme
 
         if resolvedBlocks.isEmpty {
@@ -799,7 +838,7 @@ struct PCodeMarkdownReaderView: View {
                 .padding(contentPadding)
         } else if embedInScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                blockListView(resolvedBlocks: resolvedBlocks, resolvedTheme: resolvedTheme)
+                blockListView(resolvedBlocks: resolvedBlocks, spacings: spacings, resolvedTheme: resolvedTheme)
             }
             .textSelection(.enabled)
             .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .leading)
@@ -807,7 +846,7 @@ struct PCodeMarkdownReaderView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                blockListView(resolvedBlocks: resolvedBlocks, resolvedTheme: resolvedTheme)
+                blockListView(resolvedBlocks: resolvedBlocks, spacings: spacings, resolvedTheme: resolvedTheme)
             }
             .textSelection(.enabled)
             .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .leading)
@@ -828,13 +867,11 @@ struct PCodeMarkdownReaderView: View {
         }
         .onAppear {
             if cachedMarkdown != markdown {
-                cachedMarkdown = markdown
-                cachedBlocks = Self.parseReaderBlocks(markdown)
+                cacheBlocks(for: markdown)
             }
         }
         .onChange(of: markdown) { newValue in
-            cachedMarkdown = newValue
-            cachedBlocks = Self.parseReaderBlocks(newValue)
+            cacheBlocks(for: newValue)
         }
         .environment(\.openURL, OpenURLAction { url in
             guard PCodeTranscriptMarkdown.isAllowedLinkURL(url) else {
@@ -865,6 +902,7 @@ struct PCodeMarkdownReaderView: View {
         PCodeTextKit2ProseView(
             attributedText: nsAttr,
             isDark: isDark,
+            pathBaseDirectories: pathBaseDirectories,
             onOpenURL: handleLinkURL
         )
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -876,15 +914,18 @@ struct PCodeMarkdownReaderView: View {
 private struct PCodeTextKit2ProseView: NSViewRepresentable {
     let attributedText: NSAttributedString
     let isDark: Bool
+    var pathBaseDirectories: [String] = []
     let onOpenURL: (URL) -> Void
 
     func makeNSView(context: Context) -> PCodeSelectableProseView {
         let view = PCodeSelectableProseView()
+        view.pathLinkBaseDirectories = pathBaseDirectories
         view.update(attributedText: attributedText, isDark: isDark, onOpenURL: onOpenURL)
         return view
     }
 
     func updateNSView(_ nsView: PCodeSelectableProseView, context: Context) {
+        nsView.pathLinkBaseDirectories = pathBaseDirectories
         nsView.update(attributedText: attributedText, isDark: isDark, onOpenURL: onOpenURL)
     }
 
@@ -896,7 +937,8 @@ private struct PCodeTextKit2ProseView: NSViewRepresentable {
     }
 }
 
-private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations {
+final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations, PCodePathLinkResolving {
+    var pathLinkBaseDirectories: [String] = []
     private let blockView = PCodeTextKit2BlockView()
     private let measureView = PCodeTextKit2BlockView()
     private var attributedText = NSAttributedString()
@@ -930,6 +972,32 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
     override func accessibilityValue() -> Any? { attributedText.string }
+    override func accessibilitySelectedText() -> String? { selectedPlainText() }
+    override func accessibilitySelectedTextRange() -> NSRange {
+        guard let range = blockView.selectedRange,
+              range.length > 0,
+              NSMaxRange(range) <= attributedText.length
+        else { return NSRange(location: 0, length: 0) }
+        return range
+    }
+
+    private func setSelectedRange(_ newRange: NSRange?) {
+        let oldRange = blockView.selectedRange
+        blockView.selectedRange = newRange
+        if oldRange != newRange, window != nil {
+            NSAccessibility.post(element: self, notification: .selectedTextChanged)
+        }
+    }
+
+    func selectedPlainText() -> String {
+        guard let range = blockView.selectedRange,
+              range.length > 0,
+              NSMaxRange(range) <= attributedText.length
+        else { return "" }
+        // Markdown hard breaks render as U+2028; pasted text needs `\n` (same UTF-16 length).
+        return (attributedText.string as NSString).substring(with: range)
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+    }
 
     func update(attributedText: NSAttributedString, isDark: Bool, onOpenURL: ((URL) -> Void)?) {
         self.onOpenURL = onOpenURL
@@ -942,7 +1010,7 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         }
         guard !self.attributedText.isEqual(to: attributedText) else { return }
         self.attributedText = (attributedText.copy() as? NSAttributedString) ?? attributedText
-        blockView.selectedRange = nil
+        setSelectedRange(nil)
         selectionAnchor = nil
         pendingLinkURL = nil
         contextMenuLinkURL = nil
@@ -1028,7 +1096,7 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         if event.clickCount == 1, let url = blockView.linkURL(at: pt) {
             pendingLinkURL = url
             selectionAnchor = offset
-            blockView.selectedRange = nil
+            setSelectedRange(nil)
             window?.makeFirstResponder(self)
             return
         }
@@ -1039,16 +1107,16 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         if event.clickCount == 2 {
             let clamped = min(offset, length - 1)
             let range = attributedText.doubleClick(at: clamped)
-            blockView.selectedRange = range.length > 0 ? range : nil
+            setSelectedRange(range.length > 0 ? range : nil)
             selectionAnchor = nil
         } else if event.clickCount >= 3 {
             let clamped = min(offset, length - 1)
             let range = (attributedText.string as NSString).paragraphRange(for: NSRange(location: clamped, length: 0))
-            blockView.selectedRange = range.length > 0 ? range : nil
+            setSelectedRange(range.length > 0 ? range : nil)
             selectionAnchor = nil
         } else {
             selectionAnchor = offset
-            blockView.selectedRange = nil
+            setSelectedRange(nil)
         }
     }
 
@@ -1061,21 +1129,21 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         guard pendingLinkURL == nil else { return }
         let length = attributedText.length
         guard length > 0 else {
-            blockView.selectedRange = nil
+            setSelectedRange(nil)
             return
         }
         let clampedAnchor = min(max(0, anchor), length)
         let current = min(max(0, blockView.utf16Offset(at: pt)), length)
         let lo = min(clampedAnchor, current)
         let hi = max(clampedAnchor, current)
-        blockView.selectedRange = hi > lo ? NSRange(location: lo, length: hi - lo) : nil
+        setSelectedRange(hi > lo ? NSRange(location: lo, length: hi - lo) : nil)
     }
 
     override func mouseUp(with event: NSEvent) {
         if let url = pendingLinkURL {
             pendingLinkURL = nil
             selectionAnchor = nil
-            blockView.selectedRange = nil
+            setSelectedRange(nil)
             onOpenURL?(url)
             return
         }
@@ -1083,16 +1151,13 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
     }
 
     override func resignFirstResponder() -> Bool {
-        blockView.selectedRange = nil
+        setSelectedRange(nil)
         return super.resignFirstResponder()
     }
 
     @objc func copy(_ sender: Any?) {
-        guard let range = blockView.selectedRange,
-              range.length > 0,
-              NSMaxRange(range) <= attributedText.length
-        else { return }
-        let text = (attributedText.string as NSString).substring(with: range)
+        let text = selectedPlainText()
+        guard !text.isEmpty else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
@@ -1101,7 +1166,7 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
     @objc override func selectAll(_ sender: Any?) {
         guard attributedText.length > 0 else { return }
         window?.makeFirstResponder(self)
-        blockView.selectedRange = NSRange(location: 0, length: attributedText.length)
+        setSelectedRange(NSRange(location: 0, length: attributedText.length))
     }
 
     @objc private func openContextLink(_ sender: Any?) {
@@ -1343,13 +1408,13 @@ private struct PCodeMarkdownReaderTableBlock: View {
 
     @ViewBuilder
     private func tableCell(_ markdown: String, isHeader: Bool, alignment: Alignment) -> some View {
-        let nsAttr = PCodeTranscriptMarkdown.attributedString(
+        let nsAttr = PCodePathLink.removingMarkers(from: PCodeTranscriptMarkdown.attributedString(
             forInlineCell: markdown,
             typography: typography,
             theme: theme,
             scale: 0.92,
             weight: isHeader ? .semibold : nil
-        )
+        ))
         Group {
             if let swiftAttr = try? AttributedString(nsAttr, including: \.appKit) {
                 Text(swiftAttr)

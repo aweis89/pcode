@@ -253,6 +253,11 @@ class PreviewApp:
         # Ctrl+S picks a mode for the next prompt only; the saved default stands.
         self.send_mode_once: str | None = None
         self.model = model
+        self.controller.rate_limit_fallback_from = (
+            saved_session.info.rate_limit_fallback_from
+            if saved_session is not None and saved_session.info.model == model
+            else None
+        )
         self.initial_prompt = initial_prompt
         # Consumed by the first saved session so it shares its ID with the
         # worktree created for it; later `/new` sessions get their own.
@@ -646,6 +651,7 @@ class PreviewApp:
     # The session's state, read and set through the controller that owns it.
     runtime = _controller_attribute("runtime")
     model = _controller_attribute("model")
+    rate_limit_fallback_from = _controller_attribute("rate_limit_fallback_from")
     workspace = _controller_attribute("workspace")
     session_dir = _controller_attribute("session_dir")
     save_sessions = _controller_attribute("save_sessions")
@@ -672,8 +678,8 @@ class PreviewApp:
 
     # SessionView: what the controller shows. See pcode.controller.SessionView.
 
-    def user(self, text: str) -> None:
-        self.transcript.user(text)
+    def user(self, text: str, *, source: str = "") -> None:
+        self.transcript.user(text, source=source)
 
     def note(self, text: str) -> None:
         self.transcript.note(text)
@@ -790,12 +796,13 @@ class PreviewApp:
         echo: bool,
         continuation: bool = False,
         continue_kind: str = "",
+        source: str = "",
     ) -> None:
         self.activity.tools.clear()
         self.activity.forget_calls()
         self.activity.cache_note = ""
         if echo:
-            self.output.begin_turn(text)
+            self.output.begin_turn(text, source=source)
         if self._progress is not None:
             self._progress.turn_started()
 
@@ -2418,7 +2425,9 @@ class PreviewApp:
             await self.attach_host(entry)
             return
         # Opened even with none listed: its new-session key starts an empty one.
-        entries = await asyncio.to_thread(lambda: list_hosts() + list_stopped())
+        entries = await asyncio.to_thread(
+            lambda: list_hosts() + list_stopped(session_dir=self.session_dir)
+        )
         from pcode import host_ui
         from pcode.host_protocol import code_fingerprint
 
@@ -2905,7 +2914,7 @@ class PreviewApp:
         output, session = self.output, self.prompt_session
         self.aside_view_open = True
         try:
-            async with self.popup(output, session, title="Side questions") as surface:
+            async with self.popup(output, session, title="Side threads") as surface:
                 browser = AsideBrowser(
                     self.asides,
                     stop=self.controller.cancel_asides,
@@ -3264,7 +3273,10 @@ class PreviewApp:
                 kind = record["kind"]
                 if kind in ("turn_started", "steering"):
                     if record["prompt"]:
-                        self.transcript.user(strip_controls(record["prompt"]))
+                        self.transcript.user(
+                            strip_controls(record["prompt"]),
+                            source=record.get("source") or "",
+                        )
                 elif kind in ("Thinking", "thinking_partial"):
                     self.transcript.thinking(strip_controls(record["text"]).rstrip("\n") + "\n\n")
                 elif kind == "CacheBust":
@@ -3307,8 +3319,8 @@ class PreviewApp:
 
         self.todo_requested = False
         store = TaskStore(self.workspace)
-        all_tasks = store.list(include_done=True)
-        pending = [t for t in all_tasks if not t.done and not t.session_id]
+        all_tasks = store.list(include_done=True, include_archived=True)
+        pending = [t for t in all_tasks if not t.archived and not t.done and not t.session_id]
         if not pending:
             self.transcript.note("No backlog or ready tasks. Add one with `/todo <title>`.")
             return
@@ -3518,7 +3530,10 @@ class PreviewApp:
         if unread := self.asides.unread:
             segments.extend([("sep", " · "), ("activity", f"{unread} btw ready")])
         if not native_header or btw_model_override or not self.model:
-            segments.extend([("sep", " · "), ("model", plain(model, limit=None))])
+            fallback_active = bool(self.rate_limit_fallback_from) and not btw_model_override
+            model_role = "model-fallback" if fallback_active else "model"
+            model_text = f"↳ {model}" if fallback_active else model
+            segments.extend([("sep", " · "), (model_role, plain(model_text, limit=None))])
         if not native_header:
             context = self.controller.context_label()
             # Colorize the token counts distinctly from the " · " and "/" around them.
@@ -4902,7 +4917,11 @@ def _stopped_session(selector: str, root: Path | None = None) -> str | None:
         for entry in list_hosts()
     ):
         return None  # One host, or an ambiguous prefix find_host reports.
-    stopped = {entry.session_id for entry in list_stopped() if entry.id.startswith(selector)}
+    stopped = {
+        entry.session_id
+        for entry in list_stopped(session_dir=root)
+        if entry.id.startswith(selector)
+    }
     if len(stopped) == 1:
         return stopped.pop()
     if selector == "latest":

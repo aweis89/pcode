@@ -39,8 +39,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         var review: String?
         var fallback: String?
         var livePlan: [PCodePlanItem]
-        var liveThinking: String
-        var liveText: String
+        var hasLiveOutput: Bool
         var status: PCodeInspectorAgentItem.Status
         var startedAt: Date?
         var elapsedSeconds: Double?
@@ -73,8 +72,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 review: review,
                 fallback: fallback,
                 livePlan: livePlan,
-                liveThinking: liveThinking,
-                liveText: liveText,
+                hasLiveOutput: hasLiveOutput,
                 status: status,
                 startedAt: startedAt,
                 elapsedSeconds: elapsedSeconds,
@@ -102,6 +100,12 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     private var currentTurnIndex: Int = 0
     private var currentTurnID: String?
     private var currentTurnTitle: String?
+
+    /// Each agent's own events as a top-level stream (`PCodeAgentStreamLog`), keyed by its
+    /// call id, and every addition to one as it happens. A detail's transcript replays
+    /// the log and then follows the subject, so streaming never republishes `agents`.
+    private var streamLogs: [String: PCodeAgentStreamLog] = [:]
+    private let streamSubject = PassthroughSubject<(agentID: String, update: PCodeTranscriptFeedUpdate), Never>()
 
     /// Orders this store's records among the session's other activity (the pane hands its
     /// agents and commands stores one sequencer between them).
@@ -141,6 +145,43 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     func reset() {
         resetInternal()
         agents = []
+        streamSubject.send(("", .reload))
+    }
+
+    /// What `agentID` has done so far, as `streamFeed` replays it.
+    func streamEvents(for agentID: String) -> [PCodeHostEvent] {
+        streamLogs[agentID]?.events ?? []
+    }
+
+    /// `agentID`'s own activity for an embedded transcript: its text, thinking and nested
+    /// calls in the order they happened, then each new one live.
+    func streamFeed(for agentID: String) -> PCodeTranscriptEventFeed {
+        PCodeTranscriptEventFeed(
+            id: "agents-\(ObjectIdentifier(self).hashValue):\(agentID)",
+            history: { [weak self] in self?.streamEvents(for: agentID) ?? [] },
+            updates: streamSubject
+                .filter { $0.agentID == agentID || $0.agentID.isEmpty }
+                .map(\.update)
+                .eraseToAnyPublisher())
+    }
+
+    /// Apply `change` to `agentID`'s log and send what it returns live (not while replaying).
+    private func appendStream(
+        _ agentID: String,
+        replayingHistory: Bool,
+        _ change: (inout PCodeAgentStreamLog) -> [PCodeHostEvent]
+    ) {
+        guard !agentID.isEmpty else { return }
+        let live = change(&streamLogs[agentID, default: PCodeAgentStreamLog()])
+        guard !replayingHistory else { return }
+        for event in live {
+            streamSubject.send((agentID, .event(event)))
+        }
+    }
+
+    /// A tool event nested under an agent, recast to top level for its transcript.
+    private func appendNestedTool(_ event: PCodeHostEvent, callID: String, agentID: String, replayingHistory: Bool) {
+        appendStream(agentID, replayingHistory: replayingHistory) { $0.tool(event, callID: callID) }
     }
 
     // MARK: - Event Ingestion
@@ -300,7 +341,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     private func applyInternal(_ event: PCodeHostEvent, now: Date, replayingHistory: Bool) {
         switch event {
-        case .turnStarted(let prompt, let isSide, let runID, let continuation):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
             guard !isSide else { return }
             if continuation != nil, currentTurnIndex > 0 {
                 if !runID.isEmpty { currentTurnID = runID }
@@ -310,7 +351,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             currentTurnID = runID.isEmpty ? nil : runID
             currentTurnTitle = Self.firstLineSnippet(prompt)
 
-        case .user(let text):
+        case .user(let text, _):
             if currentTurnIndex == 0 {
                 currentTurnIndex = 1
             }
@@ -328,10 +369,19 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let arguments,
             let agent,
             let task,
-            let activity
+            let activity,
+            _
         ):
             guard !callID.isEmpty else { return }
             var changed = false
+
+            if !parentCallID.isEmpty {
+                appendNestedTool(
+                    .toolStarted(
+                        callID: callID, parentCallID: "", name: name, detail: detail, command: command,
+                        purpose: purpose, arguments: arguments, agent: agent, task: task, activity: activity),
+                    callID: callID, agentID: parentCallID, replayingHistory: replayingHistory)
+            }
 
             let isDelegate = Self.isDelegateTool(name)
             if isDelegate {
@@ -380,7 +430,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let error,
             let result,
             let isBackgroundJob,
-            let exitCode
+            let exitCode,
+            _
         ):
             var changed = false
             let isTrackedAgent = !callID.isEmpty && recordsByID[callID] != nil
@@ -411,6 +462,15 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let resolvedParent = !parentCallID.isEmpty
                 ? parentCallID
                 : (callID.isEmpty ? "" : (childParentByCallID[callID] ?? ""))
+
+            if !resolvedParent.isEmpty {
+                appendNestedTool(
+                    .toolSummary(
+                        callID: callID, parentCallID: "", name: name, detail: detail, command: command,
+                        failed: failed, elapsedSeconds: elapsedSeconds, error: error, result: result,
+                        isBackgroundJob: isBackgroundJob, exitCode: exitCode),
+                    callID: callID, agentID: resolvedParent, replayingHistory: replayingHistory)
+            }
 
             if !resolvedParent.isEmpty && !isDelegateOrTracked {
                 let childKey: String
@@ -443,14 +503,26 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
         case .commandOutput(let callID, let command, let output):
             guard !callID.isEmpty, let parentID = childParentByCallID[callID] else { return }
-            if updateChildOutput(callID: callID, parentID: parentID, command: command, output: output) {
-                if !replayingHistory {
-                    rebuildAgents()
-                }
-            }
+            appendStream(parentID, replayingHistory: replayingHistory) { $0.update(event) }
+            // Only the detail's transcript draws output, so the list needn't redraw for it.
+            _ = updateChildOutput(callID: callID, parentID: parentID, command: command, output: output)
+
+        case .editPreview(let callID, _, _, _):
+            guard !callID.isEmpty, let parentID = childParentByCallID[callID] else { return }
+            appendStream(parentID, replayingHistory: replayingHistory) { $0.update(event) }
+
+        case .editCompleted(let callID, let parentCallID, let path, let operation, let patch, let added, let removed, let truncated):
+            let parentID = !parentCallID.isEmpty ? parentCallID : (childParentByCallID[callID] ?? "")
+            guard !parentID.isEmpty else { return }
+            appendNestedTool(
+                .editCompleted(
+                    callID: callID, parentCallID: "", path: path, operation: operation, patch: patch,
+                    added: added, removed: removed, truncated: truncated),
+                callID: callID, agentID: parentID, replayingHistory: replayingHistory)
 
         case .dropOutput(let callID):
             guard !callID.isEmpty, let parentID = childParentByCallID[callID] else { return }
+            appendStream(parentID, replayingHistory: replayingHistory) { $0.update(event) }
             if settleRunningChild(callID: callID, parentID: parentID, failed: false) {
                 if !replayingHistory {
                     rebuildAgents()
@@ -495,26 +567,12 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
         case .childText(let callID, let text, let thinking, let start):
             guard !callID.isEmpty, !text.isEmpty, var record = recordsByID[callID] else { return }
-            let maxChars = 8_000
-            if thinking {
-                if start && !record.liveThinking.isEmpty {
-                    record.liveThinking += "\n\n" + text
-                } else {
-                    record.liveThinking += text
-                }
-                if record.liveThinking.count > maxChars {
-                    record.liveThinking = String(record.liveThinking.suffix(maxChars))
-                }
-            } else {
-                if start && !record.liveText.isEmpty {
-                    record.liveText += "\n\n" + text
-                } else {
-                    record.liveText += text
-                }
-                if record.liveText.count > maxChars {
-                    record.liveText = String(record.liveText.suffix(maxChars))
-                }
+            appendStream(callID, replayingHistory: replayingHistory) {
+                $0.text(text, thinking: thinking, start: start)
             }
+            // The list only needs to know that there is output; each token goes to the stream.
+            guard !record.hasLiveOutput else { return }
+            record.hasLiveOutput = true
             recordsByID[callID] = record
             if !replayingHistory {
                 rebuildAgents()
@@ -542,10 +600,12 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             }
             _ = settleActiveAgents(for: .complete, now: now, replayingHistory: true)
             rebuildAgents()
+            streamSubject.send(("", .reload))
 
         case .conversationReset:
             resetInternal()
             agents = []
+            streamSubject.send(("", .reload))
 
         default:
             break
@@ -565,6 +625,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         currentTurnIndex = 0
         currentTurnID = nil
         currentTurnTitle = nil
+        streamLogs.removeAll()
     }
 
     @discardableResult
@@ -693,8 +754,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             review: nil,
             fallback: nil,
             livePlan: [],
-            liveThinking: "",
-            liveText: "",
+            hasLiveOutput: false,
             status: .running,
             startedAt: replayingHistory ? nil : now,
             elapsedSeconds: nil,
@@ -825,8 +885,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             review: existing?.review,
             fallback: nil,
             livePlan: existing?.livePlan ?? [],
-            liveThinking: existing?.liveThinking ?? "",
-            liveText: existing?.liveText ?? "",
+            hasLiveOutput: existing?.hasLiveOutput ?? false,
             status: status,
             startedAt: existing?.startedAt,
             elapsedSeconds: resolvedElapsed,
@@ -841,6 +900,13 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
             turnTitle: existing?.turnTitle ?? currentTurnTitle
         )
+        // Judged on the stream, not the status: a background worker the main turn already
+        // settled can keep streaming, and its last paragraph only shows once closed.
+        if streamLogs[callID]?.needsFinish == true {
+            appendStream(callID, replayingHistory: replayingHistory) {
+                $0.finish(status == .completed ? .complete : (status == .cancelled ? .cancelled : .failed))
+            }
+        }
     }
 
     private func intID(for callID: String) -> Int {
@@ -1028,6 +1094,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         for (id, var record) in recordsByID {
             var recordChanged = false
             if record.status == .running || record.status == .waiting {
+                appendStream(id, replayingHistory: replayingHistory) { $0.finish(turnStatus == .running ? .complete : turnStatus) }
                 record.status = targetStatus
                 record.pendingQuestion = nil
                 record.fallback = nil
@@ -1281,23 +1348,19 @@ extension PCodeInspectorActivityView {
                         errorBanner(error)
                     }
 
-                    if !agent.nestedCalls.isEmpty {
-                        nestedCallsSection(agentID: agent.id, calls: agent.nestedCalls)
+                    if agent.hasLiveOutput || !agent.nestedCalls.isEmpty {
+                        agentActivitySection(agent)
                     }
 
                     if !agent.reportMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         reportSection(agent: agent)
-                    } else if agent.isActive {
-                        let hasLiveStream = !agent.liveText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            || !agent.liveThinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        if hasLiveStream {
-                            agentLiveStreamBox(liveText: agent.liveText, liveThinking: agent.liveThinking)
-                        } else if agent.nestedCalls.isEmpty && row.descendantCount == 0 && agent.livePlan.isEmpty {
-                            Text("Waiting for agent activity…")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
-                                .padding(.vertical, 2)
-                        }
+                    } else if agent.isActive && !agent.hasLiveOutput && agent.nestedCalls.isEmpty
+                        && row.descendantCount == 0 && agent.livePlan.isEmpty
+                    {
+                        Text("Waiting for agent activity…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .padding(.vertical, 2)
                     }
                 }
                 .padding(10)
@@ -1483,34 +1546,85 @@ extension PCodeInspectorActivityView {
         }
     }
 
-    func agentLiveStreamBox(liveText: String, liveThinking: String) -> some View {
-        let trimmedText = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedThinking = liveThinking.trimmingCharacters(in: .whitespacesAndNewlines)
-        let showingText = !trimmedText.isEmpty
-        let raw = showingText ? trimmedText : trimmedThinking
-        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
-        let tail = lines.count > 10 ? lines.suffix(10).joined(separator: "\n") : raw
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(showingText ? "Live output" : "Thinking")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.tertiary)
-            Text(tail)
-                .font(.system(size: 11))
-                .italic(!showingText)
-                .foregroundStyle(showingText ? .primary : .secondary)
-                .lineLimit(10)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    /// What the agent did, in order (its text, thinking and tool calls), drawn by the
+    /// session pane's transcript so it streams the same way. Open while the agent runs
+    /// (and after, if it was shown then); otherwise folded to a one-line summary.
+    func agentActivitySection(_ agent: PCodeInspectorAgentItem) -> some View {
+        let isOpen = activityOpenOverrides[agent.id] ?? agent.isActive
+        let calls = agent.nestedCalls
+        let failedCount = calls.filter(\.failed).count
+        let breakdown = Self.toolCallBreakdown(calls)
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                    activityOpenOverrides[agent.id] = !isOpen
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 10)
+
+                    Text(calls.isEmpty ? "Activity" : "\(calls.count) tool \(calls.count == 1 ? "call" : "calls")")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+
+                    if !breakdown.isEmpty {
+                        Text("· \(breakdown)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if failedCount > 0 {
+                        Text("\(failedCount) failed")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.red)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(shape.fill(Color.primary.opacity(isDark ? 0.06 : 0.04)))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isOpen ? "Hide activity" : "Show activity")
+
+            if isOpen {
+                PCodeFittedEventTranscript(
+                    feed: agentsStore.streamFeed(for: agent.id),
+                    theme: activityTranscriptTheme,
+                    typographyTransform: Self.reportTypography,
+                    maxHeight: 320,
+                    onInspectFile: { path, startLine, endLine in
+                        actions.openSource(path, startLine, endLine)
+                    })
+                    .padding(.vertical, 4)
+                    .background(shape.fill(Color.primary.opacity(isDark ? 0.03 : 0.02)))
+                    .overlay(shape.stroke(Color.primary.opacity(isDark ? 0.09 : 0.07), lineWidth: 1))
+                    .clipShape(shape)
+            }
         }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(isDark ? 0.04 : 0.025))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(Color.primary.opacity(isDark ? 0.09 : 0.07), lineWidth: 1)
-        )
+        .onAppear {
+            // Shown while live, it stays open when the agent finishes: folding (even for one
+            // frame) would tear down the transcript someone is watching and rebuild it.
+            if agent.isActive && activityOpenOverrides[agent.id] == nil {
+                activityOpenOverrides[agent.id] = true
+            }
+        }
+    }
+
+    /// The transcript palette on the inspector's own background.
+    var activityTranscriptTheme: PCodeTranscriptTheme {
+        PCodeTranscriptTheme.make(
+            background: NSColor(surfaceBackground ?? Color(nsColor: .windowBackgroundColor)),
+            foreground: foregroundColor ?? .labelColor)
     }
 
     /// Status in words and what the agent has done so far, at the top of its detail.
@@ -1862,168 +1976,6 @@ extension PCodeInspectorActivityView {
 
     // MARK: - Nested Tool Calls
 
-    func nestedCallsSection(agentID: String, calls: [PCodePeekToolCall]) -> some View {
-        let settledCalls = calls.filter { !$0.isRunning }
-        let runningCalls = calls.filter(\.isRunning)
-        let shouldFoldSettled = settledCalls.count >= 2
-        let isSettledExpanded = !shouldFoldSettled || expandedToolListAgentIDs.contains(agentID)
-        let failedCount = settledCalls.filter(\.failed).count
-
-        return VStack(alignment: .leading, spacing: 4) {
-            if shouldFoldSettled {
-                Button {
-                    withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
-                        if expandedToolListAgentIDs.contains(agentID) {
-                            expandedToolListAgentIDs.remove(agentID)
-                        } else {
-                            expandedToolListAgentIDs.insert(agentID)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isSettledExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10)
-
-                        Text("\(settledCalls.count) tool calls")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.primary)
-
-                        let breakdown = Self.toolCallBreakdown(settledCalls)
-                        if !breakdown.isEmpty {
-                            Text("· \(breakdown)")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        if failedCount > 0 {
-                            Text("\(failedCount) failed")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.red)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.primary.opacity(isDark ? 0.06 : 0.04))
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            } else {
-                Text("Tool Calls (\(calls.count))")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-
-            if isSettledExpanded && !settledCalls.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(settledCalls) { call in
-                        nestedCallRow(agentID: agentID, call: call)
-                    }
-                }
-                .padding(.leading, shouldFoldSettled ? 8 : 0)
-            }
-
-            if !runningCalls.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(runningCalls) { call in
-                        nestedCallRow(agentID: agentID, call: call)
-                    }
-                }
-            }
-        }
-    }
-
-    func nestedCallRow(agentID: String, call: PCodePeekToolCall) -> some View {
-        let key = "\(agentID)::\(call.id)"
-        let trimmedOutput = call.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedCommand = call.command.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasDetails = !trimmedOutput.isEmpty || !trimmedCommand.isEmpty
-        let isExpanded = expandedNestedCallKeys.contains(key)
-
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                guard hasDetails else { return }
-                withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
-                    if expandedNestedCallKeys.contains(key) {
-                        expandedNestedCallKeys.remove(key)
-                    } else {
-                        expandedNestedCallKeys.insert(key)
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    nestedCallIcon(for: call)
-
-                    Text(call.displayName)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    if !call.summaryText.isEmpty {
-                        Text(call.summaryText)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if let elapsed = call.formattedElapsed {
-                        Text(elapsed)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                    }
-
-                    if hasDetails {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded && hasDetails {
-                VStack(alignment: .leading, spacing: 4) {
-                    if !trimmedCommand.isEmpty {
-                        Text("$ \(trimmedCommand)")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .lineLimit(4)
-                    }
-                    if !trimmedOutput.isEmpty {
-                        Text(Self.truncatedCallOutput(trimmedOutput))
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.primary.opacity(0.85))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(Color.primary.opacity(isDark ? 0.04 : 0.025))
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color.primary.opacity(isDark ? 0.05 : 0.035))
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-    }
-
     static func toolCallBreakdown(_ calls: [PCodePeekToolCall]) -> String {
         var counts: [String: Int] = [:]
         var order: [String] = []
@@ -2038,44 +1990,20 @@ extension PCodeInspectorActivityView {
         return sorted.prefix(3).map { "\($0) ×\(counts[$0] ?? 0)" }.joined(separator: " · ")
     }
 
-    static func truncatedCallOutput(_ text: String, maxLines: Int = 18, maxChars: Int = 1200) -> String {
-        var result = text
-        let lines = result.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.count > maxLines {
-            let extra = lines.count - maxLines
-            result = lines.prefix(maxLines).joined(separator: "\n") + "\n… (\(extra) more line\(extra == 1 ? "" : "s"))"
-        }
-        if result.count > maxChars {
-            result = String(result.prefix(maxChars)) + "…"
-        }
-        return result
-    }
-
-    @ViewBuilder
-    func nestedCallIcon(for call: PCodePeekToolCall) -> some View {
-        if call.isRunning {
-            ProgressView()
-                .controlSize(.mini)
-                .frame(width: 12, height: 12)
-        } else if call.failed {
-            Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.red)
-                .frame(width: 12, height: 12)
-        } else if call.exitedNonZero {
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.orange)
-                .frame(width: 12, height: 12)
-        } else {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.green.opacity(0.85))
-                .frame(width: 12, height: 12)
-        }
-    }
-
     // MARK: - Markdown Report
+
+    /// The transcript typography shrunk to the inspector's dense chrome (about 12pt at the
+    /// default 15pt), still following ⌘+/⌘-.
+    static func reportTypography(_ base: PCodeTypographySnapshot) -> PCodeTypographySnapshot {
+        PCodeTypographySnapshot(
+            style: base.style,
+            size: max(PCodeTypography.minSize, (base.size * 0.8).rounded()),
+            weight: base.weight,
+            codeFamilyAvailable: base.codeFamilyAvailable,
+            proseFamily: base.proseFamily,
+            codeFamily: base.codeFamily
+        )
+    }
 
     func reportSection(agent: PCodeInspectorAgentItem) -> some View {
         let isCopied = copiedReportID == agent.id
@@ -2133,12 +2061,26 @@ extension PCodeInspectorActivityView {
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                PCodeInspectorMarkdownView(
+                // The Files tab's Markdown reader, so links are real AppKit hit targets that
+                // open files in the viewer like the main transcript (SwiftUI `Text` links
+                // didn't respond under `.textSelection`).
+                PCodeMarkdownReaderView(
                     markdown: slice.text,
+                    typography: Self.reportTypography(PCodeTypography.shared.snapshot),
+                    surfaceBackground: surfaceBackground ?? Color(nsColor: .windowBackgroundColor),
+                    foregroundColor: foregroundColor ?? .labelColor,
                     isDark: isDark,
+                    embedInScrollView: false,
+                    maxContentWidth: nil,
+                    contentPadding: EdgeInsets(),
+                    emptyMessage: "Empty report",
+                    onCopyCode: { code in actions.copyToClipboard(code) },
                     onOpenFileLink: { path, startLine, endLine in
                         actions.openSource(path, startLine, endLine)
-                    }
+                    },
+                    // A worker's relative paths name files in the session's checkout (an
+                    // isolated worker's branch has the same layout).
+                    pathBaseDirectories: sessionDirectory.map { [$0] } ?? []
                 )
                     .padding(9)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2215,205 +2157,6 @@ extension PCodeInspectorActivityView {
                 failedSpillHandles.insert(handle)
             }
         }
-    }
-}
-
-// MARK: - Lightweight Markdown Report Renderer
-
-private struct PCodeInspectorMarkdownView: View {
-    let markdown: String
-    let isDark: Bool
-    var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
-
-    private enum Block: Identifiable {
-        case heading(id: Int, level: Int, text: String)
-        case code(id: Int, language: String?, text: String)
-        case bullet(id: Int, text: String)
-        case quote(id: Int, text: String)
-        case paragraph(id: Int, text: String)
-
-        var id: Int {
-            switch self {
-            case .heading(let id, _, _),
-                 .code(let id, _, _),
-                 .bullet(let id, _),
-                 .quote(let id, _),
-                 .paragraph(let id, _):
-                return id
-            }
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(parseBlocks(markdown)) { block in
-                switch block {
-                case .heading(_, let level, let text):
-                    inlineMarkdownText(text)
-                        .font(.system(size: level <= 2 ? 13 : 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.top, 2)
-                case .code(_, let language, let code):
-                    VStack(alignment: .leading, spacing: 3) {
-                        if let language, !language.isEmpty {
-                            Text(language)
-                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.primary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(isDark ? 0.08 : 0.045))
-                    )
-                case .bullet(_, let text):
-                    HStack(alignment: .top, spacing: 6) {
-                        Text("•")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        inlineMarkdownText(text)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.primary)
-                    }
-                case .quote(_, let text):
-                    HStack(alignment: .top, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(Color.secondary.opacity(0.45))
-                            .frame(width: 2)
-                        inlineMarkdownText(text)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-                case .paragraph(_, let text):
-                    inlineMarkdownText(text)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.primary)
-                }
-            }
-        }
-        .textSelection(.enabled)
-        .environment(\.openURL, OpenURLAction { url in
-            guard PCodeTranscriptMarkdown.isAllowedLinkURL(url) else {
-                return .discarded
-            }
-            if url.scheme?.lowercased() == "file" {
-                if let onOpenFileLink,
-                   let target = PCodeExternalEditor.inspectorFileTarget(for: url),
-                   PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
-                {
-                    onOpenFileLink(target.path, target.startLine, target.endLine)
-                    return .handled
-                }
-                if !PCodeExternalEditor.open(fileURL: url) {
-                    NSSound.beep()
-                }
-                return .handled
-            }
-            return .systemAction
-        })
-    }
-
-    private func inlineMarkdownText(_ raw: String) -> Text {
-        if var attributed = try? AttributedString(
-            markdown: raw,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            for run in attributed.runs {
-                if let url = run.link, !PCodeTranscriptMarkdown.isAllowedLinkURL(url) {
-                    attributed[run.range].link = nil
-                }
-            }
-            return Text(attributed)
-        }
-        return Text(raw)
-    }
-
-    private func parseBlocks(_ source: String) -> [Block] {
-        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var blocks: [Block] = []
-        var nextID = 0
-        var idx = 0
-        var paragraphBuffer: [String] = []
-
-        func flushParagraph() {
-            guard !paragraphBuffer.isEmpty else { return }
-            let joined = paragraphBuffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            paragraphBuffer.removeAll()
-            guard !joined.isEmpty else { return }
-            blocks.append(.paragraph(id: nextID, text: joined))
-            nextID += 1
-        }
-
-        while idx < lines.count {
-            let line = lines[idx]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.hasPrefix("```") {
-                flushParagraph()
-                let language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                idx += 1
-                var codeLines: [String] = []
-                while idx < lines.count && !lines[idx].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[idx])
-                    idx += 1
-                }
-                if idx < lines.count { idx += 1 }
-                blocks.append(.code(id: nextID, language: language.isEmpty ? nil : language, text: codeLines.joined(separator: "\n")))
-                nextID += 1
-                continue
-            }
-
-            if trimmed.isEmpty {
-                flushParagraph()
-                idx += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("#") {
-                let hashes = trimmed.prefix { $0 == "#" }
-                let rest = trimmed.dropFirst(hashes.count)
-                if hashes.count <= 6 && rest.first == " " {
-                    flushParagraph()
-                    blocks.append(.heading(
-                        id: nextID,
-                        level: hashes.count,
-                        text: rest.trimmingCharacters(in: .whitespaces)
-                    ))
-                    nextID += 1
-                    idx += 1
-                    continue
-                }
-            }
-
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                flushParagraph()
-                blocks.append(.bullet(id: nextID, text: String(trimmed.dropFirst(2))))
-                nextID += 1
-                idx += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("> ") {
-                flushParagraph()
-                blocks.append(.quote(id: nextID, text: String(trimmed.dropFirst(2))))
-                nextID += 1
-                idx += 1
-                continue
-            }
-
-            paragraphBuffer.append(line)
-            idx += 1
-        }
-
-        flushParagraph()
-        return blocks
     }
 }
 

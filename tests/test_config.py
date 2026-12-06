@@ -143,6 +143,7 @@ def test_defaults_and_path_do_not_create_files():
         "conductor_model": "",
         "conductor_effort": "default",
         "conductor_profile": "",
+        "default_projects_dir": "~/Projects",
     }
     assert configure(["get", "model"]) == "null"
     assert not preferences_path().parent.exists()

@@ -84,6 +84,7 @@ from pcode.planning import SizedPlanItem
 from pcode.preferences import SETTINGS, load_preferences, parse_token_count
 from pcode.profiling import activity as profiled_activity
 from pcode.prompt_images import attach
+from pcode.response_boundary import ResponseBoundary
 from pcode.retries import RequestCheckpoint
 from pcode.runtime import (
     ChildPlan,
@@ -94,6 +95,7 @@ from pcode.runtime import (
     Event,
     Message,
     PlanPreview,
+    ResponseEnd,
     TextDelta,
     ThinkingDelta,
     ToolStarted,
@@ -221,6 +223,36 @@ class FollowAgent(AbstractCapability):
         return request_context
 
 
+def _agent_has_tool(agent: object, name: str) -> bool:
+    """Whether `agent` currently exposes a tool named `name` (directly or via capabilities)."""
+    seen: set[int] = set()
+
+    def walk(obj: object) -> bool:
+        if obj is None or id(obj) in seen:
+            return False
+        seen.add(id(obj))
+        tools = getattr(obj, "tools", None)
+        if isinstance(tools, dict) and name in tools:
+            return True
+        get_toolset = getattr(obj, "get_toolset", None)
+        if callable(get_toolset):
+            try:
+                if walk(get_toolset()):
+                    return True
+            except TypeError:
+                pass
+        for attr in ("wrapped", "_root_capability", "_function_toolset"):
+            if walk(getattr(obj, attr, None)):
+                return True
+        for attr in ("capabilities", "toolsets"):
+            items = getattr(obj, attr, None)
+            if isinstance(items, (list, tuple)) and any(walk(item) for item in items):
+                return True
+        return False
+
+    return walk(agent)
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -255,6 +287,9 @@ class AgentRuntime:
         self.compaction_notice = lambda text: None
         self.retry_notice = lambda text: None
         self.warning_notice = lambda text: None
+        # Called when a non-borrowed turn switches to a fallback model because of a
+        # rate limit: (from_spec, to_spec).
+        self.failover_activated: Callable[[str, str], None] = lambda from_spec, to_spec: None
         # A plain transcript note, such as the images a prompt brought along.
         self.notice = lambda text: None
         # A note that survives redraws, for output a model sends between turns.
@@ -572,6 +607,8 @@ class AgentRuntime:
         after: SideReply | None = None,
         fresh: bool = False,
         framing: Callable[[str], str] | None = None,
+        headless: bool = False,
+        allow_conductor: bool | None = None,
     ) -> SideReply:
         """Answer `question` beside the conversation, recording nothing.
 
@@ -615,7 +652,7 @@ class AgentRuntime:
         question or follow-up framing; a thread's summary is asked that way.
         """
         from pcode.aside import framed, framed_follow_up
-        from pcode.aside_guard import AsideGuard
+        from pcode.aside_guard import SEND_TO_HOST_TOOL, AsideGuard
 
         agent = self.agent
         inherit = after is not None and not fresh and model is None and settings is None
@@ -665,9 +702,20 @@ class AgentRuntime:
         # question joins that request the way steering does, and the run
         # continues from history instead of adding a message of its own.
         joined = bool(messages) and isinstance(messages[-1], ModelRequest)
-        frame = framing or (framed_follow_up if after is not None else framed)
-        pending = [frame(question)]
-        capabilities = [AsideGuard(), TokenAccounting(record=self.totals.add)]
+        if framing is not None:
+            framed_question = framing(question)
+        else:
+            allow_send_to_main = not headless and _agent_has_tool(agent, SEND_TO_HOST_TOOL)
+            allow_read_self = not headless and _agent_has_tool(agent, "read_session")
+            frame = framed_follow_up if after is not None else framed
+            framed_question = frame(
+                question,
+                allow_send_to_main=allow_send_to_main,
+                allow_read_self=allow_read_self,
+            )
+        pending = [framed_question]
+        guard = AsideGuard(headless=headless, allow_conductor=allow_conductor)
+        capabilities = [guard, TokenAccounting(record=self.totals.add)]
         if joined:
             capabilities.append(Steering(lambda: [pending.pop()] if pending else []))
         conversation_id = self._model_conversation(model, "btw")
@@ -717,6 +765,7 @@ class AgentRuntime:
             agent=agent,
             model=model,
             settings=settings,
+            summary=guard.summary,
         )
 
     def _model_conversation(self, model: SideModel | None, kind: str) -> str:
@@ -919,9 +968,16 @@ class AgentRuntime:
         """
         from pcode.aside import framed_summary, retire_reply
 
-        summary = await self.aside(instructions, report=report, after=reply, framing=framed_summary)
+        summary = await self.aside(
+            instructions,
+            report=report,
+            after=reply,
+            framing=framed_summary,
+            allow_conductor=False,
+        )
         retire_reply(summary, keep=reply)
-        return summary.answer
+        # Asked to summarize, the model may hand it over through the tool instead.
+        return summary.summary or summary.answer
 
     def _open_session(self) -> SavedSession | None:
         """The session to record in, created on first use as a turn creates it."""
@@ -1137,6 +1193,7 @@ class AgentRuntime:
         model: SideModel | None = None,
         settings: dict | None = None,
         provider_continuation: bool = False,
+        source: str = "",
     ) -> AsyncIterator[Event]:
         """Retry only failed provider requests, with one budget per submitted turn.
 
@@ -1251,6 +1308,9 @@ class AgentRuntime:
         )
         using_candidates = failover is not None
         profile_backups_loaded = False
+        rate_limit_failover = False
+        rate_limit_origin = ""
+        adopted_candidate_index: int | None = None
         ephemeral_models: list[object] = []
         candidate_index = 0
         try:
@@ -1306,10 +1366,23 @@ class AgentRuntime:
                                 request,
                                 provider_continuation=provider_continuation,
                                 continue_kind=continue_kind,
+                                source=source,
                             )
                         ) as turn:
                             async for event in turn:
                                 turn_had_events = True
+                                if (
+                                    rate_limit_failover
+                                    and not failover_borrowed
+                                    and using_candidates
+                                    and self.context.checkpoint.emitted_output
+                                    and adopted_candidate_index != candidate_index
+                                ):
+                                    adopted_candidate_index = candidate_index
+                                    self.failover_activated(
+                                        rate_limit_origin or candidates[0].spec,
+                                        candidates[candidate_index].spec,
+                                    )
                                 yield event
                 except Exception as error:
                     if provider_continuation:
@@ -1441,6 +1514,9 @@ class AgentRuntime:
                             next_idx, kind = nxt
                             failed_spec = candidates[candidate_index].spec
                             next_spec = candidates[next_idx].spec
+                            if not rate_limit_failover and is_rate_limit_error(error):
+                                rate_limit_failover = True
+                                rate_limit_origin = failed_spec
                             if self.context.checkpoint.messages is not None:
                                 send = None
                             continue_kind = "checkpoint" if send is None else "retry"
@@ -1465,6 +1541,17 @@ class AgentRuntime:
                     )
                     await asyncio.sleep(retries.RETRY_DELAY)
                 else:
+                    if (
+                        rate_limit_failover
+                        and not failover_borrowed
+                        and using_candidates
+                        and adopted_candidate_index != candidate_index
+                    ):
+                        adopted_candidate_index = candidate_index
+                        self.failover_activated(
+                            rate_limit_origin or candidates[0].spec,
+                            candidates[candidate_index].spec,
+                        )
                     return
         finally:
             for ephemeral in ephemeral_models:
@@ -1569,6 +1656,7 @@ class AgentRuntime:
         *,
         provider_continuation: bool = False,
         continue_kind: str = "",
+        source: str = "",
     ) -> AsyncIterator[Event]:
         """Run one attempt. A `None` prompt continues from history without adding to it.
 
@@ -1590,7 +1678,11 @@ class AgentRuntime:
         context.checkpoint = RequestCheckpoint()
         saved = self._open_session()
         run_id = str(uuid4())
-        extra = {"continue_kind": continue_kind} if continue_kind else {}
+        extra: dict[str, str] = {}
+        if continue_kind:
+            extra["continue_kind"] = continue_kind
+        if source:
+            extra["source"] = source
         if saved:
             saved.append(
                 "turn_started",
@@ -1654,6 +1746,13 @@ class AgentRuntime:
                         # Unexecuted arguments and a sub-agent's transient plan
                         # and prose must never enter replay/tree history.
                         yield event
+                        continue
+                    if isinstance(event, ResponseEnd):
+                        # The reverse: a journal record nothing draws. Not
+                        # yielded, so a client attached with older code never
+                        # meets an event kind it cannot decode.
+                        if saved:
+                            saved.event(event, run_id=run_id)
                         continue
                     if saved:
                         saved.event(event, run_id=run_id)
@@ -1854,6 +1953,8 @@ class AgentRuntime:
                 # When it was typed, beside the record's own delivery `time`:
                 # the gap is how long the tools ahead of it held it back.
                 sent = {"sent_at": text.sent_at} if hasattr(text, "sent_at") else {}
+                if getattr(text, "source", ""):
+                    sent["source"] = text.source
                 self.session.append("steering", run_id=run_id, prompt=str(text), **sent)
 
     def _run_capabilities(
@@ -1894,6 +1995,7 @@ class AgentRuntime:
                 context.checkpoint,
                 TokenAccounting(record=self.totals.add),
                 ContextTracking(self, context),
+                ResponseBoundary(),
             ]
             # Compaction rewrites the conversation's history, so it is
             # judged on the conversation's model, never on a model one

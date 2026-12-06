@@ -321,6 +321,10 @@ struct PCodeTaskStoreTests {
 
         #expect(beforeHeading > afterHeading)
         #expect(afterLast == 0)
+        #expect(PCodeMarkdownReaderView.blockSpacings(blocks) == [
+            beforeHeading, afterHeading,
+            PCodeMarkdownReaderView.blockSpacing(after: blocks[2], before: blocks[3]), afterLast,
+        ])
     }
 
     @Test @MainActor func scrollingClosesHoverPeekAndWaitsForADwellOnTheRestingRow() async throws {

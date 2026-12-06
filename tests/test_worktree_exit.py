@@ -111,6 +111,76 @@ def test_untouched_worktree_with_turns_keeps_session_and_repoints(repo, tmp_path
     reopened.close()
 
 
+@pytest.mark.parametrize("status", ["cancelled", "interrupted", "failed", "running"])
+def test_untouched_worktree_with_unfinished_first_turn_keeps_session(repo, tmp_path, status):
+    """A session whose first turn never completed (`turns == 0`) must not be deleted
+    when its worktree is untouched (e.g. its branch was already merged into mainline)."""
+    created, session, app = make(repo, tmp_path, turns=0)
+    session.info.status = status
+    session.save_info()
+    leave(app)
+    assert not created.path.exists()
+    assert session.directory.exists()
+    assert session.info.workspace == str(repo)
+    assert app.runtime.session is session
+    session.close()
+    reopened = SavedSession.open(session.info.id, tmp_path / "sessions")
+    assert reopened.info.workspace == str(repo)
+    assert reopened.info.status == status
+    reopened.close()
+
+
+@pytest.mark.parametrize("field", ["name", "title"])
+def test_untouched_worktree_with_name_or_title_keeps_session(repo, tmp_path, field):
+    """A session with a name or title set is kept even if `status == 'new'` and `turns == 0`."""
+    created, session, app = make(repo, tmp_path, turns=0)
+    setattr(session.info, field, "Saved label")
+    session.save_info()
+    leave(app)
+    assert not created.path.exists()
+    assert session.directory.exists()
+    assert session.info.workspace == str(repo)
+    session.close()
+
+
+def test_untouched_worktree_with_transcript_activity_keeps_session(repo, tmp_path):
+    """Even if `session.json` still has `status == 'new'` and `turns == 0`, recorded
+    transcript activity prevents `leave_worktree` from deleting the session."""
+    created, session, app = make(repo, tmp_path, turns=0)
+    session.append("turn_started", prompt="do the thing", run_id="r1")
+    leave(app)
+    assert not created.path.exists()
+    assert session.directory.exists()
+    assert session.info.workspace == str(repo)
+    session.close()
+
+
+def test_worktree_is_kept_for_closed_session_with_unfinished_first_turn(repo, tmp_path):
+    """A closed sibling session whose Turn 1 was cancelled still counts as resumable."""
+    created, session, app = make(repo, tmp_path)
+    other = SavedSession.create("test:local", created.path, tmp_path / "sessions")
+    other.info.status = "cancelled"
+    other.save_info()
+    other.close()
+    out = leave(app)
+    assert f"session {other.info.id} still works in" in out
+    assert created.path.exists()
+    session.close()
+
+
+def test_worktree_is_kept_for_closed_session_with_transcript_only(repo, tmp_path):
+    """A closed fork of Turn 1 (`status == 'new'`, `turns == 0`, non-empty transcript)
+    still protects the shared worktree."""
+    created, session, app = make(repo, tmp_path)
+    other = SavedSession.create("test:local", created.path, tmp_path / "sessions")
+    other.append("turn_started", prompt="in-flight turn 1", run_id="r1")
+    other.close()
+    out = leave(app)
+    assert f"session {other.info.id} still works in" in out
+    assert created.path.exists()
+    session.close()
+
+
 def hibernate(created, session):
     """As the host does at shutdown: its runtime has let go of the session first."""
     session.close()
@@ -144,6 +214,46 @@ def test_hibernating_keeps_a_worktree_its_session_was_reopened_in(repo, tmp_path
     worktree.leave_worktree(created.path, session, ask=None, notify=notes.append, hibernate=True)
     assert "kept" in " ".join(notes) and created.path.exists()
     reopened.close()
+
+
+@pytest.mark.parametrize("turns", [0, 2])
+def test_a_stopping_host_keeps_a_worktree_its_successor_reopened(repo, tmp_path, turns):
+    """A host lets go of its session before tidying; a pane may resume it in between."""
+    created, session, _ = make(repo, tmp_path, turns=turns)
+    session.close()
+    successor = SavedSession.open(session.info.id, tmp_path / "sessions")
+    notes = []
+    worktree.leave_worktree(created.path, session, ask=None, notify=notes.append)
+    try:
+        assert "is open again" in " ".join(notes)
+        assert created.path.is_dir()
+        assert session.directory.exists()
+        assert successor.info.workspace == str(created.path), "not repointed under it"
+    finally:
+        successor.close()
+
+
+def test_a_session_reopened_during_removal_is_left_to_its_successor(repo, tmp_path):
+    """Neither deleted (empty) nor repointed: its next turn recreates the worktree."""
+    created, session, _ = make(repo, tmp_path)
+    session.close()
+    successors = []
+    real_remove = worktree.remove
+
+    def slow_remove(linked, **kw):
+        result = real_remove(linked, **kw)
+        successors.append(SavedSession.open(session.info.id, tmp_path / "sessions"))
+        return result
+
+    notes = []
+    with patch.object(worktree, "remove", slow_remove):
+        worktree.leave_worktree(created.path, session, ask=None, notify=notes.append)
+    try:
+        assert "reopened meanwhile" in " ".join(notes)
+        assert session.directory.exists()
+        assert successors[0].info.workspace == str(created.path)
+    finally:
+        successors[0].close()
 
 
 def test_hibernating_keeps_a_fork_built_on_its_originals_unmerged_work(repo, tmp_path):
@@ -547,6 +657,27 @@ def test_a_turn_recreates_a_workspace_deleted_from_elsewhere(repo, tmp_path):
         assert any("recreated it on branch pcode-abc" in note for note in notes)
         owners = worktree.owners_of(worktree.describe(created.path))
         assert owners == {"owner-id", session.info.id}
+    finally:
+        session.close()
+
+
+def test_a_side_question_recreates_a_workspace_deleted_from_elsewhere(repo, tmp_path):
+    """`/btw` runs tools in the workspace too, so it must not fail on a missing one."""
+    created, session, app = make(repo, tmp_path)
+    seen = []
+
+    class AsideRuntime(FakeRuntime):
+        async def aside(self, question, report, **_):
+            seen.append(created.path.is_dir())
+            return "answer"
+
+    app.runtime = AsideRuntime(session)
+    worktree.remove(created, force=True)
+    app.controller.activity.status = "main turn"
+    try:
+        assert asyncio.run(app.controller._aside_work("q", {})(None)) == "answer"
+        assert seen == [True]
+        assert app.controller.activity.status == "main turn", "the status line is the main turn's"
     finally:
         session.close()
 

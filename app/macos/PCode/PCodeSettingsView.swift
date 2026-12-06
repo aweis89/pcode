@@ -81,6 +81,7 @@ struct PCodeSettingsView: View {
     @ObservedObject var typography: PCodeTypography = .shared
     @ObservedObject var transcriptPrefs: PCodeTranscriptPreferences = .shared
     @ObservedObject var modelAccess: PCodeModelAccess = .shared
+    @ObservedObject var keepAwake: PCodeKeepAwake = .shared
 
     @State private var monoFamilies: [String] = []
     @State private var allFamilies: [String] = []
@@ -121,10 +122,12 @@ struct PCodeSettingsView: View {
     }
 
     private var generalTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            previewCard
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    previewCard
 
-            VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 12) {
                 settingRow("Style") {
                     Picker("", selection: $typography.style) {
                         ForEach(PCodeTypography.Style.allCases) { option in
@@ -238,6 +241,12 @@ struct PCodeSettingsView: View {
                         .controlSize(.small)
                 }
 
+                settingRow("Notes") {
+                    Toggle("Dim and shorten notes between tool calls", isOn: $transcriptPrefs.demoteNotes)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
                 Divider()
                     .padding(.vertical, 2)
 
@@ -275,6 +284,30 @@ struct PCodeSettingsView: View {
                         Text(modelAccessCaption)
                             .font(.caption)
                             .foregroundStyle(modelAccess.problem == nil ? Color.secondary : Color.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                settingRow("Keep Awake") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("", selection: $keepAwake.mode) {
+                            ForEach(PCodeKeepAwake.Mode.allCases) { option in
+                                Text(option.label).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+
+                        Toggle("Only while plugged in", isOn: $keepAwake.onlyOnACPower)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(keepAwake.mode == .off)
+                            .opacity(keepAwake.mode == .off ? 0.5 : 1)
+
+                        Text(keepAwake.statusCaption)
+                            .font(.caption)
+                            .foregroundStyle(keepAwake.problem == nil ? Color.secondary : Color.red)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -359,6 +392,9 @@ struct PCodeSettingsView: View {
                             .fixedSize()
                             .onChange(of: conductorProfileID) { _, next in
                                 PCodeConductor.saveProfileID(next)
+                                conductorModelChoices = PCodeCatalogStore().catalog(
+                                    workspace: PCodeConductor.directoryPath(profileID: next)
+                                ).snapshot.models
                                 PCodeWorkspaceController.existing?.workspace.setConductorProfile(next)
                             }
                         }
@@ -384,7 +420,11 @@ struct PCodeSettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                    }
+                }
+                .padding(20)
             }
+            .frame(height: 620)
 
             Divider()
 
@@ -402,10 +442,13 @@ struct PCodeSettingsView: View {
                     }
                 }
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .padding(20)
         .frame(width: 480)
         .onAppear {
+            keepAwake.start()
+            keepAwake.refreshPowerSource()
             sandboxDefaultOn = PCodeSandboxState.fromPreferences().defaultEnabled
             conductorModel = PCodeConductor.loadModel()
             conductorEffort = PCodeConductor.loadEffort()
@@ -413,7 +456,9 @@ struct PCodeSettingsView: View {
             profileStore.reload()
             let loadedProfile = PCodeConductor.loadProfileID()
             conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? PCodeProfile.defaultID
-            conductorModelChoices = PCodeCatalogStore().catalog(workspace: PCodeConductor.directoryPath()).snapshot.models
+            conductorModelChoices = PCodeCatalogStore().catalog(
+                workspace: PCodeConductor.directoryPath(profileID: conductorProfileID)
+            ).snapshot.models
             experimental.reload()
             if allFamilies.isEmpty {
                 let discovered = PCodeTypography.discoverSystemFontFamilies()

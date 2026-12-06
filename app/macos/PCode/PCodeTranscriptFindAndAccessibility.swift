@@ -249,7 +249,7 @@ final class PCodeTranscriptAccessibilityRowElement: NSAccessibilityElement {
         var localRect = CGRect(x: span.x, y: entry.yOffset, width: span.width, height: entry.height)
         // Clip to unobstructed visible viewport so VoiceOver focus boxes never cover PCodeDockCard.
         if let scrollView = doc.enclosingScrollView {
-            var vis = doc.visibleRect
+            var vis = doc.pcodeClipViewportRect
             let bottomInset = scrollView.contentInsets.bottom
             if bottomInset > 0 {
                 vis.size.height = max(0, vis.size.height - bottomInset)
@@ -290,12 +290,24 @@ extension PCodeTranscriptDocumentView {
         "Conversation transcript"
     }
 
+    override func accessibilitySelectedText() -> String? {
+        selectedPlainText()
+    }
+
+    /// The `.list` role exposes no flat `AXValue` to index into, so report the
+    /// range relative to the selected text itself. That keeps its length equal
+    /// to `accessibilitySelectedText()` and avoids rebuilding the whole-transcript
+    /// search index (`firstSelectedRange`) on every AX query.
+    override func accessibilitySelectedTextRange() -> NSRange {
+        NSRange(location: 0, length: (selectedPlainText() as NSString).length)
+    }
+
     override func accessibilityChildren() -> [Any]? {
         guard !items.isEmpty else {
             accessibilityRowProxies.removeAll(keepingCapacity: false)
             return []
         }
-        let range = layoutEngine.visibleRange(in: visibleRect)
+        let range = layoutEngine.visibleRange(in: pcodeClipViewportRect)
         let indices: Range<Int> = range.isEmpty ? (0..<min(items.count, 16)) : range
         var activeIDs = Set<String>()
         activeIDs.reserveCapacity(indices.count)
@@ -347,7 +359,7 @@ extension PCodeTranscriptDocumentView {
         return accessibilityRowProxies[id] ?? self
     }
 
-    private func accessibilityMetadata(
+    func accessibilityMetadata(
         for item: PCodeTranscriptItem
     ) -> (role: NSAccessibility.Role, roleDescription: String, label: String, expandable: Bool) {
         switch item.payload {
@@ -361,7 +373,8 @@ extension PCodeTranscriptDocumentView {
         case .table:
             return (.table, "Table", "Table", false)
         case .tool(let call, let isExpanded):
-            let state = call.isRunning ? "running, \(isExpanded ? "expanded" : "collapsed")" : (isExpanded ? "expanded" : "collapsed")
+            let running = PCodeToolCardView.isEffectivelyRunning(call)
+            let state = running ? "running, \(isExpanded ? "expanded" : "collapsed")" : (isExpanded ? "expanded" : "collapsed")
             return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))", call.canExpand)
         case .toolGroup(let payload):
             let state = payload.isExpanded ? "expanded" : "collapsed"
@@ -383,6 +396,12 @@ extension PCodeTranscriptDocumentView {
             return (.staticText, "Turn continuation", kind.label, false)
         case .answerActions:
             return (.button, "Button", "Copy answer as Markdown", true)
+        case .narration(let note):
+            if note.isExpanded {
+                return (.button, "Button", "Collapse note", true)
+            }
+            let excerpt = note.excerpt.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return (.staticText, "Note", "Note: \(excerpt) (collapsed)", true)
         }
     }
 }

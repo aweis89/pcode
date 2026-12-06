@@ -1,6 +1,11 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
+
+private final class DrawCount {
+    var count = 0
+}
 
 struct PCodeActivitySpinnerTests {
     @Test func classifiesPhasesIntoFourStates() {
@@ -184,5 +189,277 @@ struct PCodeActivitySpinnerTests {
         }
         #expect(seen == PCodeActivitySpinnerStyle.allCases)
         #expect(current == .adaptive)
+    }
+
+    @Test func spinnerStylesAreTheMorphingSetPlusShimmerArc() {
+        #expect(
+            PCodeActivitySpinnerStyle.allCases == [
+                .adaptive, .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe, .shimmerArc,
+            ]
+        )
+        #expect(PCodeActivitySpinnerStyle.allCases.filter { !$0.morphs } == [.shimmerArc])
+        // Canvas-drawn styles are the six morphing canvas designs.
+        #expect(
+            PCodeActivitySpinnerStyle.allCases.filter { $0.canvasDraw != nil } == [
+                .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe,
+            ]
+        )
+    }
+
+    @Test func retiredSpinnerStylesResolveToTheDefault() {
+        for raw in ["gyro", "helix", "shimmer+dot", ""] {
+            #expect(PCodeActivitySpinnerStyle.resolve(raw) == .adaptive)
+        }
+        for style in PCodeActivitySpinnerStyle.allCases {
+            #expect(PCodeActivitySpinnerStyle.resolve(style.rawValue) == style)
+        }
+    }
+
+    /// Smoke test: runs every canvas design's drawing code at each settled state
+    /// and half-way through each transition, in both appearances, still and
+    /// moving. It catches a trap (a bad index, say), not a design that merely
+    /// looks wrong.
+    @MainActor @Test func canvasSpinnersDrawEveryStateAndTransition() {
+        let c1 = PCodeGyroSpinner.RGB(r: 0.36, g: 0.80, b: 0.98)
+        let c2 = PCodeGyroSpinner.RGB(r: 0.76, g: 0.56, b: 0.98)
+        var mixes: [[Double]] = []
+        for a in 0..<4 {
+            var settled = [0.0, 0.0, 0.0, 0.0]
+            settled[a] = 1.0
+            mixes.append(settled)
+            for b in (a + 1)..<4 {
+                var half = [0.0, 0.0, 0.0, 0.0]
+                half[a] = 0.5
+                half[b] = 0.5
+                mixes.append(half)
+            }
+        }
+        for style in PCodeActivitySpinnerStyle.allCases {
+            guard let draw = style.canvasDraw else { continue }
+            for isLight in [false, true] {
+                for (i, w) in mixes.enumerated() {
+                    let t = 3.7 + Double(i) * 0.61
+                    let drawn = DrawCount()
+                    let view = Canvas { gc, size in
+                        let frame = PCodeSpinFrame(
+                            size: size, t: t, dt: 1.0 / 30.0, w: w, c1: c1, c2: c2,
+                            isLight: isLight, isStill: i % 2 == 0
+                        )
+                        draw(&gc, frame, PCodeSpinScratch())
+                        drawn.count += 1
+                    }
+                    .frame(width: 28, height: 22)
+                    #expect(ImageRenderer(content: view).cgImage != nil)
+                    #expect(drawn.count > 0, "\(style.label) was never drawn at weights \(w)")
+                }
+            }
+        }
+    }
+
+    /// Covers both moving and Reduce Motion (`isStill`) poses for every settled
+    /// state, realistic epoch timestamps, and degenerate zero-size frames.
+    @MainActor @Test func canvasSpinnersHandleStillPosesEpochTimestampsAndZeroSize() {
+        let c1 = PCodeGyroSpinner.RGB(r: 0.36, g: 0.80, b: 0.98)
+        let c2 = PCodeGyroSpinner.RGB(r: 0.76, g: 0.56, b: 0.98)
+        let epochTime = 800_000_003.7
+
+        for style in PCodeActivitySpinnerStyle.allCases {
+            guard let draw = style.canvasDraw else { continue }
+            for stateIdx in 0..<4 {
+                var w = [0.0, 0.0, 0.0, 0.0]
+                w[stateIdx] = 1.0
+                for isStill in [false, true] {
+                    let drawn = DrawCount()
+                    let view = Canvas { gc, size in
+                        let frame = PCodeSpinFrame(
+                            size: size, t: epochTime, dt: isStill ? 0.0 : 1.0 / 30.0,
+                            w: w, c1: c1, c2: c2, isLight: false, isStill: isStill
+                        )
+                        draw(&gc, frame, PCodeSpinScratch())
+                        drawn.count += 1
+                    }
+                    .frame(width: 28, height: 22)
+                    #expect(ImageRenderer(content: view).cgImage != nil)
+                    #expect(drawn.count > 0)
+                }
+            }
+
+            // Degenerate zero/negative slot size (e.g. transient layout pass before bleed).
+            let drawnZero = DrawCount()
+            let zeroView = Canvas { gc, _ in
+                let frame = PCodeSpinFrame(
+                    size: .zero, t: epochTime, dt: 1.0 / 30.0,
+                    w: [0.0, 1.0, 0.0, 0.0], c1: c1, c2: c2, isLight: false, isStill: false
+                )
+                draw(&gc, frame, PCodeSpinScratch())
+                drawnZero.count += 1
+            }
+            .frame(width: 4, height: 4)
+            #expect(ImageRenderer(content: zeroView).cgImage != nil)
+            #expect(drawnZero.count > 0)
+        }
+    }
+
+    @Test func morphEngineZeroDwellCommitsImmediatelyForStabilizedPhase() {
+        var engine = PCodeActivityMorphEngine()
+        engine.step(rawTarget: .thinking, attention: false, at: 1.0)
+        // Start a pending transition under normal dwell, then commit immediately with dwellSeconds: 0.
+        engine.step(rawTarget: .executing, attention: false, at: 1.033)
+        #expect(engine.settledTarget == .thinking)
+        engine.step(rawTarget: .executing, attention: false, at: 1.066, dwellSeconds: 0)
+        #expect(engine.settledTarget == .executing)
+        #expect(engine.pendingTarget == nil)
+    }
+
+    @Test func phaseStabilizerCommitsTurnStartAndEndImmediately() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+
+        let startDelay = stabilizer.update(active: true, phase: "Thinking", at: t0)
+        #expect(startDelay == nil)
+        #expect(stabilizer.isActive)
+        #expect(stabilizer.displayedPhase == "Thinking")
+        #expect(stabilizer.phaseStartedAt == t0)
+
+        let endDelay = stabilizer.update(active: false, phase: "", at: t0.addingTimeInterval(0.05))
+        #expect(endDelay == nil)
+        #expect(!stabilizer.isActive)
+        #expect(stabilizer.displayedPhase == "")
+        #expect(stabilizer.phaseStartedAt == nil)
+    }
+
+    @Test func phaseStabilizerSuppressesFastCommandFlashAndPreservesClock() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+        stabilizer.update(active: true, phase: "Thinking", at: t0)
+
+        // Sub-debounce command starts and returns to Thinking: never flashes or resets clock.
+        let delay = stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(1.0))
+        #expect(delay != nil && abs(delay! - PCodeStatusPhaseStabilizer.entryDebounceSeconds) < 1e-6)
+        #expect(stabilizer.displayedPhase == "Thinking")
+        #expect(stabilizer.phaseStartedAt == t0)
+
+        let cancelled = stabilizer.update(active: true, phase: "Thinking", at: t0.addingTimeInterval(1.08))
+        #expect(cancelled == nil)
+        #expect(stabilizer.displayedPhase == "Thinking")
+        #expect(stabilizer.phaseStartedAt == t0)
+
+        // Fast command transitions Thinking -> Running command -> Waiting for model:
+        // Running command never appears; Waiting for model commits after its own debounce.
+        stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(2.0))
+        let waitDelay = stabilizer.update(active: true, phase: "Waiting for model", at: t0.addingTimeInterval(2.08))
+        #expect(waitDelay != nil && abs(waitDelay! - PCodeStatusPhaseStabilizer.entryDebounceSeconds) < 1e-6)
+        #expect(stabilizer.displayedPhase == "Thinking")
+
+        let afterTick = stabilizer.tick(at: t0.addingTimeInterval(2.30))
+        #expect(afterTick == nil)
+        #expect(stabilizer.displayedPhase == "Waiting for model")
+        #expect(stabilizer.phaseStartedAt == t0.addingTimeInterval(2.08))
+    }
+
+    @Test func phaseStabilizerHoldsCommittedPhaseForMinHold() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+        stabilizer.update(active: true, phase: "Thinking", at: t0)
+
+        // Command lasts past debounce (0.22s) and commits at t=1.22 with phaseStartedAt=1.00.
+        stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(1.0))
+        let commitResult = stabilizer.tick(at: t0.addingTimeInterval(1.22))
+        #expect(commitResult == nil)
+        #expect(stabilizer.displayedPhase == "Running command")
+        #expect(stabilizer.phaseStartedAt == t0.addingTimeInterval(1.0))
+
+        // Command finishes 40ms after appearing (t=1.26). Min hold keeps it visible until 1.22 + 0.50 = 1.72.
+        let holdDelay = stabilizer.update(active: true, phase: "Waiting for model", at: t0.addingTimeInterval(1.26))
+        #expect(holdDelay != nil && abs(holdDelay! - 0.46) < 1e-6)
+        #expect(stabilizer.displayedPhase == "Running command")
+
+        // Still held past entry debounce (t=1.55 < 1.72).
+        let stillHeld = stabilizer.tick(at: t0.addingTimeInterval(1.55))
+        #expect(stillHeld != nil && abs(stillHeld! - 0.17) < 1e-6)
+        #expect(stabilizer.displayedPhase == "Running command")
+
+        // Commits once min hold expires (t=1.72).
+        let released = stabilizer.tick(at: t0.addingTimeInterval(1.72))
+        #expect(released == nil)
+        #expect(stabilizer.displayedPhase == "Waiting for model")
+        #expect(stabilizer.phaseStartedAt == t0.addingTimeInterval(1.26))
+    }
+
+    @Test func phaseStabilizerImmediateBypassForRespondingAttentionAndLeavingStarting() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+
+        // Leaving "Starting" commits immediately without waiting for min hold or debounce.
+        stabilizer.update(active: true, phase: PCodeComposerStatus.startupPhase, at: t0)
+        #expect(stabilizer.displayedPhase == "Starting")
+        let leaveStart = stabilizer.update(active: true, phase: "Thinking", at: t0.addingTimeInterval(0.05))
+        #expect(leaveStart == nil)
+        #expect(stabilizer.displayedPhase == "Thinking")
+
+        // Commit Running command, then interrupt its min hold with Responding.
+        stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(1.0))
+        stabilizer.tick(at: t0.addingTimeInterval(1.22))
+        #expect(stabilizer.displayedPhase == "Running command")
+
+        let respDelay = stabilizer.update(active: true, phase: "Responding", at: t0.addingTimeInterval(1.25))
+        #expect(respDelay == nil)
+        #expect(stabilizer.displayedPhase == "Responding")
+
+        // Attention/retry also bypasses immediately.
+        let retryDelay = stabilizer.update(active: true, phase: "Retrying · 429", at: t0.addingTimeInterval(1.28))
+        #expect(retryDelay == nil)
+        #expect(stabilizer.displayedPhase == "Retrying · 429")
+    }
+
+    @Test func phaseStabilizerHandlesBackwardClockJump() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+        stabilizer.update(active: true, phase: "Thinking", at: t0)
+        stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(1.0))
+
+        // Wall clock jumps backwards by 10 seconds.
+        let jumped = t0.addingTimeInterval(-9.0)
+        let delay = stabilizer.update(active: true, phase: "Running command", at: jumped)
+        #expect(delay != nil && abs(delay! - PCodeStatusPhaseStabilizer.minHoldSeconds) < 1e-6)
+
+        let afterDelay = stabilizer.tick(at: jumped.addingTimeInterval(PCodeStatusPhaseStabilizer.minHoldSeconds))
+        #expect(afterDelay == nil)
+        #expect(stabilizer.displayedPhase == "Running command")
+    }
+
+    @Test func phaseStabilizerLeavesStartupAttentionAndEmptyImmediatelyButHoldsStartingCommand() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+
+        // Docked startup labels yield immediately to real work, whereas "Starting command" is executing.
+        for label in ["Starting pcode", "Starting session", "Starting agent", "Resuming session"] {
+            var s = PCodeStatusPhaseStabilizer()
+            s.update(active: true, phase: label, at: t0)
+            let delay = s.update(active: true, phase: "Thinking", at: t0.addingTimeInterval(0.05))
+            #expect(delay == nil, "Expected \(label) to yield immediately")
+            #expect(s.displayedPhase == "Thinking")
+        }
+
+        var exec = PCodeStatusPhaseStabilizer()
+        exec.update(active: true, phase: "Starting command", at: t0)
+        let holdExec = exec.update(active: true, phase: "Waiting for model", at: t0.addingTimeInterval(0.05))
+        #expect(holdExec != nil)
+        #expect(exec.displayedPhase == "Starting command")
+
+        // Leaving attention states ("Waiting for trust", "Session host failed", "Retrying · ...") clears immediately.
+        for attention in ["Waiting for trust", "Session host failed", "Retrying · 429"] {
+            var s = PCodeStatusPhaseStabilizer()
+            s.update(active: true, phase: attention, at: t0)
+            let delay = s.update(active: true, phase: "Starting", at: t0.addingTimeInterval(0.05))
+            #expect(delay == nil, "Expected \(attention) to clear immediately")
+            #expect(s.displayedPhase == "Starting")
+        }
+
+        // Empty active phase recovers immediately.
+        var empty = PCodeStatusPhaseStabilizer()
+        empty.update(active: true, phase: "", at: t0)
+        let recover = empty.update(active: true, phase: "Thinking", at: t0.addingTimeInterval(0.02))
+        #expect(recover == nil)
+        #expect(empty.displayedPhase == "Thinking")
     }
 }

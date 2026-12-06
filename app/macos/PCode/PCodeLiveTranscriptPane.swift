@@ -236,7 +236,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         documentView.paceMode = paceMode
         resetSessionState(sessionID: normalizedSession ?? "")
         if wasAttachedToPrevious {
-            onHostEvent?(.sessionMetadata(model: "", effort: "", context: ""))
+            onHostEvent?(.sessionMetadata(model: "", effort: "", context: "", rateLimitFallbackFrom: ""))
         }
         connectionState = initialRelaunchAttempt > 0
             ? .relaunching(attempt: initialRelaunchAttempt, maxAttempts: maxRelaunchAttempts)
@@ -321,6 +321,20 @@ final class PCodeLiveTranscriptController: ObservableObject {
         resetSessionState(sessionID: "")
     }
 
+    /// Synchronously clear transcript rows when the composer receives `conversation_reset`
+    /// so blank-state tracking can re-arm immediately without waiting on the observer socket.
+    func clearForConversationReset() {
+        shownHistory = nil
+        reducer?.apply(.conversationReset, reveal: false)
+        if reducer == nil {
+            documentView?.setItems([], pinToBottom: true)
+        }
+        restoreLocalPrompts(after: [])
+        if hasItems, localPrompts.isEmpty { hasItems = false }
+        attachedSessionID = nil
+        resetSessionState(sessionID: "")
+    }
+
     /// Manually reopen/relaunch the session host from the error card's Reopen button.
     func reopenHost() {
         let outcome = triggerRelaunch(isManual: true)
@@ -391,9 +405,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// The echoed text of a host event that draws a user row, if any.
     static func echoedPrompt(_ event: PCodeHostEvent) -> String? {
         switch event {
-        case .turnStarted(let prompt, let isSide, _, let continuation) where !isSide && continuation == nil:
+        case .turnStarted(let prompt, let isSide, _, let continuation, let source) where !isSide && continuation == nil && source != "side":
             return prompt
-        case .user(let text): return text
+        case .user(let text, let source) where source != "side": return text
         default: return nil
         }
     }
@@ -511,11 +525,13 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     documentView.setShowThinking(thinking, animate: false)
                 }
                 self.shownHistory = welcome.catchUpCalls.isEmpty ? welcome.history : nil
-                if !welcome.model.isEmpty || !welcome.effort.isEmpty || !welcome.context.isEmpty {
+                if !welcome.model.isEmpty || !welcome.effort.isEmpty || !welcome.context.isEmpty
+                    || !welcome.rateLimitFallbackFrom.isEmpty {
                     self.onHostEvent?(.sessionMetadata(
                         model: welcome.model,
                         effort: welcome.effort,
-                        context: welcome.context))
+                        context: welcome.context,
+                        rateLimitFallbackFrom: welcome.rateLimitFallbackFrom))
                 }
                 var state = PCodeHostSessionState(welcome: welcome)
                 for event in welcome.catchUpCalls {
@@ -657,7 +673,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             switch event {
             case .editCompleted(let callID, _, _, _, _, _, _, _):
                 if !callID.isEmpty { completedIDs.insert(callID) }
-            case .toolStarted(let callID, _, let name, _, _, _, let arguments, _, _, _):
+            case .toolStarted(let callID, _, let name, _, _, _, let arguments, _, _, _, _):
                 if !callID.isEmpty,
                    PCodeSessionChangesStore.isSynthesizableEditTool(name),
                    arguments.isEmpty {
@@ -1258,6 +1274,11 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {
                     pane.inspectorState.openChanges(filePath: single.path, scope: .singleEdit(callID: callID))
                 } else {
@@ -1275,15 +1296,29 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
             }
         }
+        scrollView.transcriptDocumentView.pathLinkBaseDirectoriesProvider = {
+            guard let pane = paneFor() else { return [] }
+            return MainActor.assumeIsolated { [pane.filesStore.sessionDirectory] }
+        }
         scrollView.transcriptDocumentView.onInspectAgent = { callID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 pane.inspectorState.openAgent(callID: callID)
             }
         }
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 if pane.commandsStore.command(for: callID) != nil {
                     pane.inspectorState.openCommand(callID: callID)
                 } else if !command.isEmpty,
@@ -1480,6 +1515,9 @@ struct PCodeMainWindowTranscriptView: View {
     /// A native-composer pane: its composer owns the controller (to show prompts sent
     /// before the host attached) and stands in for `composerSurface` everywhere.
     var nativePane: PCodeSessionPane? = nil
+    /// Optional background override (e.g. Conductor's lifted side-card surface) so the
+    /// transcript scroll view and dissolve gradients stay seamless with their card chrome.
+    var surfaceBackground: NSColor? = nil
     @ObservedObject private var typography = PCodeTypography.shared
     @StateObject private var controller: PCodeLiveTranscriptController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1490,7 +1528,8 @@ struct PCodeMainWindowTranscriptView: View {
         bottomContentInset: CGFloat,
         composerSurface: Ghostty.SurfaceView? = nil,
         booting: Bool = false,
-        nativePane: PCodeSessionPane? = nil
+        nativePane: PCodeSessionPane? = nil,
+        surfaceBackground: NSColor? = nil
     ) {
         self.sessionID = sessionID
         self.hostID = hostID
@@ -1498,6 +1537,7 @@ struct PCodeMainWindowTranscriptView: View {
         self.composerSurface = composerSurface
         self.booting = booting
         self.nativePane = nativePane
+        self.surfaceBackground = surfaceBackground
         _controller = StateObject(wrappedValue: nativePane?.composer?.transcript ?? PCodeLiveTranscriptController())
     }
     @State private var pendingOverlayHeight: CGFloat = 0
@@ -1510,6 +1550,12 @@ struct PCodeMainWindowTranscriptView: View {
     private var showsConnectionCard: Bool {
         let state = controller.connectionState
         if state == .connected { return false }
+        if let composer = nativePane?.composer {
+            // The native composer renders its own host-failure notice (with Reopen + Dismiss)
+            // when `composer.connection` is `.failed`; avoid stacking a second error card.
+            if case .failed = composer.connection { return false }
+            return state.showsAction
+        }
         if nativePane != nil { return state.showsAction }
         return !(booting && state == .starting)
     }
@@ -1526,14 +1572,22 @@ struct PCodeMainWindowTranscriptView: View {
         pendingScrollPadding + (bottomContentInset > 0 ? Self.insetFadeHeight : 0)
     }
 
+    private var baseBackgroundNSColor: NSColor {
+        surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
+    }
+
+    private var baseBackgroundColor: Color {
+        Color(nsColor: baseBackgroundNSColor)
+    }
+
     private var transcriptTheme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
+            background: baseBackgroundNSColor,
             foreground: NSColor(ghostty.config.foregroundColor))
     }
 
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        baseBackgroundNSColor.isLightColor ? .light : .dark
     }
 
     var body: some View {
@@ -1558,13 +1612,13 @@ struct PCodeMainWindowTranscriptView: View {
                 VStack(spacing: 0) {
                     LinearGradient(
                         colors: [
-                            ghostty.config.backgroundColor.opacity(0),
-                            ghostty.config.backgroundColor,
+                            baseBackgroundColor.opacity(0),
+                            baseBackgroundColor,
                         ],
                         startPoint: .top,
                         endPoint: .bottom)
                         .frame(height: Self.insetFadeHeight)
-                    ghostty.config.backgroundColor
+                    baseBackgroundColor
                         .frame(height: bottomContentInset)
                 }
                 .allowsHitTesting(false)
@@ -1606,7 +1660,7 @@ struct PCodeMainWindowTranscriptView: View {
         .onChange(of: controller.visiblePendingPrompts.isEmpty) { _, isEmpty in
             if isEmpty { pendingOverlayHeight = 0 }
         }
-        .background(ghostty.config.backgroundColor)
+        .background(baseBackgroundColor)
         .environment(\.colorScheme, colorScheme)
     }
 }

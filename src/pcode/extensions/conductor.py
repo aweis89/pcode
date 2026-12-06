@@ -6,8 +6,8 @@ historical sessions:
   discovering open/stopped hosts and reading live plan, job, and busy state.
 - `ask_host` (headless `/btw`) for asking a session a side question against
   its full context without mutating its main thread or waiting behind a turn.
-- `send_to_host` / `wait_for_hosts` / `stop_host` for actively driving or
-  closing other sessions.
+- `send_to_host` / `wait_for_hosts` / `stop_host` / `start_session` for
+  actively driving, spawning, or closing other sessions.
 
 `ask_host` and `send_to_host` accept either a running host ID or a saved
 session ID, resuming a stopped or historical session in its original workspace
@@ -47,7 +47,8 @@ PARENT_INSTRUCTIONS = (
     "context without mutating its main thread (ask it to inspect/report only if you want no "
     "workspace edits, as side questions still have normal workspace tools), send_to_host "
     "(with wait=False + wait_for_hosts for parallel fan-out) to send work or steer a session "
-    "mid-turn, and stop_host to close finished idle sessions."
+    "mid-turn, start_session to spin up a new session (in this or another project), "
+    "and stop_host to close finished idle sessions."
 )
 
 WORKER_INSTRUCTIONS = (
@@ -55,7 +56,9 @@ WORKER_INSTRUCTIONS = (
     "activity, busy reason) alongside read_session for saved turns."
 )
 
-PARENT_ONLY_TOOLS = frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host"})
+PARENT_ONLY_TOOLS = frozenset(
+    {"ask_host", "send_to_host", "wait_for_hosts", "stop_host", "start_session"}
+)
 
 StateFilter = Literal["all", "working", "idle", "stopped"]
 WaitMode = Literal["all", "any"]
@@ -144,8 +147,16 @@ def _find_running(selector: str, directory: Path | None = None) -> HostEntry | N
     return matches[0] if matches else None
 
 
-def _find_stopped(selector: str, directory: Path | None = None) -> HostEntry | None:
-    entries = [e for e in list_stopped(directory) if not e.conductor]
+def _find_self_host(my_session: str, directory: Path | None = None) -> HostEntry | None:
+    entries = [e for e in discover_hosts(directory) if not e.conductor]
+    matches = [e for e in entries if _is_self(e, my_session)]
+    return matches[0] if matches else None
+
+
+def _find_stopped(
+    selector: str, directory: Path | None = None, *, session_dir: Path | None = None
+) -> HostEntry | None:
+    entries = [e for e in list_stopped(directory, session_dir=session_dir) if not e.conductor]
     matches = _match_entries(entries, selector)
     if len(matches) > 1:
         ids = ", ".join(e.session_id or e.id for e in matches[:6])
@@ -183,13 +194,14 @@ async def _resume_session_host(
     my_session: str,
     directory: Path | None = None,
     timeout: float = 60.0,
+    self_hint: str = "",
 ) -> tuple[HostEntry, bool]:
     """Start a headless host for a stopped or historical session in its original workspace."""
     from pcode.host_protocol import find_host, socket_path
     from pcode.preferences import load_preferences
     from pcode.sessions import SessionError, is_open, read_info, resolve_session
 
-    stopped = _find_stopped(selector, directory)
+    stopped = _find_stopped(selector, directory, session_dir=session_dir)
     session_selector = stopped.session_id if stopped and stopped.session_id else selector
 
     try:
@@ -201,12 +213,12 @@ async def _resume_session_host(
         ) from None
 
     if my_session and info.id == my_session:
-        raise ModelRetry("Cannot target the current session.")
+        raise ModelRetry(self_hint or "Cannot target the current session.")
 
     from pcode.conductor_tools import conductor_state_dir
 
     try:
-        cond_dir = conductor_state_dir().resolve()
+        cond_dir = conductor_state_dir(create=False).resolve()
         sess_ws = Path(info.workspace).resolve()
         if sess_ws == cond_dir or cond_dir in sess_ws.parents:
             raise ModelRetry("Cannot target the global Conductor session.")
@@ -218,7 +230,7 @@ async def _resume_session_host(
         # for the same session share one spawned host instead of racing.
         if running := _find_running(info.id, directory):
             if _is_self(running, my_session):
-                raise ModelRetry("Cannot target the current session.")
+                raise ModelRetry(self_hint or "Cannot target the current session.")
             return running, False
 
         if is_open(session_path):
@@ -289,23 +301,57 @@ async def _resume_session_host(
         return entry, True
 
 
+def _interactive_aside_guard(ctx: RunContext):
+    from pcode.aside_guard import AsideGuard
+
+    capabilities = getattr(ctx, "capabilities", None) or {}
+    for cap in capabilities.values():
+        if isinstance(cap, AsideGuard) and not cap.headless and cap.allow_conductor:
+            return cap
+    return None
+
+
+def _in_interactive_aside(ctx: RunContext) -> bool:
+    return _interactive_aside_guard(ctx) is not None
+
+
 async def _ensure_host(
     target: str,
     *,
     session_dir: Path | None,
     my_session: str,
     directory: Path | None = None,
+    self_hint: str = "",
+    allow_self: bool = False,
+    no_self_host_hint: str = "",
 ) -> tuple[HostEntry, bool]:
     """Return `(entry, resumed)` for a running host ID or saved session ID."""
     selector = target.strip()
     if not selector:
         raise ModelRetry("Provide a host_id or session_id.")
+    if selector.lower() == "self":
+        if not allow_self:
+            raise ModelRetry(self_hint or "Cannot target the current session.")
+        entry = _find_self_host(my_session, directory)
+        if entry is None:
+            raise ModelRetry(
+                no_self_host_hint
+                or "This session has no running host (unhosted or Conductor). "
+                "Use read_session(session_id='self', scope='session') to read saved turns."
+            )
+        return entry, False
     if entry := _find_running(selector, directory):
         if _is_self(entry, my_session):
-            raise ModelRetry("Cannot target the current session.")
+            if allow_self:
+                return entry, False
+            raise ModelRetry(self_hint or "Cannot target the current session.")
         return entry, False
     return await _resume_session_host(
-        selector, session_dir=session_dir, my_session=my_session, directory=directory
+        selector,
+        session_dir=session_dir,
+        my_session=my_session,
+        directory=directory,
+        self_hint=no_self_host_hint if allow_self and no_self_host_hint else self_hint,
     )
 
 
@@ -354,7 +400,7 @@ def setup(pcode) -> None:
         directory = host_dir()
         entries = list(discover_hosts(directory))
         if include_stopped and state in ("all", "stopped"):
-            entries.extend(list_stopped(directory))
+            entries.extend(list_stopped(directory, session_dir=session_dir))
         needle = workspace.strip().lower()
         items = []
         for entry in entries:
@@ -371,16 +417,24 @@ def setup(pcode) -> None:
         """Read a live host's in-memory state (plan, running jobs, asides, activity).
 
         Args:
-            host_id: Running host ID or session ID prefix.
+            host_id: Running host ID, session ID prefix, or `'self'` for the current session.
         """
         selector = host_id.strip()
         if not selector:
             raise ModelRetry("Provide a host_id or session_id prefix.")
         my_session = _self_session(ctx)
         directory = host_dir()
-        entry = _find_running(selector, directory)
+        if selector.lower() == "self":
+            entry = _find_self_host(my_session, directory)
+            if entry is None:
+                raise ModelRetry(
+                    "This session has no running host (unhosted or Conductor). "
+                    "Use read_session(session_id='self', scope='session') to read saved turns."
+                )
+        else:
+            entry = _find_running(selector, directory)
         if entry is None:
-            stopped = _find_stopped(selector, directory)
+            stopped = _find_stopped(selector, directory, session_dir=session_dir)
             if stopped is not None:
                 sid = stopped.session_id or stopped.id
                 return {
@@ -426,7 +480,8 @@ def setup(pcode) -> None:
         auto-resumed hosts inherit this conductor's environment).
 
         Args:
-            target: Running host ID or saved session ID (or unique prefix).
+            target: Running host ID, saved session ID (or unique prefix), or `'self'` from an
+                interactive side thread to query the latest main-thread context.
             question: The question to ask the session.
             model: Optional model override (e.g. `anthropic:claude-sonnet-4-6+low`); a
                 bare name resolves against the target session's provider first.
@@ -437,7 +492,22 @@ def setup(pcode) -> None:
         if not cleaned:
             raise ModelRetry("Provide a non-empty question.")
         my_session = _self_session(ctx)
-        entry, resumed = await _ensure_host(target, session_dir=session_dir, my_session=my_session)
+        guard = _interactive_aside_guard(ctx)
+        entry, resumed = await _ensure_host(
+            target,
+            session_dir=session_dir,
+            my_session=my_session,
+            allow_self=guard is not None,
+            no_self_host_hint=(
+                "This session has no running host (unhosted or Conductor), so ask_host "
+                "cannot query self; use read_session(session_id='self', scope='session') instead."
+            ),
+        )
+        is_self = _is_self(entry, my_session)
+        round_trip: tuple[int, int] | None = None
+        if is_self:
+            assert guard is not None
+            round_trip = guard.consume_self_round_trip()
         try:
             reply = await remote.request_host(
                 entry,
@@ -450,11 +520,16 @@ def setup(pcode) -> None:
             if error.type_name == "PermissionError":
                 raise ToolFailed(_older_host_message(entry, "ask_aside")) from None
             if error.type_name == "ValueError":
+                if round_trip is not None and guard is not None:
+                    guard.self_round_trips = max(0, guard.self_round_trips - 1)
                 raise ModelRetry(f"Host {entry.id} rejected request: {error}") from None
             raise ToolFailed(f"Host {entry.id} failed to answer: {error}") from None
         except (HostError, OSError) as error:
             raise ToolFailed(f"Could not reach host {entry.id}: {error}") from None
         reply["resumed"] = resumed
+        if round_trip is not None:
+            reply["is_self"] = True
+            reply["self_round_trip"], reply["max_self_round_trips"] = round_trip
         if resumed and _different_workspace(entry.workspace, own_workspace):
             reply["env_note"] = (
                 "Resumed in another workspace; the host inherited this conductor's environment."
@@ -477,7 +552,9 @@ def setup(pcode) -> None:
         Use `wait=False` (default) to kick off work in parallel, then `wait_for_hosts`.
 
         Args:
-            target: Running host ID or saved session ID (or unique prefix).
+            target: Running host ID, saved session ID (or unique prefix), or `'self'` from an
+                interactive side thread (`wait=False` delivers after your reply; `wait=True`
+                sends immediately and returns the main session's reply).
             prompt: The prompt to send to the target session.
             wait: Wait for the turn it lands in to finish and return its reply
                 (default False).
@@ -491,8 +568,32 @@ def setup(pcode) -> None:
         if not 1 <= timeout <= 1800:
             raise ModelRetry("Provide timeout between 1 and 1800 seconds.")
         my_session = _self_session(ctx)
-        entry, resumed = await _ensure_host(target, session_dir=session_dir, my_session=my_session)
-
+        guard = _interactive_aside_guard(ctx)
+        self_hint = (
+            "Cannot target the current session directly with wait=False; inside a side thread, "
+            "call send_to_host(target='self', prompt=..., wait=False) to deliver a message after "
+            "your reply, or wait=True to send immediately and receive the main session's reply."
+            if guard is not None
+            else ""
+        )
+        no_self_host_hint = (
+            "This session has no running host (unhosted or Conductor), so wait=True cannot "
+            "round-trip with the main session. Call send_to_host(target='self', prompt=..., "
+            "wait=False) to deliver a message after your reply instead."
+        )
+        entry, resumed = await _ensure_host(
+            target,
+            session_dir=session_dir,
+            my_session=my_session,
+            self_hint=self_hint,
+            allow_self=guard is not None and wait,
+            no_self_host_hint=no_self_host_hint,
+        )
+        is_self = _is_self(entry, my_session)
+        round_trip: tuple[int, int] | None = None
+        if is_self:
+            assert guard is not None
+            round_trip = guard.consume_self_round_trip()
         env_note = (
             "Resumed in another workspace; the host inherited this conductor's environment."
             if resumed and _different_workspace(entry.workspace, own_workspace)
@@ -539,7 +640,13 @@ def setup(pcode) -> None:
 
         try:
             turn = await asyncio.wait_for(
-                gateway_send(entry, cleaned, on_queued=mark_queued, mode="steering"),
+                gateway_send(
+                    entry,
+                    cleaned,
+                    on_queued=mark_queued,
+                    mode="steering",
+                    source="side" if is_self else "",
+                ),
                 timeout=timeout,
             )
         except TimeoutError:
@@ -560,6 +667,9 @@ def setup(pcode) -> None:
                 "resumed": resumed,
                 "note": note,
             }
+            if round_trip is not None:
+                result["is_self"] = True
+                result["self_round_trip"], result["max_self_round_trips"] = round_trip
             if env_note:
                 result["env_note"] = env_note
             return result
@@ -575,6 +685,9 @@ def setup(pcode) -> None:
             "reply": turn.reply,
             "notes": turn.notes,
         }
+        if round_trip is not None:
+            result["is_self"] = True
+            result["self_round_trip"], result["max_self_round_trips"] = round_trip
         if env_note:
             result["env_note"] = env_note
         return result
@@ -588,7 +701,8 @@ def setup(pcode) -> None:
         """Wait for one or more running hosts to finish their active and queued turns.
 
         Args:
-            host_ids: Running host IDs or session ID prefixes to wait on.
+            host_ids: Running host IDs, session ID prefixes, or `'self'` (from an interactive
+                side thread) to wait on.
             mode: `all` waits for every host; `any` returns as soon as one finishes.
             timeout: Maximum seconds to wait, 1-1800.
         """
@@ -599,6 +713,7 @@ def setup(pcode) -> None:
         if not 1 <= timeout <= 1800:
             raise ModelRetry("Provide timeout between 1 and 1800 seconds.")
         my_session = _self_session(ctx)
+        guard = _interactive_aside_guard(ctx)
         directory = host_dir()
 
         targets: list[HostEntry] = []
@@ -608,28 +723,37 @@ def setup(pcode) -> None:
             selector = raw.strip()
             if not selector:
                 continue
-            entry = _find_running(selector, directory)
-            if entry is None:
-                stopped = _find_stopped(selector, directory)
-                if stopped is not None:
-                    sid = stopped.session_id or stopped.id
-                    completed.append(
-                        {
-                            "host_id": stopped.id,
-                            "session_id": sid,
-                            "state": "stopped",
-                            "outcome": stopped.outcome,
-                            "turns": stopped.turns,
-                            "note": _stopped_note(sid),
-                        }
+            if selector.lower() == "self":
+                if guard is None:
+                    raise ModelRetry("Cannot wait on the current session.")
+                entry = _find_self_host(my_session, directory)
+                if entry is None:
+                    raise ModelRetry(
+                        "This session has no running host (unhosted or Conductor) to wait on."
                     )
-                    continue
-                raise ModelRetry(
-                    f"No running or recently stopped host matching {selector!r}; "
-                    "check list_hosts for valid IDs."
-                )
-            if _is_self(entry, my_session):
-                raise ModelRetry("Cannot wait on the current session.")
+            else:
+                entry = _find_running(selector, directory)
+                if entry is None:
+                    stopped = _find_stopped(selector, directory, session_dir=session_dir)
+                    if stopped is not None:
+                        sid = stopped.session_id or stopped.id
+                        completed.append(
+                            {
+                                "host_id": stopped.id,
+                                "session_id": sid,
+                                "state": "stopped",
+                                "outcome": stopped.outcome,
+                                "turns": stopped.turns,
+                                "note": _stopped_note(sid),
+                            }
+                        )
+                        continue
+                    raise ModelRetry(
+                        f"No running or recently stopped host matching {selector!r}; "
+                        "check list_hosts for valid IDs."
+                    )
+                if _is_self(entry, my_session) and guard is None:
+                    raise ModelRetry("Cannot wait on the current session.")
             if entry.id not in seen_ids:
                 seen_ids.add(entry.id)
                 targets.append(entry)
@@ -740,11 +864,13 @@ def setup(pcode) -> None:
         selector = host_id.strip()
         if not selector:
             raise ModelRetry("Provide a host_id or session_id prefix.")
+        if selector.lower() == "self":
+            raise ModelRetry("Cannot stop the current session.")
         my_session = _self_session(ctx)
         directory = host_dir()
         entry = _find_running(selector, directory)
         if entry is None:
-            stopped = _find_stopped(selector, directory)
+            stopped = _find_stopped(selector, directory, session_dir=session_dir)
             if stopped is not None:
                 return {
                     "status": "already_stopped",
@@ -794,6 +920,19 @@ def setup(pcode) -> None:
         pcode.add_capability(Capability(id=pcode.id, tools=tools, instructions=WORKER_INSTRUCTIONS))
         return
 
+    from pcode.conductor_tools import build_start_session_tool, conductor_state_dir
+
+    cond_dir = conductor_state_dir(create=False).resolve()
+    resolved_own = own_workspace.resolve()
+    default_workspace = (
+        None if resolved_own == cond_dir or cond_dir in resolved_own.parents else resolved_own
+    )
+    start_session_tool = build_start_session_tool(
+        workspace_action=getattr(getattr(pcode, "ui", None), "_workspace_action", None),
+        session_dir=session_dir,
+        default_workspace=default_workspace,
+    )
+
     tools = [
         Tool(list_hosts, takes_ctx=True),
         Tool(inspect_host, takes_ctx=True),
@@ -801,6 +940,7 @@ def setup(pcode) -> None:
         Tool(send_to_host, takes_ctx=True),
         Tool(wait_for_hosts, takes_ctx=True),
         Tool(stop_host, takes_ctx=True),
+        start_session_tool,
     ]
 
     def _instructions(ctx: RunContext) -> str:

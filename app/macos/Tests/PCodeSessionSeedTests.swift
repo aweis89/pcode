@@ -31,6 +31,7 @@ struct PCodeSessionSeedTests {
             "turns": 2,
         ])
         #expect(legacy.model == nil)
+        #expect(legacy.rateLimitFallbackFrom == nil)
         #expect(legacy.context == nil)
 
         let full = try decodeSessionInfo([
@@ -39,9 +40,11 @@ struct PCodeSessionSeedTests {
             "updated": "2026-12-01T00:00:00Z",
             "turns": 3,
             "model": "anthropic:claude-sonnet-4-6",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
             "context": "42k/200k",
         ])
         #expect(full.model == "anthropic:claude-sonnet-4-6")
+        #expect(full.rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(full.context == "42k/200k")
     }
 
@@ -57,6 +60,7 @@ struct PCodeSessionSeedTests {
             "updated": "2026-12-01T10:00:00Z",
             "turns": 4,
             "model": "google:gemini-4-neon",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
             "context": "18k/1m",
         ], to: sessionsRoot.appendingPathComponent("sess-1/session.json"))
 
@@ -65,6 +69,7 @@ struct PCodeSessionSeedTests {
         first.flush()
         #expect(loaded1.count == 1)
         #expect(loaded1[0].model == "google:gemini-4-neon")
+        #expect(loaded1[0].rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(loaded1[0].context == "18k/1m")
 
         // Second cache instance reads from persisted index without re-decoding session.json.
@@ -73,6 +78,7 @@ struct PCodeSessionSeedTests {
         #expect(second.decodes == 0)
         #expect(loaded2.count == 1)
         #expect(loaded2[0].model == "google:gemini-4-neon")
+        #expect(loaded2[0].rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(loaded2[0].context == "18k/1m")
     }
 
@@ -150,6 +156,7 @@ struct PCodeSessionSeedTests {
             "updated": "2026-12-01T00:00:00Z",
             "turns": 2,
             "model": "anthropic:claude-sonnet-4-6",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
             "context": " · 24k/200k",
         ])
         let resumed = PCodeSessionSeed.load(
@@ -161,6 +168,7 @@ struct PCodeSessionSeedTests {
             isFolderTrusted: { _ in true }
         )
         #expect(resumed.model == "anthropic:claude-sonnet-4-6")
+        #expect(resumed.rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(resumed.context == "24k/200k")
         #expect(resumed.effort == "xhigh")
 
@@ -412,6 +420,85 @@ struct PCodeSessionSeedTests {
         #expect(session.state.model == "openai:gpt-5")
         #expect(session.pendingModel == "openai:gpt-5")
         #expect(session.pendingEffort == nil)
+    }
+
+    @Test @MainActor func composerAndPaneSyncAndConfirmRateLimitFallbackModel() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seed = PCodeSessionSeed(
+            model: "antigravity:gemini-4-neon",
+            rateLimitFallbackFrom: "claude:claude-opus-4-6",
+            effort: "high",
+            context: "20k/200k"
+        )
+        let session = PCodeComposerSession(
+            directory: dir.path,
+            resumeSessionID: "sess-fallback",
+            launchHostID: "feedface",
+            seed: seed,
+            history: PCodePromptHistory(drafts: nil)
+        )
+        defer { session.stop() }
+        let pane = PCodeSessionPane(
+            composer: session,
+            directory: dir.path,
+            projectPath: dir.path,
+            sessionID: "sess-fallback"
+        )
+
+        #expect(session.state.model == "antigravity:gemini-4-neon")
+        #expect(session.state.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        #expect(pane.modelName == "antigravity:gemini-4-neon")
+        #expect(pane.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+
+        // Startup-pending session_state without fallback preserves disk-seeded fallback indicator.
+        session.receive("session_state", [[
+            "model": "antigravity:gemini-4-neon",
+            "rate_limit_fallback_from": "",
+            "effort": "default",
+            "startup_pending": true,
+            "commands": [],
+            "models": [],
+        ]], [:])
+        #expect(session.state.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        #expect(pane.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+
+        // Confirming the same fallback model pre-attach clears the indicator and queues pendingModel.
+        session.selectModel("antigravity:gemini-4-neon")
+        #expect(session.state.model == "antigravity:gemini-4-neon")
+        #expect(session.state.rateLimitFallbackFrom == "")
+        #expect(session.pendingModel == "antigravity:gemini-4-neon")
+        #expect(pane.rateLimitFallbackFrom == "")
+
+        // Live session_state carrying a new rate-limit fallback syncs to both session and pane.
+        session.selectModel("openai-codex:gpt-5.4")
+        #expect(session.pendingModel == "openai-codex:gpt-5.4")
+        let liveSession = PCodeComposerSession(
+            directory: dir.path,
+            resumeSessionID: "sess-fallback-2",
+            launchHostID: "beefcafe",
+            seed: PCodeSessionSeed(model: "claude:claude-opus-4-6", effort: "high"),
+            history: PCodePromptHistory(drafts: nil)
+        )
+        defer { liveSession.stop() }
+        let livePane = PCodeSessionPane(
+            composer: liveSession,
+            directory: dir.path,
+            projectPath: dir.path,
+            sessionID: "sess-fallback-2"
+        )
+        liveSession.receive("session_state", [[
+            "model": "antigravity:gemini-4-neon",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
+            "effort": "high",
+            "startup_pending": false,
+            "commands": [],
+            "models": [],
+        ]], [:])
+        #expect(liveSession.state.model == "antigravity:gemini-4-neon")
+        #expect(liveSession.state.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        #expect(livePane.modelName == "antigravity:gemini-4-neon")
+        #expect(livePane.rateLimitFallbackFrom == "claude:claude-opus-4-6")
     }
 
     @Test @MainActor func paneClearsStaleContextUsageOnceBooted() throws {

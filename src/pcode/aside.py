@@ -53,6 +53,17 @@ ASIDE_FRAMING = (
     "The user may not see thinking, so don't assume they did."
 )
 
+ASIDE_SEND_TO_MAIN_HINT = (
+    " Only when the user asks to message or collaborate with the main conversation: "
+    "call send_to_host(target='self', prompt=..., wait=False) to send a handoff or summary "
+    "after your reply, or wait=True to send immediately and receive the main session's reply "
+    "for a back-and-forth discussion (up to 6 self-round-trips per turn). "
+    "If asked about live main-thread progress, use inspect_host('self'), "
+    "wait_for_hosts(['self']), or ask_host('self', ...)."
+)
+
+ASIDE_READ_SELF_HINT = " You can also call read_session('self') to inspect newer saved main turns."
+
 
 # The first question's framing is already in the history a follow-up re-sends,
 # so this only has to say the same rules still hold.
@@ -61,15 +72,45 @@ FOLLOW_UP_FRAMING = (
     "The same rules apply: answer only this, briefly; it is not added to the conversation."
 )
 
+FOLLOW_UP_SEND_TO_MAIN_HINT = (
+    " Your conversation snapshot is from when this side thread started, so the main thread "
+    "may have moved on; if asked about newer main-thread progress, check inspect_host('self'), "
+    "wait_for_hosts(['self']), or ask_host('self', ...). "
+    "When asked to message or go back and forth with main, call "
+    "send_to_host(target='self', prompt=..., wait=False) for a handoff after your reply "
+    "or wait=True for a live round-trip."
+)
 
-def framed(question: str) -> str:
+FOLLOW_UP_READ_SELF_ONLY_HINT = (
+    " Your conversation snapshot is from when this side thread started, so the main thread "
+    "may have moved on; if asked about newer main-thread turns, call read_session('self')."
+)
+
+
+def framed(
+    question: str, *, allow_send_to_main: bool = False, allow_read_self: bool = False
+) -> str:
     """The user message a side question is sent as."""
-    return f"{ASIDE_FRAMING}\n\nQuestion: {question}"
+    header = ASIDE_FRAMING
+    if allow_send_to_main:
+        header += ASIDE_SEND_TO_MAIN_HINT
+        if allow_read_self:
+            header += ASIDE_READ_SELF_HINT
+    return f"{header}\n\nQuestion: {question}"
 
 
-def framed_follow_up(question: str) -> str:
+def framed_follow_up(
+    question: str, *, allow_send_to_main: bool = False, allow_read_self: bool = False
+) -> str:
     """The user message a follow-up to a side answer is sent as."""
-    return f"{FOLLOW_UP_FRAMING}\n\nQuestion: {question}"
+    header = FOLLOW_UP_FRAMING
+    if allow_send_to_main:
+        header += FOLLOW_UP_SEND_TO_MAIN_HINT
+        if allow_read_self:
+            header += ASIDE_READ_SELF_HINT
+    elif allow_read_self:
+        header += FOLLOW_UP_READ_SELF_ONLY_HINT
+    return f"{header}\n\nQuestion: {question}"
 
 
 # Asked in the thread, where its questions and answers are, so the summary
@@ -116,7 +157,8 @@ class SideReply:
     follow-up re-sends exactly the prefix this run just cached. `agent`,
     `model` and `settings` are what it ran with, opaque here: a follow-up asks
     the same model the same way even after /model or /effort changed the
-    conversation's.
+    conversation's. `summary` is what the run asked to send to the
+    conversation via `send_to_host(target="self", ...)`, empty if nothing.
     """
 
     answer: str
@@ -125,6 +167,7 @@ class SideReply:
     agent: object = field(default=None, repr=False)
     model: object = None
     settings: object = None
+    summary: str = ""
 
 
 @dataclass(frozen=True)
@@ -395,6 +438,9 @@ class Aside:
     session_id: str = ""
     # How the thread was brought into the conversation, e.g. "merged".
     bridged: str = ""
+    # Shared by the questions one `/btw $a $b` fanned out, so only the first
+    # summary any of them asks to send reaches the conversation.
+    fanout: str = ""
     # What a follow-up continues from, once answered. Only a thread's newest
     # answer keeps one: each holds a copy of the conversation.
     reply: SideReply | None = field(default=None, repr=False)
@@ -513,6 +559,7 @@ class Asides:
         conversation: str = "",
         base: str | None = None,
         parent: str | None = None,
+        fanout: str = "",
     ) -> Aside:
         """Register a side question and run `work` for it in the background.
 
@@ -530,6 +577,7 @@ class Asides:
             conversation=conversation,
             base=base,
             parent=parent if parent is not None else base,
+            fanout=fanout,
         )
         self.items.append(aside)
         self._trim()

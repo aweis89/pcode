@@ -84,6 +84,9 @@ extension PCodeNativeCommands {
         case .inspector(let name):
             guard let pane else { return }
             MainActor.assumeIsolated {
+                if workspace?.selectedPane === pane {
+                    workspace?.dismissDockedConductorIfNeeded()
+                }
                 pane.inspectorState.restoreTab(rawValue: name)
                 pane.inspectorState.isOpen = true
             }
@@ -97,6 +100,14 @@ extension PCodeNativeCommands {
             MainActor.assumeIsolated { PCodeSettingsController.shared.show() }
         case .switchSession(let wanted):
             guard let workspace else { return }
+            if session.isConductor || workspace.conductorPane?.composer === session {
+                if let wanted, !wanted.isEmpty {
+                    session.sendSessionCommand("/resume \(wanted)")
+                } else {
+                    toast("Use /resume <session-id> to resume a Conductor conversation for this profile.")
+                }
+                return
+            }
             if let wanted {
                 let hosted = workspace.projectGroups.flatMap(\.hostedSessions)
                 let running = Set(hosted.map(\.info.id))
@@ -114,6 +125,12 @@ extension PCodeNativeCommands {
             MainActor.assumeIsolated { workspace.beginSessionSearch() }
         case .newSession(let prompt):
             guard let workspace else { return }
+            if session.isConductor || workspace.conductorPane?.composer === session {
+                MainActor.assumeIsolated {
+                    workspace.newConductorConversation(prompt: prompt)
+                }
+                return
+            }
             // From a blank pane in the same folder, that pane is the new session
             // (`newSession` reuses it), so the prompt goes here. Never hijack another
             // blank pane that already holds an unsent draft.
@@ -136,7 +153,7 @@ extension PCodeNativeCommands {
                 switchToFork: text.isEmpty
             ))
         case .restartHost:
-            _ = session.requestRelaunch(isManual: true)
+            session.triggerManualReopen()
         case .btw(let thread):
             session.openBtw(thread: thread)
         case .usage:

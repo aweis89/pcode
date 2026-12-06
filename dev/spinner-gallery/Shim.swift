@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-// Stand-ins for the two things `app/macos/PCode/PCodeActivitySpinner.swift`
-// needs from the rest of the app, so the gallery can compile the production
-// morph engine and the shipped Adaptive 3D spinner without the Ghostty tree.
+// Stand-ins for the two things `PCodeActivitySpinner.swift` and
+// `PCodeCanvasSpinners.swift` need from the rest of the app, so the gallery can
+// compile the app's morph engine and spinners without the Ghostty tree.
 // Keep `RGB` in step with `PCodeGyroSpinner.RGB` in `PCodeStartupOverlay.swift`.
 
 private struct PCodeWindowOnScreenKey: EnvironmentKey {

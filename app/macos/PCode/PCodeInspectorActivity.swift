@@ -498,25 +498,34 @@ extension PCodeSessionPane {
     /// Test hook, off unless `PCODE_DEBUG_ACTIVITY_FILE` is set: that file's JSON list of
     /// journal records (`transcript.jsonl` lines, such as `ToolStarted` and `WorkerStatus`)
     /// replaces the pane's sub-agents and commands whenever it changes, applied as live
-    /// events so unfinished ones stay running. The Activity tab can then be driven without
-    /// a model that delegates (the preview runtime doesn't). Every pane replays the same
-    /// file, over whatever its host reported.
+    /// events so unfinished ones stay running. A file that only grew applies just the new
+    /// records, so appending `ChildText` simulates a streaming sub-agent. The Activity tab
+    /// can then be driven without a model that delegates (the preview runtime doesn't).
+    /// Every pane replays the same file, over whatever its host reported.
     func startDebugActivityFeed() {
         guard debugActivityTimer == nil, let path = Self.debugActivityPath, !path.isEmpty else { return }
         var last: Data?
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
+        var applied: [PCodeHostEvent] = []
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
             guard let self else { return timer.invalidate() }
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data != last,
                   let records = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
             else { return }
             last = data
+            let events = records.compactMap(PCodeHostEventDecoder.decodeJournalRecord)
             MainActor.assumeIsolated {
-                self.agentsStore.reset()
-                self.commandsStore.reset()
-                for event in records.compactMap(PCodeHostEventDecoder.decodeJournalRecord) {
+                var fresh = events[...]
+                if events.starts(with: applied) {
+                    fresh = events.dropFirst(applied.count)
+                } else {
+                    self.agentsStore.reset()
+                    self.commandsStore.reset()
+                }
+                for event in fresh {
                     self.agentsStore.apply(event)
                     self.commandsStore.apply(event)
                 }
+                applied = events
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -825,6 +834,10 @@ struct PCodeInspectorActivityView: View {
     let actions: PCodeInspectorActions
     let codeFont: NSFont?
     let foregroundColor: NSColor?
+    /// The inspector's opaque background; sub-agent reports derive their Markdown theme from it.
+    let surfaceBackground: Color?
+    /// The session's working directory, which relative paths in sub-agent reports resolve against.
+    let sessionDirectory: String?
 
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -840,8 +853,9 @@ struct PCodeInspectorActivityView: View {
     /// rest fold once their subtree settles (`PCodeAgentOutline`).
     @State var subtreeFoldOverrides: [String: Bool] = [:]
     @State var expandedPromptAgentIDs: Set<String> = []
-    @State var expandedToolListAgentIDs: Set<String> = []
-    @State var expandedNestedCallKeys: Set<String> = []
+    /// Whether each agent's activity transcript is open, once the user toggled it or it was
+    /// shown while live; otherwise it is open exactly while the agent runs.
+    @State var activityOpenOverrides: [String: Bool] = [:]
     @State var draftMessages: [String: String] = [:]
     @State var copiedReportID: String?
     @State var resolvedSpilledReports: [String: String] = [:]
@@ -867,7 +881,9 @@ struct PCodeInspectorActivityView: View {
         composer: PCodeComposerSession? = nil,
         actions: PCodeInspectorActions = .noop,
         codeFont: NSFont? = nil,
-        foregroundColor: NSColor? = nil
+        foregroundColor: NSColor? = nil,
+        surfaceBackground: Color? = nil,
+        sessionDirectory: String? = nil
     ) {
         self.state = state
         self.agentsStore = agentsStore
@@ -876,6 +892,8 @@ struct PCodeInspectorActivityView: View {
         self.actions = actions
         self.codeFont = codeFont
         self.foregroundColor = foregroundColor
+        self.surfaceBackground = surfaceBackground
+        self.sessionDirectory = sessionDirectory
     }
 
     var isDark: Bool { colorScheme == .dark }

@@ -11,6 +11,9 @@ import SwiftUI
 @MainActor
 final class PCodeInspectorCommandsStore: ObservableObject {
     @Published private(set) var commands: [PCodeInspectorCommandItem] = []
+    /// Background job record IDs that exited failed or non-zero after the last turn ended,
+    /// surfaced in the status strip's jobs badge until acknowledged or a new turn begins.
+    @Published private(set) var postTurnFailedJobIDs: [String] = []
 
     /// Main-session commands (excluding commands executed inside delegated sub-agents).
     var mainSessionCommands: [PCodeInspectorCommandItem] {
@@ -77,6 +80,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     private var currentTurnIndex: Int = 0
     private var currentTurnID: String?
     private var currentTurnTitle: String?
+    private var turnActive: Bool = false
+    private var pendingPostTurnFailedJobIDs: [String] = []
 
     /// Orders this store's records among the session's other activity (the pane hands its
     /// agents and commands stores one sequencer between them).
@@ -95,6 +100,14 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     func reset() {
         resetInternal()
         commands = []
+        postTurnFailedJobIDs = []
+    }
+
+    func clearPostTurnFailedJobs() {
+        pendingPostTurnFailedJobIDs.removeAll()
+        if !postTurnFailedJobIDs.isEmpty {
+            postTurnFailedJobIDs = []
+        }
     }
 
     // MARK: - Event Ingestion
@@ -105,8 +118,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
     private func applyInternal(_ event: PCodeHostEvent, now: Date, replayingHistory: Bool) {
         switch event {
-        case .turnStarted(let prompt, let isSide, let runID, let continuation):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
             guard !isSide else { return }
+            turnActive = true
+            pendingPostTurnFailedJobIDs.removeAll()
+            if !replayingHistory && !postTurnFailedJobIDs.isEmpty {
+                postTurnFailedJobIDs = []
+            }
             if continuation != nil, currentTurnIndex > 0 {
                 if !runID.isEmpty { currentTurnID = runID }
                 return
@@ -115,7 +133,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             currentTurnID = runID.isEmpty ? nil : runID
             currentTurnTitle = PCodeInspectorAgentsStore.firstLineSnippet(prompt)
 
-        case .user(let text):
+        case .user(let text, _):
             if currentTurnIndex == 0 {
                 currentTurnIndex = 1
             }
@@ -133,7 +151,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             _,
             _,
             _,
-            _
+            _,
+            let isBackgroundJob
         ):
             guard !callID.isEmpty,
                   !PCodeToolGrouper.isDelegateTool(name),
@@ -149,7 +168,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             let resolvedParentCallID = !parentCallID.isEmpty ? parentCallID : (existing?.parentCallID ?? "")
             let resolvedCommand = !command.isEmpty ? command : (existing?.command.isEmpty == false ? existing!.command : detail)
             let resolvedDetail = !detail.isEmpty ? detail : (existing?.detail ?? "")
-            let isBackground = (existing?.isBackgroundJob ?? false)
+            let isBackground = isBackgroundJob
+                || (existing?.isBackgroundJob ?? false)
                 || Self.looksLikeBackgroundJob(name: name, callID: callID)
 
             recordsByID[callID] = CommandRecord(
@@ -231,7 +251,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             let error,
             let result,
             let isBackgroundJob,
-            let exitCode
+            let exitCode,
+            let isJobFinished
         ):
             let isTracked = !callID.isEmpty && recordsByID[callID] != nil
             guard isTracked || (!PCodeToolGrouper.isDelegateTool(name) && (Self.isCommandTool(name: name, command: command) || isBackgroundJob)) else {
@@ -296,7 +317,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             // Only the call that launched the command: a `wait_for_job` that timed out reports
             // the same marker, but its own row is done, and the job's row is elsewhere.
             let launchesJob = ["shell", "start_command", "run_command"].contains(name.lowercased())
-            let leftRunningJobID = callID.isEmpty || failed || !launchesJob ? nil : Self.runningJobID(in: result)
+            let leftRunningJobID = (callID.isEmpty || !resolvedParentCallID.isEmpty || failed || !launchesJob)
+                ? nil
+                : Self.runningJobID(in: result)
             let resolvedStatus = leftRunningJobID != nil
                 ? .running
                 : Self.settledStatus(failed: failed, exitCode: resolvedExitCode)
@@ -333,6 +356,15 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
                 turnTitle: existing?.turnTitle ?? currentTurnTitle
             )
+
+            if !replayingHistory,
+               (isJobFinished || (callID.isEmpty && isBackgroundJob)),
+               !turnActive,
+               (resolvedStatus == .failed || resolvedStatus == .exitedNonZero),
+               !pendingPostTurnFailedJobIDs.contains(key)
+            {
+                pendingPostTurnFailedJobIDs.append(key)
+            }
 
             if !replayingHistory {
                 rebuildCommands()
@@ -399,6 +431,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             }
 
         case .turnEnded(let status, _):
+            turnActive = false
             activeShellModeCallID = nil
             let settled = settleRunningCommands(
                 failed: status != .complete,
@@ -421,11 +454,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 now: now,
                 replayingHistory: true
             )
+            turnActive = false
             rebuildCommands()
 
         case .conversationReset:
             resetInternal()
             commands = []
+            postTurnFailedJobIDs = []
 
         default:
             break
@@ -442,6 +477,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         currentTurnIndex = 0
         currentTurnID = nil
         currentTurnTitle = nil
+        turnActive = false
+        pendingPostTurnFailedJobIDs.removeAll()
     }
 
     private func settleRunningCommands(
@@ -478,6 +515,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             return lhs.sequence > rhs.sequence
         }
         commands = sorted.map { $0.makeItem() }
+        if postTurnFailedJobIDs != pendingPostTurnFailedJobIDs {
+            postTurnFailedJobIDs = pendingPostTurnFailedJobIDs
+        }
     }
 
     static func isCommandTool(name: String, command: String) -> Bool {
@@ -503,7 +543,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         return callID
     }
 
-    static func looksLikeBackgroundJob(name: String, callID: String) -> Bool {
+    nonisolated static func looksLikeBackgroundJob(name: String, callID: String) -> Bool {
         let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lower == "start_command" {
             return true
@@ -518,7 +558,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         guard !trimmedCommand.isEmpty else { return nil }
 
         let commandMatches = recordsByID.values.filter { record in
-            record.status == .running
+            record.parentCallID.isEmpty
+                && record.status == .running
                 && record.isBackgroundJob
                 && record.command.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedCommand
         }
@@ -549,7 +590,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
     private func newestRecordID(forJob jobID: String, runningOnly: Bool) -> String? {
         recordsByID.values
-            .filter { $0.jobID == jobID && (!runningOnly || $0.status == .running) }
+            .filter { $0.parentCallID.isEmpty && $0.jobID == jobID && (!runningOnly || $0.status == .running) }
             .max { $0.sequence < $1.sequence }?
             .id
     }

@@ -48,7 +48,7 @@ def home():
 def loaded(workspace: Path) -> list[Path]:
     """What pcode itself would load for `workspace`."""
     context = create_repo_context(workspace).preload()
-    return [Path(file.path).resolve() for file in context._context_files or []]
+    return [Path(item.file.path).resolve() for item in context._context_files or []]
 
 
 def line(text: str, label: str) -> str:

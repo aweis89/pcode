@@ -163,7 +163,10 @@ final class PCodeComposerSession: ObservableObject {
         didSet {
             guard connection != oldValue else { return }
             updatePhaseClock()
-            if case .failed(let message) = connection { failWaitingRequests(message) }
+            if case .failed(let message) = connection {
+                pendingPromptAfterReset = nil
+                failWaitingRequests(message)
+            }
         }
     }
     @Published private(set) var state = PCodeHostClientState()
@@ -223,6 +226,8 @@ final class PCodeComposerSession: ObservableObject {
     let draftTitle = PCodeComposerDraftTitle()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
+    /// Stabilized phase text shown by the status strip (debounced on entry, held briefly).
+    @Published private(set) var stabilizedPhase: String = ""
 
     /// The latest raw `session_state` (commands, arguments, models, skills...).
     private(set) var sessionState: [String: Any] = [:]
@@ -233,6 +238,9 @@ final class PCodeComposerSession: ObservableObject {
     var onSessionReported: ((String?, String?) -> Void)?
     /// `/quit`, or the host ended the session (`session_ended`): close the pane.
     var onCloseRequested: (() -> Void)?
+    /// Plain Escape when no completion menu, popover, or `/btw` drawer is open
+    /// (used by docked Conductor to dismiss itself from composer focus).
+    var onEscape: (() -> Bool)?
 
     /// The pane transcript's controller, owned here so prompts sent before attach show in it.
     let transcript = PCodeLiveTranscriptController()
@@ -267,6 +275,8 @@ final class PCodeComposerSession: ObservableObject {
     /// The `/` and `@` menu. Its catalog starts from the saved snapshot so it works
     /// on the first frame, and the host's live `session_state` replaces it.
     let completion: PCodeComposerCompletion
+    /// The `/btw` drawer's completion menu: side commands, `$model`/`+effort`, and `@` files.
+    let btwCompletion: PCodeComposerCompletion
     let catalogStore: PCodeCatalogStore
     /// Up/Down recall and draft files, shared with the terminal editor's `drafts.py`.
     let history: PCodePromptHistory
@@ -318,6 +328,8 @@ final class PCodeComposerSession: ObservableObject {
     private var filePopoverDismissedAt = Date.distantPast
     /// Fired when the host sends `conversation_reset` (e.g. `/new`).
     var onConversationReset: (() -> Void)?
+    /// Prompt waiting to be sent once `conversation_reset` arrives after Conductor `/new <prompt>`.
+    @Published private(set) var pendingPromptAfterReset: String?
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// Handles `workspace_action` requests from the global Conductor host.
@@ -347,13 +359,19 @@ final class PCodeComposerSession: ObservableObject {
     var btwPopoverOpen = false
     private var successor: String?
     private var connectDeadline = Date.distantFuture
-    private var spawnAttempts = 0
+    private var relaunchAttempts = 0
     /// Bumped per spawn, so a spawn a newer one replaced (Reopen while starting) can't
     /// take the pane over when it finishes late.
     private var spawnGeneration = 0
     private var stopped = false
     private var toastWork: DispatchWorkItem?
-    private var lastStatus: PCodeComposerStatus?
+    private var phaseStabilizer = PCodeStatusPhaseStabilizer()
+    private var phaseStabilizerWork: DispatchWorkItem?
+    private var phaseStabilizerDeadline: Date?
+
+    deinit {
+        phaseStabilizerWork?.cancel()
+    }
 
     static let maxRelaunchAttempts = PCodeWorkspace.maxHostRelaunchAttempts
     static let sendModes = ["steering", "queue", "interrupt"]
@@ -380,15 +398,26 @@ final class PCodeComposerSession: ObservableObject {
         self.existingHostID = existingHostID
         self.launchHostID = launchHostID
         self.catalogStore = catalogStore
-        self.history = history ?? PCodePromptHistory(drafts: PCodeDraftStore())
-        completion = PCodeComposerCompletion(
-            catalog: catalogStore.catalog(workspace: directory),
-            files: PCodeFileIndex.shared(for: directory))
+        let defaultDraftStore: PCodeDraftStore = isConductor
+            ? PCodeDraftStore(
+                directory: PCodeConductor.draftsDirectoryURL(
+                    profileID: conductorProfileID ?? PCodeProfile.defaultID
+                )
+            )
+            : PCodeDraftStore()
+        self.history = history ?? PCodePromptHistory(drafts: defaultDraftStore)
+        let initialCatalog = catalogStore.catalog(workspace: directory)
+        let files = PCodeFileIndex.shared(for: directory)
+        completion = PCodeComposerCompletion(catalog: initialCatalog, files: files)
+        btwCompletion = PCodeComposerCompletion(
+            catalog: PCodeCommandCatalog.btw(hasThread: false, models: initialCatalog.snapshot.models),
+            files: files)
         let resolvedSeed = seed ?? PCodeSessionSeed.load(directory: directory, projectPath: projectPath)
         sendMode = Self.sendModes.contains(resolvedSeed.sendMode) ? resolvedSeed.sendMode : "steering"
         initialSandbox = resolvedSeed.sandbox
         var initialState = PCodeHostClientState()
         initialState.model = resolvedSeed.model
+        initialState.rateLimitFallbackFrom = resolvedSeed.rateLimitFallbackFrom
         initialState.effort = resolvedSeed.effort
         initialState.context = resolvedSeed.context
         initialState.mcp = resolvedSeed.mcp
@@ -431,6 +460,10 @@ final class PCodeComposerSession: ObservableObject {
         debugPlanTimer = nil
         awaitingConfigClearWork?.cancel()
         awaitingConfigClearWork = nil
+        phaseStabilizerWork?.cancel()
+        phaseStabilizerWork = nil
+        phaseStabilizerDeadline = nil
+        pendingPromptAfterReset = nil
         // The pane is going: nothing it closes takes the keyboard back.
         popoverRefocuses = false
         filePicker?.cancel()
@@ -446,7 +479,7 @@ final class PCodeComposerSession: ObservableObject {
             pendingApproval = nil
             approval.resolve(false)
         }
-        btwDrawer.close()
+        closeBtw()
         client?.close()
         client = nil
         failWaitingRequests(Self.closedMessage)
@@ -459,24 +492,66 @@ final class PCodeComposerSession: ObservableObject {
         spawn(trust: trusted ? "trust" : "skip", hostID: hostID ?? launchHostID)
     }
 
-    /// The transcript's host never showed up, or the user pressed Reopen.
-    func requestRelaunch(isManual: Bool) -> PCodeLiveTranscriptController.RelaunchOutcome {
-        switch connection {
-        case .starting, .needsTrust, .attached:
-            if !isManual { return .keepWaiting }
-        case .reconnecting:
-            if !isManual { return .keepWaiting }
-        case .failed:
-            break
+    /// Decide how `requestRelaunch` should answer the transcript controller.
+    /// Returns `.keepWaiting` while a spawn or reconnect is in flight, `.relaunched`
+    /// when another spawn should start, or `.failed` once automatic retries are
+    /// exhausted so the transcript stops spinning and shows the error card.
+    static func relaunchDecision(
+        connection: Connection,
+        relaunchAttempts: Int,
+        maxAttempts: Int = maxRelaunchAttempts,
+        isManual: Bool
+    ) -> PCodeLiveTranscriptController.RelaunchOutcome {
+        if isManual {
+            return .relaunched(attempt: 1, maxAttempts: maxAttempts)
         }
-        relaunch(manual: isManual)
-        return .keepWaiting
+        switch connection {
+        case .starting, .needsTrust, .attached, .reconnecting:
+            return .keepWaiting
+        case .failed(let message):
+            if relaunchAttempts >= maxAttempts {
+                return .failed(message)
+            }
+            return .relaunched(attempt: relaunchAttempts + 1, maxAttempts: maxAttempts)
+        }
     }
 
-    private func relaunch(manual: Bool) {
-        if !manual, spawnAttempts > Self.maxRelaunchAttempts {
-            return
+    /// The transcript's host never showed up, or the user pressed Reopen.
+    func requestRelaunch(isManual: Bool) -> PCodeLiveTranscriptController.RelaunchOutcome {
+        guard !stopped else { return .failed(Self.closedMessage) }
+        let outcome = Self.relaunchDecision(
+            connection: connection,
+            relaunchAttempts: relaunchAttempts,
+            maxAttempts: Self.maxRelaunchAttempts,
+            isManual: isManual)
+        guard case .relaunched(let attempt, _) = outcome else {
+            return outcome
         }
+        if isManual {
+            // Preserve automatic retries after an early manual reopen or `/restart`,
+            // while avoiding extra automatic retries when reopening after exhaustion.
+            relaunchAttempts = relaunchAttempts >= Self.maxRelaunchAttempts
+                ? Self.maxRelaunchAttempts
+                : 1
+        } else {
+            relaunchAttempts = attempt
+        }
+        relaunch()
+        return outcome
+    }
+
+    /// Manual reopen triggered by the composer notice or `/restart`: routes through the
+    /// transcript controller when wired so `connectionState` enters `.relaunching` before
+    /// `spawn` updates `hostID`, preserving rendered transcript rows without flashing.
+    func triggerManualReopen() {
+        if transcript.onRequestRelaunch != nil {
+            transcript.reopenHost()
+        } else {
+            _ = requestRelaunch(isManual: true)
+        }
+    }
+
+    private func relaunch() {
         client?.close()
         client = nil
         if !state.sessionID.isEmpty {
@@ -563,7 +638,6 @@ final class PCodeComposerSession: ObservableObject {
 
     private func spawn(trust: String?, hostID: String, stopping: (id: String?, pid: Int32?)? = nil) {
         connection = .starting
-        spawnAttempts += 1
         spawnGeneration += 1
         let generation = spawnGeneration
         // Reported before the host exists, so closing the pane now still stops it.
@@ -776,6 +850,7 @@ final class PCodeComposerSession: ObservableObject {
         next.promptState = ""
         next.mcp?.clearTransientBusy()
         setState(next)
+        pendingPromptAfterReset = nil
         resolveApproval(false)
         if let successor {
             // `/restart`: the host handed the session to a successor; follow it.
@@ -794,9 +869,10 @@ final class PCodeComposerSession: ObservableObject {
 
     private func attached(_ welcome: [String: Any]) {
         connection = .attached
-        spawnAttempts = 0
+        relaunchAttempts = 0
         let welcomeSession = welcome["session"] as? [String: Any]
         let welcomeModel = (welcomeSession?["model"] as? String) ?? ""
+        let welcomeFallback = (welcomeSession?["rate_limit_fallback_from"] as? String) ?? ""
         if let welcomeSession { applySessionState(welcomeSession) }
         var next = state
         if let activity = welcome["activity"] as? [String: Any] { next.applyActivity(activity) }
@@ -829,8 +905,21 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         offerForkDraft((welcome["draft"] as? String) ?? "")
-        flushPendingConfig(welcomeModel: welcomeModel)
+        flushPendingConfig(welcomeModel: welcomeModel, welcomeFallback: welcomeFallback)
         flushPendingSandbox()
+        if pendingPromptAfterReset != nil, state.busy || !state.startupError.isEmpty {
+            pendingPromptAfterReset = nil
+            outbox.removeAll { item in
+                if case .command(let cmd, _) = item {
+                    return cmd == "/new"
+                }
+                return false
+            }
+            let message = !state.startupError.isEmpty
+                ? "Fix the startup error before starting a new conversation."
+                : "Conductor is already busy; wait for it to finish or press Ctrl+C before starting a new conversation."
+            showToast(message)
+        }
         flushOutbox()
     }
 
@@ -853,12 +942,12 @@ final class PCodeComposerSession: ObservableObject {
 
     /// Flush pre-attach model/effort picks ahead of queued prompts so prompts run on the
     /// user's chosen model and effort.
-    private func flushPendingConfig(welcomeModel: String) {
+    private func flushPendingConfig(welcomeModel: String, welcomeFallback: String = "") {
         guard let client, connection == .attached else { return }
         let stillBooting = state.startupPending
         if let chosenModel = pendingModel {
             pendingModel = nil
-            if chosenModel != welcomeModel {
+            if chosenModel != welcomeModel || !welcomeFallback.isEmpty {
                 if stillBooting { holdAwaitingConfig(model: chosenModel) }
                 deliver(.command("/model \(chosenModel)", marksSent: false), to: client)
             }
@@ -992,9 +1081,19 @@ final class PCodeComposerSession: ObservableObject {
             var next = state
             next.sessionID = ""
             next.plan = []
+            next.context = ""
             setState(next)
+            let queuedAfterReset = pendingPromptAfterReset
+            pendingPromptAfterReset = nil
+            if isConductor && queuedAfterReset == nil && outbox.isEmpty {
+                hasSentInput = false
+                transcript.clearForConversationReset()
+            }
             onConversationReset?()
             onSessionReported?(nil, hostID)
+            if let queuedAfterReset, !queuedAfterReset.isEmpty {
+                _ = submitPrompt(queuedAfterReset)
+            }
         case "host_closed":
             successor = (args.first as? String).flatMap { $0.isEmpty ? nil : $0 }
         case "session_ended":
@@ -1008,6 +1107,7 @@ final class PCodeComposerSession: ObservableObject {
         sessionState = session
         let before = state.sessionID
         let previousModel = state.model
+        let previousRateLimitFallbackFrom = state.rateLimitFallbackFrom
         let previousEffort = state.effort
         let previousContext = state.context
         let previousMCP = state.mcp
@@ -1017,6 +1117,11 @@ final class PCodeComposerSession: ObservableObject {
         // (and preserve pending/in-flight model/effort picks until the host applies them).
         if next.startupPending {
             if next.model.isEmpty { next.model = previousModel }
+            if next.rateLimitFallbackFrom.isEmpty,
+               !previousRateLimitFallbackFrom.isEmpty,
+               next.model == previousModel {
+                next.rateLimitFallbackFrom = previousRateLimitFallbackFrom
+            }
             // `controller.current_effort()` returns `"default"` while `agent is None`;
             // keep the disk-seeded effort until runtime initialization completes.
             if !previousEffort.isEmpty, next.effort != "n/a",
@@ -1031,11 +1136,13 @@ final class PCodeComposerSession: ObservableObject {
         }
         if let pendingModel, !pendingModel.isEmpty {
             next.model = pendingModel
+            next.rateLimitFallbackFrom = ""
         } else if let awaiting = awaitingConfigModel {
-            if !next.startupPending && next.model == awaiting {
+            if !next.startupPending && next.model == awaiting && next.rateLimitFallbackFrom.isEmpty {
                 awaitingConfigModel = nil
             } else {
                 next.model = awaiting
+                next.rateLimitFallbackFrom = ""
             }
         }
         if let pendingEffort, !pendingEffort.isEmpty {
@@ -1113,6 +1220,26 @@ final class PCodeComposerSession: ObservableObject {
     func submit(_ raw: String, interrupt: Bool = false) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        let failedConnection: Bool
+        if case .failed = connection { failedConnection = true } else { failedConnection = false }
+        if isConductor,
+           !failedConnection,
+           case .action(.newSession) = PCodeNativeCommands.route(for: text)
+        {
+            if isBusy {
+                showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
+                return false
+            }
+            if !state.startupError.isEmpty {
+                showToast("Fix the startup error before starting a new conversation.")
+                return false
+            }
+        }
+        if pendingPromptAfterReset != nil {
+            showToast("Starting a new conversation — wait a moment or press Ctrl+C.")
+            return false
+        }
+        pendingPromptAfterReset = nil
         onUserSubmit?()
         if Self.isBareBtw(text) {
             // Without a host yet there is nothing to show; queued, the host would only refuse.
@@ -1141,8 +1268,19 @@ final class PCodeComposerSession: ObservableObject {
     func sendSessionCommand(_ command: String) {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        pendingPromptAfterReset = nil
         onUserSubmit?()
         send(.command(trimmed))
+    }
+
+    /// Reset the conversation with `/new`, then submit `rawPrompt` once the host confirms
+    /// `conversation_reset` so `/new` never races with `IDLE_COMMANDS`.
+    func resetConversationAndSubmit(_ rawPrompt: String) {
+        let text = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        sendSessionCommand("/new")
+        if !text.isEmpty {
+            pendingPromptAfterReset = text
+        }
     }
 
     /// Send a literal prompt (for example, from a task card) directly to the model without
@@ -1151,6 +1289,7 @@ final class PCodeComposerSession: ObservableObject {
     func submitPrompt(_ raw: String) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        pendingPromptAfterReset = nil
         onUserSubmit?()
         let mode = nextSendMode
         if sendModeOnce != nil { sendModeOnce = nil }
@@ -1213,21 +1352,27 @@ final class PCodeComposerSession: ObservableObject {
     }
 
     /// Whether Ctrl+C on an empty composer has something to interrupt.
-    var isBusy: Bool { state.busy || !outbox.isEmpty }
+    var isBusy: Bool { state.busy || !outbox.isEmpty || pendingPromptAfterReset != nil }
 
     /// Ctrl+C with nothing typed: stop the turn and clear the queue.
     func cancel() {
+        let hadPendingReset = pendingPromptAfterReset != nil
+        pendingPromptAfterReset = nil
         resolveApproval(false)
         if let client, connection == .attached {
             client.notify("cancel")
             return
         }
-        guard !outbox.isEmpty else { return }
-        let count = outbox.count
-        outbox.removeAll()
-        transcript.dropLocalPrompts()
-        showToast("Cleared \(count) queued message\(count == 1 ? "" : "s").")
-        updatePhaseClock()
+        if !outbox.isEmpty {
+            let count = outbox.count
+            outbox.removeAll()
+            transcript.dropLocalPrompts()
+            showToast("Cleared \(count) queued message\(count == 1 ? "" : "s").")
+            updatePhaseClock()
+        } else if hadPendingReset {
+            showToast("Cancelled pending new conversation.")
+            updatePhaseClock()
+        }
     }
 
     /// The mode the next prompt goes with: a toggle pick, else the saved default.
@@ -1302,9 +1447,10 @@ final class PCodeComposerSession: ObservableObject {
     func selectModel(_ rawModel: String) {
         let choice = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !choice.isEmpty else { return }
-        guard choice != state.model || !state.startupError.isEmpty else { return }
+        guard choice != state.model || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else { return }
         var next = state
         next.model = choice
+        next.rateLimitFallbackFrom = ""
         if isConductor {
             let ownEffort = PCodeConductor.loadEffort()
             next.effort = PCodeSessionSeed.supportsEffort(model: choice) ? ownEffort : "n/a"
@@ -1524,7 +1670,7 @@ final class PCodeComposerSession: ObservableObject {
 
     // MARK: Status strip
 
-    var composerStatus: PCodeComposerStatus {
+    private var rawComposerStatus: PCodeComposerStatus {
         let base = state.composerStatus(sendMode: nextSendMode, sendModeOnce: sendModeOnce != nil)
         guard connection != .attached else { return base }
         // Starting or reconnecting shows nothing until a message waits on it: then it is
@@ -1550,6 +1696,12 @@ final class PCodeComposerSession: ObservableObject {
             cacheNote: "")
     }
 
+    var composerStatus: PCodeComposerStatus {
+        let raw = rawComposerStatus
+        guard (raw.busy || raw.starting), phaseStabilizer.isActive else { return raw }
+        return raw.withPhase(stabilizedPhase)
+    }
+
     static func phaseLabel(_ connection: Connection) -> String {
         switch connection {
         case .starting, .reconnecting: return PCodeComposerStatus.startupPhase
@@ -1559,15 +1711,43 @@ final class PCodeComposerSession: ObservableObject {
         }
     }
 
-    private func updatePhaseClock() {
-        let status = composerStatus
-        let wasActive = lastStatus.map { $0.busy || $0.starting } ?? false
-        if status.busy || status.starting {
-            if !wasActive || lastStatus?.phase != status.phase { phaseStartedAt = Date() }
-        } else if phaseStartedAt != nil {
-            phaseStartedAt = nil
+    private func updatePhaseClock(at now: Date = Date()) {
+        let raw = rawComposerStatus
+        let active = raw.busy || raw.starting
+        let delay = phaseStabilizer.update(active: active, phase: raw.phase, at: now)
+        applyStabilizedPhase(nextDelay: delay)
+    }
+
+    private func applyStabilizedPhase(nextDelay: TimeInterval?) {
+        if stabilizedPhase != phaseStabilizer.displayedPhase {
+            stabilizedPhase = phaseStabilizer.displayedPhase
         }
-        lastStatus = status
+        if phaseStartedAt != phaseStabilizer.phaseStartedAt {
+            phaseStartedAt = phaseStabilizer.phaseStartedAt
+        }
+        guard !stopped, let delay = nextDelay, let deadline = phaseStabilizer.nextCommitDeadline else {
+            phaseStabilizerWork?.cancel()
+            phaseStabilizerWork = nil
+            phaseStabilizerDeadline = nil
+            return
+        }
+        // Keep the existing timer if the pending transition's deadline did not change.
+        if phaseStabilizerWork != nil,
+           let scheduled = phaseStabilizerDeadline,
+           abs(scheduled.timeIntervalSince(deadline)) < 1e-6 {
+            return
+        }
+        phaseStabilizerWork?.cancel()
+        phaseStabilizerDeadline = deadline
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.phaseStabilizerWork = nil
+            self.phaseStabilizerDeadline = nil
+            let next = self.phaseStabilizer.tick(at: Date())
+            self.applyStabilizedPhase(nextDelay: next)
+        }
+        phaseStabilizerWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, delay), execute: work)
     }
 
     func showToast(_ text: String, seconds: TimeInterval = 3) {
@@ -1665,9 +1845,18 @@ final class PCodeComposerSession: ObservableObject {
             if !state.plan.isEmpty { onShowPlan?() }
             return true
         case .escape:
-            guard btwDrawer.isOpen else { return false }
-            closeBtw()
-            return true
+            if btwCompletion.isOpen {
+                btwCompletion.dismiss()
+                return true
+            }
+            if btwDrawer.isOpen {
+                closeBtw()
+                return true
+            }
+            if !hasActivePopoverOrMenu, let onEscape {
+                return onEscape()
+            }
+            return false
         case .nextThread:
             return nextBtwThread()
         case .toggleBtw:

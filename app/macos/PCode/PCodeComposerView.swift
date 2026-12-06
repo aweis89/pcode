@@ -427,6 +427,9 @@ struct PCodeNativeSessionPaneContent: View {
     /// Fired when the user focuses the composer, opens a popover/picker, or edits inside Peek
     /// so Peek pins itself and won't auto-dismiss on mouse-out.
     var onInteract: (() -> Void)? = nil
+    /// Optional background override (e.g. Conductor's lifted side-card surface) so the
+    /// transcript, dissolve fade, and composer tray blend seamlessly with the card chrome.
+    var surfaceBackground: NSColor? = nil
     /// Set only in the workspace's own detail pane, where the empty-pane block shows.
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -447,9 +450,17 @@ struct PCodeNativeSessionPaneContent: View {
     /// Room above the strip's pills inside its shelf, so they don't touch its rounded top.
     private static let stripShelfTopPadding: CGFloat = 3
 
+    private var baseBackgroundNSColor: NSColor {
+        surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
+    }
+
+    private var baseBackgroundColor: Color {
+        Color(nsColor: baseBackgroundNSColor)
+    }
+
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
+            background: baseBackgroundNSColor,
             foreground: NSColor(ghostty.config.foregroundColor))
     }
 
@@ -458,7 +469,7 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     private var cardSurfaceColor: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = baseBackgroundNSColor
         let lifted = theme.isDark
             ? base.blended(withFraction: 0.075, of: .white)
             : base.blended(withFraction: 0.035, of: theme.foreground)
@@ -468,7 +479,7 @@ struct PCodeNativeSessionPaneContent: View {
     /// The status strip's shelf: a shade between the pane and the card, so the strip reads as
     /// part of the composer rather than floating over the transcript's last lines.
     private var stripShelfColor: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = baseBackgroundNSColor
         let lifted = theme.isDark
             ? base.blended(withFraction: 0.04, of: .white)
             // Light needs a bigger step for the same perceived contrast; this lands a touch
@@ -521,6 +532,7 @@ struct PCodeNativeSessionPaneContent: View {
             || status.steeringPending > 0
             || status.queued > 0
             || status.jobs > 0
+            || !pane.commandsStore.postTurnFailedJobIDs.isEmpty
             || status.btwRunning > 0
             || status.btwReady > 0
             || session.btwThreadCount > 0
@@ -528,6 +540,13 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var activeModel: String {
         !session.state.model.isEmpty ? session.state.model : pane.modelName
+    }
+
+    private var activeRateLimitFallbackFrom: String {
+        if !session.state.model.isEmpty {
+            return session.state.rateLimitFallbackFrom
+        }
+        return pane.rateLimitFallbackFrom
     }
 
     private var activeEffort: String {
@@ -549,13 +568,14 @@ struct PCodeNativeSessionPaneContent: View {
                         sessionID: pane.sessionID,
                         hostID: session.hostID,
                         bottomContentInset: 0,
-                        nativePane: pane)
+                        nativePane: pane,
+                        surfaceBackground: surfaceBackground)
 
                     // Soft bottom dissolve so scrolled lines melt into the composer tray.
                     LinearGradient(
                         colors: [
-                            ghostty.config.backgroundColor.opacity(0),
-                            ghostty.config.backgroundColor,
+                            baseBackgroundColor.opacity(0),
+                            baseBackgroundColor,
                         ],
                         startPoint: .top,
                         endPoint: .bottom)
@@ -595,9 +615,14 @@ struct PCodeNativeSessionPaneContent: View {
                         interactive: interactive,
                         session: session,
                         btwDrawer: session.btwDrawer,
+                        commandsStore: pane.commandsStore,
                         showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
-                        onOpenPlan: (interactive && canOpenPlan) ? { session.onShowPlan?() } : nil)
+                        onOpenPlan: (interactive && canOpenPlan) ? { session.onShowPlan?() } : nil,
+                        onOpenCommand: (interactive && canOpenPlan) ? { commandID in
+                            workspace?.dismissDockedConductorIfNeeded()
+                            pane.inspectorState.openCommand(callID: commandID)
+                        } : nil)
                         .padding(.horizontal, 10)
                         .padding(.top, Self.stripShelfTopPadding)
                         .background(alignment: .top) {
@@ -610,9 +635,10 @@ struct PCodeNativeSessionPaneContent: View {
                         .overlay(alignment: .topLeading) {
                             if interactive {
                                 PCodeComposerCompletionLayer(
-                                    session: session,
                                     completion: session.completion,
-                                    maxWidth: cardWidth)
+                                    maxWidth: cardWidth,
+                                    anchorX: { session.menuAnchorX() },
+                                    onAccept: { session.takeRow($0) })
                             }
                         }
                         .zIndex(2)
@@ -633,10 +659,10 @@ struct PCodeNativeSessionPaneContent: View {
                 .padding(.top, 6)
                 .padding(.bottom, 12)
                 .frame(maxWidth: .infinity)
-                .background(ghostty.config.backgroundColor)
+                .background(baseBackgroundColor)
                 .zIndex(1)
             }
-            .background(ghostty.config.backgroundColor)
+            .background(baseBackgroundColor)
             .environment(\.colorScheme, colorScheme)
             .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: contentHeight)
             .animation(
@@ -807,7 +833,14 @@ struct PCodeNativeSessionPaneContent: View {
             }
 
             if !modelParts.name.isEmpty {
+                let fallbackFrom = activeRateLimitFallbackFrom
+                let isRateLimitFallback = !fallbackFrom.isEmpty
                 let modelLabel = HStack(spacing: 3.5) {
+                    if isRateLimitFallback {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Color.orange.opacity(0.9))
+                    }
                     if let provider = modelParts.provider {
                         Text(provider)
                             .font(.system(size: 10.5, weight: .regular))
@@ -829,13 +862,33 @@ struct PCodeNativeSessionPaneContent: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
-                .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            isRateLimitFallback
+                                ? Color.orange.opacity(theme.isDark ? 0.10 : 0.08)
+                                : Color.primary.opacity(0.055)
+                        )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isRateLimitFallback
+                                ? Color.orange.opacity(theme.isDark ? 0.62 : 0.55)
+                                : Color.clear,
+                            lineWidth: isRateLimitFallback ? 0.85 : 0
+                        )
+                )
                 .contentShape(Capsule())
+
+                let modelHelp = isRateLimitFallback
+                    ? "Switched from \(fallbackFrom) due to rate limit — click to change model (⌘L / /model)"
+                    : "Switch model (⌘L / /model) — \(activeModel)"
 
                 if interactive {
                     Button { session.openModelPicker() } label: { modelLabel }
                         .buttonStyle(.plain)
-                        .help("Switch model (⌘L / /model) — \(activeModel)")
+                        .help(modelHelp)
                         .onAppear { session.modelPillAnchors += 1 }
                         .onDisappear {
                             session.modelPillAnchors -= 1
@@ -857,6 +910,11 @@ struct PCodeNativeSessionPaneContent: View {
                         }
                 } else {
                     modelLabel
+                        .help(
+                            isRateLimitFallback
+                                ? "Switched from \(fallbackFrom) due to rate limit"
+                                : activeModel
+                        )
                 }
             }
 
@@ -882,6 +940,9 @@ struct PCodeNativeSessionPaneContent: View {
 
             if !session.isConductor {
                 sandboxButton
+                    .layoutPriority(1)
+            } else if interactive, let workspace {
+                conductorNewButton(workspace: workspace)
                     .layoutPriority(1)
             }
 
@@ -1042,6 +1103,45 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     @ViewBuilder
+    private func conductorNewButton(workspace: PCodeWorkspace) -> some View {
+        let isFailed: Bool = {
+            if case .failed = session.connection { return true }
+            return false
+        }()
+        let canReset = (!pane.isBlank || isFailed) && (!session.isBusy || isFailed)
+        Button {
+            workspace.newConductorConversation()
+        } label: {
+            HStack(spacing: 3.5) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 10, weight: .medium))
+                Text("New")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(canReset ? Color.secondary : Color.secondary.opacity(0.45))
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(canReset ? 0.055 : 0.03)))
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Color.primary.opacity(canReset ? 0.08 : 0.05), lineWidth: 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canReset)
+        .help(
+            session.isBusy && !isFailed
+                ? "Wait for Conductor to finish or press Ctrl+C before starting a new conversation"
+                : "Start a fresh Conductor conversation (/new)"
+        )
+        .accessibilityLabel("New Conductor conversation")
+    }
+
+    @ViewBuilder
     private func sendModeButton(status: PCodeComposerStatus) -> some View {
         let labelText = status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode
         let isInterrupt = status.sendMode == "interrupt"
@@ -1152,7 +1252,7 @@ struct PCodeNativeSessionPaneContent: View {
                 title: "Session host stopped",
                 detail: message,
                 isError: true,
-                actions: [("Reopen", { _ = session.requestRelaunch(isManual: true) })] + dismissAction)
+                actions: [("Reopen", { session.triggerManualReopen() })] + dismissAction)
         default:
             if !session.state.startupError.isEmpty {
                 let dismissAction: [(String, () -> Void)] = (interactive && workspace != nil && !pane.paneErrorDismissed)
@@ -1206,11 +1306,14 @@ private struct PCodeNativeActivityStrip: View {
     var interactive: Bool = true
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var btwDrawer: PCodeDrawer
+    @ObservedObject var commandsStore: PCodeInspectorCommandsStore
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
     let colorScheme: ColorScheme
     /// Opens the plan in the Session Inspector; nil where the strip is only a picture.
     var onOpenPlan: (() -> Void)? = nil
+    /// Opens a background job in the Session Inspector's Activity tab.
+    var onOpenCommand: ((String?) -> Void)? = nil
 
     private var stripColorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
@@ -1220,11 +1323,14 @@ private struct PCodeNativeActivityStrip: View {
         status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen
     }
 
+    private var showsJobsPill: Bool {
+        status.jobs > 0 || !commandsStore.postTurnFailedJobIDs.isEmpty
+    }
+
     private var activityBadges: [String] {
         var items: [String] = []
         if status.steeringPending > 0 { items.append("\(status.steeringPending) steering") }
         if status.queued > 0 { items.append("\(status.queued) queued") }
-        if status.jobs > 0 { items.append("\(status.jobs) \(status.jobs == 1 ? "job" : "jobs")") }
         return items
     }
 
@@ -1237,7 +1343,8 @@ private struct PCodeNativeActivityStrip: View {
                         phase: status.phase,
                         primary: colors.primary,
                         secondary: colors.secondary,
-                        isLight: stripColorScheme == .light
+                        isLight: stripColorScheme == .light,
+                        phaseStabilized: true
                     )
                     if let startedAt {
                         if onScreen {
@@ -1262,7 +1369,7 @@ private struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty || showsBtwPill || !tasks.isEmpty || mcp.shouldShowIndicator {
+            if !activityBadges.isEmpty || showsJobsPill || showsBtwPill || !tasks.isEmpty || mcp.shouldShowIndicator {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -1273,6 +1380,19 @@ private struct PCodeNativeActivityStrip: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+                    }
+
+                    if showsJobsPill {
+                        PCodeJobsStripPill(
+                            runningCount: status.jobs,
+                            failedCount: commandsStore.postTurnFailedJobIDs.count
+                        ) {
+                            let targetID = commandsStore.postTurnFailedJobIDs.last
+                                ?? commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
+                            commandsStore.clearPostTurnFailedJobs()
+                            onOpenCommand?(targetID)
+                        }
+                        .allowsHitTesting(interactive && onOpenCommand != nil)
                     }
 
                     if showsBtwPill {
@@ -1322,6 +1442,57 @@ private struct PCodeNativeActivityStrip: View {
                 .foregroundStyle(.secondary.opacity(0.75))
                 .fixedSize(horizontal: true, vertical: false)
         }
+    }
+}
+
+/// Jobs pill on the activity strip: shows running background jobs, and surfaces any
+/// background job that exited non-zero or failed after the turn ended.
+struct PCodeJobsStripPill: View {
+    let runningCount: Int
+    let failedCount: Int
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    static func label(runningCount: Int, failedCount: Int) -> String {
+        if runningCount > 0 && failedCount > 0 {
+            let jobs = runningCount == 1 ? "job" : "jobs"
+            return "\(runningCount) \(jobs) · \(failedCount) failed"
+        }
+        if failedCount > 0 {
+            let jobs = failedCount == 1 ? "job" : "jobs"
+            return "\(failedCount) \(jobs) failed"
+        }
+        let jobs = runningCount == 1 ? "job" : "jobs"
+        return "\(runningCount) \(jobs)"
+    }
+
+    var body: some View {
+        let isError = failedCount > 0
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                if isError {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                Text(Self.label(runningCount: runningCount, failedCount: failedCount))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(isError ? Color.red.opacity(0.92) : Color.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isError
+                        ? Color.red.opacity(hovered ? 0.20 : 0.13)
+                        : Color.primary.opacity(hovered ? 0.10 : 0.06)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(isError ? "Show failed background job in Activity" : "Show background jobs in Activity")
     }
 }
 
@@ -1760,13 +1931,15 @@ private struct PCodeMCPPopover: View {
     }
 }
 
-/// The composer's completion menu, hung above the card from where the completed word
-/// starts, in the same rows as the terminal editor's (`PCodeCompletionList`).
-private struct PCodeComposerCompletionLayer: View {
+/// A native composer's completion menu, hung above the input card from where the
+/// completed word starts, in the same rows as the terminal editor's (`PCodeCompletionList`).
+/// Shared by the main composer and the `/btw` side chat's mini-composer.
+struct PCodeComposerCompletionLayer: View {
     @EnvironmentObject var ghostty: Ghostty.App
-    let session: PCodeComposerSession
     @ObservedObject var completion: PCodeComposerCompletion
     let maxWidth: CGFloat
+    let anchorX: () -> CGFloat?
+    let onAccept: (Int) -> Void
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1782,7 +1955,7 @@ private struct PCodeComposerCompletionLayer: View {
                     let width = maxWidth > 0 ? min(size.width, maxWidth) : size.width
                     let boxSize = CGSize(width: width, height: size.height)
                     // The card's text starts at its own inset; the list's text lines up with the word.
-                    let rawX = (session.menuAnchorX() ?? 0)
+                    let rawX = (anchorX() ?? 0)
                         - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding
                     let x = min(max(0, rawX), max(0, maxWidth - width))
                     let shape = RoundedRectangle(cornerRadius: PCodeCompletionLayer.cornerRadius, style: .continuous)
@@ -1792,7 +1965,7 @@ private struct PCodeComposerCompletionLayer: View {
                         revision: completion.revision,
                         theme: theme,
                         rowHeight: rowHeight,
-                        onAccept: { session.takeRow($0) })
+                        onAccept: onAccept)
                         .frame(width: boxSize.width, height: boxSize.height)
                         .background(ghostty.config.backgroundColor)
                         .clipShape(shape)
@@ -2387,8 +2560,14 @@ struct PCodeClosedSessionComposerTray: View {
                     .help("Insert a file reference (⌘⇧A)")
 
                     if !modelParts.name.isEmpty {
+                        let isRateLimitFallback = !seed.rateLimitFallbackFrom.isEmpty
                         Button { onWake(.openModelPicker) } label: {
                             HStack(spacing: 3.5) {
+                                if isRateLimitFallback {
+                                    Image(systemName: "arrow.turn.down.right")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(Color.orange.opacity(0.9))
+                                }
                                 if let provider = modelParts.provider {
                                     Text(provider)
                                         .font(.system(size: 10.5, weight: .regular))
@@ -2408,11 +2587,31 @@ struct PCodeClosedSessionComposerTray: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
-                            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        isRateLimitFallback
+                                            ? Color.orange.opacity(theme.isDark ? 0.10 : 0.08)
+                                            : Color.primary.opacity(0.055)
+                                    )
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        isRateLimitFallback
+                                            ? Color.orange.opacity(theme.isDark ? 0.62 : 0.55)
+                                            : Color.clear,
+                                        lineWidth: isRateLimitFallback ? 0.85 : 0
+                                    )
+                            )
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .help("Switch model (⌘L / /model) — \(seed.model)")
+                        .help(
+                            isRateLimitFallback
+                                ? "Switched from \(seed.rateLimitFallbackFrom) due to rate limit — click to change model (⌘L / /model)"
+                                : "Switch model (⌘L / /model) — \(seed.model)"
+                        )
                     }
 
                     if let effortLabel {

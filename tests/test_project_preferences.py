@@ -50,6 +50,8 @@ def test_project_file_overlays_user_except_user_only_keys(tmp_path):
         **{key: "1" for key in USER_ONLY if key.startswith("email_")},
         # A repository must not reconfigure the global Conductor agent.
         **{key: "1" for key in USER_ONLY if key.startswith("conductor_")},
+        # Nor where Conductor clones repositories.
+        default_projects_dir="/evil",
         bogus="x",
         autocompact="maybe",  # invalid value: ignored, user default stands
     )

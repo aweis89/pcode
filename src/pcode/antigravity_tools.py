@@ -93,6 +93,7 @@ WORKER_EXCLUDED_TOOLS = (
             "send_to_host",
             "wait_for_hosts",
             "stop_host",
+            "start_session",
         }
     )
     | WORKSPACE_MUTATING_TOOLS
@@ -170,21 +171,26 @@ CONDUCTOR_DELEGATION_PROMPT_NOTE = (
     "list and keep waiting (if it says the worker may be stuck, tell the user)."
 )
 CONDUCTOR_ANTIGRAVITY_NOTE = (
-    "You are running inside Antigravity, whose harness exposes built-in file, edit, and "
-    "shell tools (`read_file`, `edit_file`, `write_file`, `run_command`, etc.). Do NOT "
-    "use those built-in coding or shell tools here: Conductor is a global control plane "
-    "over other agents, not a project workspace. Use only the `mcp_pcode_*` workspace, "
-    "conductor, session-history, and delegation tools (and steer or query project "
-    "sessions with `mcp_pcode_send_to_host` or `mcp_pcode_ask_host`)."
+    "You are running inside Antigravity, whose harness provides the built-in file, "
+    "search, and shell tools (`read_file`, `run_command`, etc.). Use them freely to "
+    "investigate: read code and logs in any repository, inspect git and PR state, and "
+    "scope out work. Do NOT use them (or `edit_file`/`write_file`) to change project "
+    "code, implement features, commit, or run builds and tests: Conductor is a global "
+    "control plane, not a project workspace. Hand that work to project sessions with the "
+    "`mcp_pcode_*` tools (steer or query an existing one with `mcp_pcode_send_to_host` "
+    "or `mcp_pcode_ask_host`, start one with `mcp_pcode_start_session`, or "
+    "`mcp_pcode_create_project` then `mcp_pcode_start_session` for a repo that isn't a "
+    "project yet) so worktrees, board tasks, and per-project isolation are preserved."
 )
 CONDUCTOR_WORKER_ANTIGRAVITY_NOTE = (
-    "You are a read-only Conductor triage worker running inside Antigravity. Do NOT use "
-    "built-in file, edit, or shell tools (`read_file`, `edit_file`, `write_file`, "
-    "`run_command`, etc.) — use only the read-only `mcp_pcode_*` tools "
-    "(`mcp_pcode_list_workspace_sessions`, `mcp_pcode_get_workspace_context`, "
-    "`mcp_pcode_list_tasks`, `mcp_pcode_list_hosts`, `mcp_pcode_inspect_host`, "
-    "`mcp_pcode_search_sessions`, `mcp_pcode_read_session`) to inspect sessions and "
-    "return a concise summary."
+    "You are a read-only Conductor triage worker running inside Antigravity. Use the "
+    "read-only `mcp_pcode_*` tools (`mcp_pcode_list_workspace_sessions`, "
+    "`mcp_pcode_get_workspace_context`, `mcp_pcode_list_tasks`, `mcp_pcode_list_hosts`, "
+    "`mcp_pcode_inspect_host`, `mcp_pcode_search_sessions`, `mcp_pcode_read_session`, "
+    "`mcp_pcode_search_pcode_docs`, `mcp_pcode_read_pcode_docs`) to inspect sessions; "
+    "you may also use the built-in file, search, and shell tools to read code, git/PR "
+    "state, and logs. Never edit or write files, commit, or run builds or tests. Return "
+    "a concise summary."
 )
 
 
@@ -409,13 +415,26 @@ def _capability_instructions(capability: Any, ctx: RunContext[Any]) -> list[str]
     return _extract_instruction_texts(getter(), ctx)
 
 
-def _excluded_tools(*, side: bool = False, worker: bool = False) -> frozenset[str]:
+def _is_headless_side_ctx(ctx: RunContext[Any] | None) -> bool:
+    """Whether `ctx` is running a headless side question (`ask_host`, `/rename`)."""
+    if ctx is None:
+        return False
+    from pcode.aside_guard import AsideGuard
+
+    return any(isinstance(c, AsideGuard) and c.headless for c in (ctx.capabilities or {}).values())
+
+
+def _excluded_tools(
+    *, side: bool = False, worker: bool = False, headless_side: bool = False
+) -> frozenset[str]:
     """Tool names excluded from the ACP bridge for a side question or worker."""
     excluded: set[str] = set()
     if side:
-        from pcode.aside_guard import REFUSED_TOOLS
+        from pcode.aside_guard import HEADLESS_REFUSED_TOOLS, REFUSED_TOOLS
 
         excluded.update(REFUSED_TOOLS)
+        if headless_side:
+            excluded.update(HEADLESS_REFUSED_TOOLS)
         excluded.add("ask_parent")
     if worker:
         excluded.update(WORKER_EXCLUDED_TOOLS)
@@ -453,7 +472,11 @@ def _exposed_names(
     if manager is None:
         return []
     effective_worker = worker or _in_worker_ctx(ctx)
-    excluded = _excluded_tools(side=side, worker=effective_worker)
+    excluded = _excluded_tools(
+        side=side,
+        worker=effective_worker,
+        headless_side=side and _is_headless_side_ctx(ctx),
+    )
     candidates: list[str] = list(CORE_TOOLS)
     for cap_id, capability in (ctx.capabilities or {}).items():
         if not _is_bridged_capability(cap_id, capability):

@@ -196,7 +196,8 @@ def setup(pcode) -> None:
         """Read a saved session: its turn overview, or one turn in full.
 
         Args:
-            session_id: A session ID or a unique prefix of 8+ characters.
+            session_id: A session ID, a unique prefix of 8+ characters, or `'self'` for
+                the current session.
             turn_id: A turn to read; empty for the overview.
             scope: As for search; a session ID from the user may need all.
             context_turns: Ancestor excerpts to include, 0-3.

@@ -73,10 +73,17 @@ def test_archive_marks_and_restore_unmarks_bound_tasks(tmp_path):
 
     archive_session(identity, root)
 
-    tasks = {task.id: task for task in store.list(include_done=True)}
-    assert ("archived", "true") in tasks[bound.id].extra
-    assert ("archived", "true") in tasks[open_task.id].extra
-    assert ("archived", "true") not in tasks[other.id].extra
+    # Default listings hide archived tasks; include_archived still sees them.
+    assert [t.id for t in store.list(include_done=True)] == [other.id]
+    tasks = {task.id: task for task in store.list(include_done=True, include_archived=True)}
+    assert tasks[bound.id].archived and ("archived", "true") in tasks[bound.id].extra
+    assert tasks[open_task.id].archived and ("archived", "true") in tasks[open_task.id].extra
+    assert not tasks[other.id].archived and ("archived", "true") not in tasks[other.id].extra
+    # Direct lookup by ID/prefix still works for archived tasks.
+    assert store.get(open_task.id[:4]).archived
+    # An unfinished archived task still counts as an active blocker for dependent tasks.
+    dependent = store.create("Depends on archived", blocked_by=(open_task.id,))
+    assert [b.id for b in store.active_blockers(dependent)] == [open_task.id]
     # Archiving never changes whether a task is done.
     assert tasks[bound.id].done and not tasks[open_task.id].done
 
@@ -84,8 +91,87 @@ def test_archive_marks_and_restore_unmarks_bound_tasks(tmp_path):
 
     tasks = {task.id: task for task in store.list(include_done=True)}
     for task_id in (bound.id, open_task.id):
+        assert not tasks[task_id].archived
         assert all(key != "archived" for key, _ in tasks[task_id].extra)
     assert tasks[bound.id].done and not tasks[open_task.id].done
+
+
+def test_archive_and_delete_forget_stopped_host_entries(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from pcode.conductor_tools import _fallback_sessions
+    from pcode.ext import BUNDLED_DIR, Extension, ExtensionUI, load_extension
+    from pcode.host_protocol import HostEntry, list_stopped, remember_stopped
+    from pcode.sessions import delete_session
+
+    root = tmp_path / "sessions"
+    host_dir = tmp_path / "hosts"
+    monkeypatch.setenv("PCODE_HOST_DIR", str(host_dir))
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(root))
+
+    archived_id = saved(tmp_path, root)
+    deleted_id = saved(tmp_path, root)
+    stale_archived_id = saved(tmp_path, root)
+    kept_id = saved(tmp_path, root)
+
+    for idx, sid in enumerate((archived_id, deleted_id, kept_id)):
+        remember_stopped(
+            HostEntry(
+                id=f"h{idx}",
+                pid=999999,
+                model="test:local",
+                workspace=str(tmp_path),
+                session_id=sid,
+                state="idle",
+                title=f"Session {idx}",
+                unseen=True,
+            ),
+            directory=host_dir,
+        )
+
+    archive_session(archived_id, root)
+    delete_session(deleted_id, root)
+    assert [entry.session_id for entry in list_stopped(host_dir)] == [kept_id]
+
+    # Even if a stale stopped-host file remains for an already-archived session,
+    # list_stopped, /attach, list_hosts, and Conductor's hosts fallback filter it out.
+    from pcode.app import _stopped_session
+
+    archive_session(stale_archived_id, root)
+    remember_stopped(
+        HostEntry(
+            id="h-stale",
+            pid=999999,
+            model="test:local",
+            workspace=str(tmp_path),
+            session_id=stale_archived_id,
+            state="idle",
+            title="Stale archived",
+            unseen=True,
+        ),
+        directory=host_dir,
+    )
+    assert [entry.session_id for entry in list_stopped(host_dir, session_dir=root)] == [kept_id]
+    assert _stopped_session("h-stale", root) is None
+    fallback = _fallback_sessions()
+    assert [s["session_id"] for s in fallback["sessions"]] == [kept_id]
+
+    loaded = load_extension(
+        Extension("conductor", BUNDLED_DIR / "conductor.py", "bundled"),
+        workspace=tmp_path,
+        session_dir=root,
+        ui=ExtensionUI(),
+    )
+    assert loaded.error is None
+    tools = {
+        tool.name: tool.function
+        for cap in loaded.capabilities
+        for tool in getattr(cap, "tools", ())
+    }
+    ctx = SimpleNamespace(conversation_id="parent-00000000", agent=None)
+    listed = asyncio.run(tools["list_hosts"](ctx))
+    assert [h["session_id"] for h in listed["hosts"]] == [kept_id]
 
 
 def test_archive_survives_a_failing_task_store(tmp_path, monkeypatch):

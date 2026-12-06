@@ -118,14 +118,15 @@ RESETS = {"conversation_reset", "replay_conversation", "show_branch"}
 REPLAYS = {"replay_conversation", "show_branch"}
 
 # Journal records a transcript observer never draws: streaming deltas (the
-# settled Message and Thinking follow them), status ticks, plan snapshots, and
-# model traffic. A long session's journal is mostly these, and its whole history
-# goes to an observer in one message.
+# settled Message and Thinking follow them), status ticks, plan snapshots,
+# response boundaries, and model traffic. A long session's journal is mostly
+# these, and its whole history goes to an observer in one message.
 OBSERVER_SKIPPED_KINDS = frozenset(
     {
         "TextDelta",
         "ThinkingDelta",
         "RunStatus",
+        "ResponseEnd",
         "PlanUpdated",
         "PlanPreview",
         "ChildText",
@@ -149,10 +150,15 @@ OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
 }
 
 
-def _client_kwargs(method: str, kwargs: dict) -> dict:
-    """Strip observer-only kwargs from `turn_started` so older PROTOCOL=2 terminals keep working."""
-    if method == "turn_started" and ("continuation" in kwargs or "continue_kind" in kwargs):
-        return {k: v for k, v in kwargs.items() if k not in ("continuation", "continue_kind")}
+def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> dict:
+    """Strip observer-only kwargs so older PROTOCOL=2 terminals keep working."""
+    drop: set[str] = set()
+    if method == "turn_started":
+        drop.update(("continuation", "continue_kind"))
+    if not prompt_source and method in ("turn_started", "user"):
+        drop.add("source")
+    if drop and any(key in kwargs for key in drop):
+        return {k: v for k, v in kwargs.items() if k not in drop}
     return kwargs
 
 
@@ -313,6 +319,8 @@ class _Client:
         # What attaching took from the terminals, given back if it turns out headless.
         self.displaced: _Client | None = None
         self.unseen_before = False
+        # Advertised in `hello` once the terminal's `user`/`turn_started` accept `source`.
+        self.prompt_source = False
 
     # Intents: the controller's, with commands tagged by who sent them.
 
@@ -330,7 +338,7 @@ class _Client:
 
     # Host calls for a caller with no editor to watch
 
-    def send(self, text: str, mode: str = "queue") -> None:
+    def send(self, text: str, mode: str = "queue", source: str = "") -> None:
         """Send `text`; the caller hears when its turn starts (see `_Owner`).
 
         `queue` waits for the running turn to end; `steering` joins it at its
@@ -341,7 +349,7 @@ class _Client:
             raise ValueError(f"mode must be 'queue' or 'steering', not {mode!r}")
         self.become_headless()
         self.host.active_at = time.monotonic()
-        self.host.controller.submit(text, mode, owner=_Owner(self))
+        self.host.controller.submit(text, mode, owner=_Owner(self), source=source)
 
     async def run(self, text: str) -> bool:
         """`command`, returning once it has run, and whether it did.
@@ -583,6 +591,7 @@ class HostView:
         echo: bool,
         continuation: bool = False,
         continue_kind: str = "",
+        source: str = "",
     ) -> None:
         self._host.turn_began("" if continuation else text)
         kwargs: dict = {"echo": echo}
@@ -590,6 +599,8 @@ class HostView:
             kwargs["continuation"] = True
         if continue_kind:
             kwargs["continue_kind"] = continue_kind
+        if source:
+            kwargs["source"] = source
         self._host.emit("turn_started", (text,), kwargs)
 
     async def after_turn(self) -> None:
@@ -1064,6 +1075,7 @@ class SessionHost:
             return
         writer.write(dumps({"type": "ready", "protocol": PROTOCOL}))
         client = _Client(self, next(self._numbers))
+        client.prompt_source = bool(hello.get("prompt_source"))
         client.peer = Peer(reader, writer, client, allowed=INTENTS | HOST_CALLS)
         try:
             await client.peer.serve()
@@ -1186,6 +1198,7 @@ class SessionHost:
             "title": self.entry.title,
             "workspace": self.entry.workspace,
             "model": self.controller.model or self.entry.model,
+            "rate_limit_fallback_from": self.controller.rate_limit_fallback_from or "",
             "effort": self.controller.current_effort(),
             "context": self.controller.context_label().removeprefix(" · "),
             "state": self.entry.state,
@@ -1262,7 +1275,11 @@ class SessionHost:
             "plan": self.plan,
             # Already encoded: a buffered call's arguments are whatever the view got.
             "calls": [
-                [name, encode(list(args)), encode(_client_kwargs(name, kwargs))]
+                [
+                    name,
+                    encode(list(args)),
+                    encode(_client_kwargs(name, kwargs, prompt_source=client.prompt_source)),
+                ]
                 for name, args, kwargs in self.buffer
             ],
         }
@@ -1301,6 +1318,7 @@ class SessionHost:
             "session_id": self.entry.session_id,
             "workspace": self.entry.workspace,
             "model": controller.model or self.entry.model,
+            "effort": controller.current_effort(),
             "state": self.entry.state,
             "title": self.entry.title,
             "last_prompt": self.entry.last_prompt,
@@ -1370,7 +1388,7 @@ class SessionHost:
                     target = controller.qualified(SideTarget(name, effort))
                     controller.check_effort(target)
                     options = await controller.target_options(target)
-                reply = await runtime.aside(cleaned, **options)
+                reply = await runtime.aside(cleaned, headless=True, **options)
         finally:
             self._host_asides -= 1
         self.active_at = time.monotonic()
@@ -1425,8 +1443,8 @@ class SessionHost:
             self._observer_metadata = {}
             self.update(session_id="", forked_from="", title="", last_prompt="", outcome="")
             self.own_jobs()
-        client_kwargs = _client_kwargs(method, kwargs)
         for client in list(self.clients.values()):
+            client_kwargs = _client_kwargs(method, kwargs, prompt_source=client.prompt_source)
             client.peer.notify(method, *args, **client_kwargs)
         if method in REPLAYS:
             # After `reset_buffer`, so this is everything shown until now.
@@ -1549,6 +1567,7 @@ class SessionHost:
                 client.peer.notify("session_state", state)
         metadata = {
             "model": state.get("model") or "",
+            "rate_limit_fallback_from": state.get("rate_limit_fallback_from") or "",
             "effort": state.get("effort") or "",
             "context": (state.get("context") or "").removeprefix(" · "),
         }
@@ -1916,6 +1935,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run one pcode conversation headless.")
     parser.add_argument("--id", required=True)
     parser.add_argument("--model", default="")
+    # Per-session effort override (e.g. from Conductor `start_session`); never persisted to prefs.
+    parser.add_argument("--effort", default="")
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--resume")
     parser.add_argument("--fork", action="store_true")
@@ -1936,7 +1957,7 @@ def _parser() -> argparse.ArgumentParser:
     # Local task ID claimed by the starter (`pcode --task ID`); bound once the
     # session is created, and released if the host exits before creating one.
     parser.add_argument("--task")
-    # Global Conductor host (no coding/shell/file tools; workspace control RPCs).
+    # Global Conductor host (file/shell tools for investigation; workspace control RPCs).
     parser.add_argument("--conductor", action="store_true")
     return parser
 
@@ -2013,6 +2034,11 @@ def fork_worktree(saved, workspace: Path) -> Path:
 def plan_startup(controller: SessionController, model: str | None, saved) -> None:
     """What `SessionHost.boot` builds: the model's runtime, or a preview until /model."""
     controller.model = model
+    controller.rate_limit_fallback_from = (
+        saved.info.rate_limit_fallback_from
+        if saved is not None and saved.info.model == model
+        else None
+    )
     controller._saved_session = saved
     controller.resuming = saved is not None
     controller._needs_runtime = bool(model)
@@ -2071,11 +2097,22 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         from pcode.conductor_tools import conductor_state_dir
         from pcode.profiles import DEFAULT_PROFILE_ID, apply_profile_env
 
-        workspace = args.workspace.resolve() if args.workspace else conductor_state_dir()
-        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
         chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
         resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
         active_profile_id = resolved_profile.profile.id
+        expected_workspace = conductor_state_dir(active_profile_id).resolve()
+        if args.workspace:
+            requested_ws = args.workspace.resolve()
+            cond_root = conductor_state_dir().resolve()
+            # If the caller passed another profile's Conductor directory (e.g. a stale `/restart`
+            # after switching profiles), align to the active profile's Conductor workspace.
+            if requested_ws == cond_root or cond_root in requested_ws.parents:
+                workspace = expected_workspace
+            else:
+                workspace = requested_ws
+        else:
+            workspace = expected_workspace
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
     else:
         workspace = args.workspace.resolve()
     task_project = workspace
@@ -2116,21 +2153,27 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 fork_keep_turn=args.fork_keep_turn,
             )
             try:
-                if profile is not None:
+                if conductor_mode and Path(saved.info.workspace).resolve() != workspace.resolve():
+                    # Never resume a Conductor session belonging to another profile.
+                    saved.abandon()
+                    saved = None
+                elif profile is not None:
                     workspace = remote_resume_workspace(saved.info, workspace, profile)
                 else:
                     workspace = Path(_resume_workspace(saved.info, workspace)).resolve()
                     if args.fork and args.worktree:
                         workspace = fork_worktree(saved, workspace)
             except BaseException:
-                saved.abandon()  # A copy made for this resume is removed, not left listed.
+                if saved is not None:
+                    saved.abandon()  # A copy made for this resume is removed, not left listed.
                 raise
-            entry.session_id = saved.info.id
-            entry.forked_from = saved.info.forked_from or ""
-            prompt = first_prompt(saved.info, saved.directory.parent)
-            first = "" if prompt.startswith("(") else prompt
-            entry.title = saved.info.name or saved.info.title or first
-            entry.updated = _activity_time(saved.info.updated)
+            if saved is not None:
+                entry.session_id = saved.info.id
+                entry.forked_from = saved.info.forked_from or ""
+                prompt = first_prompt(saved.info, saved.directory.parent)
+                first = "" if prompt.startswith("(") else prompt
+                entry.title = saved.info.name or saved.info.title or first
+                entry.updated = _activity_time(saved.info.updated)
         elif profile is not None:
             # Never the shared checkout, even from inside a linked worktree.
             workspace, session_id = _enter_worktree(
@@ -2165,10 +2208,15 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         controller._session_id = session_id
         controller.worktree_owner = session_id
         controller.task_id = pending_task_id
-        # The host this one replaced hands over a started task's effort.
+        # The host this one replaced hands over a started task's or session's effort.
         if host.carried is not None and (carried_effort := host.carried.pop("effort", None)):
             controller.session_effort = carried_effort
-        if pending_task_id:
+        explicit_effort = (getattr(args, "effort", "") or "").strip().lower()
+        from pcode.preferences import EFFORTS
+
+        if explicit_effort in EFFORTS:
+            controller.session_effort = explicit_effort
+        elif pending_task_id and not controller.session_effort:
             from pcode.tasks import TaskError, TaskStore
 
             with contextlib.suppress(OSError, TaskError):
@@ -2253,7 +2301,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         "workspace": controller.workspace,
         "resume": entry.session_id,
         "session_dir": controller.session_dir,
-        "sandbox": None if (profile is not None or conductor_mode) else sandbox.is_enabled(),
+        "sandbox": None if profile is not None else sandbox.is_enabled(),
         "no_worktree": True if conductor_mode else False,
         "conductor": conductor_mode,
         "profile": profile,

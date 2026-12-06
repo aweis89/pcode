@@ -265,6 +265,7 @@ class RemoteController:
         self.arguments: dict[str, list[str]] = {}
         self.state: dict = {}
         self.model: str | None = None
+        self.rate_limit_fallback_from: str | None = None
         self.workspace = Path.cwd()
         self.session_dir: Path | None = None
         self.save_sessions = True
@@ -302,7 +303,7 @@ class RemoteController:
         except OSError as error:
             raise HostError(f"Cannot reach the session host at {path}: {error}") from error
         try:
-            writer.write(dumps({"type": "hello", "protocol": PROTOCOL}))
+            writer.write(dumps({"type": "hello", "protocol": PROTOCOL, "prompt_source": True}))
             await writer.drain()
             reply = await read_message(reader)
         except (OSError, ValueError) as error:
@@ -431,6 +432,7 @@ class RemoteController:
     def apply_state(self, state: dict) -> None:
         self.state = state
         self.model = state.get("model")
+        self.rate_limit_fallback_from = state.get("rate_limit_fallback_from") or None
         self.workspace = Path(state.get("workspace") or self.workspace)
         was_pending = self.startup_pending
         self.startup_pending = bool(state.get("startup_pending"))
@@ -664,6 +666,7 @@ def app_host_id(directory: Path | None = None) -> str | None:
 def spawn_host(
     *,
     model: str | None = None,
+    effort: str | None = None,
     workspace: Path,
     resume: str | None = None,
     session_dir: Path | None = None,
@@ -707,6 +710,8 @@ def spawn_host(
         "--workspace",
         str(workspace),
     ]
+    if effort:
+        argv += ["--effort", effort]
     handover = None
     if carry:
         handover = write_carry(carry, identity, directory)
@@ -1021,7 +1026,7 @@ async def _host_peer(entry: HostEntry, timeout: float = 5.0):
     async def hello():
         reader, writer = await asyncio.open_unix_connection(str(entry.socket), limit=LINE_LIMIT)
         try:
-            writer.write(dumps({"type": "hello", "protocol": PROTOCOL}))
+            writer.write(dumps({"type": "hello", "protocol": PROTOCOL, "prompt_source": True}))
             await writer.drain()
             reply = await read_message(reader)
             if reply is None or reply.get("type") != "ready":

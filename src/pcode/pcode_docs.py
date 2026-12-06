@@ -9,9 +9,14 @@ model explicitly loads `pcode_docs`.
 from __future__ import annotations
 
 import difflib
+import functools
 import importlib.util
 import math
+import os
 import re
+import subprocess
+import sys
+import tempfile
 from collections import Counter
 from dataclasses import KW_ONLY, dataclass, field
 from pathlib import Path
@@ -24,8 +29,8 @@ from pcode.ext import EXTENSION_GUIDE
 
 PCODE_DOCS_ID = "pcode_docs"
 PCODE_DOCS_DESCRIPTION = (
-    "Search and read pcode's own documentation (commands, configuration, keybindings, "
-    "sessions, MCP, providers, extensions, and harness capabilities). Load when asked "
+    "Search and read pcode's own documentation (commands, CLI flags, configuration, "
+    "keybindings, sessions, MCP, providers, extensions, and harness capabilities). Load when asked "
     "how pcode works, how to configure or extend it, or to look up pcode features."
 )
 PCODE_DOCS_INSTRUCTIONS = (
@@ -33,9 +38,23 @@ PCODE_DOCS_INSTRUCTIONS = (
     "- Call `search_pcode_docs(query)` to find relevant sections by keyword or command name.\n"
     "- Call `read_pcode_docs()` with an empty path to list all available documents.\n"
     "- Call `read_pcode_docs(path)` with a doc path (e.g. `docs/mcp.md`, `extension_guide.md`, "
-    "`README.md`) to read the whole document, or a heading outline if it exceeds 50,000 chars.\n"
+    "`README.md`, `reference/cli.md` for command-line flags) to read the whole document, or a "
+    "heading outline if it exceeds 50,000 chars.\n"
     "- Call `read_pcode_docs('doc_path#anchor')` to read a specific section and its subsections."
 )
+
+# The wheel ships README.md and docs/**/*.md here (see pyproject.toml), laid out
+# like a checkout, so an install without git still serves version-matched docs.
+BUNDLED_DOCS_DIR = Path(__file__).resolve().with_name("_docs")
+CLI_REFERENCE_PATH = "reference/cli.md"
+# (heading, arguments): help captured from the installed `pcode` for the CLI reference.
+CLI_HELP_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("pcode", ("--help",)),
+    ("pcode task", ("task", "--help")),
+    ("pcode app-ui", ("app-ui", "--help")),
+)
+_HELP_SCRIPT = "import sys; sys.argv[0] = 'pcode'; from pcode.cli import main; main()"
+HELP_TIMEOUT = 30.0
 
 MAX_DOC_CHARS = 50_000
 DEFAULT_SEARCH_LIMIT = 10
@@ -337,6 +356,77 @@ def detect_repo_root() -> Path | None:
     return None
 
 
+def bundled_docs_root() -> Path | None:
+    """The docs packaged inside an installed wheel, or None when absent."""
+    return BUNDLED_DOCS_DIR if BUNDLED_DOCS_DIR.is_dir() else None
+
+
+def installed_version() -> str:
+    """The installed pcode distribution version, or `unknown`."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("pcode")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def _run_help(args: tuple[str, ...]) -> str:
+    """Capture `pcode ARGS` output from this interpreter, so it matches the installed code."""
+    env = {**os.environ, "COLUMNS": "100", "NO_COLOR": "1", "PYTHON_COLORS": "0"}
+    try:
+        # A private empty cwd: `pcode --help` reads the current project's
+        # preferences, and `-P` keeps the cwd off sys.path so a shared temp
+        # directory cannot plant modules.
+        with tempfile.TemporaryDirectory(prefix="pcode-help-") as cwd:
+            result = subprocess.run(
+                [sys.executable, "-P", "-c", _HELP_SCRIPT, *args],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                cwd=cwd,
+                env=env,
+                timeout=HELP_TIMEOUT,
+                check=False,
+            )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"(unavailable: {error})"
+    output = result.stdout.strip()
+    if result.returncode != 0 or not output:
+        detail = (result.stderr.strip().splitlines() or [f"exit {result.returncode}"])[-1]
+        return f"(unavailable: {detail})"
+    return output
+
+
+@functools.cache
+def cli_reference() -> str:
+    """Markdown of the installed `pcode` command-line help, generated once per process."""
+    from pcode.config import PROJECT_USAGE
+    from pcode.config import USAGE as CONFIG_USAGE
+
+    parts = [
+        "# Command-line reference",
+        "",
+        f"Help text of the installed pcode {installed_version()}, captured from its own "
+        "`--help` output, so flags and subcommands match this version exactly.",
+    ]
+    for heading, args in CLI_HELP_COMMANDS:
+        parts += ["", f"## {heading}", "", "```text", _run_help(args), "```"]
+    parts += [
+        "",
+        "## pcode config",
+        "",
+        "Read and change global defaults without starting a session. Every settings key is "
+        "listed in `docs/configuration.md#settings-reference`.",
+        "",
+        "```text",
+        f"pcode {CONFIG_USAGE}",
+        f"pcode {PROJECT_USAGE}",
+        "```",
+    ]
+    return "\n".join(parts) + "\n"
+
+
 def _harness_package_dir() -> Path | None:
     """Return the installed `pydantic_ai_harness` package directory, or None."""
     try:
@@ -450,8 +540,9 @@ class DocsIndex:
         harness_docs = [doc for doc in self.docs if doc.category == "harness"]
 
         lines: list[str] = [
-            "Available pcode documentation (pass a path to `read_pcode_docs`, "
-            "or search across all sections with `search_pcode_docs`):"
+            f"Installed pcode version: {installed_version()}. Available pcode documentation "
+            "(pass a path to `read_pcode_docs`, or search across all sections with "
+            "`search_pcode_docs`):"
         ]
 
         if pcode_docs:
@@ -492,6 +583,7 @@ class DocsIndex:
             f"docs/{lower}",
             f"docs/{lower}.md",
             f"harness/{lower}.md",
+            f"reference/{lower}.md",
         ]
         if lower.endswith("/readme.md"):
             candidates.append(f"{lower.removesuffix('/readme.md')}.md")
@@ -675,12 +767,18 @@ def build_index(
     include_harness_docs: bool = True,
     max_chars: int = MAX_DOC_CHARS,
     auto_detect_repo: bool = True,
+    include_cli_reference: bool = True,
 ) -> DocsIndex:
-    """Discover and index pcode's documentation and optional Harness capability READMEs."""
+    """Discover and index pcode's documentation and optional Harness capability READMEs.
+
+    Docs come from the source checkout when running from one, else from the copy
+    bundled in the installed wheel. `include_cli_reference` adds `reference/cli.md`,
+    generated from the installed `pcode --help` output.
+    """
     if repo_root is not None:
         root = repo_root
     elif auto_detect_repo:
-        root = detect_repo_root()
+        root = detect_repo_root() or bundled_docs_root()
     else:
         root = None
     guide = extension_guide_path if extension_guide_path is not None else EXTENSION_GUIDE
@@ -712,7 +810,12 @@ def build_index(
                 rel = md_file.relative_to(docs_dir).as_posix()
                 add(f"docs/{rel}", md_file, "pcode")
 
-    # 4. Installed pydantic_ai_harness capability READMEs (optional).
+    # 4. Generated command-line reference for the installed version.
+    if include_cli_reference:
+        seen.add(CLI_REFERENCE_PATH)
+        docs.append(_parse_markdown(CLI_REFERENCE_PATH, cli_reference(), "pcode"))
+
+    # 5. Installed pydantic_ai_harness capability READMEs (optional).
     if include_harness_docs:
         harness_dir = _harness_package_dir()
         if harness_dir is not None and harness_dir.is_dir():
@@ -723,6 +826,12 @@ def build_index(
                 add(f"harness/{cap_name}.md", readme, "harness")
 
     return DocsIndex(docs, max_chars=max_chars)
+
+
+@functools.cache
+def default_index() -> DocsIndex:
+    """The installation's docs index, built on first use and shared by Conductor's tools."""
+    return build_index()
 
 
 @dataclass
@@ -740,6 +849,7 @@ class PcodeDocs(AbstractCapability[Any]):
     include_harness_docs: bool = True
     max_chars: int = MAX_DOC_CHARS
     auto_detect_repo: bool = True
+    include_cli_reference: bool = True
     _: KW_ONLY
     id: str | None = PCODE_DOCS_ID
     description: str | None = PCODE_DOCS_DESCRIPTION
@@ -755,6 +865,7 @@ class PcodeDocs(AbstractCapability[Any]):
                 include_harness_docs=self.include_harness_docs,
                 max_chars=self.max_chars,
                 auto_detect_repo=self.auto_detect_repo,
+                include_cli_reference=self.include_cli_reference,
             )
         return self._index
 

@@ -59,6 +59,9 @@ class SessionInfo(BaseModel):
     turns: int = 0
     # Last settled request context label (e.g. "42k/200k") for instant UI preload.
     context: str | None = None
+    # Model this session auto-switched away from after hitting a rate limit; cleared
+    # when the user explicitly selects a model.
+    rate_limit_fallback_from: str | None = None
     input_tokens: int = 0
     output_tokens: int = 0
     # Defaulted, so a session written before cache accounting still loads.
@@ -68,6 +71,16 @@ class SessionInfo(BaseModel):
     # When the session was archived (`archive_session`); listings and pickers
     # hide it until `unarchive_session` clears it. Pcode.app reads it too.
     archived_at: str | None = None
+
+    @property
+    def has_activity(self) -> bool:
+        """Whether this session has ever started a turn or been named/titled.
+
+        `turns` only counts completed turns, so a session whose first turn is
+        still running or was cancelled/interrupted/failed has `turns == 0` yet
+        still holds real history and checkpoints.
+        """
+        return self.turns > 0 or self.status != "new" or bool(self.name or self.title)
 
 
 def now() -> str:
@@ -157,6 +170,14 @@ def is_open(directory: Path) -> bool:
     return False
 
 
+def _has_transcript(directory: Path) -> bool:
+    """Whether `directory/transcript.jsonl` exists and has any recorded bytes."""
+    try:
+        return (directory / "transcript.jsonl").stat().st_size > 0
+    except OSError:
+        return False
+
+
 def sharing(
     workspace: Path, root: Path | None = None, exclude: str | None = None
 ) -> list[tuple[str, bool]]:
@@ -164,7 +185,8 @@ def sharing(
 
     A copied session (`--fork`, or one whose original was busy) shares that
     original's directory, so tidying a worktree on the way out has to ask this
-    first. One counts while it is open or has a finished turn to resume.
+    first. One counts while it is open or has activity (a turn, name/title, or
+    recorded transcript) to resume.
     """
     root = root or session_root()
     home = str(workspace.resolve())
@@ -172,8 +194,9 @@ def sharing(
     for info in list_sessions(root, include_archived=True):
         if info.workspace != home or info.id == exclude:
             continue
-        running = is_open(root / info.id)
-        if running or info.turns:
+        directory = root / info.id
+        running = is_open(directory)
+        if running or info.has_activity or _has_transcript(directory):
             found.append((info.id, running))
     return found
 
@@ -208,6 +231,7 @@ def delete_session(identity: str, root: Path | None = None) -> None:
         except SessionError:
             info = None
         shutil.rmtree(directory)
+    _forget_stopped(identity)
     if info is not None:
         # By the directory just removed: its refs are keyed by that id.
         forget_refs(info.model_copy(update={"id": identity}))
@@ -234,10 +258,32 @@ def _set_archived(identity: str, root: Path | None, stamp: str | None) -> Sessio
         if bool(info.archived_at) != bool(stamp):
             info = info.model_copy(update={"archived_at": stamp})
             write_info(directory, info)
+    if stamp is not None:
+        _forget_stopped(info.id)
     # After the manifest, and even when it was already in this state: a task
     # bound since, or a task store update that failed last time, is caught up.
     _archive_tasks(info, archived=stamp is not None)
     return info
+
+
+def is_archived(identity: str | None, root: Path | None = None) -> bool:
+    """Whether `identity`'s manifest marks it archived (False if absent or unreadable)."""
+    if not identity:
+        return False
+    try:
+        return bool(read_info((root or session_root()) / identity).archived_at)
+    except SessionError, OSError:
+        return False
+
+
+def _forget_stopped(identity: str) -> None:
+    """Drop any remembered `/attach` stopped-host entry for `identity`."""
+    from pcode.host_protocol import forget_stopped
+
+    try:
+        forget_stopped(identity)
+    except OSError:
+        pass
 
 
 def _archive_tasks(info: SessionInfo, *, archived: bool) -> None:
@@ -951,7 +997,9 @@ class SavedSession(SessionJournal):
     def __init__(self, directory: Path, info: SessionInfo) -> None:
         super().__init__(directory, info)
         directory.chmod(0o700)
-        self.lock = FileLock(directory / ".lock", mode=0o600)
+        # Not thread-local: `is_locked` must say this process holds it from any
+        # thread (`worktree._reopened_elsewhere`).
+        self.lock = FileLock(directory / ".lock", mode=0o600, thread_local=False)
         try:
             self.lock.acquire(timeout=0)
         except Timeout:
@@ -1263,6 +1311,14 @@ class SavedSession(SessionJournal):
             if snapshot is not None:
                 return snapshot.messages
         return []
+
+    def is_empty(self) -> bool:
+        """Whether this session has never had a turn, title, or transcript event."""
+        return (
+            not self.info.has_activity
+            and not self.tree.nodes
+            and not _has_transcript(self.directory)
+        )
 
     def close(self) -> None:
         self.lock.release()

@@ -1910,7 +1910,7 @@ private final class PCodeDiffSideBySideRowView: NSView, PCodeDiffReusableRowView
 /// Native AppKit virtualized diff document view with responsive scrolling (`prepareContent(in:)`),
 /// view pooling, targeted syntax-highlight redraws, and 120Hz `CADisplayLink` follow glide.
 @MainActor
-final class PCodeDiffDocumentView: NSView {
+final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override class var isCompatibleWithResponsiveScrolling: Bool { true }
@@ -2001,7 +2001,12 @@ final class PCodeDiffDocumentView: NSView {
     /// Responsive-scrolling hook: AppKit passes the visible rect plus its own overscan band.
     override func prepareContent(in rect: NSRect) {
         super.prepareContent(in: rect)
-        mountViews(in: rect)
+        mountViews(in: pcodeEffectivePrepareRect(for: rect))
+    }
+
+    func reconcileVirtualizedViewport() {
+        mountViews(in: viewportRect)
+        (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -2109,7 +2114,7 @@ final class PCodeDiffDocumentView: NSView {
 
         // Reconcile mounted views in-place instead of wholesale unmount/remount,
         // preserving hover state and CoreAnimation pulsing dots across updates.
-        mountViews(in: visibleRect, reconfigureExisting: true)
+        mountViews(in: viewportRect, reconfigureExisting: true)
         (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader(forceReconfigure: true)
     }
 
@@ -2146,7 +2151,7 @@ final class PCodeDiffDocumentView: NSView {
             resetToStreamingGlide()
             stopDisplayLink()
             setClipOriginY(maxOriginY, in: scrollView)
-            mountViews(in: visibleRect)
+            mountViews(in: viewportRect)
             (scrollView as? PCodeDiffScrollView)?.updateStickyHeader()
         }
     }
@@ -2177,7 +2182,7 @@ final class PCodeDiffDocumentView: NSView {
                     }
                     guard let sv = self.enclosingScrollView else { return }
                     sv.reflectScrolledClipView(sv.contentView)
-                    self.mountViews(in: self.visibleRect)
+                    self.mountViews(in: self.viewportRect)
                     (sv as? PCodeDiffScrollView)?.updateStickyHeader()
                 }
             }
@@ -2185,7 +2190,7 @@ final class PCodeDiffDocumentView: NSView {
             scrollAnimationGeneration += 1
             isAnimatingScrollToFile = false
             setClipOriginY(clampedY, in: scrollView)
-            mountViews(in: visibleRect)
+            mountViews(in: viewportRect)
             (scrollView as? PCodeDiffScrollView)?.updateStickyHeader()
         }
         return true
@@ -2257,7 +2262,7 @@ final class PCodeDiffDocumentView: NSView {
 
     func handleClipBoundsDidChange() {
         guard programmaticScrollDepth == 0 else { return }
-        mountViews(in: visibleRect)
+        mountViews(in: viewportRect)
         (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader()
 
         guard !isAnimatingScrollToFile else { return }
@@ -2297,8 +2302,6 @@ final class PCodeDiffDocumentView: NSView {
             }
             pushHorizontalOffsetsToMountedRows()
         }
-        mountViews(in: visibleRect)
-        (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader()
     }
 
     private func ensureDisplayLinkRunning() {
@@ -2334,7 +2337,7 @@ final class PCodeDiffDocumentView: NSView {
         let targetY = max(0, min(maxOriginY, round((maxOriginY - remaining) * scale) / scale))
 
         setClipOriginY(targetY, in: scrollView)
-        mountViews(in: visibleRect)
+        mountViews(in: viewportRect)
         (scrollView as? PCodeDiffScrollView)?.updateStickyHeader()
 
         if !smoothGlide.isActive {
@@ -2353,6 +2356,9 @@ final class PCodeDiffDocumentView: NSView {
     }
 
     // MARK: - View Mounting & Pooling
+
+    /// The clip view's viewport in document coordinates, ignoring ancestor clipping.
+    var viewportRect: CGRect { pcodeClipViewportRect }
 
     func mountViews(in rect: CGRect, reconfigureExisting: Bool = false) {
         let range = snapshot.visibleRange(in: rect)
@@ -2573,7 +2579,7 @@ final class PCodeDiffDocumentView: NSView {
 /// - Axis-latched horizontal trackpad scrolling (matching `PCodeHorizontalBlockScrollView`)
 /// - O(log F) floating sticky file header with smooth push-up transitions
 @MainActor
-final class PCodeDiffScrollView: NSScrollView {
+final class PCodeDiffScrollView: PCodeVirtualizedScrollView {
     let diffDocumentView: PCodeDiffDocumentView
     let stickyHeaderView = PCodeDiffFileHeaderRowView(frame: .zero)
 
@@ -2636,10 +2642,8 @@ final class PCodeDiffScrollView: NSScrollView {
         }
     }
 
-    override func layout() {
-        super.layout()
+    override func layoutVirtualizedContent() {
         diffDocumentView.handleViewportSizeChanged(newSize: contentSize)
-        updateStickyHeader()
     }
 
     func updateStickyHeader(forceReconfigure: Bool = false) {

@@ -162,6 +162,29 @@ struct PCodeCommandCatalogTests {
         #expect(catalog.completions(before: "why +zzz").isEmpty)
     }
 
+    @Test func btwCatalogOffersThreadCommandsOnlyWhenThreadIsShown() {
+        let models = ["anthropic:claude-opus", "openai:gpt-5"]
+        let withThread = PCodeCommandCatalog.btw(hasThread: true, models: models)
+        #expect(texts(withThread.completions(before: "/")) == [
+            "/merge", "/summarize", "/copy", "/stop", "/close", "/btw",
+        ])
+        #expect(texts(withThread.completions(before: "/su")) == ["/summarize"])
+        #expect(texts(withThread.completions(before: "/me")) == ["/merge"])
+        #expect(texts(withThread.completions(before: "/si")) == ["/btw"])
+        #expect(withThread.completions(before: "/help").isEmpty)
+        #expect(withThread.completions(before: "/summarize focus").isEmpty)
+        #expect(texts(withThread.completions(before: "check $claude")) == ["$anthropic:claude-opus"])
+        #expect(texts(withThread.completions(before: "/btw $gpt")) == ["$openai:gpt-5"])
+        #expect(texts(withThread.completions(before: "check +hi")) == ["high"])
+
+        let newThread = PCodeCommandCatalog.btw(hasThread: false, models: models)
+        #expect(texts(newThread.completions(before: "/")) == ["/stop", "/close", "/btw"])
+        #expect(newThread.completions(before: "/merge").isEmpty)
+        #expect(newThread.completions(before: "/summarize").isEmpty)
+        #expect(newThread.completions(before: "/copy").isEmpty)
+        #expect(texts(newThread.completions(before: "why $gpt")) == ["$openai:gpt-5"])
+    }
+
     // MARK: Handling
 
     @Test func handlingMirrorsRunsInTerminal() throws {

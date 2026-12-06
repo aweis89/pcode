@@ -142,4 +142,73 @@ struct PCodePastedImageTests {
         #expect(files.map(\.reference) == ["/tmp/one.png", "\"/tmp/two words.jpg\""])
         #expect(files.allSatisfy { $0.savedPath == nil })
     }
+
+    @Test func transientPathPredicate() {
+        let shot = "/var/folders/ab/cd/T/TemporaryItems/NSIRD_screencaptureui_Xy12/Screenshot 2026-12-06 at 10.06.42 AM.png"
+        #expect(PCodePastedImage.isTransient(URL(fileURLWithPath: shot)))
+        #expect(!PCodePastedImage.isTransient(URL(fileURLWithPath: "/Users/me/Desktop/Screenshot.png")))
+        #expect(!PCodePastedImage.isTransient(URL(fileURLWithPath: "/var/folders/ab/cd/T/TemporaryItems/other.png")))
+        #expect(!PCodePastedImage.isTransient(URL(string: "https://example.com/TemporaryItems/NSIRD_x/a.png")!))
+    }
+
+    /// A screenshot thumbnail's file is gone soon after the drop, so it is
+    /// copied into the pastes directory and that copy is what gets named.
+    @Test func transientFileIsSavedAsAPaste() async throws {
+        let directory = temporaryDirectory()
+        let source = temporaryDirectory().appendingPathComponent("TemporaryItems/NSIRD_screencaptureui_test")
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: source.deletingLastPathComponent().deletingLastPathComponent())
+        }
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let shot = source.appendingPathComponent("Screenshot 2026-12-06 at 10.06.42 AM.png")
+        let data = png(width: 3, height: 2)
+        try data.write(to: shot)
+        let plain = URL(fileURLWithPath: "/tmp/one.png")
+
+        let board = NSPasteboard(name: .init("pcode-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.writeObjects([shot as NSURL, plain as NSURL])
+        let pasted: [PCodePastedImage.Pasted] = await withCheckedContinuation { continuation in
+            PCodePastedImage.paste(from: board, directory: directory) { pasted in
+                #expect(Thread.isMainThread)
+                continuation.resume(returning: pasted)
+            }
+        }
+        #expect(pasted.count == 2)
+        let saved = try #require(pasted.first?.savedPath)
+        #expect(saved.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL)
+        #expect(pasted.first?.reference == PCodePastedImage.reference(saved))
+        #expect(try Data(contentsOf: saved) == data)
+        #expect(pasted.last == PCodePastedImage.Pasted(reference: "/tmp/one.png", savedPath: nil, unsendable: nil))
+
+        // The synchronous path does the same, and an unreadable one keeps its path.
+        board.clearContents()
+        board.writeObjects([shot as NSURL])
+        #expect(PCodePastedImage.paste(from: board, directory: directory).first?.savedPath == saved)
+        try FileManager.default.removeItem(at: shot)
+        let gone = PCodePastedImage.paste(from: board, directory: directory)
+        #expect(gone == [PCodePastedImage.Pasted(reference: PCodePastedImage.reference(shot), savedPath: nil, unsendable: nil)])
+    }
+
+    /// A screen recording shares the thumbnail's folder; it is not read, just named.
+    @Test func transientRecordingKeepsItsPath() throws {
+        let directory = temporaryDirectory()
+        let source = temporaryDirectory().appendingPathComponent("TemporaryItems/NSIRD_screencaptureui_test")
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: source.deletingLastPathComponent().deletingLastPathComponent())
+        }
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let movie = source.appendingPathComponent("Recording.mov")
+        try png(width: 3, height: 2).write(to: movie)
+        let board = NSPasteboard(name: .init("pcode-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.writeObjects([movie as NSURL])
+        let pasted = PCodePastedImage.paste(from: board, directory: directory)
+        #expect(pasted == [PCodePastedImage.Pasted(reference: PCodePastedImage.reference(movie), savedPath: nil, unsendable: nil)])
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
 }

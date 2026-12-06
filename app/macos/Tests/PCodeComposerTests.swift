@@ -895,6 +895,69 @@ struct PCodeComposerTests {
         #expect(S.btwTargeted("is $foo: set", target: "+high") == "+high is $foo: set")
     }
 
+    @MainActor
+    @Test func btwCompletionCatalogSyncsWithThreadAndModels() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        session.asideOrder = ["a1"]
+        session.asides = ["a1": ["id": "a1", "thread": "t1", "question": "Why?", "status": "answered", "read": true]]
+
+        // New side thread: thread-only commands aren't offered yet.
+        session.startNewBtwThread()
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.rows.map(\.display) == ["/stop", "/close", "/btw"])
+        session.btwCompletion.update(text: "/su", caret: 3)
+        #expect(session.btwCompletion.rows.isEmpty)
+
+        // Switching to a real thread closes any open menu and unlocks thread commands.
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.isOpen)
+        session.openBtw(thread: "t1", focusInput: false)
+        #expect(!session.btwCompletion.isOpen)
+        session.btwCompletion.update(text: "/su", caret: 3)
+        #expect(session.btwCompletion.rows.map(\.display) == ["/summarize"])
+        session.btwCompletion.update(text: "/me", caret: 3)
+        #expect(session.btwCompletion.rows.map(\.display) == ["/merge"])
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.rows.map(\.display) == [
+            "/merge", "/summarize", "/copy", "/stop", "/close", "/btw",
+        ])
+
+        // Model list updates flow into `/btw` completion too.
+        session.catalogChanged([
+            "commands": [],
+            "models": ["anthropic:claude-opus", "openai:gpt-5"],
+        ])
+        session.btwCompletion.update(text: "explain $gpt", caret: 12)
+        #expect(session.btwCompletion.rows.map(\.insertion) == ["$openai:gpt-5"])
+
+        // Dismiss suppresses only the current text until reopen, text change, or close/reopen.
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.chosen == nil)
+        #expect(session.btwCompletion.offered?.display == "/merge")
+        session.btwCompletion.move(1)
+        #expect(session.btwCompletion.chosen?.display == "/merge")
+        session.btwCompletion.dismiss()
+        #expect(!session.btwCompletion.isOpen)
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(!session.btwCompletion.isOpen)
+        session.btwCompletion.reopen(text: "/", caret: 1)
+        #expect(session.btwCompletion.isOpen)
+
+        // Closing and reopening `/btw` clears dismissed state so `/` opens again.
+        session.btwCompletion.dismiss()
+        session.closeBtw()
+        #expect(!session.btwCompletion.isOpen)
+        session.openBtw(thread: "t1", focusInput: false)
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.isOpen)
+        session.closeBtw()
+    }
+
     // MARK: Blank pane
 
     @Test func newPaneWithNothingSentIsBlank() {
@@ -1079,5 +1142,64 @@ struct PCodeComposerTests {
         #expect(seeded.pendingEffort == "high")
         #expect(!seeded.isBusy)
         #expect(!seeded.hasSentInput)
+    }
+
+    @Test func relaunchDecisionFailsOnceAutomaticRetriesAreExhausted() {
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .starting, relaunchAttempts: 0, maxAttempts: 2, isManual: false
+            ) == .keepWaiting)
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .reconnecting("stopped"), relaunchAttempts: 0, maxAttempts: 2, isManual: false
+            ) == .keepWaiting)
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .failed("No session matching '819cd77e'."),
+                relaunchAttempts: 0, maxAttempts: 2, isManual: false
+            ) == .relaunched(attempt: 1, maxAttempts: 2))
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .failed("No session matching '819cd77e'."),
+                relaunchAttempts: 1, maxAttempts: 2, isManual: false
+            ) == .relaunched(attempt: 2, maxAttempts: 2))
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .failed("No session matching '819cd77e'."),
+                relaunchAttempts: 2, maxAttempts: 2, isManual: false
+            ) == .failed("No session matching '819cd77e'."))
+        // Manual Reopen still forces a relaunch even after automatic retries were exhausted.
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .failed("No session matching '819cd77e'."),
+                relaunchAttempts: 2, maxAttempts: 2, isManual: true
+            ) == .relaunched(attempt: 1, maxAttempts: 2))
+    }
+
+    @Test func stoppedSessionRefusesRelaunchAndManualReopenRoutesThroughTranscript() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "test-relaunch-guard",
+            seed: PCodeSessionSeed())
+
+        // While still starting, an automatic relaunch check waits without spawning.
+        #expect(session.requestRelaunch(isManual: false) == .keepWaiting)
+
+        // Manual reopen routes through `transcript.reopenHost()` when wired so the
+        // transcript enters `.relaunching` before spawning.
+        var transcriptReopened = false
+        session.transcript.onRequestRelaunch = { isManual, _ in
+            transcriptReopened = isManual
+            return .relaunched(attempt: 1, maxAttempts: 2)
+        }
+        session.triggerManualReopen()
+        #expect(transcriptReopened)
+        #expect(session.transcript.connectionState == .relaunching(attempt: 1, maxAttempts: 2))
+
+        // After stop(), delayed relaunch ticks must return `.failed` instead of spawning.
+        session.stop()
+        #expect(session.requestRelaunch(isManual: false) == .failed("The pane closed."))
+        #expect(session.requestRelaunch(isManual: true) == .failed("The pane closed."))
     }
 }

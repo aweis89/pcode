@@ -1,0 +1,133 @@
+import asyncio
+import json
+
+from pydantic_ai import Agent
+from pydantic_ai.messages import (
+    ModelResponse,
+    NativeToolCallPart,
+    PartEndEvent,
+    TextPart,
+    ToolCallPart,
+)
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+from pcode.host import OBSERVER_SKIPPED_KINDS
+from pcode.host_protocol import EVENT_TYPES
+from pcode.live import AgentRuntime
+from pcode.response_boundary import ResponseBoundary
+from pcode.runtime import Message, ResponseEnd
+from pcode.sessions import SavedSession
+from pcode.stream_events import EventTranslator
+
+
+def two_responses(calls):
+    async def model(messages, info):
+        calls.append(len(messages))
+        if len(calls) == 1:
+            yield "Checking the answer:"
+            yield {0: DeltaToolCall(name="lookup", json_args="{}")}
+        else:
+            yield "It is 42."
+
+    agent = Agent(FunctionModel(stream_function=model))
+
+    @agent.tool_plain
+    def lookup() -> str:
+        return "42"
+
+    return agent
+
+
+def journal(session) -> list[dict]:
+    lines = (session.directory / "transcript.jsonl").read_text().splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_each_response_end_is_journaled_between_its_text_and_the_next_request(tmp_path):
+    async def run():
+        session = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+        runtime = AgentRuntime(two_responses([]), session)
+        events = [event async for event in runtime.stream("What is it?")]
+        runtime.close()
+        return session, events
+
+    session, events = asyncio.run(run())
+
+    # Journal only: an attached client running older code cannot decode a new kind.
+    assert not any(isinstance(event, ResponseEnd) for event in events)
+    assert "ResponseEnd" not in EVENT_TYPES
+    assert "ResponseEnd" in OBSERVER_SKIPPED_KINDS
+
+    kinds = ("Message", "ToolStarted", "ToolSummary", "ResponseEnd", "turn_completed")
+    records = [record for record in journal(session) if record["kind"] in kinds]
+    order = [record["kind"] for record in records]
+    # The text that led into a tool call is followed by a boundary that says
+    # so; the text the model stopped on is followed by one with no calls left.
+    assert order.index("Message") < order.index("ResponseEnd") < order.index("ToolSummary")
+    assert order[-3:] == ["Message", "ResponseEnd", "turn_completed"]
+    first, last = (record for record in records if record["kind"] == "ResponseEnd")
+    # The function model reports no finish reason, as some providers do not:
+    # `tool_calls` is what says whether the model stopped.
+    assert (first["finish_reason"], first["tool_calls"], first["state"]) == ("", 1, "complete")
+    assert (last["finish_reason"], last["tool_calls"], last["state"]) == ("", 0, "complete")
+    assert first["run_id"] == last["run_id"] == records[0]["run_id"]
+    assert first["model"]
+
+
+def test_an_unsaved_run_drops_the_boundary_without_drawing_it():
+    async def run():
+        runtime = AgentRuntime(two_responses([]))
+        return [event async for event in runtime.stream("What is it?")]
+
+    events = asyncio.run(run())
+
+    assert [event.markdown for event in events if isinstance(event, Message)] == [
+        "Checking the answer:",
+        "It is 42.",
+    ]
+    assert not any(isinstance(event, ResponseEnd) for event in events)
+
+
+def test_a_provider_phase_label_is_kept_on_the_message():
+    translator = EventTranslator.__new__(EventTranslator)
+    translator.emitted_text = False
+
+    labeled = TextPart("Done.", provider_details={"phase": "final_answer"})
+    plain = TextPart("Looking.")
+    odd = TextPart("Hm.", provider_details={"phase": 3})
+
+    def messages(part):
+        return list(translator.on_part_end(PartEndEvent(index=0, part=part)))
+
+    assert messages(labeled) == [Message("Done.", "final_answer")]
+    assert messages(plain) == [Message("Looking.")]
+    assert messages(odd) == [Message("Hm.")]
+
+
+class TypedCallPart(ToolCallPart):
+    """Stands in for the subclasses Pydantic AI narrows calls to (`read_file`, ...)."""
+
+
+def test_typed_calls_count_and_provider_run_calls_do_not():
+    emitted = []
+
+    class Context:
+        async def emit(self, event):
+            emitted.append(event)
+
+    response = ModelResponse(
+        parts=[
+            TextPart("Checking:"),
+            TypedCallPart("read_file", {"path": "a"}),
+            ToolCallPart("shell", {"command": "ls"}),
+            NativeToolCallPart("web_search", {"query": "x"}),
+        ]
+    )
+
+    async def run():
+        return await ResponseBoundary().after_model_request(
+            Context(), request_context=None, response=response
+        )
+
+    assert asyncio.run(run()) is response
+    assert [event.tool_calls for event in emitted] == [2]

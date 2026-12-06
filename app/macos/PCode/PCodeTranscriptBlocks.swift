@@ -2231,7 +2231,8 @@ private final class PCodeTableGridView: NSView {
             guard index < storage.length else { return nil }
             let raw = storage.attribute(.link, at: index, effectiveRange: nil)
             let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))
-            guard let url, PCodeTranscriptMarkdown.isAllowedLinkURL(url) else { return nil }
+            guard let url, PCodeTranscriptMarkdown.isAllowedLinkURL(url) || PCodePathLink.isMarker(url)
+            else { return nil }
             return url
         }
     }
@@ -2348,8 +2349,10 @@ private final class PCodeTableGridView: NSView {
     }
 
     func linkURL(at point: CGPoint) -> URL? {
-        guard bounds.contains(point), let (cell, origin) = cell(near: point) else { return nil }
-        return cell.linkURL(at: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+        guard bounds.contains(point), let (cell, origin) = cell(near: point),
+              let url = cell.linkURL(at: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+        else { return nil }
+        return PCodePathLink.resolvedLinkURL(url, in: self)
     }
 }
 
@@ -2866,10 +2869,23 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return 0
     }
 
+    /// A sub-agent stays visually active while either it or any of its nested calls is running.
+    static func isEffectivelyRunning(_ call: PCodePeekToolCall) -> Bool {
+        call.isRunning || (call.isDelegate && (call.nestedSummary?.runningCount ?? 0) > 0)
+    }
+
+    /// Settled, collapsed sub-agents and background shell jobs share the quiet visual weight
+    /// of collapsed tool pills: no card fill at rest, muted outline mark, lighter regular text,
+    /// while keeping the same single-line height as their running state.
+    static func isQuiet(_ call: PCodePeekToolCall, isExpanded: Bool) -> Bool {
+        !isExpanded && !isEffectivelyRunning(call) && (call.isDelegate || call.isBackgroundJob)
+    }
+
     /// The last non-blank line a running shell-like call has printed, bounded for one row;
-    /// nil for any other call (a sub-agent's report is not a stream) or before output.
+    /// nil for delegates, background jobs (whose height must stay a fixed single line), any
+    /// other call, or before output.
     static func latestOutputLine(for call: PCodePeekToolCall) -> String? {
-        guard call.isRunning, call.isShellLike, !call.isDelegate else { return nil }
+        guard call.isRunning, call.isShellLike, !call.isDelegate, !call.isBackgroundJob else { return nil }
         guard let line = call.output.split(separator: "\n").last(where: {
             !$0.trimmingCharacters(in: .whitespaces).isEmpty
         }) else { return nil }
@@ -2877,13 +2893,15 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return text.count > 200 ? String(text.prefix(200)) + "…" : text
     }
 
-    /// The settled row's mark: a calm neutral check for regular tools, `person.2` for
-    /// sub-agents (matching Activity and Inspector), a delicate outline cross for a tool
-    /// failure, or an outline exclamation for a command that ran and exited non-zero.
+    /// The settled row's mark: a muted outline check for settled sub-agents and background
+    /// jobs (matching quiet tool pills), a filled check for regular tools, a delicate outline
+    /// cross for a tool failure, or an outline exclamation for a non-zero exit.
     static func settledMark(for call: PCodePeekToolCall) -> (symbol: String, label: String, pointSize: CGFloat, weight: NSFont.Weight) {
         if call.failed { return ("xmark.circle", "Failed", 10, .regular) }
-        if call.isDelegate { return ("person.2", "Sub-agent", 9.5, .medium) }
         if call.exitedNonZero { return ("exclamationmark.circle", "Exited \(call.exitCode ?? 0)", 10, .regular) }
+        if call.isDelegate || call.isBackgroundJob {
+            return ("checkmark.circle", call.isDelegate ? "Sub-agent completed" : "Succeeded", 9.5, .regular)
+        }
         return ("checkmark.circle.fill", "Succeeded", 10, .medium)
     }
 
@@ -2902,6 +2920,87 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         style.lineBreakMode = isExpanded ? .byWordWrapping : .byTruncatingTail
 
         let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
+        let running = Self.isEffectivelyRunning(call)
+        let quiet = Self.isQuiet(call, isExpanded: isExpanded)
+
+        // Sub-agents render as one steady line when collapsed: live ticker while running,
+        // quiet weight + tool count once settled (duration sits in the right-aligned column).
+        if call.isDelegate && !isExpanded {
+            let bodyFont = typography.codeNSFont(scale: 0.80)
+            let headFont = quiet
+                ? bodyFont
+                : typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight)
+            let headColor: NSColor
+            if running {
+                headColor = theme.accent
+            } else if call.failed {
+                headColor = theme.toolFailureForeground
+            } else {
+                headColor = theme.secondaryForeground.withAlphaComponent(0.92)
+            }
+            let sepAttrs: [NSAttributedString.Key: Any] = [
+                .font: bodyFont,
+                .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.42),
+                .paragraphStyle: style,
+            ]
+            out.append(NSAttributedString(
+                string: call.displayName,
+                attributes: [
+                    .font: headFont,
+                    .foregroundColor: headColor,
+                    .paragraphStyle: style,
+                ]))
+            if !summary.isEmpty {
+                let firstLine = summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? summary
+                let clipped = firstLine.count > 120 ? String(firstLine.prefix(120)) + "…" : firstLine
+                out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
+                out.append(NSAttributedString(
+                    string: clipped,
+                    attributes: [
+                        .font: quiet ? bodyFont : typography.codeNSFont(scale: 0.84),
+                        .foregroundColor: running
+                            ? theme.foreground.withAlphaComponent(0.92)
+                            : theme.secondaryForeground.withAlphaComponent(0.84),
+                        .paragraphStyle: style,
+                    ]))
+            }
+            if let nested = call.nestedSummary, nested.totalCount > 0 {
+                if running {
+                    if let ticker = nested.activeTicker, !ticker.isEmpty {
+                        out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
+                        out.append(NSAttributedString(
+                            string: ticker,
+                            attributes: [
+                                .font: bodyFont,
+                                .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
+                                .paragraphStyle: style,
+                            ]))
+                    }
+                } else {
+                    let countLabel = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
+                    out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
+                    out.append(NSAttributedString(
+                        string: countLabel,
+                        attributes: [
+                            .font: bodyFont,
+                            .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.72),
+                            .paragraphStyle: style,
+                        ]))
+                    if nested.failedCount > 0 {
+                        out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
+                        out.append(NSAttributedString(
+                            string: "\(nested.failedCount) failed",
+                            attributes: [
+                                .font: bodyFont,
+                                .foregroundColor: theme.toolFailureForeground,
+                                .paragraphStyle: style,
+                            ]))
+                    }
+                }
+            }
+            return out
+        }
+
         let rawDisplayName = call.displayName
         let isShellPrompt = rawDisplayName == "$"
         // Keep `"$"` for compact one-line commands; use `"shell"` when expanded (line 1 sits
@@ -2910,26 +3009,33 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             ? "shell"
             : rawDisplayName
         let nameColor: NSColor
-        if call.isRunning {
+        if running {
             nameColor = theme.accent
         } else if call.isDelegate {
             nameColor = call.failed
                 ? theme.toolFailureForeground
                 : theme.linkColor.withAlphaComponent(theme.isDark ? 0.92 : 0.88)
+        } else if quiet {
+            nameColor = call.failed
+                ? theme.toolFailureForeground
+                : theme.secondaryForeground.withAlphaComponent(0.92)
         } else {
             nameColor = theme.secondaryForeground
         }
+        let nameFont = quiet
+            ? typography.codeNSFont(scale: 0.80)
+            : typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight)
         out.append(NSAttributedString(
             string: displayName,
             attributes: [
-                .font: typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight),
+                .font: nameFont,
                 .foregroundColor: nameColor,
                 .paragraphStyle: style,
             ]))
 
         let leadSeparator = displayName == "$" ? " " : "  "
         if let badge = call.asyncBadgeText {
-            let badgeColor = call.isRunning
+            let badgeColor = running
                 ? theme.accent.withAlphaComponent(0.78)
                 : theme.secondaryForeground.withAlphaComponent(0.68)
             out.append(NSAttributedString(
@@ -2939,6 +3045,26 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                     .foregroundColor: badgeColor,
                     .paragraphStyle: style,
                 ]))
+        }
+
+        if isExpanded, call.isDelegate, let nested = call.nestedSummary, nested.totalCount > 0 {
+            let countLabel = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
+            out.append(NSAttributedString(
+                string: "  · \(countLabel)",
+                attributes: [
+                    .font: typography.codeNSFont(scale: 0.78),
+                    .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.72),
+                    .paragraphStyle: style,
+                ]))
+            if nested.failedCount > 0 {
+                out.append(NSAttributedString(
+                    string: " · \(nested.failedCount) failed",
+                    attributes: [
+                        .font: typography.codeNSFont(scale: 0.78),
+                        .foregroundColor: theme.toolFailureForeground,
+                        .paragraphStyle: style,
+                    ]))
+            }
         }
 
         if !summary.isEmpty {
@@ -2951,12 +3077,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 displaySummary = sep + (firstLine.count > 120 ? String(firstLine.prefix(120)) + "…" : firstLine)
             }
             let summaryColor: NSColor = call.isDelegate
-                ? theme.foreground.withAlphaComponent(call.isRunning ? 0.92 : 0.84)
-                : theme.secondaryForeground.withAlphaComponent(call.isRunning ? 0.95 : 0.85)
+                ? theme.foreground.withAlphaComponent(running ? 0.92 : 0.84)
+                : theme.secondaryForeground.withAlphaComponent(running ? 0.95 : (quiet ? 0.78 : 0.85))
             out.append(NSAttributedString(
                 string: displaySummary,
                 attributes: [
-                    .font: typography.codeNSFont(scale: 0.84),
+                    .font: typography.codeNSFont(scale: quiet ? 0.80 : 0.84),
                     .foregroundColor: summaryColor,
                     .paragraphStyle: style,
                 ]))
@@ -3097,7 +3223,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let showCopy = isExpanded && !textToCopy.isEmpty
         let showInspect = onInspect != nil
 
-        if call.isRunning {
+        let running = Self.isEffectivelyRunning(call)
+        let quiet = Self.isQuiet(call, isExpanded: isExpanded)
+        if running {
             iconView.isHidden = true
             spinnerView.isHidden = false
             spinnerView.startAnimating(color: theme.accent)
@@ -3111,17 +3239,17 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(cfg)
             if call.failed {
                 iconView.contentTintColor = theme.toolFailureForeground
-            } else if call.isDelegate {
-                iconView.contentTintColor = theme.linkColor.withAlphaComponent(theme.isDark ? 0.90 : 0.85)
             } else if call.exitedNonZero {
                 iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.72)
+            } else if quiet || call.isDelegate || call.isBackgroundJob {
+                iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.60)
             } else {
                 iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.8)
             }
         }
 
-        let showLiveElapsed = call.isRunning && call.startedAt != nil
-        let settledElapsedText: String? = call.isRunning ? nil : call.formattedElapsed
+        let showLiveElapsed = running && call.startedAt != nil
+        let settledElapsedText: String? = running ? nil : call.formattedElapsed
         let showsElapsed = showLiveElapsed || settledElapsedText != nil
         let copyWidth: CGFloat = showCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let inspectWidth: CGFloat = showInspect ? 20 : 0
@@ -3148,10 +3276,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let iconWidth: CGFloat = call.isDelegate ? 13 : 12
         iconView.frame = CGRect(x: iconX, y: floor((headerHeight - 12) * 0.5), width: iconWidth, height: 12)
         spinnerView.frame = CGRect(x: iconX, y: floor((headerHeight - 12) * 0.5), width: 12, height: 12)
+        let showRail = call.isDelegate && (running || isExpanded)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        delegateAccentRail.isHidden = !call.isDelegate
-        if call.isDelegate {
+        delegateAccentRail.isHidden = !showRail
+        if showRail {
             delegateAccentRail.frame = CGRect(x: 0, y: 0, width: 2.5, height: totalHeight)
         }
         CATransaction.commit()
@@ -3248,12 +3377,20 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         guard let theme = lastTheme else { return }
         let isDelegate = currentCall?.isDelegate == true
         let isFailed = currentCall?.failed == true
-        let isRunning = currentCall?.isRunning == true
+        let isRunning = currentCall.map(Self.isEffectivelyRunning) ?? false
+        let isQuietRow = currentCall.map { Self.isQuiet($0, isExpanded: lastIsExpanded) } ?? false
         let bgColor: NSColor?
         let borderWidth: CGFloat
         let borderColor: NSColor?
         let railColor: NSColor?
-        if isDelegate {
+        if isQuietRow {
+            // Settled sub-agents and background shell jobs rest borderless with no card fill,
+            // matching quiet tool pills while still lighting up on hover.
+            railColor = nil
+            bgColor = lastHovered ? theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068) : nil
+            borderWidth = 0
+            borderColor = nil
+        } else if isDelegate {
             let tintBase = isFailed ? theme.toolFailureForeground : theme.accent
             railColor = isFailed
                 ? theme.toolFailureForeground.withAlphaComponent(0.82)
@@ -3309,7 +3446,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner],
             animated: animated)
 
-        let effectiveStack: PCodeToolStackPosition = (lastIsExpanded || isDelegate) ? .standalone : lastStackPosition
+        let isBackgroundJob = currentCall?.isBackgroundJob == true
+        let effectiveStack: PCodeToolStackPosition = (lastIsExpanded || isDelegate || isBackgroundJob || isQuietRow) ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
                 layer?.backgroundColor = bgColor?.cgColor
@@ -3532,6 +3670,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsExpanded = false
     private var lastHovered = false
+    private var lastIsQuiet = false
     private var lastStackPosition: PCodeToolStackPosition = .standalone
     private var lastConfiguredGroupID: String?
     private var lastAbsorbPulse: UInt64 = 0
@@ -3542,6 +3681,22 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     override var isFlipped: Bool { true }
 
     static let rowHeight: CGFloat = 28
+    /// Height of a quiet collapsed pill (`isQuiet`): a faint one-line marker, not a card.
+    static let quietRowHeight: CGFloat = 22
+
+    /// A collapsed group of finished calls (with no live preview row) draws as a faint
+    /// marker: no fill at rest, lighter text and a muted icon. Failures keep their error
+    /// tint, and active, windowed, or expanded groups keep the card look.
+    static func isQuiet(_ payload: PCodeToolGroupPayload) -> Bool {
+        !payload.isExpanded && payload.runningCount == 0 && payload.windowEntries.isEmpty
+    }
+
+    /// Top-level quiet pills compress to `quietRowHeight`. Settled nested groups keep
+    /// `rowHeight` so restyling from card to quiet never alters their single-line height
+    /// beneath already-settled content.
+    static func usesQuietHeight(_ payload: PCodeToolGroupPayload) -> Bool {
+        isQuiet(payload) && !payload.isNestedGroup
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -3650,7 +3805,14 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         style.maximumLineHeight = lineHeight
         style.lineBreakMode = .byTruncatingTail
 
-        let headFont = typography.codeNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight)
+        let quiet = Self.isQuiet(payload)
+        let headFont = quiet
+            ? typography.codeNSFont(scale: 0.80)
+            : typography.codeNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight)
+        let headColor = quiet
+            ? theme.secondaryForeground.withAlphaComponent(0.92)
+            : theme.foreground.withAlphaComponent(0.74)
+        let categoryColor = theme.secondaryForeground.withAlphaComponent(quiet ? 0.72 : 0.88)
         let bodyFont = typography.codeNSFont(scale: 0.80)
         let sepAttrs: [NSAttributedString.Key: Any] = [
             .font: bodyFont,
@@ -3665,7 +3827,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                 string: "\(cat.count) \(cat.label)",
                 attributes: [
                     .font: headFont,
-                    .foregroundColor: theme.foreground.withAlphaComponent(0.74),
+                    .foregroundColor: headColor,
                     .paragraphStyle: style,
                 ]))
             if payload.runningCount > 0 {
@@ -3684,7 +3846,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                 string: head,
                 attributes: [
                     .font: headFont,
-                    .foregroundColor: theme.foreground.withAlphaComponent(0.74),
+                    .foregroundColor: headColor,
                     .paragraphStyle: style,
                 ]))
             if payload.runningCount > 0 {
@@ -3708,7 +3870,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                         string: "\(cat.count) \(cat.label)",
                         attributes: [
                             .font: bodyFont,
-                            .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
+                            .foregroundColor: categoryColor,
                             .paragraphStyle: style,
                         ]))
                 }
@@ -3744,12 +3906,23 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             if payload.succeededCount == 0 {
                 return ("xmark.circle", "Tools failed", .regular, theme.toolFailureForeground)
             }
+            if isQuiet(payload) {
+                return (
+                    "checkmark.circle",
+                    "Tools completed with failures",
+                    .regular,
+                    theme.secondaryForeground.withAlphaComponent(0.65)
+                )
+            }
             return (
                 "checkmark.circle.fill",
                 "Tools completed with failures",
                 .medium,
                 theme.secondaryForeground.withAlphaComponent(0.72)
             )
+        }
+        if isQuiet(payload) {
+            return ("checkmark.circle", "Tools completed", .regular, theme.secondaryForeground.withAlphaComponent(0.6))
         }
         return (
             "checkmark.circle.fill",
@@ -3860,9 +4033,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         self.lastConfiguredGroupID = groupIdentity
         self.lastAbsorbPulse = payload.absorbPulse
         self.hasConfigured = true
+        let quiet = Self.isQuiet(payload)
+        self.lastIsQuiet = quiet
 
         let icon = Self.iconSpec(for: payload, theme: theme)
-        let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: icon.weight)
+        let cfg = NSImage.SymbolConfiguration(pointSize: quiet ? 9.5 : 10.5, weight: icon.weight)
         iconView.image = NSImage(systemSymbolName: icon.symbol, accessibilityDescription: icon.label)?
             .withSymbolConfiguration(cfg)
         iconView.contentTintColor = icon.tint
@@ -3873,8 +4048,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         let inspectX = controlsMaxX - inspectWidth
 
         let leftPad: CGFloat = 26
-        let topPad: CGFloat = 5
-        let bottomPad: CGFloat = 5
+        let compactHeight = Self.usesQuietHeight(payload)
+        let topPad: CGFloat = compactHeight ? 3 : 5
+        let bottomPad: CGFloat = compactHeight ? 3 : 5
         let textWidth = max(1, inspectX - (inspectWidth > 0 ? 2 : 0) - leftPad)
         let measuredHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
@@ -3888,7 +4064,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             textHeight = CGFloat(windowRowCount + 1) * lineHeight
             textY = floor((Self.rowHeight - lineHeight) * 0.5)
         } else {
-            totalHeight = max(Self.rowHeight, measuredHeight + topPad + bottomPad)
+            totalHeight = max(compactHeight ? Self.quietRowHeight : Self.rowHeight, measuredHeight + topPad + bottomPad)
             textHeight = measuredHeight
             textY = floor((totalHeight - textHeight) * 0.5)
         }
@@ -3924,7 +4100,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             elapsedLabel.stringValue = ""
         }
 
-        chevronView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.85)
+        chevronView.contentTintColor = theme.secondaryForeground.withAlphaComponent(quiet ? 0.6 : 0.85)
         let chevSize: CGFloat = 16
         let chevOrigin = CGPoint(x: width - 22, y: floor((headerHeight - chevSize) * 0.5))
         CATransaction.begin()
@@ -4002,6 +4178,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.09)
         } else if lastHovered {
             bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068)
+            borderWidth = 0
+            borderColor = nil
+        } else if lastIsQuiet {
+            // A quiet pill is just a line of muted text at rest; hover still lights it up.
+            bgColor = nil
             borderWidth = 0
             borderColor = nil
         } else {
@@ -4875,8 +5056,9 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
             ])
     }
 
-    /// The transcript theme with prose pushed back to the secondary colour.
-    private static func mutedTheme(_ theme: PCodeTranscriptTheme) -> PCodeTranscriptTheme {
+    /// The transcript theme with prose pushed back to the secondary colour (also used by
+    /// demoted notes, `PCodeNarrationRowView`).
+    static func mutedTheme(_ theme: PCodeTranscriptTheme) -> PCodeTranscriptTheme {
         PCodeTranscriptTheme(
             isDark: theme.isDark,
             background: theme.background,

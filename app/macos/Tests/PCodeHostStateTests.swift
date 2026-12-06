@@ -128,11 +128,13 @@ struct PCodeHostStateTests {
         let welcome = PCodeHostSocketClient.decodeWelcome([
             "type": "ready", "id": "h1", "session_id": "s1", "title": "t", "state": "idle",
             "model": "antigravity:gemini-4-neon",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
             "effort": "medium",
             "context": "42k/200k",
             "history": [], "calls": [],
         ])
         #expect(welcome.model == "antigravity:gemini-4-neon")
+        #expect(welcome.rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(welcome.effort == "medium")
         #expect(welcome.context == "42k/200k")
 
@@ -141,15 +143,35 @@ struct PCodeHostStateTests {
             "history": [], "calls": [],
         ])
         #expect(legacyWelcome.model == "")
+        #expect(legacyWelcome.rateLimitFallbackFrom == "")
         #expect(legacyWelcome.effort == "")
         #expect(legacyWelcome.context == "")
 
         let event = PCodeHostEventDecoder.decodeRPCCall(
             method: "session_metadata",
-            args: [["model": "anthropic:claude-sonnet", "effort": "high", "context": "~12.5k/200k"]],
+            args: [[
+                "model": "anthropic:claude-sonnet",
+                "effort": "high",
+                "context": "~12.5k/200k",
+                "rate_limit_fallback_from": "openai-codex:gpt-5.4",
+            ]],
             kwargs: [:])
-        #expect(event == .sessionMetadata(model: "anthropic:claude-sonnet", effort: "high", context: "~12.5k/200k"))
+        #expect(event == .sessionMetadata(
+            model: "anthropic:claude-sonnet",
+            effort: "high",
+            context: "~12.5k/200k",
+            rateLimitFallbackFrom: "openai-codex:gpt-5.4"))
         #expect(PCodeHostEventDecoder.decodeRPCCall(method: "session_metadata", args: [], kwargs: [:]) == nil)
+
+        var clientState = PCodeHostClientState()
+        clientState.applySession([
+            "model": "antigravity:gemini-4-neon",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
+        ])
+        #expect(clientState.model == "antigravity:gemini-4-neon")
+        #expect(clientState.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        clientState.applySession(["model": "claude:claude-opus-4-6"])
+        #expect(clientState.rateLimitFallbackFrom == "")
     }
 
     @Test func formatsModelProviderEffortAndContextRatio() {
@@ -921,6 +943,244 @@ struct PCodeHostStateTests {
             let w = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 5, resetAt: reset5h, apiEquivalentUSD: bad)
             #expect(w.apiEquivalentDescription(now: now) == nil)
         }
+    }
+
+    @Test func resolvesUsagePanelPlacementInRightMarginAndFallbacks() {
+        // Wide session pane (14"/16" laptop with sidebar): generous right padding beside
+        // the centered prose column docks the Usage panel inside the margin without overlap.
+        let wide = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 911),
+            proseRightPadding: 301,
+            hasRightSidePanel: false
+        )
+        #expect(wide.isDockedInMargin)
+        #expect(wide.width == PCodeUsagePanelLayout.maxWidth)
+        #expect(wide.topInset == PCodeUsagePanelLayout.defaultTopInset)
+        #expect(wide.trailingInset == PCodeUsagePanelLayout.trailingInset)
+        #expect(wide.width + wide.trailingInset + PCodeUsagePanelLayout.columnGap <= 301)
+
+        // Medium pane: panel adapts width to fit cleanly inside the available right margin.
+        let medium = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1150, height: 800),
+            proseRightPadding: 270,
+            hasRightSidePanel: false
+        )
+        #expect(medium.isDockedInMargin)
+        #expect(medium.width == 270 - PCodeUsagePanelLayout.trailingInset - PCodeUsagePanelLayout.columnGap)
+
+        // Narrow pane: insufficient right padding falls back to elevated floating card mode
+        // at idealWidth, still hugging the trailing edge.
+        let narrow = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 900, height: 760),
+            proseRightPadding: 145,
+            hasRightSidePanel: false
+        )
+        #expect(!narrow.isDockedInMargin)
+        #expect(narrow.width == PCodeUsagePanelLayout.idealWidth)
+        #expect(narrow.topInset == PCodeUsagePanelLayout.defaultTopInset)
+
+        // Right-side panel (Inspector / Conductor / Global Browser) open: floats below its
+        // top header bar so close/expand/pop-out buttons stay clickable.
+        let withInspector = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 911),
+            proseRightPadding: nil,
+            hasRightSidePanel: true,
+            hasRightPanelHeader: true
+        )
+        #expect(!withInspector.isDockedInMargin)
+        #expect(withInspector.topInset == PCodeUsagePanelLayout.clearPanelHeaderTopInset)
+        #expect(withInspector.width == PCodeUsagePanelLayout.idealWidth)
+
+        // Legacy full-width terminal pane: floats near the top-right without shifting down.
+        let terminalPane = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 911),
+            proseRightPadding: nil,
+            hasRightSidePanel: false
+        )
+        #expect(!terminalPane.isDockedInMargin)
+        #expect(terminalPane.topInset == PCodeUsagePanelLayout.defaultTopInset)
+
+        // Very short window never shrinks body height below the usable floor.
+        let short = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 180),
+            proseRightPadding: 301,
+            hasRightSidePanel: false
+        )
+        #expect(short.maxBodyHeight == PCodeUsagePanelLayout.minBodyHeight)
+
+        // Exact docking boundary: availableMargin == minWidth docks; 1pt narrower floats.
+        let exactFit = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 800),
+            proseRightPadding: PCodeUsagePanelLayout.minWidth
+                + PCodeUsagePanelLayout.trailingInset
+                + PCodeUsagePanelLayout.columnGap,
+            hasRightSidePanel: false
+        )
+        #expect(exactFit.isDockedInMargin)
+        #expect(exactFit.width == PCodeUsagePanelLayout.minWidth)
+
+        let onePointShort = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 800),
+            proseRightPadding: PCodeUsagePanelLayout.minWidth
+                + PCodeUsagePanelLayout.trailingInset
+                + PCodeUsagePanelLayout.columnGap - 1,
+            hasRightSidePanel: false
+        )
+        #expect(!onePointShort.isDockedInMargin)
+        #expect(onePointShort.width == PCodeUsagePanelLayout.idealWidth)
+
+        // Degenerate / unmeasured sizes never squish below idealWidth or falsely dock.
+        let zero = PCodeUsagePanelLayout.resolve(
+            detailSize: .zero,
+            proseRightPadding: 300,
+            hasRightSidePanel: false
+        )
+        #expect(!zero.isDockedInMargin)
+        #expect(zero.width == PCodeUsagePanelLayout.idealWidth)
+
+        let negative = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: -100, height: -50),
+            proseRightPadding: 300,
+            hasRightSidePanel: false
+        )
+        #expect(!negative.isDockedInMargin)
+        #expect(negative.width == PCodeUsagePanelLayout.idealWidth)
+
+        // Very narrow window stays inside detailSize width without overflow and never docks
+        // even if proseRightPadding exceeds detailSize.width.
+        let tiny = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 200, height: 600),
+            proseRightPadding: 500,
+            hasRightSidePanel: false
+        )
+        #expect(!tiny.isDockedInMargin)
+        #expect(tiny.width == 200 - PCodeUsagePanelLayout.trailingInset * 2)
+    }
+
+    @Test @MainActor func decodesFormatsAndCachesAllTimeUsageTotal() throws {
+        let scratch = PCodeScratchDefaults("usageTotal")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let sep15 = DateComponents(
+            calendar: Calendar(identifier: .gregorian),
+            timeZone: utc,
+            year: 2026,
+            month: 9,
+            day: 15,
+            hour: 12
+        ).date!.timeIntervalSince1970
+
+        let payload = """
+        {"api_equivalent_usd":1622.69,"api_equivalent_partial":true,"since":\(sep15),"by_provider":{"antigravity":557.18,"claude":901.62,"openai-codex":42.5}}
+        """
+        let decoded = try JSONDecoder().decode(PCodeUsageTotal.self, from: Data(payload.utf8))
+        #expect(decoded.hasCost)
+        #expect(decoded.formattedAmount == "~$1,622.69+")
+        #expect(decoded.sinceDescription(timeZone: utc) == "Sep 15, 2026")
+        #expect(decoded.providerBreakdownDescription == "Claude ~$902 · Codex ~$42.50 · AGY ~$557")
+        #expect(decoded.subtitle(timeZone: utc) == "Claude ~$902 · Codex ~$42.50 · AGY ~$557")
+        let tip = decoded.tooltip(timeZone: utc)
+        #expect(tip.contains("since Sep 15, 2026"))
+        #expect(tip.contains("some models unpriced"))
+        #expect(tip.contains("Claude Code ~$901.62"))
+        #expect(tip.contains("Codex ~$42.50"))
+        #expect(tip.contains("Antigravity ~$557.18"))
+
+        // Single-provider total falls back to `Since <date>` subtitle instead of repeating the total.
+        let single = PCodeUsageTotal(
+            apiEquivalentUSD: 12.34,
+            since: sep15,
+            byProvider: ["claude": 12.34]
+        )
+        #expect(single.formattedAmount == "~$12.34")
+        #expect(single.providerBreakdownDescription == nil)
+        #expect(single.subtitle(timeZone: utc) == "Since Sep 15, 2026")
+
+        // Tiny sub-cent and zero/non-finite handling.
+        #expect(PCodeUsageTotal(apiEquivalentUSD: 0.002).formattedAmount == "<$0.01")
+        for bad in [0.0, -1.0, .nan, .infinity] {
+            #expect(PCodeUsageTotal(apiEquivalentUSD: bad).formattedAmount == nil)
+        }
+
+        // Store fetches, cools down, persists, and reloads totalUsage across launches.
+        var totalFetchCount = 0
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-cache",
+            totalFetcher: { _, _, done in
+                totalFetchCount += 1
+                done(decoded)
+            },
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        store.refreshAll(directory: "/tmp", force: false, now: t0)
+        #expect(totalFetchCount == 1)
+        #expect(store.totalUsage == decoded)
+
+        // Cooldown suppresses immediate re-fetch, force bypasses it.
+        store.refreshAll(directory: "/tmp", force: false, now: t0.addingTimeInterval(5))
+        #expect(totalFetchCount == 1)
+        store.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(5))
+        #expect(totalFetchCount == 2)
+
+        // Reloading from UserDefaults restores totalUsage immediately.
+        let reloaded = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-cache",
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        #expect(reloaded.totalUsage == decoded)
+    }
+
+    @Test @MainActor func usageTotalBucketsPerProfileAndHandlesInFlightSwitch() {
+        let scratch = PCodeScratchDefaults("usageTotalProfiles")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
+        let workID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let defaultTotal = PCodeUsageTotal(apiEquivalentUSD: 250.0, byProvider: ["claude": 250.0])
+        let workTotal = PCodeUsageTotal(apiEquivalentUSD: 40.0, byProvider: ["claude": 40.0])
+
+        var pending: [UUID: @Sendable (PCodeUsageTotal?) -> Void] = [:]
+        let store = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-profiles",
+            profileResolver: { dir in dir.contains("work") ? workID : PCodeProfile.defaultID },
+            totalFetcher: { _, profileID, done in
+                pending[profileID] = done
+            },
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Start fetching Default total, then switch to Work before it finishes.
+        store.refreshAll(directory: "/tmp/personal", force: false, now: t0)
+        #expect(store.isLoadingTotal)
+        store.refreshAll(directory: "/tmp/work", force: false, now: t0)
+        #expect(store.activeProfileID == workID)
+        #expect(store.isLoadingTotal)
+        #expect(store.totalUsage == nil)
+
+        // Default completes while Work is active: must populate Default bucket & persist, not overwrite Work.
+        pending[PCodeProfile.defaultID]?(defaultTotal)
+        #expect(store.totalUsage == nil)
+        #expect(store.isLoadingTotal)
+
+        // Work completes.
+        pending[workID]?(workTotal)
+        #expect(store.totalUsage == workTotal)
+        #expect(!store.isLoadingTotal)
+
+        // Switching back to Default shows Default's total, and reloading cache restores Default (never Work).
+        store.switchProfileIfNeeded(forDirectory: "/tmp/personal")
+        #expect(store.totalUsage == defaultTotal)
+        let reloaded = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-profiles",
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        #expect(reloaded.totalUsage == defaultTotal)
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {

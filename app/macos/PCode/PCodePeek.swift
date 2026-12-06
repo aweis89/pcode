@@ -51,6 +51,23 @@ struct PCodePeekTarget: Equatable {
     }
 }
 
+/// Peek's identifying colour: the outline on every Peek card and on the sidebar row it previews,
+/// so the two read as one object and never conflate with the selected row's accent fill.
+enum PCodePeekStyle {
+    static let outline = Color.accentColor.opacity(0.75)
+}
+
+/// Inline summary of a sub-agent's nested tool/diff calls, attached during projection so
+/// the sub-agent stays a single fixed-height row instead of mounting a separate nested pill.
+struct PCodeDelegateNestedSummary: Equatable {
+    let totalCount: Int
+    let failedCount: Int
+    let runningCount: Int
+    /// Single-line ticker for the active (or latest) nested tool while the sub-agent runs,
+    /// e.g. `"read PCodeNarration.swift"` or `"$ pytest"`. Nil once settled.
+    let activeTicker: String?
+}
+
 /// One tool call (running or settled) summarized in a session transcript.
 struct PCodePeekToolCall: Identifiable, Equatable {
     let id: Int
@@ -63,11 +80,16 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     let isRunning: Bool
     let startedAt: Date?
     let isBackgroundJob: Bool
+    /// True for an asynchronous `JobFinished` background-shell completion notice (not a
+    /// tool call invoked by the model). Can land after the turn's final answer.
+    let isJobFinished: Bool
     /// The command's exit status, when its result reported one (`ToolSummary.exit_code`).
     /// `failed` stays the verdict; older transcripts carry no status (nil).
     let exitCode: Int?
     /// Optional human-readable purpose (`ToolStarted.purpose`, e.g. for `wait_for_job`).
     let purpose: String
+    /// Projected summary of a sub-agent's nested calls (populated by `PCodeToolGrouper`).
+    let nestedSummary: PCodeDelegateNestedSummary?
 
     init(
         id: Int,
@@ -80,8 +102,10 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         isRunning: Bool = false,
         startedAt: Date? = nil,
         isBackgroundJob: Bool = false,
+        isJobFinished: Bool = false,
         exitCode: Int? = nil,
-        purpose: String = ""
+        purpose: String = "",
+        nestedSummary: PCodeDelegateNestedSummary? = nil
     ) {
         self.id = id
         self.name = name
@@ -93,8 +117,28 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         self.isRunning = isRunning
         self.startedAt = startedAt
         self.isBackgroundJob = isBackgroundJob
+        self.isJobFinished = isJobFinished
         self.exitCode = exitCode
         self.purpose = purpose
+        self.nestedSummary = nestedSummary
+    }
+
+    func withNestedSummary(_ summary: PCodeDelegateNestedSummary?) -> PCodePeekToolCall {
+        PCodePeekToolCall(
+            id: id,
+            name: name,
+            detail: detail,
+            failed: failed,
+            elapsedSeconds: elapsedSeconds,
+            command: command,
+            output: output,
+            isRunning: isRunning,
+            startedAt: startedAt,
+            isBackgroundJob: isBackgroundJob,
+            isJobFinished: isJobFinished,
+            exitCode: exitCode,
+            purpose: purpose,
+            nestedSummary: summary)
     }
 
     /// Ran and exited non-zero in the ordinary way (grep found nothing, tests failed):
@@ -255,6 +299,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
 
     var canExpand: Bool {
         if isRunning && isShellLike { return true }
+        if isDelegate && (nestedSummary?.totalCount ?? 0) > 0 { return true }
         let summary = summaryText
         return summary.count > 90 || summary.contains("\n") || !output.isEmpty
     }
@@ -290,13 +335,13 @@ enum PCodePeekBlock: Identifiable {
     case markdown(id: Int, text: String)
     case tool(PCodePeekToolCall)
     /// A mid-turn steering message delivered during the turn.
-    case steering(id: Int, text: String)
+    case steering(id: Int, text: String, fromSide: Bool = false)
 
     var id: String {
         switch self {
         case .markdown(let id, _): return "m:\(id)"
         case .tool(let call): return "t:\(call.id)"
-        case .steering(let id, _): return "s:\(id)"
+        case .steering(let id, _, _): return "s:\(id)"
         }
     }
 }
@@ -319,6 +364,8 @@ struct PCodePeekTurn: Identifiable {
     /// The `/tree` node to fork from to keep this whole turn: its `run_id`, or the last
     /// continuation's. Nil for `/btw` side turns and transcripts without run IDs.
     var turnID: String? = nil
+    /// True when this main turn originated from a side thread (`source == "side"`).
+    var fromSide: Bool = false
 }
 
 /// Lock-free, cached reader for `~/.local/state/pcode/sessions/<id>/transcript.jsonl`.
@@ -475,13 +522,15 @@ final class PCodeTranscriptLoader {
                 }
 
                 let idx = turns.count
+                let fromSide = !isSide && ((record["source"] as? String) == "side")
                 turns.append(PCodePeekTurn(
                     id: idx,
                     prompt: prompt,
                     blocks: [],
                     status: .running,
                     side: isSide,
-                    turnID: isSide ? nil : treeID))
+                    turnID: isSide ? nil : treeID,
+                    fromSide: fromSide))
                 if let runID { byRun[runID] = idx }
                 if !isSide { currentIndex = idx }
                 continue
@@ -493,7 +542,8 @@ final class PCodeTranscriptLoader {
             switch kind {
             case "steering":
                 if let prompt = record["prompt"] as? String, !prompt.isEmpty {
-                    turns[idx].blocks.append(.steering(id: nextBlockID, text: prompt))
+                    let fromSide = (record["source"] as? String) == "side"
+                    turns[idx].blocks.append(.steering(id: nextBlockID, text: prompt, fromSide: fromSide))
                     nextBlockID += 1
                 }
             case "Message":
@@ -1577,7 +1627,7 @@ struct PCodePeekOverlay: View {
     }
 
     private func taskPeekView(_ taskTarget: PCodeTaskEditTarget) -> some View {
-        floatingCard(border: Color.primary.opacity(transcriptColorScheme == .dark ? 0.16 : 0.12)) {
+        floatingCard {
             PCodeTaskPeekCard(
                 workspace: workspace,
                 projectPath: taskTarget.projectPath,
@@ -1605,19 +1655,21 @@ struct PCodePeekOverlay: View {
     }
 
     /// Floating card beside the sidebar (backdrop is managed separately so it fades edge-to-edge).
-    private func floatingCard<Content: View>(
-        border: Color,
-        @ViewBuilder _ content: () -> Content
-    ) -> some View {
-        content()
+    private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return content()
             .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(shape)
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(border, lineWidth: 1)
+                shape
+                    .stroke(PCodePeekStyle.outline, lineWidth: 1)
                     .allowsHitTesting(false)
             )
-            .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+            .background(
+                shape
+                    .fill(ghostty.config.backgroundColor)
+                    .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+            )
             .padding(.leading, 8)
             .contentShape(Rectangle())
             .onHover { peek.overlayHoverChanged($0) }
@@ -1628,7 +1680,7 @@ struct PCodePeekOverlay: View {
     @ViewBuilder
     private func livePeekView(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
         if pane.surface == nil {
-            floatingCard(border: Color.accentColor.opacity(0.75)) {
+            floatingCard {
                 livePeekCard(target: target, pane: pane)
             }
         } else {
@@ -1636,7 +1688,7 @@ struct PCodePeekOverlay: View {
             livePeekCard(target: target, pane: pane)
                 .overlay(
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(Color.accentColor.opacity(0.75), lineWidth: 2)
+                        .stroke(PCodePeekStyle.outline, lineWidth: 2)
                         .padding(1)
                         .allowsHitTesting(false)
                 )
@@ -1757,7 +1809,7 @@ struct PCodePeekOverlay: View {
     }
 
     private func transcriptPeekView(target: PCodePeekTarget) -> some View {
-        floatingCard(border: Color.primary.opacity(0.15)) {
+        floatingCard {
             PCodeClosedSessionPeekCard(
                 target: target,
                 state: peek.state,

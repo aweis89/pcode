@@ -61,10 +61,20 @@ final class PCodeBtwInputTextView: NSTextView {
         case newline
         case close
         case nextThread
+        /// While the completion menu is open.
+        case menuPrevious
+        case menuNext
+        case menuAccept
+        case menuClose
+        /// Tab with the menu closed: open completion, never type a tab.
+        case complete
     }
 
     var onAction: ((Action) -> Bool)?
-    var onTextChange: ((String) -> Void)?
+    /// Whether the completion menu is open (it takes Tab, arrows, Escape, Ctrl+L/N/P).
+    var isMenuOpen: () -> Bool = { false }
+    var onTextChange: ((_ text: String, _ caret: NSRange) -> Void)?
+    var onCaretMove: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
     var onWidthChange: (() -> Void)?
     var placeholder = "Ask a follow-up…" { didSet { needsDisplay = true } }
@@ -103,9 +113,28 @@ final class PCodeBtwInputTextView: NSTextView {
     static func action(
         keyCode: UInt16,
         characters: String?,
-        modifiers: NSEvent.ModifierFlags
+        modifiers: NSEvent.ModifierFlags,
+        menuOpen: Bool = false
     ) -> Action? {
         let mods = modifiers.intersection([.shift, .control, .option, .command])
+        if menuOpen {
+            switch (keyCode, mods) {
+            case (48, []): return .menuAccept        // Tab
+            case (126, []): return .menuPrevious     // Up
+            case (125, []): return .menuNext         // Down
+            case (53, []): return .menuClose         // Escape
+            default: break
+            }
+            if mods == .control {
+                switch characters?.lowercased() {
+                case "l": return .menuAccept
+                case "p": return .menuPrevious
+                case "n": return .menuNext
+                default: break
+                }
+            }
+        }
+        if keyCode == 48, mods.isEmpty { return .complete }
         if keyCode == 53, mods.isEmpty { return .close }
         let isReturn = keyCode == 36 || keyCode == 76
         if isReturn {
@@ -134,7 +163,8 @@ final class PCodeBtwInputTextView: NSTextView {
            let action = Self.action(
                keyCode: event.keyCode,
                characters: event.charactersIgnoringModifiers,
-               modifiers: event.modifierFlags
+               modifiers: event.modifierFlags,
+               menuOpen: isMenuOpen()
            )
         {
             if action == .newline {
@@ -153,7 +183,8 @@ final class PCodeBtwInputTextView: NSTextView {
            let action = Self.action(
                keyCode: event.keyCode,
                characters: event.charactersIgnoringModifiers,
-               modifiers: event.modifierFlags
+               modifiers: event.modifierFlags,
+               menuOpen: isMenuOpen()
            ),
            action != .newline
         {
@@ -165,7 +196,26 @@ final class PCodeBtwInputTextView: NSTextView {
     override func didChangeText() {
         super.didChangeText()
         needsDisplay = true
-        onTextChange?(string)
+        onTextChange?(string, selectedRange())
+    }
+
+    override func setSelectedRanges(
+        _ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool
+    ) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if !stillSelecting { onCaretMove?() }
+    }
+
+    /// Where the character at `location` starts, in this view's coordinates: the
+    /// completion menu hangs from the start of the word it completes.
+    func characterOrigin(at location: Int) -> NSPoint? {
+        guard let window else { return nil }
+        let length = (string as NSString).length
+        let range = NSRange(location: max(0, min(location, length)), length: 0)
+        let screen = firstRect(forCharacterRange: range, actualRange: nil)
+        guard screen != .zero else { return nil }
+        let inWindow = window.convertFromScreen(screen)
+        return convert(inWindow, from: nil).origin
     }
 
     override func paste(_ sender: Any?) {
@@ -203,8 +253,8 @@ final class PCodeBtwInputTextView: NSTextView {
 /// Reference box holding the focus callback without mutating SwiftUI `@State` during `makeNSView`.
 private final class PCodeBtwFocusBox {
     var focus: (() -> Void)?
-    /// The input's text view, for the File pill to name a file at its caret.
-    weak var textView: NSTextView?
+    /// The input's text view, for the File pill and completion menu anchoring/insertion.
+    weak var textView: PCodeBtwInputTextView?
 }
 
 /// Auto-growing SwiftUI bridge for `PCodeBtwInputTextView`.
@@ -218,10 +268,10 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
     let consumeFocusOnMount: () -> Bool
     let focusGeneration: Int
     let focusBox: PCodeBtwFocusBox
-    let onUserEdit: () -> Void
-    let onSubmit: () -> Void
-    let onClose: () -> Void
-    let onNextThread: () -> Void
+    let isMenuOpen: () -> Bool
+    let onTextChange: (_ text: String, _ caret: Int) -> Void
+    let onCaretMove: (_ text: String, _ caret: Int) -> Void
+    let onAction: (PCodeBtwInputTextView.Action) -> Bool
 
     private static let minHeight: CGFloat = 22
     private static let maxHeight: CGFloat = 96
@@ -300,10 +350,15 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
     }
 
     private func wire(_ textView: PCodeBtwInputTextView, coordinator: Coordinator) {
-        textView.onTextChange = { [weak textView] updated in
-            onUserEdit()
+        textView.isMenuOpen = isMenuOpen
+        textView.onTextChange = { [weak textView] updated, caret in
             if text != updated { text = updated }
+            onTextChange(updated, caret.location)
             if let textView { recomputeHeight(textView) }
+        }
+        textView.onCaretMove = { [weak textView] in
+            guard let textView else { return }
+            onCaretMove(textView.string, textView.selectedRange().location)
         }
         textView.onWidthChange = { [weak textView] in
             if let textView { recomputeHeight(textView) }
@@ -311,21 +366,7 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
         textView.onFocusChange = { focused in
             if isFocused != focused { isFocused = focused }
         }
-        textView.onAction = { action in
-            switch action {
-            case .submit:
-                onSubmit()
-                return true
-            case .newline:
-                return false
-            case .close:
-                onClose()
-                return true
-            case .nextThread:
-                onNextThread()
-                return true
-            }
-        }
+        textView.onAction = onAction
         recomputeHeight(textView)
         _ = coordinator
     }
@@ -354,6 +395,7 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
 /// mini-composer, and a subtle `>>` close button.
 struct PCodeBtwSideChatCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var drawer: PCodeDrawer
     @ObservedObject var model: PCodeBtwThreadModel
@@ -479,7 +521,8 @@ struct PCodeBtwSideChatCard: View {
 
             ZStack {
                 PCodeBtwTranscriptRepresentable(
-                    items: PCodeBtwThread.items(for: asides, docked: false),
+                    asides: asides,
+                    docked: false,
                     theme: theme,
                     typography: typography,
                     swallowsQToReturnFocus: false,
@@ -518,15 +561,19 @@ struct PCodeBtwSideChatCard: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .zIndex(0)
 
             if !model.note.isEmpty {
                 noteBanner(model.note, isError: false)
+                    .zIndex(0)
             }
             if let error = session.btwError, !error.isEmpty {
                 noteBanner(error, isError: true)
+                    .zIndex(0)
             }
 
             miniComposer
+                .zIndex(1)
         }
         .background(cardSurface)
         .clipShape(cardShape)
@@ -535,11 +582,15 @@ struct PCodeBtwSideChatCard: View {
                 .strokeBorder(cardBorder, lineWidth: 1)
                 .allowsHitTesting(false)
         )
-        .shadow(
-            color: Color.black.opacity(elevatedShadow ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
-            radius: elevatedShadow ? 22 : 12,
-            x: -2,
-            y: elevatedShadow ? 8 : 3
+        .background(
+            cardShape
+                .fill(cardSurface)
+                .shadow(
+                    color: Color.black.opacity(elevatedShadow ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
+                    radius: elevatedShadow ? 22 : 12,
+                    x: -2,
+                    y: elevatedShadow ? 8 : 3
+                )
         )
         .overlay(alignment: .leading) {
             resizeStrip
@@ -547,6 +598,8 @@ struct PCodeBtwSideChatCard: View {
         .environment(\.colorScheme, colorScheme)
         .onChange(of: model.thread) { old, _ in
             session.btwError = nil
+            session.refreshBtwCompletionCatalog()
+            session.btwCompletion.close()
             // The pills show the newly shown thread's own model and effort again, and a
             // pick still open would otherwise apply to a thread it wasn't opened for.
             targetModel = nil
@@ -558,13 +611,19 @@ struct PCodeBtwSideChatCard: View {
             if old == PCodeComposerSession.newBtwThread { draft = "" }
             sentFirstQuestion = nil
         }
+        .onChange(of: inputFocused) { _, focused in
+            if !focused { session.btwCompletion.close() }
+        }
         .onChange(of: filePicker != nil || modelPicker != nil || effortPopoverShown) { _, open in
             session.btwPopoverOpen = open
         }
         .onDisappear {
             filePicker?.cancel()
             modelPicker?.cancel()
-            session.btwPopoverOpen = false
+            if drawer.thread === model || !drawer.visible {
+                session.btwPopoverOpen = false
+                session.btwCompletion.close()
+            }
         }
     }
 
@@ -572,8 +631,8 @@ struct PCodeBtwSideChatCard: View {
 
     private func header(fonts: PCodePickFonts) -> some View {
         HStack(spacing: 6) {
-            // Subtle warm /btw badge
-            Text("btw")
+            // Subtle warm side badge
+            Text("side")
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(Color.orange)
                 .padding(.horizontal, 6)
@@ -608,7 +667,10 @@ struct PCodeBtwSideChatCard: View {
         let unreadElsewhere = summaries.contains { $0.id != model.thread && $0.hasUnread }
 
         return PCodeBtwHeaderPill(foreground: foreground, isDark: isDark, interactive: multi) {
-            if !summaries.isEmpty { showThreadPicker.toggle() }
+            if !summaries.isEmpty {
+                session.btwCompletion.close()
+                showThreadPicker.toggle()
+            }
         } label: {
             HStack(spacing: 5) {
                 Text(title)
@@ -736,17 +798,23 @@ struct PCodeBtwSideChatCard: View {
                     height: $inputHeight,
                     isFocused: $inputFocused,
                     placeholder: isNewThread
-                        ? "Ask a side question…"
-                        : (isThreadRunning ? "Draft a follow-up…" : "Ask a follow-up…"),
+                        ? "Start a side thread…"
+                        : (isThreadRunning ? "Draft a reply…" : "Reply in side thread…"),
                     foreground: NSColor(foreground),
                     accent: theme.accent,
                     consumeFocusOnMount: { drawer.consumePendingInputFocus() },
                     focusGeneration: drawer.focusInputGeneration,
                     focusBox: focusBox,
-                    onUserEdit: { if session.btwError != nil { session.btwError = nil } },
-                    onSubmit: { submitDraft() },
-                    onClose: { dismissAndRefocusMain() },
-                    onNextThread: { _ = session.nextBtwThread() }
+                    isMenuOpen: { session.btwCompletion.isOpen },
+                    onTextChange: { updated, caret in
+                        if session.btwError != nil { session.btwError = nil }
+                        session.btwCompletion.update(text: updated, caret: caret)
+                    },
+                    onCaretMove: { current, caret in
+                        guard session.btwCompletion.isOpen else { return }
+                        session.btwCompletion.update(text: current, caret: caret)
+                    },
+                    onAction: { handleInputAction($0) }
                 )
                 .frame(height: inputHeight)
 
@@ -801,7 +869,16 @@ struct PCodeBtwSideChatCard: View {
                         lineWidth: 1
                     )
             )
-            .animation(PCodeMotion.micro(reduceMotion: false), value: inputFocused)
+            .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: inputFocused)
+            .overlay(alignment: .topLeading) {
+                PCodeComposerCompletionLayer(
+                    completion: session.btwCompletion,
+                    maxWidth: max(0, cardWidth - 20),
+                    anchorX: { btwMenuAnchorX() },
+                    onAccept: { acceptBtwCompletionRow($0) }
+                )
+            }
+            .zIndex(2)
 
             composerPills
 
@@ -874,7 +951,10 @@ struct PCodeBtwSideChatCard: View {
 
             if showsEffortPill {
                 Button {
-                    if !justDismissed("effort") { effortPopoverShown.toggle() }
+                    if !justDismissed("effort") {
+                        session.btwCompletion.close()
+                        effortPopoverShown.toggle()
+                    }
                 } label: {
                     pillLabel(tint: effectiveEffort.lowercased() != "default" ? Color.orange : nil) {
                         Image(systemName: "brain")
@@ -940,6 +1020,7 @@ struct PCodeBtwSideChatCard: View {
         }
         guard !justDismissed("file") else { return }
         guard let files = session.completion.files else { return }
+        session.btwCompletion.close()
         let picker = PCodePicker()
         picker.onClosed = { [weak picker] in
             if let picker, filePicker === picker { filePicker = nil }
@@ -947,6 +1028,7 @@ struct PCodeBtwSideChatCard: View {
         picker.showLocal(PCodeComposerSession.filePickerList(files.paths, loaded: files.isLoaded)) { id, _ in
             guard let id, let textView = focusBox.textView else { return }
             PCodeComposerSession.insertReference(PCodeFileIndex.Item(path: id), into: textView)
+            session.btwCompletion.close()
             DispatchQueue.main.async { focusInput() }
         }
         guard picker.payload != nil else { return }
@@ -960,6 +1042,7 @@ struct PCodeBtwSideChatCard: View {
             return
         }
         guard !justDismissed("model") else { return }
+        session.btwCompletion.close()
         let choices = session.cachedModelChoices()
         let picker = PCodePicker()
         picker.onClosed = { [weak picker] in
@@ -1073,7 +1156,74 @@ struct PCodeBtwSideChatCard: View {
 
     // MARK: Actions
 
+    private func handleInputAction(_ action: PCodeBtwInputTextView.Action) -> Bool {
+        switch action {
+        case .submit:
+            // First Enter takes a selected completion; the next one sends.
+            if let row = session.btwCompletion.chosen {
+                takeBtwCompletion(row)
+                return true
+            }
+            submitDraft()
+            return true
+        case .newline:
+            return false
+        case .close:
+            dismissAndRefocusMain()
+            return true
+        case .nextThread:
+            _ = session.nextBtwThread()
+            return true
+        case .menuPrevious:
+            session.btwCompletion.move(-1)
+            return true
+        case .menuNext:
+            session.btwCompletion.move(1)
+            return true
+        case .menuAccept:
+            if let row = session.btwCompletion.offered { takeBtwCompletion(row) }
+            return true
+        case .menuClose:
+            session.btwCompletion.dismiss()
+            return true
+        case .complete:
+            guard let textView = focusBox.textView else { return true }
+            session.btwCompletion.reopen(text: textView.string, caret: textView.selectedRange().location)
+            // One candidate: take it, as prompt_toolkit inserts the common part.
+            if session.btwCompletion.rows.count == 1, let only = session.btwCompletion.rows.first {
+                takeBtwCompletion(only)
+            }
+            return true
+        }
+    }
+
+    private func takeBtwCompletion(_ row: PCodeComposerCompletion.Row) {
+        guard let textView = focusBox.textView else {
+            session.btwCompletion.close()
+            return
+        }
+        let range = row.range
+        guard range.location >= 0, NSMaxRange(range) <= (textView.string as NSString).length else {
+            session.btwCompletion.close()
+            return
+        }
+        textView.insertText(row.insertion, replacementRange: range)
+        session.btwCompletion.close()
+    }
+
+    private func acceptBtwCompletionRow(_ index: Int) {
+        if let row = session.btwCompletion.row(index) { takeBtwCompletion(row) }
+        focusInput()
+    }
+
+    private func btwMenuAnchorX() -> CGFloat? {
+        guard let row = session.btwCompletion.rows.first, let textView = focusBox.textView else { return nil }
+        // Input HStack has `.padding(.leading, 10)` inside the rounded input box.
+        return (textView.characterOrigin(at: row.range.location)?.x ?? 0) + 10
+    }
+
     private func submitDraft() {
+        session.btwCompletion.close()
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if isNewThread, !text.hasPrefix("/") {
@@ -1246,9 +1396,9 @@ struct PCodeBtwStripPill: View {
     @State private var hovered = false
 
     private var label: String {
-        if running > 0 { return "\(running) btw running" }
-        if ready > 0 { return "\(ready) btw ready" }
-        return threadCount > 1 ? "btw · \(threadCount)" : "btw"
+        if running > 0 { return "\(running) side running" }
+        if ready > 0 { return "\(ready) side ready" }
+        return threadCount > 1 ? "side · \(threadCount)" : "side"
     }
 
     private var highlightAccent: Bool {
@@ -1281,7 +1431,7 @@ struct PCodeBtwStripPill: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(isOpen ? "Hide /btw side chat (⌃Q)" : "Open /btw side chat (⌃Q)")
+        .help(isOpen ? "Hide side thread (⌃Q)" : "Open side thread (⌃Q)")
         .accessibilityLabel(label)
     }
 }

@@ -2140,7 +2140,9 @@ def test_a_move_puts_back_a_prompt_cancelled_before_its_turn_was_journaled(tmp_p
             # Its sender had its result (started, then cancelled): put back without it.
             assert controller.prompts._fetched is None
             queued = list(controller.prompts._items._queue)
-            assert [(text, who) for _g, text, _m, who, _s in queued] == [("first prompt", None)]
+            assert [(text, who) for _g, text, _m, who, _s, _src in queued] == [
+                ("first prompt", None)
+            ]
             assert owner.told == ["started"]
             assert controller.take_typed() == [("first prompt", "queue")]
             assert script.requests == []
@@ -3420,6 +3422,7 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
 
             # Changing model/effort/context notifies transcript observers with `session_metadata`.
             host.controller.model = "anthropic:claude-sonnet"
+            host.controller.rate_limit_fallback_from = "claude:claude-opus-4-6"
             host.controller.current_effort = lambda: "high"
             host.controller.context_label = lambda: " · 12k/200k"
             host.push_state()
@@ -3427,6 +3430,7 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
             assert msg["method"] == "session_metadata"
             assert msg["args"][0] == {
                 "model": "anthropic:claude-sonnet",
+                "rate_limit_fallback_from": "claude:claude-opus-4-6",
                 "effort": "high",
                 "context": "12k/200k",
             }

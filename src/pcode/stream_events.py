@@ -52,6 +52,7 @@ from pcode.edit_preview import StreamingEditPreview
 from pcode.filesystem import FileChangeEvent
 from pcode.inspection import capture
 from pcode.plan_preview import StreamingPlanPreview
+from pcode.response_boundary import ResponseEnded
 from pcode.runtime import (
     CacheBust,
     ChildPlan,
@@ -59,6 +60,7 @@ from pcode.runtime import (
     Event,
     Message,
     PlanUpdated,
+    ResponseEnd,
     RunStatus,
     RunWarning,
     TextDelta,
@@ -205,6 +207,18 @@ class EventTranslator:
         match event:
             case CacheBustEvent():
                 return self.on_cache_bust(event)
+            case ResponseEnded():
+                return iter(
+                    (
+                        ResponseEnd(
+                            event.finish_reason,
+                            event.tool_calls,
+                            event.state,
+                            event.provider,
+                            event.model,
+                        ),
+                    )
+                )
             case FileChangeEvent():
                 return self.on_file_change(event)
             case DelegationStartedEvent():
@@ -490,7 +504,8 @@ class EventTranslator:
     def on_part_end(self, event: PartEndEvent) -> Iterator[Event]:
         if isinstance(event.part, TextPart) and event.part.content:
             self.emitted_text = True
-            yield Message(event.part.content)
+            phase = (event.part.provider_details or {}).get("phase")
+            yield Message(event.part.content, phase if isinstance(phase, str) else "")
         elif isinstance(event.part, ThinkingPart):
             started = self.thinking_started.pop(event.index, None)
             if event.part.content:

@@ -161,14 +161,19 @@ struct PCodeCommandCatalog: Equatable, Sendable {
     }
 
     var snapshot: Snapshot
+    /// When set, replaces `builtInCommands` + `snapshot.commands` (used by the `/btw`
+    /// side-chat editor, which runs only its own side commands).
+    var overrideCommands: [PCodeCommand]?
 
-    init(snapshot: Snapshot = Snapshot()) {
+    init(snapshot: Snapshot = Snapshot(), overrideCommands: [PCodeCommand]? = nil) {
         self.snapshot = snapshot
+        self.overrideCommands = overrideCommands
     }
 
     /// Every command the composer offers: the app's, then the session's.
     /// A session command never shadows a terminal one (pcode refuses those names).
     var commands: [PCodeCommand] {
+        if let overrideCommands { return overrideCommands }
         let builtIn = Set(Self.builtInCommands.flatMap { [$0.name] + $0.aliases }).union(Self.hiddenCommands)
         return Self.builtInCommands + snapshot.commands.filter { !builtIn.contains($0.name) }
     }
@@ -329,6 +334,34 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         "/show-activity", "/show-tasks", "/autohide-tasks", "/show-edits", "/show-commands",
         "/theme", "/syntax", "/theme-preview", "/redraw",
     ]
+
+    // MARK: The /btw side chat's commands
+
+    /// Side-chat commands that require an existing `/btw` thread (`btw_view.THREAD_COMMANDS`
+    /// plus `/copy`, matching `PCodeComposerSession.submitBtw`).
+    static let btwThreadCommands: [PCodeCommand] = [
+        PCodeCommand("/merge", "Merge this thread into the conversation", handling: .native),
+        PCodeCommand(
+            "/summarize", "Send the model a summary of this thread: [focus]",
+            freeArguments: true, handling: .native),
+        PCodeCommand("/copy", "Copy the latest answer in this thread", handling: .native),
+    ]
+
+    /// Side-chat commands available even before a thread exists (on `newBtwThread`).
+    static let btwBaseCommands: [PCodeCommand] = [
+        PCodeCommand("/stop", "Stop running side answers", handling: .native),
+        PCodeCommand("/close", "Back to the conversation", handling: .native),
+        PCodeCommand(
+            "/btw", "Start a new side thread", aliases: ["/side"],
+            freeArguments: true, models: true, handling: .native),
+    ]
+
+    /// The catalog for the native `/btw` drawer's editor: side commands (plus thread
+    /// actions when a thread is shown) and `$model`/`+effort` completion from `models`.
+    static func btw(hasThread: Bool, models: [String] = []) -> PCodeCommandCatalog {
+        let commands = hasThread ? (btwThreadCommands + btwBaseCommands) : btwBaseCommands
+        return PCodeCommandCatalog(snapshot: Snapshot(models: models), overrideCommands: commands)
+    }
 }
 
 /// Saves and loads catalog snapshots so the `/` menu works on the first frame,

@@ -337,6 +337,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     let turns: Int
     /// Last recorded model (`provider:name`), for instant pre-attach and Peek display.
     let model: String?
+    /// Model this session auto-switched away from after hitting a rate limit, if any.
+    let rateLimitFallbackFrom: String?
     /// Last settled context meter label (e.g. "42k/200k"), when recorded by pcode.
     let context: String?
     /// Last recorded session status ("new", "running", "complete", "failed", "cancelled", "interrupted").
@@ -355,6 +357,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case id, workspace, created, updated, name, title, turns, model, context, status, project
+        case rateLimitFallbackFrom = "rate_limit_fallback_from"
         case forkedFrom = "forked_from"
         case archivedAt = "archived_at"
     }
@@ -369,6 +372,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         turns = try c.decode(Int.self, forKey: .turns)
         model = (try c.decodeIfPresent(String.self, forKey: .model))
+            .flatMap { $0.isEmpty ? nil : $0 }
+        rateLimitFallbackFrom = (try c.decodeIfPresent(String.self, forKey: .rateLimitFallbackFrom))
             .flatMap { $0.isEmpty ? nil : $0 }
         context = (try c.decodeIfPresent(String.self, forKey: .context))
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -399,6 +404,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         title = row.title
         turns = row.turns
         model = row.model
+        rateLimitFallbackFrom = row.rateLimitFallbackFrom
         context = row.context
         status = row.status
         project = row.project
@@ -416,6 +422,20 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     /// Archived sessions are left out of the sidebar, recents and the board; the
     /// Archived Sessions sheet lists them.
     var isArchived: Bool { archivedAt != nil }
+
+    /// Read the current cumulative `turns` count directly from `sessions/<id>/session.json`,
+    /// returning nil if the file does not exist or cannot be parsed.
+    static func diskTurnCount(sessionID: String, root: URL = PCodeSessionInfo.root) -> Int? {
+        guard PCode.valid(sessionID, length: 1...64) else { return nil }
+        let file = root
+            .appendingPathComponent(sessionID, isDirectory: true)
+            .appendingPathComponent("session.json")
+        guard let data = try? Data(contentsOf: file),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let turns = (obj["turns"] as? NSNumber)?.intValue
+        else { return nil }
+        return turns
+    }
 
     /// Whether a pcode process holds this session now: pcode keeps an
     /// exclusive `flock` on its `.lock` while it is open (`sessions.is_open`).
@@ -657,7 +677,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         return stateRoot.appendingPathComponent("pcode/sessions")
     }
 
-    /// Saved sessions with at least one turn (or a live host, or an unfinished/failed turn 1),
+    /// Saved sessions with at least one turn (or a live host, or an unfinished/failed/cancelled turn 1),
     /// newest first by `updated`: every one, for the sidebar to slice per project.
     /// Archived sessions are left out (see `loadSplit`).
     static func load(
@@ -677,6 +697,14 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         split(cache.infos(root: root), hosted: hosted)
     }
 
+    /// Whether this session has ever started a turn or been named/titled.
+    var hasActivity: Bool {
+        turns > 0
+            || status == "running" || status == "failed"
+            || status == "interrupted" || status == "cancelled" || status == "complete"
+            || (name?.isEmpty == false) || (title?.isEmpty == false)
+    }
+
     /// Sort sessions into the sidebar's and the archive's, keeping their order.
     static func split(
         _ infos: [PCodeSessionInfo], hosted: Set<String>
@@ -686,8 +714,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         for info in infos {
             if info.isArchived {
                 archived.append(info)
-            } else if info.turns > 0 || hosted.contains(info.id)
-                || info.status == "running" || info.status == "failed" || info.status == "interrupted" {
+            } else if info.hasActivity || hosted.contains(info.id) {
                 listed.append(info)
             }
         }
@@ -702,7 +729,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     /// `session.json` stays the source of truth; the index is disposable.
     final class LoadCache {
         /// Bump whenever `Summary` or what it derives (paths, dates) changes.
-        static let indexVersion = 6
+        static let indexVersion = 7
 
         /// The app's instance: persisted only for the session root it was made
         /// for, so a test (or caller) loading another root never touches it.
@@ -727,6 +754,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
             let title: String?
             let turns: Int
             let model: String?
+            let rateLimitFallbackFrom: String?
             let context: String?
             let status: String
             let project: String?
@@ -746,6 +774,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
                 title = info.title
                 turns = info.turns
                 model = info.model
+                rateLimitFallbackFrom = info.rateLimitFallbackFrom
                 context = info.context
                 status = info.status
                 project = info.project
@@ -1003,7 +1032,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The project folder this pane is grouped under (main checkout for worktrees).
     let projectPath: String
     /// Whether this pane was opened to resume an existing saved session.
-    let resuming: Bool
+    private(set) var resuming: Bool
     /// A new native session nothing has been sent from yet (`PCodeBlankPane`): it shows
     /// the empty-pane block and is listed as a draft. Once false, it stays false.
     /// Always false in a terminal pane.
@@ -1069,6 +1098,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Active model (`provider:name`), effort, and context usage (`used/limit`)
     /// streamed from the session host for the native window titlebar.
     @Published private(set) var modelName = ""
+    @Published private(set) var rateLimitFallbackFrom = ""
     @Published private(set) var modelEffort = ""
     @Published private(set) var contextUsage = ""
     /// The session host's entry while one holds this pane's session.
@@ -1155,8 +1185,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 DispatchQueue.main.async { [weak self] in _ = self?.onScrollToTurn?(pending.id) }
             }
         }
-        if case .sessionMetadata(let model, let effort, let context) = event {
+        if case .sessionMetadata(let model, let effort, let context, let fallbackFrom) = event {
             if modelName != model { modelName = model }
+            if rateLimitFallbackFrom != fallbackFrom { rateLimitFallbackFrom = fallbackFrom }
             if modelEffort != effort { modelEffort = effort }
             if contextUsage != context { contextUsage = context }
             return
@@ -1170,6 +1201,11 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     @MainActor
     func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil) {
+        if let workspace = PCodeWorkspaceController.existing?.workspace,
+           workspace.selectedPane === self
+        {
+            workspace.dismissDockedConductorIfNeeded()
+        }
         filesStore.ensureTreeAndIndexLoaded()
         _ = filesStore.openFile(path: path, line: line, endLine: endLine)
         inspectorState.openSource()
@@ -1295,11 +1331,15 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private func observeComposer(_ composer: PCodeComposerSession) {
         isReady = true
         if !composer.state.model.isEmpty { modelName = composer.state.model }
+        if !composer.state.rateLimitFallbackFrom.isEmpty {
+            rateLimitFallbackFrom = composer.state.rateLimitFallbackFrom
+        }
         if !composer.state.effort.isEmpty { modelEffort = composer.state.effort }
         if !composer.state.context.isEmpty { contextUsage = composer.state.context }
         observeBlank(composer)
         struct ComposerMetadata: Equatable {
             let model: String
+            let rateLimitFallbackFrom: String
             let effort: String
             let context: String
             let startupPending: Bool
@@ -1308,6 +1348,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             .map {
                 ComposerMetadata(
                     model: $0.model,
+                    rateLimitFallbackFrom: $0.rateLimitFallbackFrom,
                     effort: $0.effort,
                     context: $0.context,
                     startupPending: $0.startupPending
@@ -1318,6 +1359,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 guard let self else { return }
                 if !meta.startupPending || !meta.model.isEmpty {
                     if self.modelName != meta.model { self.modelName = meta.model }
+                    if self.rateLimitFallbackFrom != meta.rateLimitFallbackFrom {
+                        self.rateLimitFallbackFrom = meta.rateLimitFallbackFrom
+                    }
                 }
                 if !meta.startupPending || !meta.effort.isEmpty {
                     if self.modelEffort != meta.effort { self.modelEffort = meta.effort }
@@ -1404,8 +1448,21 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.isBlank = false
                 self.onBlankEnded?()
                 // Sticky: nothing can make it blank again, so stop watching.
-                DispatchQueue.main.async { [weak self] in self?.blankSubscription = nil }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isBlank else { return }
+                    self.blankSubscription = nil
+                }
             }
+    }
+
+    /// Restore blank empty-state tracking after an in-place `/new` conversation reset
+    /// (used by Conductor so its empty-state quick actions return on fresh conversations).
+    func resetToBlank() {
+        guard let composer else { return }
+        blankSubscription = nil
+        resuming = false
+        sessionID = nil
+        observeBlank(composer)
     }
 
     /// Whether the composer holds unsent text (a pasted image is named in it).
@@ -1552,6 +1609,18 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         if surfaces.contains(where: { view === $0 || view.isDescendant(of: $0) }) { return true }
         guard let text = composer?.textView else { return false }
         return view === text || view.isDescendant(of: text)
+    }
+
+    /// True when `responder` belongs to this pane's input, terminal surface, or live transcript.
+    func ownsFocus(_ responder: NSResponder?) -> Bool {
+        guard let view = responder as? NSView else { return false }
+        if ownsInput(view) { return true }
+        if let scroll = transcriptScrollView,
+           view === scroll || view.isDescendant(of: scroll)
+        {
+            return true
+        }
+        return false
     }
 
     /// Worktree directory name when this pane runs in a worktree under `projectPath`.
@@ -1879,24 +1948,41 @@ final class PCodeWorkspace: ObservableObject {
     }
     @Published var selected: UUID?
     /// When true (and not popped out), shows the Global Browser full-width in the main window.
-    @Published var showingGlobalBrowser = false
+    @Published var showingGlobalBrowser = false {
+        didSet {
+            if showingGlobalBrowser { peekPromotion = nil }
+        }
+    }
     /// When true, `globalBrowserStore` is hosted in its own detached macOS window.
     @Published var isGlobalBrowserPoppedOut = false
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
-    @Published private(set) var conductorPane: PCodeSessionPane?
-    /// When true (and not popped out), shows the Conductor floating overlay over `detailPane`.
+    @Published private(set) var conductorPane: PCodeSessionPane? {
+        didSet { syncKeepAwake() }
+    }
+    /// When true (and not popped out), shows the Conductor side card in `detailPane`.
     @Published var showingConductor = false
     /// When true, Conductor is hosted in its own detached macOS window.
     @Published var isConductorPoppedOut = false
+    /// Width fraction of the docked Conductor side card (persisted across drags/launches).
+    @Published var conductorWidthFraction: CGFloat = PCodeConductorLayout.loadFraction()
+    /// Passthrough view tracking the docked Conductor card's bounds for Full Keyboard Access focus checks.
+    weak var conductorCardBoundsView: NSView?
+    /// Temporarily suppresses `select(_:)` auto-focus when a Conductor RPC switches sessions in split mode.
+    private var suppressNextSelectFocus = false
     /// Active scope for Conductor queries (`All projects` vs `Current project`).
     @Published var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
+    /// Explicitly chosen project path in Conductor's project dropdown (scoped to `conductorProfileID`).
+    @Published var conductorSelectedProjectPath: String?
     /// Account profile ID used by Conductor (defaults to Default profile).
     @Published var conductorProfileID: UUID = PCodeConductor.loadProfileID()
     private var conductorWindowController: PCodeConductorWindowController?
     private var conductorCancellable: AnyCancellable?
     private var conductorProfileSwitchGeneration: UInt64 = 0
+    private var conductorStoppingSessionIDs: Set<String> = []
+    private var conductorStopWaiters: [String: [() -> Void]] = [:]
+    private var conductorPendingStopSessionID: String?
     private weak var conductorPreviousResponder: NSResponder?
     /// What the sidebar shows of `allHistory`, newest first: every starred,
     /// unseen, open, and hosted session, plus each project's newest `recentLimit`
@@ -1940,7 +2026,11 @@ final class PCodeWorkspace: ObservableObject {
     /// Timestamps of recent live kqueue attention arrivals (guards against polling-lag wipes).
     private var liveAttentionReceivedAt: [String: Date] = [:]
     @Published private(set) var tasksByProject: [String: [PCodeTask]] = [:]
-    @Published var showingBoard = false
+    @Published var showingBoard = false {
+        didSet {
+            if showingBoard { peekPromotion = nil }
+        }
+    }
     @Published var boardProjectPath: String?
     @Published var showingQuickAddTask = false
     @Published var quickAddProjectPath: String?
@@ -1993,6 +2083,7 @@ final class PCodeWorkspace: ObservableObject {
     private static let lastSeenTurnsKey = "PCodeWorkspaceLastSeenTurns"
     private static let lastSeenTurnsSeededKey = "PCodeWorkspaceLastSeenTurnsSeeded"
     private static let stoppedUnseenAbsorbedKey = "PCodeWorkspaceStoppedUnseenAbsorbed"
+    private static let hostUnseenDismissedKey = "PCodeWorkspaceHostUnseenDismissed"
     private static let acknowledgedFailuresKey = "PCodeWorkspaceAcknowledgedFailures"
     private static let failuresSeededKey = "PCodeWorkspaceFailuresSeeded"
 
@@ -2104,10 +2195,34 @@ final class PCodeWorkspace: ObservableObject {
     /// Since when the selected pane has been continuously viewed, for the read dwell.
     private var viewedSince: Date?
     private var dwellWork: DispatchWorkItem?
-    /// Hosts whose `unseen` flag the user answered with Mark as Read, by the turn
-    /// count it was raised for: the flag stays up until someone attaches.
-    private var hostUnseenDismissed: [String: Int] = [:]
+    /// Hosts whose `unseen` flag the user answered with Mark as Read, keyed by
+    /// `sessionID -> "<hostID>:<turns>"`: the flag stays up until someone attaches, so
+    /// persist dismissals across app restarts and host idle-stops without colliding across hosts.
+    private var hostUnseenDismissed: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.hostUnseenDismissedKey) as? [String: String]) ?? [:] {
+        didSet {
+            if hostUnseenDismissed != oldValue {
+                UserDefaults.standard.set(hostUnseenDismissed, forKey: Self.hostUnseenDismissedKey)
+            }
+        }
+    }
     private var badgeSubscription: AnyCancellable?
+    /// Mirror of `peek.target` so sidebar rows (which observe the workspace, not Peek) can
+    /// outline the row being peeked without re-rendering on every Peek load-state change.
+    @Published private(set) var peekedTarget: PCodePeekTarget?
+    private var peekedTargetSubscription: AnyCancellable?
+
+    /// True when Peek is previewing this session's row (never the selected row, which has its own fill).
+    func isPeeked(paneID: UUID?, sessionID: String?) -> Bool {
+        if let paneID, paneID == selected { return false }
+        return peekedTarget?.matches(paneID: paneID, sessionID: sessionID) == true
+    }
+
+    /// True when Peek is previewing this backlog task.
+    func isPeeked(taskID: String, projectPath: String) -> Bool {
+        guard let taskTarget = peekedTarget?.taskTarget else { return false }
+        return taskTarget.task.id == taskID && taskTarget.projectPath == projectPath
+    }
 
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
@@ -2139,6 +2254,9 @@ final class PCodeWorkspace: ObservableObject {
         badgeSubscription = objectWillChange
             .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateDockBadge() }
+        peekedTargetSubscription = peek.$target
+            .removeDuplicates()
+            .sink { [weak self] target in self?.peekedTarget = target }
         peek.onTargetChange = { [weak self] in
             guard let self else { return }
             // A peeked pane was on screen too (stamped as the peek starts and ends).
@@ -2157,7 +2275,10 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         peek.windowProvider = { [weak self] in self?.window }
-        peek.canOpenOnHover = { [weak self] in (self?.menuTrackingDepth ?? 0) == 0 }
+        peek.canOpenOnHover = { [weak self] in
+            guard let self else { return false }
+            return self.menuTrackingDepth == 0 && !self.isConductorSplitOverlay
+        }
         peek.handleEscape = { [weak self] in
             guard let self else { return .dismissPeek }
             if let win = self.window,
@@ -2183,11 +2304,15 @@ final class PCodeWorkspace: ObservableObject {
                 if composer.transcript.dismissFindBar() {
                     return .consumed
                 }
+                if composer.btwCompletion.isOpen {
+                    composer.btwCompletion.dismiss()
+                    return .consumed
+                }
                 if composer.btwPopoverOpen {
                     return .passThrough
                 }
                 if composer.btwDrawer.isOpen {
-                    composer.btwDrawer.close()
+                    composer.closeBtw()
                     return .consumed
                 }
                 if composer.uiPopoverOpenCount > 0 {
@@ -2249,6 +2374,18 @@ final class PCodeWorkspace: ObservableObject {
                   let pane = self.panes.first(where: { $0.surface === view }) else { return }
             self.sessionReported(pane, sessionID: view.pcodeSession, hostID: view.pcodeHost)
         })
+        observers.append(center.addObserver(
+            forName: PCodeProfileStore.profileWillBeDeletedNotification,
+            object: PCodeProfileStore.shared,
+            queue: nil
+        ) { [weak self] note in
+            guard let self, let deletedID = note.userInfo?["profileID"] as? UUID else { return }
+            MainActor.assumeIsolated {
+                if self.conductorProfileID == deletedID {
+                    self.setConductorProfile(PCodeProfile.defaultID)
+                }
+            }
+        })
         hostWatcherSubscription = PCodeHostWatcher.shared.$statuses
             .receive(on: DispatchQueue.main)
             .sink { [weak self] statuses in
@@ -2266,7 +2403,7 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         notificationWatcher.isViewingSession = { [weak self] sessionID in
-            guard let self, !self.showingBoard, !self.showingConductor,
+            guard let self, !self.showingBoard, !self.isConductorSplitOverlay,
                   !self.isGlobalBrowserFullWidth,
                   let pane = self.selectedPane, pane.sessionID == sessionID else { return false }
             return self.isViewed(pane)
@@ -2354,8 +2491,10 @@ final class PCodeWorkspace: ObservableObject {
         dead.forEach(close)
         hibernateIdlePanes(now: now)
         // Nobody sees the sidebar while the window is hidden; `syncOcclusion`
-        // reloads when it shows again.
-        if windowVisibility.onScreen, now.timeIntervalSince(lastHistoryReload) >= Self.historyReconcileInterval {
+        // reloads when it shows again. Keep polling while unhosted CLI locks are
+        // held so Keep Awake releases promptly once they finish with the display off.
+        if (windowVisibility.onScreen || !lockedRunningIDs.isEmpty),
+           now.timeIntervalSince(lastHistoryReload) >= Self.historyReconcileInterval {
             reloadHistory()
         }
     }
@@ -2543,7 +2682,7 @@ final class PCodeWorkspace: ObservableObject {
                 sessionAttention.removeValue(forKey: id)
             }
         }
-        hostUnseenDismissed = hostUnseenDismissed.filter { statuses[$0.key]?.turns == $0.value }
+        hostUnseenDismissed = PCodeUnread.pruneDismissedHosts(hostUnseenDismissed, liveStatuses: statuses)
         if dormantIDs.contains(where: { previous[$0] != statuses[$0] }) {
             objectWillChange.send()
         }
@@ -2738,27 +2877,63 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Global Conductor
 
-    /// Normalized path of the currently focused project in the main window, if any.
-    var conductorFocusedProjectPath: String? {
-        if let pane = selectedPane {
-            let path = projectPath(for: pane)
-            if !path.isEmpty { return path }
-        }
-        if showingBoard, !effectiveBoardProjectPath.isEmpty {
-            return effectiveBoardProjectPath
-        }
-        return projectGroups.first?.path
+    /// Active profile ID for Conductor, falling back to Default if the saved profile no longer exists.
+    @MainActor
+    func effectiveConductorProfileID(profileStore: PCodeProfileStore = .shared) -> UUID {
+        profileStore.profile(id: conductorProfileID)?.id ?? PCodeProfile.defaultID
     }
 
-    /// Display name of the currently focused project, if any.
-    var conductorFocusedProjectName: String? {
-        guard let path = conductorFocusedProjectPath, !path.isEmpty else { return nil }
-        if let group = projectGroups.first(where: { $0.path == path }) {
+    /// Sidebar project groups belonging to Conductor's active profile.
+    @MainActor
+    func conductorProjectGroups(profileStore: PCodeProfileStore = .shared) -> [PCodeProjectGroup] {
+        PCodeConductor.filterProjects(
+            projectGroups,
+            forProfile: conductorProfileID,
+            config: profileStore.config
+        )
+    }
+
+    /// Sidebar project groups belonging to Conductor's active profile (using the shared profile store).
+    @MainActor
+    var conductorProjectGroups: [PCodeProjectGroup] {
+        conductorProjectGroups(profileStore: .shared)
+    }
+
+    /// Normalized path of the active project for Conductor within its selected profile, if any.
+    @MainActor
+    func conductorFocusedProjectPath(profileStore: PCodeProfileStore = .shared) -> String? {
+        PCodeConductor.resolveFocusedProject(
+            eligible: conductorProjectGroups(profileStore: profileStore),
+            explicitPath: conductorSelectedProjectPath,
+            selectedPanePath: selectedPane.map { projectPath(for: $0) },
+            boardPath: showingBoard ? effectiveBoardProjectPath : nil
+        )
+    }
+
+    /// Normalized path of the currently focused project in Conductor's active profile, if any.
+    @MainActor
+    var conductorFocusedProjectPath: String? {
+        conductorFocusedProjectPath(profileStore: .shared)
+    }
+
+    /// Display name of the currently focused project in Conductor's active profile, if any.
+    @MainActor
+    func conductorFocusedProjectName(profileStore: PCodeProfileStore = .shared) -> String? {
+        guard let path = conductorFocusedProjectPath(profileStore: profileStore), !path.isEmpty else {
+            return nil
+        }
+        if let group = conductorProjectGroups(profileStore: profileStore).first(where: { $0.path == path }) {
             return group.name
         }
         if path == Self.normalizePath(NSHomeDirectory()) { return "~" }
         let name = (path as NSString).lastPathComponent
         return name.isEmpty ? path : name
+    }
+
+    /// Display name of the currently focused project in Conductor's active profile, if any.
+    @MainActor
+    var conductorFocusedProjectName: String? {
+        conductorFocusedProjectName(profileStore: .shared)
     }
 
     var isConductorRunning: Bool {
@@ -2770,8 +2945,40 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func setConductorScope(_ scope: PCodeConductorScope) {
+        if scope == .all {
+            conductorSelectedProjectPath = nil
+        }
         conductorScope = scope
         PCodeConductor.saveScope(scope)
+    }
+
+    /// Scope Conductor to a specific project path, or `nil` for all projects in the active profile.
+    @MainActor
+    func selectConductorProject(_ path: String?) {
+        if let raw = path, !raw.isEmpty {
+            conductorSelectedProjectPath = Self.normalizePath(raw)
+            setConductorScope(.currentProject)
+        } else {
+            conductorSelectedProjectPath = nil
+            setConductorScope(.all)
+        }
+    }
+
+    /// Open Conductor pre-scoped to `projectPath` and its resolved account profile.
+    @MainActor
+    func openConductor(forProject projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        guard !normalized.isEmpty else {
+            showConductor()
+            return
+        }
+        PCodeProfileStore.shared.reload()
+        let targetProfileID = PCodeProfileStore.shared.profile(forProject: normalized).id
+        if targetProfileID != conductorProfileID {
+            setConductorProfile(targetProfileID)
+        }
+        selectConductorProject(normalized)
+        showConductor()
     }
 
     @MainActor
@@ -2780,29 +2987,79 @@ final class PCodeWorkspace: ObservableObject {
         guard resolved != conductorProfileID else { return }
         conductorProfileID = resolved
         PCodeConductor.saveProfileID(resolved)
-        guard let existing = conductorPane else { return }
-        let oldHostID = existing.hostID ?? existing.launchHostID
-        let oldSessionID = existing.sessionID
-        existing.composer?.stop()
-        conductorCancellable = nil
-        conductorPane = nil
+        conductorSelectedProjectPath = nil
+        if conductorScope == .currentProject {
+            // Keep `.currentProject` only if the main window's active pane/board belongs to the new profile.
+            let windowProject: String? = {
+                if let pane = selectedPane {
+                    let path = projectPath(for: pane)
+                    if !path.isEmpty { return path }
+                }
+                if showingBoard, !effectiveBoardProjectPath.isEmpty {
+                    return effectiveBoardProjectPath
+                }
+                return nil
+            }()
+            let matchesNewProfile = windowProject.map {
+                PCodeProfileStore.shared.profile(forProject: $0).id == resolved
+            } ?? false
+            if !matchesNewProfile {
+                setConductorScope(.all)
+            }
+        }
         conductorProfileSwitchGeneration &+= 1
         let generation = conductorProfileSwitchGeneration
-        // Stop the old host off the main thread so switching profiles never stalls the UI
-        // and the new host never re-attaches to the old profile's process.
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            if oldHostID != nil || oldSessionID != nil {
-                _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
+        conductorPendingStopSessionID = nil
+
+        let hadPaneOrVisible = conductorPane != nil || showingConductor || isConductorPoppedOut
+        if let existing = conductorPane {
+            let oldHostID = existing.hostID ?? existing.launchHostID
+            let oldSessionID = existing.sessionID
+            existing.composer?.stop()
+            conductorCancellable = nil
+            conductorPane = nil
+
+            if let oldSessionID, !oldSessionID.isEmpty {
+                conductorStoppingSessionIDs.insert(oldSessionID)
             }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.conductorProfileSwitchGeneration == generation else { return }
-                let fresh = self.ensureConductorPane(attachExistingHost: false)
-                if self.showingConductor || self.isConductorPoppedOut {
-                    DispatchQueue.main.async { [weak fresh] in
-                        fresh?.composer?.focus()
+            if oldHostID != nil || oldSessionID != nil {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let pids = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
+                    let deadline = Date().addingTimeInterval(5)
+                    while Date() < deadline, pids.contains(where: { kill($0, 0) == 0 }) {
+                        usleep(50_000)
+                    }
+                    guard let oldSessionID, !oldSessionID.isEmpty else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.conductorStoppingSessionIDs.remove(oldSessionID)
+                        let waiters = self.conductorStopWaiters.removeValue(forKey: oldSessionID) ?? []
+                        for waiter in waiters { waiter() }
                     }
                 }
             }
+        }
+        guard hadPaneOrVisible else { return }
+
+        let activateFreshPane: () -> Void = { [weak self] in
+            guard let self, self.conductorProfileSwitchGeneration == generation else { return }
+            self.conductorPendingStopSessionID = nil
+            let fresh = self.ensureConductorPane(attachExistingHost: false)
+            if self.showingConductor || self.isConductorPoppedOut {
+                DispatchQueue.main.async { [weak fresh] in
+                    fresh?.composer?.focus()
+                }
+            }
+        }
+
+        // Only wait for a background stop if we're switching right back to a session currently stopping.
+        if let nextSaved = PCodeConductor.loadSessionID(forProfile: resolved),
+           conductorStoppingSessionIDs.contains(nextSaved)
+        {
+            conductorPendingStopSessionID = nextSaved
+            conductorStopWaiters[nextSaved, default: []].append(activateFreshPane)
+        } else {
+            activateFreshPane()
         }
     }
 
@@ -2811,15 +3068,24 @@ final class PCodeWorkspace: ObservableObject {
     @discardableResult
     func ensureConductorPane(attachExistingHost: Bool = true) -> PCodeSessionPane {
         if let existing = conductorPane { return existing }
-        let directory = PCodeConductor.ensureDirectoryExists()
-        var savedSessionID = PCodeConductor.loadSessionID()
-        if let sid = savedSessionID,
-           !FileManager.default.fileExists(
-               atPath: PCodeSessionInfo.root.appendingPathComponent(sid).path
-           )
-        {
-            savedSessionID = nil
-            PCodeConductor.saveSessionID(nil)
+        let profileID = effectiveConductorProfileID()
+        let directory = PCodeConductor.ensureDirectoryExists(profileID: profileID)
+        var savedSessionID = PCodeConductor.loadSessionID(forProfile: profileID)
+        if let sid = savedSessionID {
+            let sessionDir = PCodeSessionInfo.root.appendingPathComponent(sid, isDirectory: true)
+            let infoURL = sessionDir.appendingPathComponent("session.json", isDirectory: false)
+            var validForProfile = FileManager.default.fileExists(atPath: sessionDir.path)
+            if validForProfile,
+               let data = try? Data(contentsOf: infoURL),
+               let info = try? JSONDecoder().decode(PCodeSessionInfo.self, from: data)
+            {
+                validForProfile = PCodeProfilesConfig.normalizedPath(info.workspace)
+                    == PCodeProfilesConfig.normalizedPath(directory)
+            }
+            if !validForProfile {
+                savedSessionID = nil
+                PCodeConductor.saveSessionID(nil, forProfile: profileID)
+            }
         }
         let existingHostID = attachExistingHost
             ? savedSessionID.flatMap { sid in
@@ -2827,7 +3093,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             : nil
         let launchHostID = existingHostID ?? Self.newHostID()
-        let seed = PCodeConductor.makeSeed()
+        let seed = PCodeConductor.makeSeed(profileID: profileID)
         let session = PCodeComposerSession(
             directory: directory,
             resumeSessionID: savedSessionID,
@@ -2836,7 +3102,7 @@ final class PCodeWorkspace: ObservableObject {
             projectPath: nil,
             seed: seed,
             isConductor: true,
-            conductorProfileID: conductorProfileID
+            conductorProfileID: profileID
         )
         let pane = PCodeSessionPane(
             composer: session,
@@ -2853,16 +3119,32 @@ final class PCodeWorkspace: ObservableObject {
             }
             if let sessionID, !sessionID.isEmpty {
                 pane?.sessionID = sessionID
-                PCodeConductor.saveSessionID(sessionID)
+                PCodeConductor.saveSessionID(sessionID, forProfile: profileID)
             }
         }
-        session.onConversationReset = { [weak pane] in
-            pane?.sessionID = nil
-            PCodeConductor.saveSessionID(nil)
+        session.onConversationReset = { [weak pane, weak session] in
+            PCodeConductor.saveSessionID(nil, forProfile: profileID)
+            if let pane, let session, !session.hasSentInput {
+                pane.resetToBlank()
+            } else {
+                pane?.sessionID = nil
+            }
         }
         session.onCloseRequested = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.dismissConductor()
+            }
+        }
+        session.onEscape = { [weak self] in
+            guard let self else { return false }
+            return MainActor.assumeIsolated {
+                guard self.canDismissConductorOnEscape(
+                    in: self.window,
+                    isOverlay: self.isConductorSplitOverlay,
+                    requireConductorFocus: false
+                ) else { return false }
+                self.dismissConductor()
+                return true
             }
         }
         session.conductorContextProvider = { [weak self] in
@@ -2871,10 +3153,14 @@ final class PCodeWorkspace: ObservableObject {
                 PCodeConductorWorkspaceRPC.contextPayload(for: self)
             }
         }
-        session.onWorkspaceAction = { [weak self] action, params, completion in
-            DispatchQueue.main.async { [weak self] in
+        session.onWorkspaceAction = { [weak self, weak session] action, params, completion in
+            DispatchQueue.main.async { [weak self, weak session] in
                 guard let self else {
                     completion(["ok": false, "error": "Pcode.app workspace is no longer available."])
+                    return
+                }
+                guard let session, self.conductorPane?.composer === session else {
+                    completion(["ok": false, "error": "Conductor switched profiles; action ignored."])
                     return
                 }
                 let result = PCodeConductorWorkspaceRPC.handle(
@@ -2884,6 +3170,9 @@ final class PCodeWorkspace: ObservableObject {
                 )
                 completion(result)
             }
+        }
+        pane.onActivityChange = { [weak self] in
+            self?.syncKeepAwake()
         }
         conductorCancellable = Publishers.Merge(
             pane.objectWillChange,
@@ -2929,33 +3218,140 @@ final class PCodeWorkspace: ObservableObject {
             setConductorProfile(PCodeProfile.defaultID)
         }
         peek.dismiss(restoreFocus: false)
-        let pane = ensureConductorPane()
         showingConductor = true
+        guard conductorPendingStopSessionID == nil else { return }
+        let pane = ensureConductorPane()
         DispatchQueue.main.async { [weak pane] in
             pane?.composer?.focus()
         }
     }
 
+    /// Run `body` while suppressing `select(_:)` auto-focus when `condition` is true.
+    func withSelectFocusSuppressed<T>(when condition: Bool, _ body: () -> T) -> T {
+        guard condition else { return body() }
+        let previous = suppressNextSelectFocus
+        suppressNextSelectFocus = true
+        defer { suppressNextSelectFocus = previous }
+        return body()
+    }
+
+    /// True while Conductor is visible as a floating overlay covering the main pane (narrow window).
+    var isConductorSplitOverlay: Bool {
+        showingConductor && !isConductorPoppedOut
+            && detailSize.width > 0
+            && PCodeConductorLayout.shouldUseOverlay(totalWidth: detailSize.width)
+    }
+
+    /// True while keyboard focus is inside the docked Conductor card (composer, transcript,
+    /// or any header/empty-state control focused via Full Keyboard Access).
+    var isConductorFocused: Bool {
+        guard showingConductor, !isConductorPoppedOut,
+              let pane = conductorPane,
+              let responder = window?.firstResponder
+        else { return false }
+        if pane.ownsFocus(responder) { return true }
+        if let view = responder as? NSView,
+           let cardView = conductorCardBoundsView,
+           view.window === cardView.window,
+           !view.isHiddenOrHasHiddenAncestor,
+           selectedPane?.ownsFocus(view) != true
+        {
+            let cardFrame = cardView.convert(cardView.bounds, to: nil)
+            let viewFrame = view.convert(view.bounds, to: nil)
+            let center = NSPoint(x: viewFrame.midX, y: viewFrame.midY)
+            return cardFrame.contains(center)
+        }
+        return false
+    }
+
+    /// True when pressing Escape in `window` should dismiss docked Conductor.
+    ///
+    /// In side-by-side split mode, Escape only dismisses Conductor when focus is inside
+    /// Conductor (so pressing Escape in the active session on the left never closes it).
+    /// In narrow overlay mode, Escape closes Conductor regardless of focus.
+    @MainActor
+    func canDismissConductorOnEscape(
+        in window: NSWindow?,
+        isOverlay: Bool,
+        requireConductorFocus: Bool = true
+    ) -> Bool {
+        let hasMarkedText = (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+        let hasAttachedSheetOrChildWindow = window.map {
+            $0.attachedSheet != nil || ($0.childWindows?.contains(where: { $0.isVisible }) == true)
+        } ?? false
+        let hasKeyboardPickerOrOverlay = window.map {
+            PCode.keyboardPicker(in: $0) != nil || PCode.keyboardOverlay(in: $0) != nil
+        } ?? false
+        let hasBlockingWorkspaceOverlay = showingDirectoryPicker
+            || showingQuickAddTask
+            || editingTask != nil
+            || peek.isShowing
+            || (sessionSearchActive && sessionSearch.fieldFocused)
+            || hasKeyboardPickerOrOverlay
+        let hasActiveConductorPopoverOrMenu = conductorPane?.composer?.hasActivePopoverOrMenu == true
+        let hasFindBarOrTranscriptSelection: Bool = {
+            guard let scroll = conductorPane?.transcriptScrollView else { return false }
+            if scroll.isFindBarVisible { return true }
+            let doc = scroll.transcriptDocumentView
+            return window?.firstResponder === doc && doc.selection != nil
+        }()
+        return PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: showingConductor,
+            isPoppedOut: isConductorPoppedOut,
+            isOverlay: isOverlay,
+            requireConductorFocus: requireConductorFocus,
+            isConductorFocused: isConductorFocused,
+            hasMarkedText: hasMarkedText,
+            hasAttachedSheetOrChildWindow: hasAttachedSheetOrChildWindow,
+            hasBlockingWorkspaceOverlay: hasBlockingWorkspaceOverlay,
+            hasActiveConductorPopoverOrMenu: hasActiveConductorPopoverOrMenu,
+            hasFindBarOrTranscriptSelection: hasFindBarOrTranscriptSelection
+        )
+    }
+
     @MainActor
     func dismissConductor() {
         guard showingConductor else { return }
+        let wasConductorFocused = isConductorFocused
         showingConductor = false
         let previous = conductorPreviousResponder
         conductorPreviousResponder = nil
+        // If focus is already live outside Conductor (e.g. user pressed ⌥⌘K while working
+        // in the active session beside Conductor), keep their current responder intact.
+        if !wasConductorFocused,
+           let responder = window?.firstResponder as? NSView,
+           !responder.isHiddenOrHasHiddenAncestor,
+           conductorPane?.ownsFocus(responder) != true
+        {
+            return
+        }
+        let showingSessionPane = !showingBoard && !isGlobalBrowserFullWidth
         if let previous,
            let window,
-           (previous as? NSView)?.window === window,
+           let prevView = previous as? NSView,
+           prevView.window === window,
+           !prevView.isHiddenOrHasHiddenAncestor,
+           (!showingSessionPane || selectedPane == nil || selectedPane?.ownsFocus(prevView) == true),
            previous !== window.firstResponder,
            window.makeFirstResponder(previous)
         {
             return
         }
-        selectedPane?.focusInput()
+        if showingSessionPane {
+            selectedPane?.focusInput()
+        }
+    }
+
+    @MainActor
+    func dismissDockedConductorIfNeeded() {
+        if showingConductor && !isConductorPoppedOut {
+            dismissConductor()
+        }
     }
 
     @MainActor
     func popOutConductor() {
-        let pane = ensureConductorPane()
+        _ = ensureConductorPane()
         showingConductor = false
         conductorPreviousResponder = nil
         isConductorPoppedOut = true
@@ -2992,36 +3388,54 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func newConductorConversation() {
+    func newConductorConversation(prompt: String? = nil) {
+        let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextPrompt = (trimmed?.isEmpty == false) ? trimmed : nil
+        let profileID = effectiveConductorProfileID()
         if let existing = conductorPane, let composer = existing.composer {
-            if composer.isBusy {
-                composer.showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
-                return
-            }
+            // Check `.failed` before `isBusy` so a failed host with a queued outbox can still recover.
             if case .failed = composer.connection {
                 let oldHostID = existing.hostID ?? existing.launchHostID
                 let oldSessionID = existing.sessionID
                 composer.stop()
                 conductorCancellable = nil
                 conductorPane = nil
-                PCodeConductor.saveSessionID(nil)
+                PCodeConductor.saveSessionID(nil, forProfile: profileID)
                 if oldHostID != nil || oldSessionID != nil {
                     DispatchQueue.global(qos: .utility).async {
                         _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
                     }
                 }
                 let fresh = ensureConductorPane(attachExistingHost: false)
+                if let nextPrompt {
+                    _ = fresh.composer?.submitPrompt(nextPrompt)
+                }
                 DispatchQueue.main.async { [weak fresh] in
                     fresh?.composer?.focus()
                 }
                 return
             }
-            composer.sendSessionCommand("/new")
+            if composer.isBusy {
+                composer.showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
+                return
+            }
+            if nextPrompt != nil, !composer.state.startupError.isEmpty {
+                composer.showToast("Fix the startup error before starting a new conversation.")
+                return
+            }
+            if let nextPrompt {
+                composer.resetConversationAndSubmit(nextPrompt)
+            } else {
+                composer.sendSessionCommand("/new")
+            }
             composer.focus()
             return
         }
-        PCodeConductor.saveSessionID(nil)
-        _ = ensureConductorPane()
+        PCodeConductor.saveSessionID(nil, forProfile: profileID)
+        let fresh = ensureConductorPane()
+        if let nextPrompt {
+            _ = fresh.composer?.submitPrompt(nextPrompt)
+        }
     }
 
     @MainActor
@@ -3080,7 +3494,7 @@ final class PCodeWorkspace: ObservableObject {
         allowWorkspaceFallback: Bool = true
     ) -> PCodeSessionPane? {
         if showingBoard { closeBoard() }
-        if showingConductor && !isConductorPoppedOut { dismissConductor() }
+        if isConductorSplitOverlay { dismissConductor() }
         if isGlobalBrowserFullWidth { dismissGlobalBrowser() }
         guard !sessionID.isEmpty else { return allowWorkspaceFallback ? selectedPane : nil }
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
@@ -3137,10 +3551,14 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func markAllSessionsReadFromConductor() {
+    func markAllSessionsReadFromConductor(projectPath: String? = nil) {
+        var params: [String: Any] = ["all": true, "unread": false]
+        if let projectPath, !projectPath.isEmpty {
+            params["project_path"] = projectPath
+        }
         let result = PCodeConductorWorkspaceRPC.handle(
             action: "mark_read",
-            params: ["all": true, "unread": false],
+            params: params,
             workspace: self
         )
         let count = (result["updated_count"] as? Int) ?? 0
@@ -3169,6 +3587,10 @@ final class PCodeWorkspace: ObservableObject {
             controller.closeProgrammatically()
         }
         conductorCancellable = nil
+        conductorProfileSwitchGeneration &+= 1
+        conductorPendingStopSessionID = nil
+        conductorStopWaiters.removeAll()
+        conductorStoppingSessionIDs.removeAll()
         showingConductor = false
         isConductorPoppedOut = false
         conductorPane?.composer?.stop()
@@ -3247,6 +3669,7 @@ final class PCodeWorkspace: ObservableObject {
             isGlobalBrowserPoppedOut = false
         }
         showingGlobalBrowser = false
+        dismissDockedConductorIfNeeded()
         select(pane)
         pane.inspectorState.openBrowser()
         window?.makeKeyAndOrderFront(nil)
@@ -3254,6 +3677,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func openBrowser(for pane: PCodeSessionPane) {
+        dismissDockedConductorIfNeeded()
         select(pane)
         pane.inspectorState.openBrowser()
     }
@@ -3437,6 +3861,7 @@ final class PCodeWorkspace: ObservableObject {
             .union(acknowledgedFailures.keys)
             .union(lastSeenTurns.keys)
             .union(stoppedUnseenAbsorbed.keys)
+            .union(hostUnseenDismissed.keys)
         DispatchQueue.global(qos: .userInitiated).async {
             let hosted = PCodeSessionInfo.hosted()
             let split = PCodeSessionInfo.loadSplit(hosted: hosted)
@@ -3450,7 +3875,7 @@ final class PCodeWorkspace: ObservableObject {
                     .filter { PCodeSessionInfo.isOpen($0.id) }
                     .map(\.id)
             )
-            let stoppedUnseen = PCodeHostStatus.stoppedUnseen()
+            let stoppedEntries = PCodeHostStatus.stoppedUnseenEntries()
             let attentionMap = PCodeSessionAttention.loadBatch(sessionIDs: all.map(\.id))
             // Sessions deleted outside the app (no directory left at all).
             let gone = tracked.filter {
@@ -3489,6 +3914,7 @@ final class PCodeWorkspace: ObservableObject {
                     self.lastSeenPositions = self.lastSeenPositions.filter { !gone.contains($0.key) }
                     self.lastSeenTurns = self.lastSeenTurns.filter { !gone.contains($0.key) }
                     self.stoppedUnseenAbsorbed = self.stoppedUnseenAbsorbed.filter { !gone.contains($0.key) }
+                    self.hostUnseenDismissed = self.hostUnseenDismissed.filter { !gone.contains($0.key) }
                     self.acknowledgedFailures = self.acknowledgedFailures.filter { !gone.contains($0.key) }
                     self.starredSessionIDs.subtract(gone)
                     if self.dormant.contains(where: { gone.contains($0.id) }) {
@@ -3520,16 +3946,20 @@ final class PCodeWorkspace: ObservableObject {
                     seeded: self.lastSeenTurnsSeeded,
                     currentUnseen: self.unseenIDs,
                     viewedSessionID: viewedID,
-                    stoppedUnseen: stoppedUnseen,
-                    stoppedAbsorbed: self.stoppedUnseenAbsorbed)
+                    stoppedUnseen: stoppedEntries.mapValues(\.updated),
+                    stoppedAbsorbed: self.stoppedUnseenAbsorbed,
+                    stoppedUnseenTokens: stoppedEntries.compactMapValues(\.hostUnseenToken),
+                    dismissedHostTokens: self.hostUnseenDismissed)
                 self.lastSeenTurns = reconciled.lastSeenTurns
                 self.stoppedUnseenAbsorbed = reconciled.stoppedAbsorbed
+                self.hostUnseenDismissed = reconciled.dismissedHostTokens
                 if !self.lastSeenTurnsSeeded { self.lastSeenTurnsSeeded = true }
                 if !reconciled.newlyUnseen.isEmpty {
                     for id in reconciled.newlyUnseen {
                         if let pane = self.panes.first(where: { $0.sessionID == id }) {
                             self.markUnseen(pane)
                         } else {
+                            self.hostUnseenDismissed[id] = nil
                             self.unseenIDs.insert(id)
                         }
                     }
@@ -3630,6 +4060,30 @@ final class PCodeWorkspace: ObservableObject {
             statusGroupSticky = nil
         }
         pruneExpandedActiveForkParents()
+        syncKeepAwake()
+    }
+
+    /// True when any pane, Conductor, detached host, or CLI session currently has active work.
+    var hasActiveRunningSession: Bool {
+        if let conductorPane, conductorPane.activity == .running { return true }
+        if panes.contains(where: { activity(for: .pane($0)) == .running }) { return true }
+        if dormant.contains(where: { activity(for: .dormant($0)) == .running }) { return true }
+        if detachedHostStatuses.values.contains(where: { $0.isWorking && !$0.waitingForUser }) { return true }
+        if !lockedRunningIDs.isEmpty { return true }
+        return false
+    }
+
+    private func syncKeepAwake() {
+        let working = hasActiveRunningSession
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                PCodeKeepAwake.shared.setWorkspaceWorking(working)
+            }
+        } else {
+            DispatchQueue.main.async {
+                PCodeKeepAwake.shared.setWorkspaceWorking(working)
+            }
+        }
     }
 
     /// Of `all` (newest first), every session in `keep` plus each project's
@@ -3881,13 +4335,16 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    func setFolderHeight(_ height: CGFloat, for path: String) {
+    func setFolderHeight(_ height: CGFloat, maxHeight: CGFloat? = nil, for path: String) {
         let normalized = Self.normalizePath(path)
-        folderHeights[normalized] = PCodeSidebarLayout.clampedFolderHeight(height)
+        let clamped = PCodeSidebarLayout.clampedFolderHeight(height, maxHeight: maxHeight)
+        guard folderHeights[normalized] != clamped else { return }
+        folderHeights[normalized] = clamped
     }
 
     func resetFolderHeight(for path: String) {
         let normalized = Self.normalizePath(path)
+        guard folderHeights[normalized] != nil else { return }
         folderHeights.removeValue(forKey: normalized)
     }
 
@@ -4591,9 +5048,7 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     @discardableResult
     func dismissTopmostPopup() -> Bool {
-        if usagePopoverShown {
-            usagePopoverShown = false
-        } else if showingQuickAddTask {
+        if showingQuickAddTask {
             showingQuickAddTask = false
         } else if showingDirectoryPicker {
             dismissDirectoryPicker()
@@ -4628,8 +5083,8 @@ final class PCodeWorkspace: ObservableObject {
     /// the keyboard, or a popup whose own Escape clears its query before closing.
     @MainActor
     func escapeHandledByFocusedPopup(in window: NSWindow?) -> Bool {
-        // These sit above the picker and Peek, so they close first.
-        if usagePopoverShown || showingQuickAddTask { return window?.attachedSheet != nil }
+        // Quick-add sits above the picker and Peek, so it closes first.
+        if showingQuickAddTask { return window?.attachedSheet != nil }
         return window?.attachedSheet != nil
             || showingDirectoryPicker
             || peek.isShowing
@@ -4647,7 +5102,7 @@ final class PCodeWorkspace: ObservableObject {
            diff.onOpenFocusedInEditor?() == true {
             return
         }
-        guard !showingDirectoryPicker, !showingQuickAddTask, !usagePopoverShown, !isGlobalBrowserFullWidth,
+        guard !showingDirectoryPicker, !showingQuickAddTask, !isGlobalBrowserFullWidth,
               let pane = selectedPane,
               PCodeExternalEditor.openDirectory(path: pane.directory)
         else {
@@ -4802,6 +5257,86 @@ final class PCodeWorkspace: ObservableObject {
         return createdPane
     }
 
+    /// Attach a pane to an already-running session host (for example one spawned headless
+    /// by Conductor's `start_session`, or opened before history reload indexes a new session).
+    @discardableResult
+    func openHost(
+        hostID: String,
+        directory: String,
+        projectPath: String? = nil,
+        sessionID: String? = nil,
+        model: String = "",
+        effort: String = "",
+        taskID: String? = nil,
+        title: String? = nil,
+        select shouldSelect: Bool = true
+    ) -> PCodeSessionPane? {
+        guard PCode.valid(hostID, length: 1...64) else { return nil }
+        let cleanSessionID = sessionID.flatMap { $0.isEmpty ? nil : $0 }
+        if let existing = panes.first(where: {
+            $0.hostID == hostID
+                || $0.launchHostID == hostID
+                || (cleanSessionID != nil && $0.sessionID == cleanSessionID)
+        }) {
+            if shouldSelect {
+                showingDirectoryPicker = false
+                select(existing)
+            }
+            return existing
+        }
+        let normalizedDir = Self.normalizePath(directory)
+        let resolvedProjectRaw: String
+        if let projectPath, !projectPath.isEmpty {
+            resolvedProjectRaw = projectPath
+        } else {
+            resolvedProjectRaw = PCodeTaskStore.resolveMainCheckout(for: normalizedDir)
+        }
+        let normalizedProject = Self.normalizePath(resolvedProjectRaw)
+        let cleanTaskID = taskID.flatMap { $0.isEmpty ? nil : $0 }
+        var createdPane: PCodeSessionPane?
+        withDeferredFolderOrderSync {
+            hiddenFolders.remove(normalizedProject)
+            collapsedFolders.remove(normalizedProject)
+            showingDirectoryPicker = false
+            guard let pane = makePane(
+                args: ["--attach", hostID],
+                directory: normalizedDir,
+                projectPath: normalizedProject,
+                sessionID: cleanSessionID,
+                existingHostID: hostID,
+                taskID: cleanTaskID,
+                model: model,
+                effort: effort
+            ) else { return }
+            createdPane = pane
+            if let title, !title.isEmpty {
+                pane.openedLabel = title
+            }
+            if let cleanTaskID {
+                pane.launchedTaskID = cleanTaskID
+            }
+            adopt(pane)
+            if let cleanSessionID {
+                releasing[cleanSessionID] = nil
+                if dormant.contains(where: { $0.id == cleanSessionID }) {
+                    dormant.removeAll { $0.id == cleanSessionID }
+                }
+            }
+            panes.insert(pane, at: 0)
+            schedulePresize()
+            saveOpen()
+            if shouldSelect {
+                showingBoard = false
+                select(pane)
+            }
+            syncWatchedTaskProjects()
+            if cleanTaskID != nil {
+                taskWatcher.reload(projectPath: normalizedProject)
+            }
+        }
+        return createdPane
+    }
+
     /// Open a closed/dormant Peek target in the background (waiting for any releasing host to
     /// finish exiting first, like `wake(_:)`) and invoke `onReady` with the live pane.
     private func openForPeek(
@@ -4866,11 +5401,11 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Route ⌘L to the currently peeked session when Peek is showing (waking a closed session
-    /// if needed), else to the active pane's composer.
+    /// Route ⌘L to Conductor when it is focused (or in narrow overlay mode), to the
+    /// currently peeked session when Peek is showing, else to the active pane's composer.
     func openModelPickerForActiveOrPeek() {
         guard !showingDirectoryPicker else { return }
-        if showingConductor && !isConductorPoppedOut, let composer = conductorPane?.composer {
+        if (isConductorSplitOverlay || isConductorFocused), let composer = conductorPane?.composer {
             composer.openModelPicker()
             return
         }
@@ -4889,10 +5424,11 @@ final class PCodeWorkspace: ObservableObject {
         selectedPane?.composer?.openModelPicker()
     }
 
-    /// Route ⌘⌥N / ⌘⌥P to the currently peeked session when Peek is showing, else the active pane.
+    /// Route ⌘⌥N / ⌘⌥P to Conductor when it is focused (or in narrow overlay mode), to the
+    /// currently peeked session when Peek is showing, else to the active pane.
     func adjustEffortForActiveOrPeek(_ direction: Int) {
         guard !showingDirectoryPicker else { return }
-        if showingConductor && !isConductorPoppedOut, let composer = conductorPane?.composer {
+        if (isConductorSplitOverlay || isConductorFocused), let composer = conductorPane?.composer {
             composer.adjustEffort(direction)
             return
         }
@@ -5668,6 +6204,9 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         waking.insert(sessionID)
+        if peek.target?.matches(paneID: nil, sessionID: sessionID) == true {
+            peek.engage()
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let deadline = Date().addingTimeInterval(Self.releaseWait)
             while Date() < deadline, kill(pid, 0) == 0 { usleep(50_000) }
@@ -5894,6 +6433,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
             // Folder headers always surface live running/waiting/failed dots (collapsed or expanded).
+            self.syncKeepAwake()
             self.objectWillChange.send()
         }
         // Sending a prompt in a session is as deliberate as reading gets, and resolves prior errors.
@@ -5924,7 +6464,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Whether a host's `unseen` flag still stands (not answered with Mark as Read).
     private func hostReportsUnseen(_ host: PCodeHostStatus) -> Bool {
-        host.unseen && hostUnseenDismissed[host.sessionID] != host.turns
+        PCodeUnread.hostReportsUnseen(host, dismissedHostTokens: hostUnseenDismissed)
     }
 
     private func markUnseen(_ pane: PCodeSessionPane) {
@@ -5932,7 +6472,10 @@ final class PCodeWorkspace: ObservableObject {
             pane.unseen = true
             objectWillChange.send()  // collapsed folder headers
         }
-        if let id = pane.sessionID, !unseenIDs.contains(id) { unseenIDs.insert(id) }
+        if let id = pane.sessionID {
+            hostUnseenDismissed[id] = nil
+            if !unseenIDs.contains(id) { unseenIDs.insert(id) }
+        }
     }
 
     private func markSeen(_ pane: PCodeSessionPane) {
@@ -5941,10 +6484,19 @@ final class PCodeWorkspace: ObservableObject {
             objectWillChange.send()
         }
         if let id = pane.sessionID {
-            if unseenIDs.contains(id) { unseenIDs.remove(id) }
-            if let host = allHostStatuses[id], host.unseen { hostUnseenDismissed[id] = host.turns }
-            let savedTurns = historyByID[id]?.turns ?? 0
-            lastSeenTurns[id] = max(savedTurns, lastSeenTurns[id] ?? 0)
+            let liveHost = allHostStatuses[id] ?? pane.hostStatus
+            let stoppedEntry = liveHost == nil ? PCodeHostStatus.stoppedUnseenEntry(forSessionID: id) : nil
+            PCodeUnread.applyMarkRead(
+                sessionID: id,
+                diskTurns: PCodeSessionInfo.diskTurnCount(sessionID: id),
+                savedTurns: historyByID[id]?.turns,
+                liveHost: liveHost,
+                stoppedEntry: stoppedEntry,
+                unseenIDs: &unseenIDs,
+                lastSeenTurns: &lastSeenTurns,
+                dismissedHostTokens: &hostUnseenDismissed,
+                stoppedAbsorbed: &stoppedUnseenAbsorbed
+            )
         }
     }
 
@@ -6094,10 +6646,25 @@ final class PCodeWorkspace: ObservableObject {
             hostUnseenDismissed[id] = nil
             unseenIDs.insert(id)
         } else {
-            if let host = allHostStatuses[id], host.unseen { hostUnseenDismissed[id] = host.turns }
-            let savedTurns = historyByID[id]?.turns ?? 0
-            lastSeenTurns[id] = max(savedTurns, lastSeenTurns[id] ?? 0)
-            unseenIDs.remove(id)
+            let liveHost: PCodeHostStatus?
+            if case .hosted(let hosted) = row {
+                liveHost = allHostStatuses[id] ?? hosted.host
+            } else {
+                liveHost = allHostStatuses[id]
+            }
+            let stoppedEntry = liveHost == nil ? PCodeHostStatus.stoppedUnseenEntry(forSessionID: id) : nil
+            PCodeUnread.applyMarkRead(
+                sessionID: id,
+                diskTurns: PCodeSessionInfo.diskTurnCount(sessionID: id),
+                savedTurns: historyByID[id]?.turns,
+                liveHost: liveHost,
+                stoppedEntry: stoppedEntry,
+                rowTurns: row.sessionTurns ?? 0,
+                unseenIDs: &unseenIDs,
+                lastSeenTurns: &lastSeenTurns,
+                dismissedHostTokens: &hostUnseenDismissed,
+                stoppedAbsorbed: &stoppedUnseenAbsorbed
+            )
             pruneExpandedActiveForkParents()
         }
     }
@@ -6629,14 +7196,15 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Turn the sidebar into session search (`/resume`, ⌘⇧O, the sidebar's magnifier),
     /// scoped to the selected session's project. Again while open, it just refocuses the field.
+    /// A folder header's magnifier passes `projectPath` to search that folder instead.
     @MainActor
-    func beginSessionSearch() {
+    func beginSessionSearch(projectPath: String? = nil) {
         if sidebarAutoHide {
             cancelSidebarHide()
             sidebarRevealed = true
         }
         guard !sessionSearchActive else { return sessionSearch.focus() }
-        sessionSearch.begin(projectPath: selectedPane.map { Self.normalizePath($0.projectPath) })
+        sessionSearch.begin(projectPath: (projectPath ?? selectedPane?.projectPath).map(Self.normalizePath))
         sessionSearchActive = true
     }
 
@@ -6747,8 +7315,9 @@ final class PCodeWorkspace: ObservableObject {
         // The pane just hidden keeps its size; the others follow the shown one.
         schedulePresize()
         // After SwiftUI has put the pane's views in the window.
+        let skipFocus = suppressNextSelectFocus
         DispatchQueue.main.async { [weak self, weak pane] in
-            guard let self, let pane, !(self.showingConductor && !self.isConductorPoppedOut) else {
+            guard let self, let pane, !skipFocus, !self.isConductorSplitOverlay else {
                 return
             }
             pane.focusInput()
@@ -6995,6 +7564,15 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            if showingConductor && !isConductorPoppedOut {
+                dismissConductor()
+                // If Inspector was already open (just suppressed by docked Conductor),
+                // dismissing Conductor reveals it without toggling it back off.
+                if !pane.inspectorState.isOpen {
+                    pane.inspectorState.toggle()
+                }
+                return
+            }
             pane.inspectorState.toggle()
         }
     }
@@ -7012,6 +7590,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            dismissDockedConductorIfNeeded()
             pane.inspectorState.selectTab(tab)
         }
     }
@@ -7032,6 +7611,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            dismissDockedConductorIfNeeded()
             pane.inspectorState.toggleExpanded()
         }
     }
@@ -7039,6 +7619,7 @@ final class PCodeWorkspace: ObservableObject {
     func openInspectorChanges(in pane: PCodeSessionPane) {
         select(pane)
         MainActor.assumeIsolated {
+            dismissDockedConductorIfNeeded()
             pane.inspectorState.openChanges(scope: .session)
         }
     }
@@ -7046,6 +7627,7 @@ final class PCodeWorkspace: ObservableObject {
     func openQuickFilePicker() {
         guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            dismissDockedConductorIfNeeded()
             pane.filesStore.ensureTreeAndIndexLoaded()
             pane.inspectorState.selectTab(.files)
             pane.inspectorState.isQuickOpenPresented = true
@@ -7077,6 +7659,7 @@ final class PCodeWorkspace: ObservableObject {
         directory: String,
         projectPath: String? = nil,
         sessionID: String?,
+        existingHostID: String? = nil,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
         model: String = "",
@@ -7106,6 +7689,7 @@ final class PCodeWorkspace: ObservableObject {
                 directory: resolvedDir,
                 projectPath: resolvedProject,
                 sessionID: sessionID,
+                existingHostID: existingHostID,
                 fork: fork,
                 taskID: taskID,
                 model: model,
@@ -7135,9 +7719,12 @@ final class PCodeWorkspace: ObservableObject {
         // Suppress macOS `login(1)` "Last login:" banner in pcode session panes.
         config.environmentVariables["PCODE_HUSH_LOGIN"] = "1"
         // The id of the host pcode starts, known here before the host boots and
-        // reports it, so closing the pane early still stops it.
-        let launchHostID = Self.newHostID()
-        config.environmentVariables["PCODE_HOST_ID"] = launchHostID
+        // reports it, so closing the pane early still stops it. When attaching to an
+        // existing host (`existingHostID`), track that host's ID instead of inventing one.
+        let launchHostID = existingHostID ?? Self.newHostID()
+        if existingHostID == nil {
+            config.environmentVariables["PCODE_HOST_ID"] = launchHostID
+        }
         // pcode keeps its own startup errors on screen until Enter (`hold_failed_start`).
         config.waitAfterCommand = false
         let view = Ghostty.SurfaceView(app, baseConfig: config)
@@ -7185,6 +7772,9 @@ final class PCodeWorkspace: ObservableObject {
         }
         // A task's own model (the host starts with it too): shown before the host reports.
         if !model.isEmpty {
+            if model != savedInfo?.model {
+                seed.rateLimitFallbackFrom = ""
+            }
             seed.model = model
             seed.effort = PCodeSessionSeed.effort(forModel: model, workspace: directory, projectPath: projectPath)
         }
@@ -7209,8 +7799,11 @@ final class PCodeWorkspace: ObservableObject {
             guard let self, let pane else { return }
             self.close(pane)
         }
-        session.onShowPlan = { [weak pane] in
-            MainActor.assumeIsolated { pane?.inspectorState.openPlan() }
+        session.onShowPlan = { [weak self, weak pane] in
+            MainActor.assumeIsolated {
+                self?.dismissDockedConductorIfNeeded()
+                pane?.inspectorState.openPlan()
+            }
         }
         session.start()
         return pane
@@ -7365,7 +7958,10 @@ enum PCodeSidebarLayout {
     static let hideGraceMargin: CGFloat = 12
     /// Bounds for user-dragged folder section heights in the sidebar.
     static let minFolderHeight: CGFloat = 44
-    static let maxFolderHeight: CGFloat = 800
+    /// Sanity ceiling for persisted/unmeasured folder heights (consistent across storage and reload).
+    static let maxFolderHeight: CGFloat = 4000
+    /// Dragging within this many points of a folder's full content height snaps back to auto-fit.
+    static let folderAutoFitSnapTolerance: CGFloat = 4
     /// A session row's horizontal padding, status-dot slot, and gap before the title.
     static let rowPadding: CGFloat = 6
     static let rowStatusSlot: CGFloat = 12
@@ -7379,15 +7975,106 @@ enum PCodeSidebarLayout {
         var bottom = false
     }
 
-    /// The edges of a scrolled folder section with rows past them. `contentFrame` is the
-    /// rows' frame in the scroll view's coordinate space.
-    static func edgeFades(contentFrame: CGRect, viewportHeight: CGFloat) -> EdgeFades {
-        EdgeFades(top: contentFrame.minY < -1, bottom: contentFrame.maxY > viewportHeight + 1)
+    /// Result of dragging a folder section's bottom resize handle to a proposed height.
+    enum FolderResizeOutcome: Equatable {
+        /// Cap the section at `height` (strictly below the folder's full content height).
+        case custom(CGFloat)
+        /// Full content fits (dragged to or past content height, or too short to resize).
+        case autoFit
     }
 
-    static func clampedFolderHeight(_ proposed: CGFloat) -> CGFloat {
-        guard proposed.isFinite, proposed > 0 else { return minFolderHeight }
-        return min(maxFolderHeight, max(minFolderHeight, proposed))
+    /// Allowed drag directions for a vertical folder resize handle, used to pick the macOS cursor.
+    enum FolderResizeCursorDirection: Equatable {
+        case both
+        /// At full content height: can only drag up to shrink.
+        case upOnly
+        /// At minimum height: can only drag down to expand.
+        case downOnly
+    }
+
+    /// The edges of a scrolled folder section with rows past them. `contentFrame` is the
+    /// rows' frame in the scroll view's coordinate space. When `contentHeight` is known,
+    /// sections whose full content fits never show fades even before scroll geometry updates.
+    static func edgeFades(
+        contentFrame: CGRect,
+        contentHeight: CGFloat = 0,
+        viewportHeight: CGFloat
+    ) -> EdgeFades {
+        if contentHeight > 0 && contentHeight <= viewportHeight + 1 {
+            return EdgeFades(top: false, bottom: false)
+        }
+        if contentHeight > viewportHeight + 1 {
+            let effectiveMaxY = contentFrame == .zero
+                ? contentHeight
+                : max(contentFrame.maxY, contentFrame.minY + contentHeight)
+            return EdgeFades(top: contentFrame.minY < -1, bottom: effectiveMaxY > viewportHeight + 1)
+        }
+        return EdgeFades(top: contentFrame.minY < -1, bottom: contentFrame.maxY > viewportHeight + 1)
+    }
+
+    static func clampedFolderHeight(_ proposed: CGFloat, maxHeight: CGFloat? = nil) -> CGFloat {
+        let upper: CGFloat
+        if let maxHeight, maxHeight.isFinite, maxHeight > 0 {
+            upper = min(maxFolderHeight, maxHeight)
+        } else {
+            upper = maxFolderHeight
+        }
+        let lower = min(minFolderHeight, upper)
+        guard proposed.isFinite, proposed > 0 else { return lower }
+        return min(upper, max(lower, proposed))
+    }
+
+    /// Whether a folder with the given natural content height has enough room to be resized.
+    /// Folders at or near `minFolderHeight` cannot shrink meaningfully and must never expand into empty space.
+    static func canResizeFolder(contentHeight: CGFloat) -> Bool {
+        contentHeight.isFinite && contentHeight > minFolderHeight + folderAutoFitSnapTolerance
+    }
+
+    /// Visible height of a folder section with a user-set height cap.
+    /// Once `contentHeight` is measured, never exceeds it, so collapsing subsections or closing
+    /// sessions auto-shrinks the section instead of leaving empty space.
+    static func effectiveFolderHeight(customHeight: CGFloat, contentHeight: CGFloat) -> CGFloat {
+        let candidate = customHeight.isFinite && customHeight > 0 ? customHeight : minFolderHeight
+        guard contentHeight.isFinite, contentHeight > 0 else {
+            return clampedFolderHeight(candidate)
+        }
+        let lower = min(minFolderHeight, contentHeight)
+        return min(contentHeight, max(lower, candidate))
+    }
+
+    /// Resolve a drag target height against a folder's measured natural content height.
+    /// Never exceeds `contentHeight`, and snaps back to `.autoFit` when dragged to (within
+    /// `folderAutoFitSnapTolerance`) or past the full content height.
+    static func resolvedFolderResize(
+        proposedHeight: CGFloat,
+        contentHeight: CGFloat
+    ) -> FolderResizeOutcome {
+        guard contentHeight.isFinite, contentHeight > 0 else {
+            return .custom(clampedFolderHeight(proposedHeight))
+        }
+        guard canResizeFolder(contentHeight: contentHeight) else {
+            return .autoFit
+        }
+        guard proposedHeight.isFinite, proposedHeight > 0 else {
+            return .custom(minFolderHeight)
+        }
+        if proposedHeight >= contentHeight - folderAutoFitSnapTolerance {
+            return .autoFit
+        }
+        return .custom(max(minFolderHeight, proposedHeight))
+    }
+
+    /// Cursor direction for a resizable folder's bottom handle based on its visible vs full content height.
+    static func folderResizeCursorDirection(
+        visibleHeight: CGFloat,
+        contentHeight: CGFloat
+    ) -> FolderResizeCursorDirection {
+        guard canResizeFolder(contentHeight: contentHeight) else { return .both }
+        let atTop = visibleHeight <= minFolderHeight + 0.5
+        let atBottom = visibleHeight >= contentHeight - 0.5
+        if atBottom && !atTop { return .upOnly }
+        if atTop && !atBottom { return .downOnly }
+        return .both
     }
 
     /// How wide session search draws: room for snippets, never narrower than the sidebar,
@@ -7431,19 +8118,9 @@ struct PCodeWorkspaceView: View {
     /// `workspace.sidebarWidth` when the current resize drag began.
     @State private var sidebarDragStart: CGFloat?
     @State private var sidebarHandleHovered = false
-    /// Keeps the sidebar mounted for the 0.2s slide-out animation, then unmounts it
-    /// so hidden controls stay out of the Tab loop and background timers stop.
-    @State private var sidebarMounted = false
     @State private var projectSettingsGroup: PCodeProjectGroup?
-    @State private var sidebarUnmountWork: DispatchWorkItem?
-    @State private var animatedPeekPromotionToken: UUID?
-    @State private var peekRevealProgress: CGFloat = 1
-    @State private var peekRevealCleanupWork: DispatchWorkItem?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     @ObservedObject private var experimental = PCodeExperimental.shared
-    private static var sidebarAnimationDuration: TimeInterval {
-        PCodeMotion.scaled(PCodeMotion.panelDuration)
-    }
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
     // those lay glass (blur sampled every frame) over the terminal, which is
@@ -7462,7 +8139,6 @@ struct PCodeWorkspaceView: View {
                         ? PCodeSidebarLayout.searchWidth(sidebarWidth, totalWidth: totalWidth)
                         : sidebarWidth
                     let sidebarVisible = !workspace.sidebarAutoHide || workspace.sidebarRevealed
-                    let showSidebar = sidebarVisible || sidebarMounted
                     let detailLeadingInset: CGFloat = sidebarVisible ? sidebarWidth + 1 : 0
                     ZStack(alignment: .leading) {
                         // Snap detailPane straight to its target width/position so transcript
@@ -7471,15 +8147,12 @@ struct PCodeWorkspaceView: View {
                         detailPane
                             .padding(.leading, detailLeadingInset)
 
-                        ZStack(alignment: .trailing) {
-                            if showSidebar {
+                        ZStack(alignment: .leading) {
+                            if sidebarVisible {
                                 HStack(spacing: 0) {
                                     sidebar
                                         .frame(width: panelWidth)
                                         .background(sidebarBackground)
-                                        .transformEnvironment(\.pcodeWindowOnScreen) { onScreen in
-                                            if !sidebarVisible { onScreen = false }
-                                        }
                                         .onHover { workspace.sidebarHoverChanged($0) }
 
                                     Rectangle()
@@ -7491,13 +8164,16 @@ struct PCodeWorkspaceView: View {
                                         .frame(width: 1)
                                 }
                                 .frame(width: panelWidth + 1, height: geometry.size.height)
-                                .transition(.identity)
+                                .transition(reduceMotion ? .opacity : .move(edge: .leading))
                             }
                         }
+                        .transformEnvironment(\.pcodeWindowOnScreen) { onScreen in
+                            if !sidebarVisible { onScreen = false }
+                        }
                         .frame(
-                            width: sidebarVisible ? panelWidth + 1 : 0,
+                            width: panelWidth + 1,
                             height: geometry.size.height,
-                            alignment: .trailing
+                            alignment: .leading
                         )
                         .clipped()
                         .allowsHitTesting(sidebarVisible)
@@ -7505,34 +8181,15 @@ struct PCodeWorkspaceView: View {
                         .zIndex(2)
                         .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: sidebarVisible)
                         .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: workspace.sessionSearchActive)
-                        .onAppear {
-                            sidebarMounted = sidebarVisible
-                        }
                         .onChange(of: sidebarVisible) { visible in
-                            sidebarUnmountWork?.cancel()
-                            sidebarUnmountWork = nil
                             if visible {
-                                sidebarMounted = true
                                 workspace.scheduleSidebarHideIfPointerOutside()
                             } else {
                                 isDropTargeted = false
                                 workspace.isSidebarDropTargeted = false
                                 folderDrag.end()
                                 workspace.peek.clearHoverAndUnpinned()
-                                let work = DispatchWorkItem {
-                                    sidebarUnmountWork = nil
-                                    sidebarMounted = false
-                                }
-                                sidebarUnmountWork = work
-                                DispatchQueue.main.asyncAfter(
-                                    deadline: .now() + Self.sidebarAnimationDuration + 0.02,
-                                    execute: work
-                                )
                             }
-                        }
-                        .onDisappear {
-                            sidebarUnmountWork?.cancel()
-                            sidebarUnmountWork = nil
                         }
 
                         // Mounted above both sidebar and detailPane so Ghostty's NSView
@@ -7573,30 +8230,6 @@ struct PCodeWorkspaceView: View {
                 // Each overlay owns its own ZStack, hit-testing gate, and scoped animation so
                 // dismissing overlays never leak animations into `sidebar`/`detailPane`, never
                 // swallow clicks during fade-out, and preserve strict z-ordering.
-                ZStack(alignment: .topTrailing) {
-                    if workspace.usagePopoverShown {
-                        Color.black.opacity(0.001)
-                            .contentShape(Rectangle())
-                            .onTapGesture { workspace.usagePopoverShown = false }
-                            .transition(.opacity)
-
-                        PCodeUsageCardHost(
-                            workspace: workspace,
-                            pane: workspace.selectedPane,
-                            maxBodyHeight: max(180, (workspace.detailSize.height > 0 ? workspace.detailSize.height : 600) - 90))
-                            .padding(.top, 6)
-                            .padding(.trailing, PCodeWindowTitleBar.trailingClearance)
-                            .transition(PCodeMotion.popoverTransition(anchor: .topTrailing, upward: false, reduceMotion: reduceMotion))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .allowsHitTesting(workspace.usagePopoverShown)
-                .animation(
-                    PCodeMotion.popover(isOpen: workspace.usagePopoverShown, reduceMotion: reduceMotion),
-                    value: workspace.usagePopoverShown
-                )
-                .zIndex(20)
-
                 ZStack(alignment: .top) {
                     if showingDirectoryOverlay {
                         Color.black.opacity(0.32)
@@ -7750,129 +8383,126 @@ struct PCodeWorkspaceView: View {
     }
 
     private var detailPane: some View {
-        ZStack {
-            if workspace.showingBoard {
-                PCodeBoardView(workspace: workspace)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
-                PCodeGlobalBrowserView(
-                    workspace: workspace,
-                    store: workspace.globalBrowserStore
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let pane = workspace.selectedPane {
-                // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
-                // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
-                // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
-                // to the main session pane so it never sweeps across the right inspector/activity panel.
-                PCodeInspectorSplit(pane: pane) {
+        GeometryReader { proxy in
+            let totalWidth = proxy.size.width
+            let conductorVisible = workspace.showingConductor && !workspace.isConductorPoppedOut
+            let conductorUseOverlay = PCodeConductorLayout.shouldUseOverlay(totalWidth: totalWidth)
+            let conductorIsSplit = conductorVisible && !conductorUseOverlay
+            let conductorIsOverlay = conductorVisible && conductorUseOverlay
+            let conductorCardWidth = PCodeConductorLayout.cardWidth(
+                in: totalWidth,
+                fraction: workspace.conductorWidthFraction,
+                isOverlay: conductorIsOverlay
+            )
+
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 0) {
                     ZStack {
-                        PCodeSessionPaneView(pane: pane, showInspector: false)
-                            .environment(\.pcodeWorkspace, workspace)
-                            .id(pane.id)
+                        if workspace.showingBoard {
+                            PCodeBoardView(workspace: workspace)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
+                            PCodeGlobalBrowserView(
+                                workspace: workspace,
+                                store: workspace.globalBrowserStore
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if let pane = workspace.selectedPane {
+                            // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
+                            // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
+                            // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
+                            // to the main session pane so it never sweeps across the right inspector/activity panel.
+                            PCodeInspectorSplit(pane: pane, suppressInspector: conductorVisible) {
+                                ZStack {
+                                    PCodeSessionPaneView(pane: pane, showInspector: false)
+                                        .environment(\.pcodeWorkspace, workspace)
+                                        .id(pane.id)
 
-                        if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
-                            GeometryReader { mainProxy in
-                                let revealProgress: CGFloat = animatedPeekPromotionToken == activePromotion.token
-                                    ? peekRevealProgress
-                                    : 0
-                                let startInsets = PCodePeekRevealOverlay.startInsets(
-                                    containerWidth: mainProxy.size.width,
-                                    detailWidth: workspace.detailSize.width,
-                                    wasTerminalPane: activePromotion.wasTerminalPane
-                                )
-                                let startRadius: CGFloat = activePromotion.wasTerminalPane ? 4 : 12
-                                let borderColor: Color = activePromotion.wasLiveCard
-                                    ? Color.accentColor.opacity(0.75)
-                                    : Color.primary.opacity(0.15)
-
-                                PCodePeekRevealOverlay(
-                                    progress: revealProgress,
-                                    borderColor: borderColor,
-                                    surfaceBackground: ghostty.config.backgroundColor,
-                                    showsOuterVeil: !activePromotion.wasTerminalPane,
-                                    softInnerVeil: !activePromotion.wasLiveCard,
-                                    startInsets: startInsets,
-                                    startCornerRadius: startRadius,
-                                    reduceMotion: reduceMotion
-                                )
-                                .frame(width: mainProxy.size.width, height: mainProxy.size.height)
+                                    if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
+                                        let bgNSColor = NSColor(ghostty.config.backgroundColor)
+                                        let isDark = !bgNSColor.isLightColor
+                                        let borderNSColor: NSColor = activePromotion.wasLiveCard
+                                            ? NSColor.controlAccentColor.withAlphaComponent(0.75)
+                                            : (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.15)
+                                        let leftPaneWidth = conductorIsSplit
+                                            ? max(1, totalWidth - PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
+                                            : totalWidth
+                                        PCodePeekRevealOverlay(
+                                            token: activePromotion.token,
+                                            detailWidth: leftPaneWidth,
+                                            wasTerminalPane: activePromotion.wasTerminalPane,
+                                            borderColor: borderNSColor,
+                                            surfaceBackground: bgNSColor,
+                                            showsOuterVeil: !activePromotion.wasTerminalPane,
+                                            startCornerRadius: activePromotion.wasTerminalPane ? 4 : 12,
+                                            reduceMotion: reduceMotion,
+                                            onComplete: {
+                                                workspace.clearPeekPromotion(token: activePromotion.token)
+                                            }
+                                        )
+                                        .allowsHitTesting(false)
+                                    }
+                                }
                             }
-                            .allowsHitTesting(false)
+                            .environment(\.pcodeWorkspace, workspace)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            PCodeProjectLauncher(workspace: workspace, mode: .inline)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+
+                        PCodePeekOverlay(
+                            workspace: workspace,
+                            peek: workspace.peek,
+                            resolveLivePane: { paneID in
+                                guard paneID != workspace.selected else { return nil }
+                                return workspace.panes.first { $0.id == paneID }
+                            },
+                            onForkFromTurn: { target, turnID, turnNumber, excerpt in
+                                MainActor.assumeIsolated {
+                                    workspace.presentForkSheet(
+                                        forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
+                                }
+                            },
+                            onWakeAndInteract: { target, action in
+                                workspace.wakePeekTarget(target, action: action)
+                            }
+                        ) { target in
+                            workspace.openPeekTarget(target)
                         }
                     }
-                }
-                .environment(\.pcodeWorkspace, workspace)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                PCodeProjectLauncher(workspace: workspace, mode: .inline)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
 
-            PCodePeekOverlay(
-                workspace: workspace,
-                peek: workspace.peek,
-                resolveLivePane: { paneID in
-                    guard paneID != workspace.selected else { return nil }
-                    return workspace.panes.first { $0.id == paneID }
-                },
-                onForkFromTurn: { target, turnID, turnNumber, excerpt in
-                    MainActor.assumeIsolated {
-                        workspace.presentForkSheet(
-                            forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
+                    if conductorIsSplit {
+                        Color.clear
+                            .frame(width: PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
+                            .frame(maxHeight: .infinity)
+                            .allowsHitTesting(false)
                     }
-                },
-                onWakeAndInteract: { target, action in
-                    workspace.wakePeekTarget(target, action: action)
                 }
-            ) { target in
-                workspace.openPeekTarget(target)
+
+                PCodeConductorSidePanel(
+                    workspace: workspace,
+                    totalWidth: totalWidth,
+                    cardWidth: conductorCardWidth,
+                    isOverlay: conductorIsOverlay
+                )
+
+                PCodeUsageCardHost(
+                    workspace: workspace,
+                    pane: workspace.selectedPane,
+                    detailSize: proxy.size,
+                    conductorVisible: conductorVisible
+                )
+
+                PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
             }
-
-            PCodeConductorOverlay(workspace: workspace)
-
-            PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear { workspace.detailSize = proxy.size }
+            .onChange(of: proxy.size) { workspace.detailSize = $0 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
-        .background(GeometryReader { proxy in
-            Color.clear
-                .onAppear { workspace.detailSize = proxy.size }
-                .onChange(of: proxy.size) { workspace.detailSize = $0 }
-        })
-        .onChange(of: workspace.peekPromotion) { promotion in
-            peekRevealCleanupWork?.cancel()
-            peekRevealCleanupWork = nil
-            guard let promotion else {
-                animatedPeekPromotionToken = nil
-                peekRevealProgress = 1
-                return
-            }
-            var snap = Transaction()
-            snap.disablesAnimations = true
-            withTransaction(snap) {
-                animatedPeekPromotionToken = promotion.token
-                peekRevealProgress = 0
-            }
-            DispatchQueue.main.async {
-                guard animatedPeekPromotionToken == promotion.token else { return }
-                withAnimation(PCodeMotion.peekExpand(reduceMotion: reduceMotion)) {
-                    peekRevealProgress = 1
-                }
-                let cleanup = DispatchWorkItem {
-                    guard animatedPeekPromotionToken == promotion.token else { return }
-                    peekRevealCleanupWork = nil
-                    workspace.clearPeekPromotion(token: promotion.token)
-                }
-                peekRevealCleanupWork = cleanup
-                let delay = PCodeMotion.scaled(PCodeMotion.peekExpandDuration) + 0.08
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: cleanup)
-            }
-        }
-        .onDisappear {
-            peekRevealCleanupWork?.cancel()
-            peekRevealCleanupWork = nil
-        }
     }
 
     private var sidebarBackground: Color {
@@ -8210,6 +8840,7 @@ struct PCodeWorkspaceView: View {
 
     @ViewBuilder private func folderMenu(_ group: PCodeProjectGroup) -> some View {
         Button("New Session") { workspace.newSession(directory: group.path) }
+        Button("Open in Conductor") { workspace.openConductor(forProject: group.path) }
         if experimental.enabled {
             Button("Add Task to Backlog…") { workspace.openQuickAddTask(for: group.path) }
             Button("Open Task Board") { workspace.openBoard(for: group.path) }
@@ -8449,12 +9080,14 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             now: now,
             folderName: folderName,
             isSelected: pane.id == workspace.selected,
+            isPeeked: workspace.isPeeked(paneID: pane.id, sessionID: sessionID),
             isPinned: workspace.isStarred(sessionID),
             forkEntry: forkEntry,
             onSelect: { workspace.select(pane) },
             onTogglePin: sessionID.map { id in { workspace.toggleStar(id) } },
             onToggleForkCollapse: onToggleForkCollapse,
             onOpenBrowser: { workspace.openBrowser(for: pane) },
+            onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
             onArchive: sessionID.map { _ in { workspace.archive(pane: pane) } },
             onHoverChange: { hovering in
                 guard pane.id != workspace.selected else { return }
@@ -8478,11 +9111,13 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: workspace.isPeeked(paneID: nil, sessionID: info.id),
             isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.wake(info.id) },
             onTogglePin: { workspace.toggleStar(info.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onMarkRead: { workspace.setUnread(false, row: .dormant(info)) },
             onArchive: { workspace.archive(info: info) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
@@ -8503,11 +9138,13 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: workspace.isPeeked(paneID: nil, sessionID: hosted.id),
             isPinned: workspace.isStarred(hosted.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(hosted.info) },
             onTogglePin: { workspace.toggleStar(hosted.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onMarkRead: { workspace.setUnread(false, row: .hosted(hosted)) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: hosted), hovering: hovering)
             }
@@ -8527,11 +9164,13 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: workspace.isPeeked(paneID: nil, sessionID: info.id),
             isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(info) },
             onTogglePin: { workspace.toggleStar(info.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onMarkRead: { workspace.setUnread(false, row: .recent(info)) },
             onArchive: { workspace.archive(info: info) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
@@ -8561,6 +9200,8 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @State private var measuredHeight: CGFloat = 0
     @State private var sectionHeight: CGFloat = 0
     @State private var dragStartHeight: CGFloat?
+    @State private var dragLastProposedHeight: CGFloat?
+    @State private var dragDidResize = false
     @State private var handleHovered = false
     /// Which edges of a custom-height section have rows scrolled past them.
     @State private var scrollFades = PCodeSidebarLayout.EdgeFades()
@@ -8573,6 +9214,15 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     var body: some View {
         let collapsed = workspace.collapsedFolders.contains(group.path)
         let customHeight = workspace.folderHeights[group.path]
+        let effectiveHeight = customHeight.map {
+            PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: measuredHeight)
+        }
+        let visibleHeight = effectiveHeight ?? measuredHeight
+        let isOverflowing: Bool = {
+            guard let effectiveHeight, measuredHeight > 0 else { return false }
+            return measuredHeight > effectiveHeight + 0.5
+        }()
+        let canResize = PCodeSidebarLayout.canResizeFolder(contentHeight: measuredHeight)
 
         VStack(alignment: .leading, spacing: 0) {
             PCodeFolderHeader(
@@ -8581,7 +9231,9 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 compact: inactiveStyle,
                 unreadCount: group.unreadCount(workspace.unseenIDs),
                 onToggle: { workspace.toggleCollapsed(group.path) },
-                onNewSession: { workspace.newSession(directory: group.path) }
+                onOpenConductor: { workspace.openConductor(forProject: group.path) },
+                onNewSession: { workspace.newSession(directory: group.path) },
+                onSearch: { workspace.beginSessionSearch(projectPath: group.path) }
             )
             .padding(.horizontal, 4)
             .opacity(folderDrag.dragging?.path == group.path ? 0.45 : 1)
@@ -8596,7 +9248,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             .contextMenu { folderMenu() }
 
             if !collapsed {
-                if let customHeight {
+                if let effectiveHeight {
                     ScrollView(.vertical) {
                         PCodeFolderRowsView(
                             workspace: workspace,
@@ -8610,19 +9262,26 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                             reduceMotion ? nil : PCodeSidebarMotion.reorder,
                             value: orderKeys
                         )
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                            updateMeasuredHeight(newHeight, customHeight: customHeight)
+                        }
                         .background(GeometryReader { proxy in
                             Color.clear.preference(
                                 key: PCodeFolderScrollFrameKey.self,
                                 value: proxy.frame(in: .named(Self.scrollSpace)))
                         })
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(isOverflowing ? .automatic : .never)
                     .coordinateSpace(name: Self.scrollSpace)
                     .onPreferenceChange(PCodeFolderScrollFrameKey.self) { frame in
                         scrollContent.frame = frame
-                        updateScrollFades(viewportHeight: customHeight)
+                        updateScrollFades(viewportHeight: effectiveHeight)
                     }
-                    .onChange(of: customHeight) { updateScrollFades(viewportHeight: $0) }
-                    .frame(height: customHeight)
+                    .onAppear { updateScrollFades(viewportHeight: effectiveHeight) }
+                    .onChange(of: effectiveHeight) { updateScrollFades(viewportHeight: $0) }
+                    .onChange(of: measuredHeight) { _ in updateScrollFades(viewportHeight: effectiveHeight) }
+                    .frame(height: effectiveHeight)
                     // Rows cut by the section's edges fade out instead of being sliced.
                     .mask(PCodeSidebarEdgeFade(top: scrollFades.top, bottom: scrollFades.bottom))
                 } else {
@@ -8635,14 +9294,39 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         rowMenu: rowMenu
                     )
                     .clipped()
-                    .background(GeometryReader { proxy in
-                        Color.clear
-                            .onAppear { measuredHeight = proxy.size.height }
-                            .onChange(of: proxy.size.height) { measuredHeight = $0 }
-                    })
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                        updateMeasuredHeight(newHeight, customHeight: nil)
+                    }
                 }
 
-                folderResizeDivider(currentHeight: customHeight ?? measuredHeight)
+                folderResizeDivider(
+                    visibleHeight: visibleHeight,
+                    contentHeight: measuredHeight,
+                    canResize: canResize,
+                    isCapped: isOverflowing,
+                    hasStoredHeight: customHeight != nil
+                )
+            }
+        }
+        .onChange(of: collapsed) { isCollapsed in
+            if isCollapsed {
+                measuredHeight = 0
+                scrollFades = .init()
+                scrollContent.frame = .zero
+                endFolderDragState()
+                handleHovered = false
+            }
+        }
+        .onChange(of: canResize) { resizable in
+            if !resizable {
+                endFolderDragState()
+                handleHovered = false
+            }
+        }
+        .onChange(of: customHeight == nil) { isAutoFit in
+            if isAutoFit {
+                scrollFades = .init()
+                scrollContent.frame = .zero
             }
         }
         .background(GeometryReader { proxy in
@@ -8680,44 +9364,124 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
         )
     }
 
+    private func updateMeasuredHeight(_ newHeight: CGFloat, customHeight: CGFloat?) {
+        guard newHeight.isFinite, newHeight >= 0, abs(newHeight - measuredHeight) > 0.5 else { return }
+        let hadMeasurement = measuredHeight > 0
+        let oldEffective = customHeight.map {
+            PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: measuredHeight)
+        }
+        let newEffective = customHeight.map {
+            PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: newHeight)
+        }
+        // Smoothly glide when collapsing/expanding subsections auto-shrinks or re-grows a capped folder,
+        // while keeping initial expand/mount and active drags instant.
+        let shouldAnimate = hadMeasurement
+            && !reduceMotion
+            && dragStartHeight == nil
+            && customHeight != nil
+            && oldEffective != newEffective
+        if shouldAnimate {
+            withAnimation(PCodeSidebarMotion.reorder) {
+                measuredHeight = newHeight
+            }
+        } else {
+            measuredHeight = newHeight
+        }
+    }
+
     private func updateScrollFades(viewportHeight: CGFloat) {
-        let fades = PCodeSidebarLayout.edgeFades(contentFrame: scrollContent.frame, viewportHeight: viewportHeight)
+        let fades = PCodeSidebarLayout.edgeFades(
+            contentFrame: scrollContent.frame,
+            contentHeight: measuredHeight,
+            viewportHeight: viewportHeight
+        )
         if fades != scrollFades { scrollFades = fades }
     }
 
-    private func folderResizeDivider(currentHeight: CGFloat) -> some View {
-        ZStack {
+    private func endFolderDragState() {
+        guard dragStartHeight != nil || dragLastProposedHeight != nil || dragDidResize else { return }
+        dragStartHeight = nil
+        dragLastProposedHeight = nil
+        dragDidResize = false
+        workspace.isResizingSidebar = false
+    }
+
+    private func folderResizeDivider(
+        visibleHeight: CGFloat,
+        contentHeight: CGFloat,
+        canResize: Bool,
+        isCapped: Bool,
+        hasStoredHeight: Bool
+    ) -> some View {
+        let active = canResize && (handleHovered || dragStartHeight != nil)
+        let cursorDirection = PCodeSidebarLayout.folderResizeCursorDirection(
+            visibleHeight: visibleHeight,
+            contentHeight: contentHeight
+        )
+        return ZStack {
             Rectangle()
-                .fill(
-                    handleHovered || dragStartHeight != nil
-                        ? Color.accentColor.opacity(0.6)
-                        : dividerColor.opacity(0.6)
-                )
-                .frame(height: handleHovered || dragStartHeight != nil ? 2 : 1)
+                .fill(active ? Color.accentColor.opacity(0.6) : dividerColor.opacity(0.6))
+                .frame(height: active ? 2 : 1)
                 .padding(.horizontal, 4)
 
-            PCodeResizeHandle(
-                orientation: .vertical,
-                onHover: { handleHovered = $0 },
-                onDoubleClick: { workspace.resetFolderHeight(for: group.path) },
-                onDragStart: {
-                    dragStartHeight = PCodeSidebarLayout.clampedFolderHeight(currentHeight)
-                    workspace.isResizingSidebar = true
-                },
-                onDragChanged: { delta in
-                    let start = dragStartHeight ?? PCodeSidebarLayout.clampedFolderHeight(currentHeight)
-                    workspace.setFolderHeight(start + delta, for: group.path)
-                },
-                onDragEnded: {
-                    dragStartHeight = nil
-                    workspace.isResizingSidebar = false
-                }
-            )
+            if canResize {
+                PCodeResizeHandle(
+                    orientation: .vertical,
+                    verticalConstraint: cursorDirection,
+                    onHover: { handleHovered = $0 },
+                    onDoubleClick: { workspace.resetFolderHeight(for: group.path) },
+                    onDragStart: {
+                        dragStartHeight = visibleHeight
+                        dragLastProposedHeight = nil
+                        dragDidResize = isCapped
+                        workspace.isResizingSidebar = true
+                    },
+                    onDragChanged: { delta in
+                        let currentContent = measuredHeight
+                        let start = dragStartHeight ?? visibleHeight
+                        let proposed = start + delta
+                        dragLastProposedHeight = proposed
+                        switch PCodeSidebarLayout.resolvedFolderResize(
+                            proposedHeight: proposed,
+                            contentHeight: currentContent
+                        ) {
+                        case .custom(let clamped):
+                            dragDidResize = true
+                            workspace.setFolderHeight(clamped, maxHeight: currentContent, for: group.path)
+                        case .autoFit:
+                            // Keep the ScrollView mounted at full content height until release so dragging
+                            // back up never remounts mid-drag, while still showing zero empty space.
+                            // Ignore downward nudges when already at full height so a remembered cap isn't lost.
+                            if dragDidResize, workspace.folderHeights[group.path] != nil {
+                                workspace.setFolderHeight(currentContent, maxHeight: currentContent, for: group.path)
+                            }
+                        }
+                    },
+                    onDragEnded: {
+                        if dragDidResize,
+                           let proposed = dragLastProposedHeight,
+                           PCodeSidebarLayout.resolvedFolderResize(
+                               proposedHeight: proposed,
+                               contentHeight: measuredHeight
+                           ) == .autoFit {
+                            workspace.resetFolderHeight(for: group.path)
+                        }
+                        endFolderDragState()
+                    }
+                )
+                .transition(.identity)
+            }
         }
         .frame(height: 9)
-        .help(workspace.folderHeights[group.path] != nil
-              ? "Drag to resize section · Double-click to auto-fit"
-              : "Drag to adjust section height")
+        .help(
+            !canResize
+                ? ""
+                : (isCapped
+                    ? "Drag to resize section · Double-click to auto-fit"
+                    : (hasStoredHeight
+                        ? "Drag up to shrink · Double-click to clear height limit"
+                        : "Drag up to limit section height"))
+        )
     }
 }
 
@@ -9094,6 +9858,7 @@ struct PCodeResizeHandle: NSViewRepresentable {
     }
 
     let orientation: Orientation
+    var verticalConstraint: PCodeSidebarLayout.FolderResizeCursorDirection = .both
     var onHover: ((Bool) -> Void)?
     var onDoubleClick: (() -> Void)?
     var onDragStart: (() -> Void)?
@@ -9108,6 +9873,7 @@ struct PCodeResizeHandle: NSViewRepresentable {
 
     func updateNSView(_ view: HandleView, context: Context) {
         view.orientation = orientation
+        view.verticalConstraint = verticalConstraint
         view.onHover = onHover
         view.onDoubleClick = onDoubleClick
         view.onDragStart = onDragStart
@@ -9116,13 +9882,32 @@ struct PCodeResizeHandle: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: HandleView, coordinator: ()) {
-        view.reset()
+        view.reset(deferCallbacks: true)
     }
 
     final class HandleView: NSView {
         var orientation: Orientation = .horizontal {
             didSet {
                 if orientation != oldValue { window?.invalidateCursorRects(for: self) }
+            }
+        }
+        var verticalConstraint: PCodeSidebarLayout.FolderResizeCursorDirection = .both {
+            didSet {
+                guard verticalConstraint != oldValue else { return }
+                window?.invalidateCursorRects(for: self)
+                if dragOrigin != nil {
+                    cursor.set()
+                } else if isHovered {
+                    if let window, window.isKeyWindow,
+                       bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
+                        cursor.set()
+                    } else {
+                        isHovered = false
+                        NSCursor.arrow.set()
+                        let endHover = onHover
+                        DispatchQueue.main.async { endHover?(false) }
+                    }
+                }
             }
         }
         var onHover: ((Bool) -> Void)?
@@ -9142,22 +9927,34 @@ struct PCodeResizeHandle: NSViewRepresentable {
 
         /// Ends any in-flight hover or drag. Called when the view leaves its window, is dismantled,
         /// or the window resigns key mid-drag (so `mouseUp` never arrives), so callers' drag guards
-        /// and highlight state never get stuck.
-        func reset() {
-            if dragOrigin != nil {
-                dragOrigin = nil
-                onDragEnded?()
-            }
-            if isHovered {
-                isHovered = false
-                onHover?(false)
+        /// and highlight state never get stuck. Pass `deferCallbacks: true` from SwiftUI teardown hooks
+        /// (`dismantleNSView` / `viewWillMove(toWindow:)`) to avoid mutating `@State` mid-update.
+        func reset(deferCallbacks: Bool = false) {
+            let hadDrag = dragOrigin != nil
+            let hadHover = isHovered
+            dragOrigin = nil
+            isHovered = false
+            if hadHover {
                 NSCursor.arrow.set()
+            }
+            let endDrag = hadDrag ? onDragEnded : nil
+            let endHover = hadHover ? onHover : nil
+            if deferCallbacks {
+                if endDrag != nil || endHover != nil {
+                    DispatchQueue.main.async {
+                        endDrag?()
+                        endHover?(false)
+                    }
+                }
+            } else {
+                endDrag?()
+                endHover?(false)
             }
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if newWindow !== window {
-                reset()
+                reset(deferCallbacks: true)
                 if let resignObserver {
                     NotificationCenter.default.removeObserver(resignObserver)
                     self.resignObserver = nil
@@ -9185,7 +9982,16 @@ struct PCodeResizeHandle: NSViewRepresentable {
         }
 
         private var cursor: NSCursor {
-            orientation == .horizontal ? .resizeLeftRight : .resizeUpDown
+            switch orientation {
+            case .horizontal:
+                return .resizeLeftRight
+            case .vertical:
+                switch verticalConstraint {
+                case .both: return .resizeUpDown
+                case .upOnly: return .resizeUp
+                case .downOnly: return .resizeDown
+                }
+            }
         }
 
         override func resetCursorRects() {
@@ -9337,7 +10143,7 @@ private struct PCodeInactiveFoldersLine: View {
 }
 
 /// A project folder header in the sidebar: disclosure chevron, name, live status dots,
-/// unread count, and hover + button.
+/// unread count, and hover Conductor / + buttons.
 private struct PCodeFolderHeader: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
@@ -9346,8 +10152,12 @@ private struct PCodeFolderHeader: View {
     var compact = false
     let unreadCount: Int
     let onToggle: () -> Void
+    let onOpenConductor: () -> Void
     let onNewSession: () -> Void
+    let onSearch: () -> Void
     @State private var hovering = false
+    /// The SF Symbol of the hover button under the pointer.
+    @State private var hoveredButton: String?
 
     private var nonDefaultProfileName: String? {
         guard !compact else { return nil }
@@ -9417,30 +10227,58 @@ private struct PCodeFolderHeader: View {
                             .accessibilityLabel("Failed or incomplete turn")
                     }
                 }
+                .opacity(hovering ? 0 : 1)
             }
 
-            // The + takes the pill's place on hover, so the header never grows.
-            ZStack(alignment: .trailing) {
-                PCodeUnreadCountPill(count: unreadCount)
-                    .help(PCodeUnread.countDescription(unreadCount))
-                    .opacity(hovering ? 0 : 1)
-                Button(action: onNewSession) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .opacity(hovering ? 1 : 0)
-                .help("New session in \(group.name)")
+            // Unread pill stays in flow so the folder name keeps full width when unhovered.
+            PCodeUnreadCountPill(count: unreadCount)
+                .help(PCodeUnread.countDescription(unreadCount))
+                .opacity(hovering ? 0 : 1)
+                .frame(minWidth: 18, alignment: .trailing)
+        }
+        // Keep the hover buttons mounted in a trailing overlay so hovering never shifts
+        // the header layout and VoiceOver can always discover their actions.
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 2) {
+                hoverButton("magnifyingglass", size: 10.5, help: "Search sessions in \(group.name)", action: onSearch)
+                hoverButton(
+                    "point.3.connected.trianglepath.dotted", size: 10.5,
+                    help: "Open Conductor for \(group.name)", action: onOpenConductor)
+                hoverButton("plus", size: 11, help: "New session in \(group.name)", action: onNewSession)
             }
-            .frame(minWidth: 18)
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
         }
         .textCase(nil)
         .padding(.vertical, compact ? 2.5 : 4)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .onHover { inside in
+            hovering = inside
+            if !inside { hoveredButton = nil }
+        }
+    }
+
+    private func hoverButton(
+        _ symbol: String, size: CGFloat, help: String, action: @escaping () -> Void
+    ) -> some View {
+        let hovered = hoveredButton == symbol
+        return Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(hovered ? Color.primary.opacity(0.95) : Color.secondary)
+                .frame(width: 18, height: 18)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(hovered ? 0.12 : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { hoveredButton = symbol } else if hoveredButton == symbol { hoveredButton = nil }
+        }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -9541,12 +10379,14 @@ private struct PCodePaneRow<Actions: View>: View {
     var now: Date = Date()
     var folderName: String? = nil
     var isSelected = false
+    var isPeeked = false
     var isPinned = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
+    var onMarkRead: (() -> Void)? = nil
     var onArchive: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
@@ -9556,6 +10396,7 @@ private struct PCodePaneRow<Actions: View>: View {
             PCodeDraftPaneRow(
                 draft: composer.draftTitle,
                 isSelected: isSelected,
+                isPeeked: isPeeked,
                 onSelect: onSelect,
                 onHoverChange: onHoverChange,
                 actions: actions)
@@ -9572,6 +10413,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 failureHelp: failureHelp,
                 unread: pane.unseen,
                 isSelected: isSelected,
+                isPeeked: isPeeked,
                 isPinned: isPinned,
                 forkEntry: forkEntry,
                 browserPane: pane,
@@ -9579,6 +10421,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 onTogglePin: onTogglePin,
                 onToggleForkCollapse: onToggleForkCollapse,
                 onOpenBrowser: onOpenBrowser,
+                onMarkRead: onMarkRead,
                 onArchive: onArchive,
                 onHoverChange: onHoverChange,
                 actions: actions)
@@ -9591,6 +10434,7 @@ private struct PCodePaneRow<Actions: View>: View {
 private struct PCodeDraftPaneRow<Actions: View>: View {
     @ObservedObject var draft: PCodeComposerDraftTitle
     var isSelected: Bool
+    var isPeeked = false
     var onSelect: () -> Void
     var onHoverChange: ((Bool) -> Void)?
     var actions: () -> Actions
@@ -9601,6 +10445,7 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
             subtitle: nil,
             activity: .idle,
             isSelected: isSelected,
+            isPeeked: isPeeked,
             isDraft: true,
             onSelect: onSelect,
             onHoverChange: onHoverChange,
@@ -9658,6 +10503,9 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// A finished response not yet read here.
     var unread = false
     var isSelected = false
+    /// Peek is previewing this row: an accent outline matching the Peek card's border
+    /// (`PCodePeekStyle.outline`), distinct from the selected row's accent fill.
+    var isPeeked = false
     var isPinned = false
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
@@ -9667,11 +10515,14 @@ private struct PCodeSessionRow<Actions: View>: View {
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
+    /// Shown on hover beside Pin/Archive while unread: one click marks the session read.
+    var onMarkRead: (() -> Void)? = nil
     /// Shown on hover beside the … button: one click archives the session.
     var onArchive: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var hovering = false
+    @State private var markReadHovered = false
     @State private var pinHovered = false
     @State private var archiveHovered = false
     @State private var hoverControlsWidth: CGFloat = 0
@@ -9707,7 +10558,7 @@ private struct PCodeSessionRow<Actions: View>: View {
         let hasOrphanForkBadge = !isNested && forkEntry?.isFork == true
         let titleColor: Color = {
             if isDraft { return Color.secondary }
-            if unread || isSelected { return Color.primary }
+            if unread || isSelected || isPeeked { return Color.primary }
             if isNested {
                 return Color.primary.opacity(isActive ? 0.84 : 0.65)
             }
@@ -9772,25 +10623,37 @@ private struct PCodeSessionRow<Actions: View>: View {
         .padding(.leading, isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding)
         .padding(.trailing, PCodeSidebarLayout.rowPadding)
         .padding(.vertical, isNested ? 2 : 4)
-        .background(
-            RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
-                .fill(
-                    isSelected
-                        ? Color.accentColor.opacity(0.22)
-                        : (hovering ? Color.primary.opacity(0.06) : Color.clear)
-                )
-                .animation(nil, value: isSelected)
-                .animation(nil, value: hovering)
-        )
+        .background {
+            let pill = RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
+            let showsPeekOutline = isPeeked && !isSelected
+            ZStack {
+                pill
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.22)
+                            : (hovering || showsPeekOutline ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+                    .animation(nil, value: isSelected)
+                    .animation(nil, value: hovering)
+                pill
+                    .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
+                    .opacity(showsPeekOutline ? 1 : 0)
+                    .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: showsPeekOutline)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
         .onHover { inside in
             hovering = inside
             if !inside {
+                markReadHovered = false
                 pinHovered = false
                 archiveHovered = false
             }
             onHoverChange?(inside)
+        }
+        .onChange(of: unread) { isUnread in
+            if !isUnread { markReadHovered = false }
         }
         .padding(.leading, pillLeadingX)
         .padding(.top, isNested ? PCodeSidebarForkTree.nestedRowTopGap : 0)
@@ -9962,6 +10825,28 @@ private struct PCodeSessionRow<Actions: View>: View {
                     compact: compact,
                     action: onOpenBrowser
                 )
+            }
+            if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+               let onMarkRead {
+                Button(action: onMarkRead) {
+                    Image(systemName: PCodeSidebarRowLayout.markReadSymbol)
+                        .font(.system(size: compact ? 8 : 9, weight: .medium))
+                        .foregroundStyle(
+                            markReadHovered
+                                ? Color.primary.opacity(0.95)
+                                : Color.secondary
+                        )
+                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(markReadHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { markReadHovered = $0 }
+                .help("Mark as read")
+                .accessibilityLabel("Mark as read")
             }
             if let onTogglePin {
                 Button(action: onTogglePin) {
@@ -10594,10 +11479,9 @@ private struct PCodeProjectLauncher: View {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased()
 
-        // Bare Escape (the usage card or quick-add above the picker closes first,
-        // in the window's monitor)
+        // Bare Escape (quick-add above the picker closes first, in the window's monitor)
         if flags.isEmpty && event.keyCode == 53 {
-            if workspace.usagePopoverShown || workspace.showingQuickAddTask {
+            if workspace.showingQuickAddTask {
                 return event
             }
             if !query.isEmpty {
@@ -10724,6 +11608,8 @@ struct PCodeSessionPaneView: View {
     var interactive = true
     /// Fired on composer/popover interaction when mounted in Peek.
     var onInteract: (() -> Void)? = nil
+    /// Optional background override (e.g. Conductor's lifted side-card surface).
+    var surfaceBackground: NSColor? = nil
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeWorkspace) private var workspace
     /// The shell's height, set by dragging its top edge; shared by every session.
@@ -10761,7 +11647,8 @@ struct PCodeSessionPaneView: View {
                             session: composer,
                             interactive: interactive,
                             canOpenPlan: showInspector,
-                            onInteract: onInteract)
+                            onInteract: onInteract,
+                            surfaceBackground: surfaceBackground)
                     }
                 }
                 if pane.shellVisible, let shell = pane.shell {
@@ -10823,7 +11710,7 @@ private struct PCodeWindowTitleBar: View {
     /// Conductor + inspector toggles at the trailing edge.
     private static let toggleWidth: CGFloat = 26
     private static let trailingInset: CGFloat = 12
-    /// Where the trailing content (the usage pill) ends; the usage card aligns under it.
+    /// Where the trailing titlebar content (the usage pill) ends before the right toggles.
     static let trailingClearance: CGFloat = trailingInset + toggleWidth * 2 + 4
 
     private var showingGlobalBrowserTitle: Bool {
@@ -11079,39 +11966,147 @@ private struct PCodeTitleBarLayout: Layout {
     }
 }
 
-/// Observes the active pane (when present) so `PCodeUsageCard` updates its Active badge
-/// and provider order live if the pane's model loads or changes while the card is open.
+/// Mounts the non-modal right-margin Plan Usage panel inside `detailPane`.
+/// Observes the active pane (and its right-hand panel state + typography) and Peek so the
+/// panel fits cleanly inside empty right-side padding without stealing focus, blocking
+/// hover/clicks on the sidebar or conversation, or colliding with Peek controls.
 private struct PCodeUsageCardHost: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var peek: PCodePeekController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let pane: PCodeSessionPane?
-    let maxBodyHeight: CGFloat
+    let detailSize: CGSize
+    let conductorVisible: Bool
+
+    init(
+        workspace: PCodeWorkspace,
+        pane: PCodeSessionPane?,
+        detailSize: CGSize,
+        conductorVisible: Bool
+    ) {
+        self.workspace = workspace
+        self.peek = workspace.peek
+        self.pane = pane
+        self.detailSize = detailSize
+        self.conductorVisible = conductorVisible
+    }
+
+    private var showingFullWidthOverlay: Bool {
+        workspace.showingBoard
+            || (workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut)
+    }
+
+    /// Yield temporarily while Peek is showing so Peek's header controls and hover tracking
+    /// stay unobstructed, without closing the user's pinned Usage panel.
+    private var visible: Bool {
+        workspace.usagePopoverShown && !peek.isShowing
+    }
 
     var body: some View {
-        if let pane {
-            PCodeActivePaneUsageCard(workspace: workspace, pane: pane, maxBodyHeight: maxBodyHeight)
-        } else {
-            PCodeUsageCard(
-                usageStore: workspace.usageStore,
-                activeModel: "",
-                directory: NSHomeDirectory(),
-                maxBodyHeight: maxBodyHeight,
-                dismiss: { workspace.usagePopoverShown = false })
+        ZStack(alignment: .topTrailing) {
+            if visible {
+                Group {
+                    if let pane {
+                        PCodeActivePaneUsageCard(
+                            workspace: workspace,
+                            pane: pane,
+                            detailSize: detailSize,
+                            conductorVisible: conductorVisible,
+                            showingFullWidthOverlay: showingFullWidthOverlay
+                        )
+                    } else {
+                        let hasRightPanel = conductorVisible || showingFullWidthOverlay
+                        let launcherRightPadding = hasRightPanel ? nil : max(0, (detailSize.width - 600) * 0.5)
+                        let placement = PCodeUsagePanelLayout.resolve(
+                            detailSize: detailSize,
+                            proseRightPadding: launcherRightPadding,
+                            hasRightSidePanel: hasRightPanel,
+                            hasRightPanelHeader: hasRightPanel
+                        )
+                        PCodeUsageCard(
+                            usageStore: workspace.usageStore,
+                            activeModel: "",
+                            directory: NSHomeDirectory(),
+                            width: placement.width,
+                            isDockedInMargin: placement.isDockedInMargin,
+                            maxBodyHeight: placement.maxBodyHeight,
+                            dismiss: { workspace.usagePopoverShown = false })
+                            .padding(.top, placement.topInset)
+                            .padding(.trailing, placement.trailingInset)
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .allowsHitTesting(visible)
+        .animation(
+            PCodeMotion.panel(reduceMotion: reduceMotion),
+            value: visible
+        )
     }
 }
 
 private struct PCodeActivePaneUsageCard: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
-    let maxBodyHeight: CGFloat
+    @ObservedObject var inspectorState: PCodeInspectorState
+    @ObservedObject var btwDrawer: PCodeDrawer
+    @ObservedObject private var typography = PCodeTypography.shared
+    let detailSize: CGSize
+    let conductorVisible: Bool
+    let showingFullWidthOverlay: Bool
+
+    init(
+        workspace: PCodeWorkspace,
+        pane: PCodeSessionPane,
+        detailSize: CGSize,
+        conductorVisible: Bool,
+        showingFullWidthOverlay: Bool
+    ) {
+        self.workspace = workspace
+        self.pane = pane
+        self.inspectorState = pane.inspectorState
+        self.btwDrawer = pane.composer?.btwDrawer ?? pane.surface?.pcodeDrawer ?? PCodeDrawer.empty
+        self.detailSize = detailSize
+        self.conductorVisible = conductorVisible
+        self.showingFullWidthOverlay = showingFullWidthOverlay
+    }
+
+    private var placement: PCodeUsagePanelLayout.Placement {
+        let inspectorOpen = inspectorState.isOpen && !conductorVisible
+        let btwOpen = (pane.composer != nil || pane.surface != nil) && btwDrawer.isOpen && !conductorVisible
+        let hasRightPanel = conductorVisible || showingFullWidthOverlay || inspectorOpen || btwOpen
+        let proseRightPadding: CGFloat?
+        if !hasRightPanel && pane.surface == nil {
+            let column = PCodeTranscriptDocumentView.columnMetrics(
+                forAvailableWidth: detailSize.width,
+                typography: typography.snapshot
+            )
+            proseRightPadding = max(0, detailSize.width - (column.originX + column.proseWidth))
+        } else {
+            proseRightPadding = nil
+        }
+        return PCodeUsagePanelLayout.resolve(
+            detailSize: detailSize,
+            proseRightPadding: proseRightPadding,
+            hasRightSidePanel: hasRightPanel,
+            hasRightPanelHeader: hasRightPanel
+        )
+    }
 
     var body: some View {
+        let layout = placement
         PCodeUsageCard(
             usageStore: workspace.usageStore,
             activeModel: pane.modelName,
             directory: pane.projectPath,
-            maxBodyHeight: maxBodyHeight,
+            width: layout.width,
+            isDockedInMargin: layout.isDockedInMargin,
+            maxBodyHeight: layout.maxBodyHeight,
             dismiss: { workspace.usagePopoverShown = false })
+            .padding(.top, layout.topInset)
+            .padding(.trailing, layout.trailingInset)
     }
 }
 
@@ -11278,7 +12273,13 @@ private struct PCodeActiveSessionTitleContent: View {
             }
 
             if showTitlebarModel {
+                let isRateLimitFallback = !pane.rateLimitFallbackFrom.isEmpty
                 HStack(spacing: 4) {
+                    if isRateLimitFallback {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Color.orange.opacity(0.9))
+                    }
                     if let provider = modelParts.provider {
                         Text(provider)
                             .font(.system(size: 10.5, weight: .regular))
@@ -11304,9 +12305,21 @@ private struct PCodeActiveSessionTitleContent: View {
                 .padding(.vertical, 2.5)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
+                        .fill(isRateLimitFallback ? Color.orange.opacity(0.10) : Color.primary.opacity(0.06))
                 )
-                .allowsHitTesting(false)
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isRateLimitFallback ? Color.orange.opacity(0.58) : Color.clear,
+                            lineWidth: isRateLimitFallback ? 0.85 : 0
+                        )
+                )
+                .help(
+                    isRateLimitFallback
+                        ? "Switched from \(pane.rateLimitFallbackFrom) due to rate limit"
+                        : pane.modelName
+                )
+                .allowsHitTesting(isRateLimitFallback)
             }
 
             if showTitlebarContext {

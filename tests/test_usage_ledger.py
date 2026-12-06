@@ -699,3 +699,247 @@ def test_compaction_summarize_records_subscription_usage(monkeypatch, tmp_path):
     )
     assert cost is not None
     assert cost.usd == pytest.approx(3.06, rel=1e-6)
+
+
+def _make_legacy_pcode_messages_session(
+    sessions_dir: Path,
+    session_id: str,
+    workspace: Path,
+    messages: list[tuple[str, dict]],
+    *,
+    mtime: float,
+) -> None:
+    import zlib
+
+    sdir = sessions_dir / session_id
+    sdir.mkdir(parents=True)
+    iso = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
+    info = SessionInfo(
+        id=session_id,
+        workspace=str(workspace),
+        project=str(workspace),
+        model="claude:claude-opus-5-5",
+        created=iso,
+        updated=iso,
+        packages={},
+    )
+    (sdir / "session.json").write_text(info.model_dump_json())
+    steps = sdir / "steps.sqlite3"
+    conn = sqlite3.connect(steps)
+    conn.execute(
+        "CREATE TABLE pcode_messages (hash TEXT PRIMARY KEY, body BLOB NOT NULL) WITHOUT ROWID"
+    )
+    conn.executemany(
+        "INSERT INTO pcode_messages (hash, body) VALUES (?, ?)",
+        [(h, zlib.compress(json.dumps(msg).encode("utf-8"))) for h, msg in messages],
+    )
+    conn.commit()
+    conn.close()
+    os.utime(steps, (mtime, mtime))
+
+
+def test_query_total_cost_and_usage_json_total(monkeypatch, tmp_path, capsys):
+    db = tmp_path / "ledger.sqlite3"
+    monkeypatch.setenv("PCODE_USAGE_LEDGER", str(db))
+    # Empty ledger returns None and $0 JSON payload.
+    assert usage_ledger.query_total_cost(path=db, backfill=False) is None
+    assert usage.total_usage_summary(ledger_path=db, backfill=False) == {"api_equivalent_usd": 0.0}
+
+    now = 1_800_000_000.0
+    old_ts = now - 120 * 86400  # > 90 days ago — must never be pruned!
+    req = RequestUsage(
+        input_tokens=1_000_000,
+        output_tokens=100_000,
+        cache_read_tokens=800_000,
+        cache_write_tokens=100_000,
+    )
+    assert usage_ledger.record_usage(
+        provider="claude", model="claude-opus-5-5", usage=req, timestamp=old_ts, path=db
+    )
+    assert usage_ledger.record_usage(
+        provider="antigravity",
+        model="gemini-4-neon",
+        usage=RequestUsage(input_tokens=500_000, output_tokens=50_000),
+        timestamp=now - 3600,
+        path=db,
+    )
+    # Unpriced model marks total as partial.
+    assert usage_ledger.record_usage(
+        provider="openai-codex",
+        model="mystery-unpriced-model-xyz",
+        usage=RequestUsage(input_tokens=10_000, output_tokens=1_000),
+        timestamp=now - 1800,
+        path=db,
+    )
+    # Other profile must be excluded from default profile's total.
+    assert usage_ledger.record_usage(
+        provider="claude",
+        model="claude-opus-5-5",
+        usage=req,
+        timestamp=now - 600,
+        profile_id="11111111-1111-1111-1111-111111111111",
+        path=db,
+    )
+
+    total = usage_ledger.query_total_cost(path=db, backfill=False)
+    assert total is not None
+    assert total.priced_requests == 2
+    assert total.unpriced_requests == 1
+    assert total.partial
+    assert total.since_ts == pytest.approx(old_ts, abs=1e-3)
+    assert set(total.by_provider) == {"claude", "antigravity"}
+    assert total.usd == pytest.approx(
+        total.by_provider["claude"] + total.by_provider["antigravity"], rel=1e-6
+    )
+
+    # CLI `--usage-json total` prints the structured total without needing a network call.
+    monkeypatch.setattr(usage_ledger, "ensure_backfilled", lambda **kw: None)
+    assert usage.print_usage_json(["total"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["api_equivalent_usd"] == pytest.approx(total.usd, rel=1e-4)
+    assert payload["api_equivalent_partial"] is True
+    assert payload["since"] == pytest.approx(old_ts, abs=1e-2)
+    assert list(payload["by_provider"]) == ["claude", "antigravity"]
+
+    # `/usage` all report includes the all-time total section with provider breakdown.
+    monkeypatch.setattr(usage, "claude_usage", lambda: ["Plan: max"])
+    monkeypatch.setattr(usage, "codex_usage", lambda: ["Plan: plus"])
+    monkeypatch.setattr(usage, "antigravity_usage", lambda: ["Gemini Models (5h): 5% used"])
+    report = usage.usage_report()
+    assert report[-2] == "All-time total"
+    assert "API value" in report[-1]
+    assert "Claude Code" in report[-1]
+    assert "Antigravity" in report[-1]
+
+
+def test_full_history_backfill_reads_legacy_pcode_messages_and_deduplicates(tmp_path):
+    sessions_dir = tmp_path / "sessions"
+    db = tmp_path / "ledger.sqlite3"
+    ws = tmp_path / "repo"
+    ws.mkdir()
+
+    now = 1_800_000_000.0
+    ts_old = now - 120 * 86400  # 120 days ago (older than old 90d retention & 8d backfill)
+    ts_dup = now - 30 * 86400
+    ts_recent = now - 3600
+
+    def _resp(ts: float, provider: str = "claude") -> dict:
+        return {
+            "kind": "response",
+            "provider_name": provider,
+            "model_name": "claude-opus-5-5",
+            "timestamp": datetime.fromtimestamp(ts, tz=UTC).isoformat(),
+            "usage": {
+                "input_tokens": 1_000_000,
+                "output_tokens": 100_000,
+                "cache_read_tokens": 800_000,
+                "cache_write_tokens": 100_000,
+            },
+        }
+
+    # Legacy compressed `pcode_messages` session with:
+    # - an old response (120d ago),
+    # - a response also migrated into `snapshot_messages` (30d ago),
+    # - a recent response (1h ago) that `backfill_v1` will already insert via `s-modern`.
+    _make_legacy_pcode_messages_session(
+        sessions_dir,
+        "s-legacy",
+        ws,
+        [
+            ("pm-old", _resp(ts_old)),
+            ("pm-dup", _resp(ts_dup)),
+            ("pm-recent-dup", _resp(ts_recent)),
+        ],
+        mtime=ts_old,
+    )
+    # Modern `snapshot_messages` session with a re-serialized duplicate of `ts_dup`
+    # under a second sha256 (matching resumed migrated sessions in `sessions._store_once`).
+    _make_session_with_responses(
+        sessions_dir,
+        "s-modern",
+        ws,
+        [
+            ("sha-dup-1", _resp(ts_dup)),
+            ("sha-dup-2", _resp(ts_dup)),
+            ("sha-recent", _resp(ts_recent)),
+        ],
+        mtime=ts_recent,
+    )
+    # Interrupted migration session: both an empty `snapshot_messages` table and
+    # a populated legacy `pcode_messages` table coexist in the same DB.
+    ts_interrupted = now - 95 * 86400
+    _make_legacy_pcode_messages_session(
+        sessions_dir,
+        "s-interrupted",
+        ws,
+        [("pm-interrupted", _resp(ts_interrupted))],
+        mtime=ts_interrupted,
+    )
+    interrupted_conn = sqlite3.connect(sessions_dir / "s-interrupted" / "steps.sqlite3")
+    interrupted_conn.execute(
+        "CREATE TABLE snapshot_messages ("
+        "sha256 TEXT PRIMARY KEY, message TEXT NOT NULL) WITHOUT ROWID"
+    )
+    interrupted_conn.commit()
+    interrupted_conn.close()
+
+    # Bounded `max_age_days=8` backfill stamps `backfill_v1` (NOT `backfill_v2_all`).
+    inserted_v1 = usage_ledger.backfill_from_sessions(
+        sessions_dir=sessions_dir, path=db, max_age_days=8, now=now
+    )
+    assert inserted_v1 == 1
+
+    # Window-only `ensure_backfilled(require_full=False)` sees `backfill_v1` and returns
+    # without scanning full history.
+    usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir, require_full=False)
+    pre_upgrade = usage_ledger.query_total_cost(path=db, backfill=False)
+    assert pre_upgrade is not None
+    assert pre_upgrade.priced_requests == 1
+
+    # Full `ensure_backfilled(require_full=True)` upgrades to `backfill_v2_all` without
+    # duplicating `sha-recent`/`pm-recent-dup` or `sha-dup-1`/`sha-dup-2`/`pm-dup`,
+    # while still picking up `pm-old` and `pm-interrupted`.
+    usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir, require_full=True)
+    total = usage_ledger.query_total_cost(path=db, backfill=False)
+    assert total is not None
+    # Exactly 4 distinct responses: ts_old + ts_interrupted + ts_dup + ts_recent (each $3.06).
+    assert total.priced_requests == 4
+    assert total.usd == pytest.approx(12.24, rel=1e-6)
+    assert total.since_ts == pytest.approx(ts_old, abs=1e-3)
+
+
+def test_ledger_handles_relative_paths(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    rel_db = Path("rel_ledger.sqlite3")
+    rel_sessions = Path("rel_sessions")
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    now = 1_800_000_000.0
+    _make_session_with_responses(
+        rel_sessions,
+        "s1",
+        ws,
+        [
+            (
+                "sha-rel",
+                {
+                    "kind": "response",
+                    "provider_name": "claude",
+                    "model_name": "claude-opus-5-5",
+                    "timestamp": datetime.fromtimestamp(now - 600, tz=UTC).isoformat(),
+                    "usage": {
+                        "input_tokens": 1_000_000,
+                        "output_tokens": 100_000,
+                        "cache_read_tokens": 800_000,
+                        "cache_write_tokens": 100_000,
+                    },
+                },
+            )
+        ],
+        mtime=now,
+    )
+    usage_ledger.ensure_backfilled(path=rel_db, sessions_dir=rel_sessions)
+    total = usage_ledger.query_total_cost(path=rel_db, backfill=False)
+    assert total is not None
+    assert total.priced_requests == 1
+    assert total.usd == pytest.approx(3.06, rel=1e-6)

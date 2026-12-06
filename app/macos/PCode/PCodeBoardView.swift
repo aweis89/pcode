@@ -709,6 +709,7 @@ struct PCodeSidebarBacklogSection: View {
     @ObservedObject private var experimental = PCodeExperimental.shared
 
     @State private var hoveredTaskID: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// One id for a task's backlog row and the session row started from it, so starting the
     /// task glides one into the other. Rows not tied to a task get a unique id instead.
@@ -800,6 +801,7 @@ struct PCodeSidebarBacklogSection: View {
                         let blockers = PCodeTaskBoard.activeBlockers(for: task, in: tasksByID)
                         let isBlocked = !blockers.isEmpty
                         let isHovered = hoveredTaskID == task.id
+                        let isPeeked = workspace.isPeeked(taskID: task.id, projectPath: projectPath)
                         HStack(spacing: 6) {
                             Circle()
                                 .fill(isBlocked ? Color.orange : (task.ready ? Color.green : Color.secondary.opacity(0.45)))
@@ -842,9 +844,17 @@ struct PCodeSidebarBacklogSection: View {
                         .padding(.trailing, 8)
                         .padding(.vertical, 3)
                         .background(
-                            isHovered ? Color.primary.opacity(0.06) : Color.clear,
+                            isHovered || isPeeked ? Color.primary.opacity(0.06) : Color.clear,
                             in: RoundedRectangle(cornerRadius: 5)
                         )
+                        // Matches the Peek card's border so the row and its preview read as one object.
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
+                                .opacity(isPeeked ? 1 : 0)
+                                .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isPeeked)
+                                .allowsHitTesting(false)
+                        }
                         .matchedGeometryEffect(
                             id: Self.launchGeometryID(taskID: task.id, fallback: task.id),
                             in: launchNamespace

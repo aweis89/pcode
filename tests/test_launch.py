@@ -24,13 +24,15 @@ from pcode.launch import (
 )
 
 
-def _session(identity, workspace, updated, project=None, turns=1):
+def _session(identity, workspace, updated, project=None, turns=1, status="new", title=None):
     return SimpleNamespace(
         id=identity,
         workspace=str(workspace),
         project=project and str(project),
         updated=updated,
         turns=turns,
+        status=status,
+        title=title,
     )
 
 
@@ -60,6 +62,19 @@ def test_workspaces_group_by_project_newest_first(tmp_path):
     assert [(row.path, row.sessions, row.running, row.latest) for row in rows] == [
         (old, 2, 1, "c"),
         (new, 1, 0, "b"),
+    ]
+
+
+def test_workspaces_include_unfinished_first_turn_sessions(tmp_path):
+    home, proj = _dirs(tmp_path, "home", "proj")
+    sessions = [
+        _session("titled", proj, "2026-11-05T12:00:00+00:00", turns=0, status="new", title="Work"),
+        _session("cancelled", proj, "2026-11-05T00:00:00+00:00", turns=0, status="cancelled"),
+        _session("unused", proj, "2026-11-06T00:00:00+00:00", turns=0, status="new"),
+    ]
+    rows = workspaces(sessions, [], cwd=home, home=home)
+    assert [(row.path, row.sessions, row.latest) for row in rows] == [
+        (proj, 2, "titled"),
     ]
 
 

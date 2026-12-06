@@ -12,6 +12,8 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
 
     func configureMainMenu(_ menu: NSMenu) {
         PCodeMenu.configureMainMenu(menu)
+        // Start Keep Awake unconditionally on launch so it restores in non-workspace mode too.
+        MainActor.assumeIsolated { PCodeKeepAwake.shared.start() }
     }
 
     func configureDockMenu(_ menu: NSMenu) {
@@ -51,8 +53,12 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     func showWorkspace(_ ghostty: Ghostty.App) {
-        // At launch (and harmlessly on reopen): reopen the socket the user left on.
-        MainActor.assumeIsolated { PCodeModelAccess.shared.apply() }
+        // At launch (and harmlessly on reopen): reopen the socket the user left on
+        // and restore any Keep Awake sleep assertion.
+        MainActor.assumeIsolated {
+            PCodeModelAccess.shared.apply()
+            PCodeKeepAwake.shared.start()
+        }
         PCodeWorkspaceController.show(ghostty)
     }
 

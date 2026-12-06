@@ -156,15 +156,22 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             background=background,
             purpose=purpose,
         )
-        await ctx.emit(
-            CommandStartedEvent(
-                tool_call_id=ctx.tool_call_id, command=command, pid=job.supervisor_pid
+        if not background:
+            job.waiting = True
+        try:
+            await ctx.emit(
+                CommandStartedEvent(
+                    tool_call_id=ctx.tool_call_id, command=command, pid=job.supervisor_pid
+                )
             )
-        )
-        if background:
-            await self._emit_finished(ctx, job, truncated=False)
-            return self._handle(job, reason="Started in the background.")
-        return await self._wait(ctx, job, timeout=wait)
+            if background:
+                await self._emit_finished(ctx, job, truncated=False)
+                return self._handle(job, reason="Started in the background.")
+            return await self._wait(ctx, job, timeout=wait)
+        except BaseException:
+            if not background:
+                job.waiting = False
+            raise
 
     @recoverable
     async def wait_for_job(

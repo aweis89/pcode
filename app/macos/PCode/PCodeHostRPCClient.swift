@@ -560,6 +560,7 @@ struct PCodeHostClientState: Equatable {
 
     // session_state
     var model = ""
+    var rateLimitFallbackFrom = ""
     var effort = ""
     var context = ""
     var workspace = ""
@@ -599,6 +600,7 @@ struct PCodeHostClientState: Equatable {
     /// Take the scalars of a `session_state` (the welcome's `session`, or a push).
     mutating func applySession(_ state: [String: Any]) {
         model = (state["model"] as? String) ?? ""
+        rateLimitFallbackFrom = (state["rate_limit_fallback_from"] as? String) ?? ""
         effort = (state["effort"] as? String) ?? ""
         context = ((state["context"] as? String) ?? "")
             .trimmingCharacters(in: .whitespaces)

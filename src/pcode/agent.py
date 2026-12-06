@@ -236,20 +236,34 @@ def coding_capabilities(
     its id in `__init__`, so a later `capability.id = ...` is silently ignored
     by /status attribution.
     """
+    file_tools, shell = file_and_shell_tools(workspace)
     return [
         Capability(instructions=CODER_INSTRUCTIONS, id="coding_guidance"),
-        # Named so /status can attribute its prompt; ids never reach the model.
-        # No per-toolset retry budget: the `tool_retries` preference governs.
-        DisplayFileSystem(
-            content_hashes=False,
-            max_read_chars=MAX_READ_CHARS,
-            tools=FILE_TOOLS,
-            max_retries=None,
-            id="file_tools",
-        ),
-        _job_shell(workspace),
+        file_tools,
+        shell,
         create_repo_context(workspace, authority=authority),
         output_limits,
+        *tool_call_repairs(),
+    ]
+
+
+def file_and_shell_tools(workspace: Path) -> tuple[DisplayFileSystem, JobShell]:
+    """The file/search tools and the job shell, shared by the coder and Conductor."""
+    # Named so /status can attribute its prompt; ids never reach the model.
+    # No per-toolset retry budget: the `tool_retries` preference governs.
+    file_tools = DisplayFileSystem(
+        content_hashes=False,
+        max_read_chars=MAX_READ_CHARS,
+        tools=FILE_TOOLS,
+        max_retries=None,
+        id="file_tools",
+    )
+    return file_tools, _job_shell(workspace)
+
+
+def tool_call_repairs() -> list:
+    """Argument repair and retry reporting for the file and shell tools."""
+    return [
         # Fix up malformed tool arguments before they fail validation.
         RepairToolArguments(),
         ReportExhaustedRetries(),
@@ -1019,7 +1033,8 @@ def _create_conductor_worker(
         retries=tool_retries(),
         description=(
             "Read-only triage worker for inspecting session hosts, saved transcripts, "
-            "and workspace/task state in parallel without mutating any sessions or files"
+            "workspace/task state, repositories, and logs in parallel; it has no "
+            "file-editing tools and must not mutate sessions or files"
         ),
         capabilities=[*capabilities, *extensions],
     )
@@ -1031,11 +1046,26 @@ def create_conductor_capabilities(
     *,
     delegation: bool = True,
 ) -> CombinedCapability:
-    """Compose the global Conductor agent: no coding/shell/filesystem tools, only
-    session/workspace management and read-only fan-out workers."""
+    """Compose the global Conductor agent: session/workspace management, read-only
+    fan-out workers, and the file/search/shell tools for investigation.
+
+    It gets no coding guidance or repository context. Its instructions, not its
+    tools, keep code changes, builds and tests in project sessions; the bundled
+    sandbox extension applies the session's usual write policy and permission
+    prompt when the sandbox is on.
+    """
     workspace = workspace.resolve()
+    _ensure_bundled_rg()
     output_limits = create_tool_output_limits()
+    file_tools, shell = file_and_shell_tools(workspace)
     capabilities: list = [
+        # Ahead of the tools, so a call in a deleted workspace stops first.
+        WorkspaceGuard(workspace),
+        # The file tools read and write through `ctx.workspace`.
+        LocalWorkspace(workspace, authority=workspace_authority(workspace)),
+        file_tools,
+        shell,
+        *tool_call_repairs(),
         ProviderCacheSettings(),
         output_limits,
         IdentifiedPlanning(),
@@ -1117,8 +1147,9 @@ def create_agent(
     """Build the terminal's agent; `extensions` and `subagents` come from `pcode.ext`.
 
     `advisor` is the session's /advisor choice, read at each turn.
-    When `conductor_mode=True`, builds the global Conductor without coding,
-    shell, filesystem, or MCP tools.
+    When `conductor_mode=True`, builds the global Conductor: file, search and
+    shell tools for investigation, but no coding guidance, repository context,
+    or MCP tools; its instructions delegate real coding work to project sessions.
     """
     resolved = resolve_model(model)
     extras = []

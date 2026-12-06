@@ -1064,6 +1064,9 @@ private struct ProseAttributedRenderer: MarkupWalker {
     private var blockquoteDepth = 0
     private var linkDepth = 0
     private var activeLinkURL: URL?
+    /// A `PCodePathLink` marker for the text being appended: clickable, but drawn as plain
+    /// text because it only becomes a link if the path exists when the pointer reaches it.
+    private var pathLinkURL: URL?
     private var listStack: [ListState] = []
     private var pendingListPrefix: String?
     private var inHeading = false
@@ -1479,14 +1482,38 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     mutating func visitText(_ text: Text) {
         let string = text.string
-        guard linkDepth == 0,
-              activeLinkURL == nil,
-              string.contains("http://") || string.contains("https://")
-        else {
+        guard linkDepth == 0, activeLinkURL == nil else {
             appendInlineText(string)
             return
         }
+        guard string.contains("http://") || string.contains("https://") else {
+            appendTextLinkingPaths(string)
+            return
+        }
         appendTextAutolinkingBareURLs(string)
+    }
+
+    /// Appends plain prose with path-shaped words (`src/app.py:42`) marked as path links.
+    private mutating func appendTextLinkingPaths(_ string: String) {
+        let ranges = PCodePathLink.pathRanges(in: string)
+        guard !ranges.isEmpty else {
+            appendInlineText(string)
+            return
+        }
+        let ns = string as NSString
+        var cursor = 0
+        for (range, url) in ranges {
+            if range.location > cursor {
+                appendInlineText(ns.substring(with: NSRange(location: cursor, length: range.location - cursor)))
+            }
+            pathLinkURL = url
+            appendInlineText(ns.substring(with: range))
+            pathLinkURL = nil
+            cursor = NSMaxRange(range)
+        }
+        if cursor < ns.length {
+            appendInlineText(ns.substring(from: cursor))
+        }
     }
 
     /// Splits a plain text node around bare `http://` and `https://` URLs, attaching `.link`
@@ -1520,7 +1547,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
                 continue
             }
             if matchRange.location > cursor {
-                appendInlineText(ns.substring(with: NSRange(location: cursor, length: matchRange.location - cursor)))
+                appendTextLinkingPaths(ns.substring(with: NSRange(location: cursor, length: matchRange.location - cursor)))
             }
             activeLinkURL = url
             appendInlineText(trimmedCandidate)
@@ -1528,7 +1555,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
             cursor = matchRange.location + (trimmedCandidate as NSString).length
         }
         if cursor < ns.length {
-            appendInlineText(ns.substring(with: NSRange(location: cursor, length: ns.length - cursor)))
+            appendTextLinkingPaths(ns.substring(with: NSRange(location: cursor, length: ns.length - cursor)))
         }
     }
 
@@ -1620,6 +1647,8 @@ private struct ProseAttributedRenderer: MarkupWalker {
         if let url = activeLinkURL {
             // Accent colour marks links; no permanent underline.
             attrs[.link] = url
+        } else if linkDepth == 0, let marker = PCodePathLink.markerURL(forPathText: inlineCode.code) {
+            attrs[.link] = marker
         }
         // The pill reaches `inlineCodePillOutset` past the glyphs on each side; open that
         // much room beside it so neighbouring words don't touch the fill. Kerning moves the
@@ -1687,7 +1716,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
         if strikethroughDepth > 0 {
             attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         }
-        if let url = activeLinkURL {
+        if let url = activeLinkURL ?? pathLinkURL {
             // Accent colour marks links; no permanent underline.
             attrs[.link] = url
         }

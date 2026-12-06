@@ -190,15 +190,31 @@ struct PCodePaneStateTests {
         try FileManager.default.createDirectory(at: stopped, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        try Data(#"{"id":"h1","pid":1,"session_id":"s1","state":"stopped","unseen":true,"updated":42.5}"#.utf8)
+        try Data(#"{"id":"h1","pid":1,"session_id":"s1","state":"stopped","unseen":true,"turns":3,"updated":42.5}"#.utf8)
             .write(to: stopped.appendingPathComponent("s1.json"))
-        try Data(#"{"id":"h2","pid":2,"session_id":"s2","state":"stopped","unseen":false,"updated":10.0}"#.utf8)
+        try Data(#"{"id":"h2","pid":2,"session_id":"s2","state":"stopped","unseen":false,"turns":1,"updated":10.0}"#.utf8)
             .write(to: stopped.appendingPathComponent("s2.json"))
-        try Data(#"{"id":"h3","pid":3,"session_id":"other","state":"stopped","unseen":true,"updated":99.0}"#.utf8)
+        try Data(#"{"id":"h3","pid":3,"session_id":"other","state":"stopped","unseen":true,"turns":2,"updated":99.0}"#.utf8)
             .write(to: stopped.appendingPathComponent("s3.json"))
+        // Legacy stopped file missing "turns": still read, with nil turns and nil hostUnseenToken.
+        try Data(#"{"id":"h4","pid":4,"session_id":"s4","state":"stopped","unseen":true,"updated":55.0}"#.utf8)
+            .write(to: stopped.appendingPathComponent("s4.json"))
 
         let result = PCodeHostStatus.stoppedUnseen(in: dir)
-        #expect(result == ["s1": 42.5])
+        #expect(result == ["s1": 42.5, "s4": 55.0])
+        let entries = PCodeHostStatus.stoppedUnseenEntries(in: dir)
+        #expect(entries == [
+            "s1": PCodeHostStatus.StoppedUnseenEntry(hostID: "h1", updated: 42.5, turns: 3),
+            "s4": PCodeHostStatus.StoppedUnseenEntry(hostID: "h4", updated: 55.0, turns: nil),
+        ])
+        #expect(entries["s1"]?.hostUnseenToken == "h1:3")
+        #expect(entries["s4"]?.hostUnseenToken == nil)
+        #expect(
+            PCodeHostStatus.stoppedUnseenEntry(forSessionID: "s1", in: dir)
+                == PCodeHostStatus.StoppedUnseenEntry(hostID: "h1", updated: 42.5, turns: 3)
+        )
+        #expect(PCodeHostStatus.stoppedUnseenEntry(forSessionID: "s2", in: dir) == nil)
+        #expect(PCodeHostStatus.stoppedUnseenEntry(forSessionID: "missing", in: dir) == nil)
     }
 
     @Test func sidebarStatusResolvesDiskLiveAndAcknowledgedStates() throws {
@@ -328,5 +344,29 @@ struct PCodePaneStateTests {
         #expect(PCodeThinkingVisibility.initialVisibility(
             sessionID: "sess-stopped", hostID: nil, in: dir,
             isAlive: { _ in true }, defaultVisibility: { false }) == false)
+    }
+
+    @Test func sessionSplitKeepsCancelledFirstTurnAndDropsUnusedNewSession() throws {
+        func makeInfo(_ id: String, status: String, turns: Int, title: String? = nil) throws -> PCodeSessionInfo {
+            let titlePart = title.map { #","title":"\#($0)""# } ?? ""
+            let json = """
+            {"id":"\(id)","workspace":"/tmp/p","updated":"2026-12-05T21:15:00+00:00","turns":\(turns),"status":"\(status)"\(titlePart)}
+            """
+            return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        }
+
+        let infos = try [
+            makeInfo("cancelled-t1", status: "cancelled", turns: 0),
+            makeInfo("titled-t0", status: "new", turns: 0, title: "Draft label"),
+            makeInfo("unused-new", status: "new", turns: 0),
+            makeInfo("hosted-new", status: "new", turns: 0),
+            makeInfo("completed", status: "complete", turns: 1),
+        ]
+        let (listed, archived) = PCodeSessionInfo.split(infos, hosted: ["hosted-new"])
+        #expect(archived.isEmpty)
+        #expect(listed.map(\.id) == ["cancelled-t1", "titled-t0", "hosted-new", "completed"])
+
+        let recents = PCodeBlankPane.recentSessions(infos, project: "/tmp/p", openIDs: [])
+        #expect(recents.map(\.id) == ["cancelled-t1", "titled-t0", "completed"])
     }
 }

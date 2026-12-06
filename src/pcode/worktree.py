@@ -1017,6 +1017,43 @@ def session_scope(info) -> Path:
     return Path(info.project) if info.project else workspace
 
 
+def _is_empty_session(session) -> bool:
+    """Whether `session` never had a turn, title, or transcript activity.
+
+    Only genuinely unused sessions are deleted with an untouched worktree. A
+    session whose first turn was cancelled, interrupted, or failed still has
+    `turns == 0` (since `turns` only counts completed turns) — including one
+    that already merged its branch into mainline before its host stopped.
+    """
+    if session is None:
+        return False
+    is_empty = getattr(session, "is_empty", None)
+    if callable(is_empty):
+        return bool(is_empty())
+    info = session.info
+    has_activity = getattr(info, "has_activity", None)
+    if isinstance(has_activity, bool):
+        return not has_activity
+    return (
+        info.turns == 0
+        and getattr(info, "status", "new") == "new"
+        and not getattr(info, "name", None)
+        and not getattr(info, "title", None)
+    )
+
+
+def _reopened_elsewhere(session) -> bool:
+    """Whether another process holds `session` that this one has let go of."""
+    if session is None:
+        return False
+    lock = getattr(session, "lock", None)
+    if lock is not None and lock.is_locked:
+        return False  # Still ours: nobody else can hold it.
+    from pcode.sessions import is_open
+
+    return is_open(session.directory)
+
+
 def leave_worktree(
     workspace: Path,
     session,
@@ -1031,7 +1068,8 @@ def leave_worktree(
     """Tidy a session worktree on the way out of it, never losing work.
 
     Untouched (clean, nothing unmerged): removed with its branch, no question;
-    a session that never had a turn is deleted too, and True is returned.
+    an unused session with no turn, title, or transcript activity is deleted
+    too, and True is returned.
     Unmerged commits: per `worktree_exit`, ask (default yes), merge silently,
     or keep. Uncommitted changes, refusals, and hand-made worktrees (no
     `pcode-` prefix): kept, with a note on how to resume. `ask=None` means
@@ -1113,6 +1151,12 @@ def leave_worktree(
         state = "is still open in" if running else "still works in"
         notify(f"worktree: kept; session {other} {state} {linked.path}")
         return False
+    # A host lets go of its session before tidying up, so a successor (a
+    # Pcode.app pane reopening it, a resume) may already be working here.
+    # `sharing` above skips this session's own ID, so ask directly.
+    if _reopened_elsewhere(session):
+        notify(f"worktree: kept; session {session.info.id} is open again in {linked.path}")
+        return False
     resume = f"`pcode -C {linked.path} -c` resumes there"
 
     def repoint():
@@ -1129,14 +1173,9 @@ def leave_worktree(
 
     try:
         if hibernate:
-            from pcode.sessions import is_open
-
             # A fork's branch holds its original's unmerged commits, which a
-            # restore from the mainline would not bring back. And Pcode.app
-            # stops waiting for this host after a while: a woken pane may
-            # already be resuming here.
-            reopened = session is not None and is_open(session.directory)
-            if untouched and not abandoned_fork and not reopened:
+            # restore from the mainline would not bring back.
+            if untouched and not abandoned_fork:
                 remove(linked)
                 delete_branch(linked, force=abandoned_fork)
                 forget()
@@ -1147,7 +1186,13 @@ def leave_worktree(
         if untouched:
             remove(linked)
             delete_branch(linked, force=abandoned_fork)
-            deleted = session is not None and session.info.turns == 0
+            # `git worktree remove` takes a while; a successor may have opened
+            # the session meanwhile, and its directory and session.json are its own now.
+            if _reopened_elsewhere(session):
+                forget()
+                notify(f"worktree: removed untouched {linked.path}; session reopened meanwhile")
+                return False
+            deleted = _is_empty_session(session)
             if deleted:
                 session.close()
                 shutil.rmtree(session.directory, ignore_errors=True)

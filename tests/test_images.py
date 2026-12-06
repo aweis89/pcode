@@ -80,6 +80,20 @@ def test_a_claude_code_alias_is_still_claude(monkeypatch):
     assert images.image_support("openai:mystery") is None
 
 
+def test_antigravity_gemini_and_claude_models_see_images(monkeypatch):
+    from pcode.antigravity import AntigravityModel
+
+    monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
+    known(monkeypatch)
+    # No catalog lists Antigravity, but every model family it serves takes images.
+    assert images.image_support("antigravity:gemini-4-neon") is True
+    assert images.image_support("antigravity:claude-opus-5-5") is True
+    assert images.image_support(AntigravityModel("gemini-4-neon")) is True
+    assert images.image_support("antigravity:mystery") is None
+    assert images.image_support("antigravity@work:gemini-4-neon") is True
+    assert images.image_support("claude@work:opus") is True
+
+
 @pytest.mark.parametrize(
     ("setting", "expected"), [("on", True), ("ON", True), ("off", False), (" Off ", False)]
 )

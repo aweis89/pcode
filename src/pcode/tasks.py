@@ -99,6 +99,14 @@ class Task:
         value = next((value.strip().lower() for key, value in self.extra if key == "effort"), "")
         return value if value in ("low", "medium", "high", "xhigh", "default") else ""
 
+    @property
+    def archived(self) -> bool:
+        """True while the task is hidden with its archived session (`archived: true`)."""
+        return (
+            next((value.strip().lower() for key, value in self.extra if key == "archived"), "")
+            == "true"
+        )
+
     def to_dict(self) -> dict:
         data = {
             "id": self.id,
@@ -352,7 +360,7 @@ class TaskStore:
             with _suppress_oserror():
                 _atomic_write(marker, self.project_str + "\n")
 
-    def list(self, *, include_done: bool = True) -> list[Task]:
+    def list(self, *, include_done: bool = True, include_archived: bool = False) -> list[Task]:
         if not self.directory.is_dir():
             return []
         tasks: list[Task] = []
@@ -364,6 +372,8 @@ class TaskStore:
             try:
                 task = parse_task(entry.read_text(encoding="utf-8"), fallback_id=entry.stem)
             except OSError, UnicodeDecodeError, TaskError:
+                continue
+            if task.archived and not include_archived:
                 continue
             if include_done or not task.done:
                 tasks.append(task)
@@ -377,7 +387,11 @@ class TaskStore:
             exact = self.directory / f"{needle}.md"
             if exact.is_file() and not exact.is_symlink():
                 return parse_task(exact.read_text(encoding="utf-8"), fallback_id=exact.stem)
-        matches = [task for task in self.list(include_done=True) if task.id.startswith(needle)]
+        matches = [
+            task
+            for task in self.list(include_done=True, include_archived=True)
+            if task.id.startswith(needle)
+        ]
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
@@ -398,7 +412,7 @@ class TaskStore:
         clean_title = _clean_single_line(title)
         if not clean_title:
             raise TaskError("Task title must not be empty.")
-        existing_ids = {t.id for t in self.list(include_done=True)}
+        existing_ids = {t.id for t in self.list(include_done=True, include_archived=True)}
         now = utc_now()
         clean_blockers = _parse_id_list(",".join(blocked_by), strict=True)
         task = Task(
@@ -466,7 +480,12 @@ class TaskStore:
     def active_blockers(self, task: Task, all_tasks: Sequence[Task] | None = None) -> list[Task]:
         if not task.blocked_by:
             return []
-        by_id = {item.id: item for item in (all_tasks if all_tasks is not None else self.list())}
+        source = (
+            all_tasks
+            if all_tasks is not None
+            else self.list(include_done=True, include_archived=True)
+        )
+        by_id = {item.id: item for item in source}
         return [by_id[bid] for bid in task.blocked_by if bid in by_id and not by_id[bid].done]
 
     def _claim_path(self, task_id: str) -> Path:
@@ -611,7 +630,7 @@ class TaskStore:
         if not session_id:
             return []
         updated: list[Task] = []
-        for listed in self.list(include_done=True):
+        for listed in self.list(include_done=True, include_archived=True):
             if listed.session_id != session_id:
                 continue
             try:
@@ -735,8 +754,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command in ("list", "ls"):
-            all_tasks = store.list(include_done=True)
-            tasks = all_tasks
+            all_tasks = store.list(include_done=True, include_archived=True)
+            tasks = [t for t in all_tasks if not t.archived]
             if args.done:
                 tasks = [t for t in tasks if t.done]
             elif args.backlog:

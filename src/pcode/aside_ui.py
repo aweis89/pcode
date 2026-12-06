@@ -107,7 +107,7 @@ def exchange(aside: Aside, *, code_theme: str, first: bool = True) -> list:
 def details(thread: list[Aside], *, code_theme: str) -> tuple[list, int]:
     """The thread's questions and answers in order, and where the newest begins."""
     if not thread:
-        return [Text("Ask one with /btw <question>.", style="dim")], 0
+        return [Text("Start one with /side or /btw <message>.", style="dim")], 0
     blocks: list = []
     newest = 0
     for number, aside in enumerate(thread):
@@ -337,8 +337,9 @@ class AsideBrowser:
         )
         header = Label(
             lambda: (
-                f"Side questions · {len(self.asides.items)} asked · "
-                f"{self.asides.running} running · not part of the conversation"
+                f"Side threads · {len(self.threads)} "
+                f"thread{'s' if len(self.threads) != 1 else ''} · "
+                f"{self.asides.running} running · beside the conversation"
                 + (f" · {self.notice}" if self.notice else "")
             )
         )
@@ -346,9 +347,9 @@ class AsideBrowser:
         wide = VSplit(
             [
                 ConditionalContainer(
-                    Frame(self.list, title="Questions", width=Dimension(weight=2)), listing
+                    Frame(self.list, title="Threads", width=Dimension(weight=2)), listing
                 ),
-                Frame(self.detail, title="Answer", width=Dimension(weight=3)),
+                Frame(self.detail, title="Thread", width=Dimension(weight=3)),
             ]
         )
         narrow = HSplit(
@@ -356,12 +357,12 @@ class AsideBrowser:
                 ConditionalContainer(
                     Frame(
                         self.list,
-                        title="Questions",
+                        title="Threads",
                         height=lambda: list_pane_height(len(self.threads)),
                     ),
                     listing,
                 ),
-                Frame(self.detail, title="Answer"),
+                Frame(self.detail, title="Thread"),
             ]
         )
         body = DynamicContainer(

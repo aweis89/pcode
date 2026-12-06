@@ -52,7 +52,8 @@ enum PCodePastedImage {
 
     /// The references for `pasteboard`: its file URLs as they are (as a terminal
     /// types a dropped file's path), else its image saved as a PNG. Empty when
-    /// it holds neither.
+    /// it holds neither. A file in a macOS temporary-items location (see
+    /// `isTransient(_:)`) is saved as a paste instead, since it will not last.
     ///
     /// Off main only: converting, hashing and shrinking a Retina screenshot
     /// takes a noticeable moment. Read the pasteboard on main and use
@@ -60,7 +61,7 @@ enum PCodePastedImage {
     static func paste(from pasteboard: NSPasteboard, directory: URL = pastesDirectory) -> [Pasted] {
         let urls = fileURLs(pasteboard)
         if !urls.isEmpty {
-            return urls.map { Pasted(reference: reference($0), savedPath: nil, unsendable: nil) }
+            return resolve(readTransient(urls), directory: directory)
         }
         guard let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff),
               let pasted = save(data, directory: directory) else { return [] }
@@ -75,7 +76,16 @@ enum PCodePastedImage {
     ) {
         let urls = fileURLs(pasteboard)
         if !urls.isEmpty {
-            completion(urls.map { Pasted(reference: reference($0), savedPath: nil, unsendable: nil) })
+            // Read now: a transient file can vanish right after the drop.
+            let files = readTransient(urls)
+            guard files.contains(where: { $0.data != nil }) else {
+                completion(resolve(files, directory: directory))
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let pasted = resolve(files, directory: directory)
+                DispatchQueue.main.async { completion(pasted) }
+            }
             return
         }
         guard let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) else {
@@ -90,6 +100,44 @@ enum PCodePastedImage {
 
     private static func fileURLs(_ pasteboard: NSPasteboard) -> [URL] {
         (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    /// A file macOS deletes soon after handing it over: the screenshot
+    /// thumbnail's file promise lands in `.../TemporaryItems/NSIRD_screencaptureui_*/`
+    /// and is removed once the thumbnail saves or is reaped. It also carries a
+    /// `com.apple.macl` xattr, so the pcode host may not be allowed to read it.
+    static func isTransient(_ url: URL) -> Bool {
+        url.isFileURL && url.path.contains("/TemporaryItems/NSIRD_")
+    }
+
+    /// Image types a transient file is read for; a screen recording shares the
+    /// thumbnail's folder and is left as its path.
+    static let transientImageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "tiff", "tif", "heic"]
+    /// Larger than any screenshot (a 6K Retina PNG is ~30 MB), so reading on main stays quick.
+    static let maxTransientBytes = 64 * 1024 * 1024
+
+    /// `urls` with the bytes of each transient image, read in this process (a
+    /// plain read, so no xattr comes along). Images only, and capped, so this
+    /// stays cheap enough for main.
+    private static func readTransient(_ urls: [URL]) -> [(url: URL, data: Data?)] {
+        urls.map { url in
+            guard isTransient(url),
+                  transientImageExtensions.contains(url.pathExtension.lowercased()),
+                  let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                  size <= maxTransientBytes
+            else { return (url, nil) }
+            return (url, try? Data(contentsOf: url))
+        }
+    }
+
+    /// A reference per file: transient bytes saved as a paste, anything else
+    /// (or a transient file that could not be read or saved) as its own path.
+    /// Off main only when any bytes were read (see `paste(from:)`).
+    private static func resolve(_ files: [(url: URL, data: Data?)], directory: URL) -> [Pasted] {
+        files.map { file in
+            file.data.flatMap { save($0, directory: directory) }
+                ?? Pasted(reference: reference(file.url), savedPath: nil, unsendable: nil)
+        }
     }
 
     /// `prompt_images.paste`: save image data (PNG, or anything `NSBitmapImageRep`

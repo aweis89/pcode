@@ -104,6 +104,25 @@ TERMINAL_COMMANDS = frozenset(
 )
 
 
+# Foreground shell calls shorter than this already appear on the turn's status
+# line and settle before a human can use `/jobs`; skip counting them in the
+# footer `N jobs` badge so a quick command straddling the 1s poll never flashes.
+FOREGROUND_JOB_COUNT_DELAY_SECONDS = 1.0
+
+
+def _counts_as_active_job(registry, job) -> bool:
+    if not job.running:
+        return False
+    if (
+        job.waiting
+        and not job.adopted
+        and not registry.announceable(job)
+        and job.elapsed < FOREGROUND_JOB_COUNT_DELAY_SECONDS
+    ):
+        return False
+    return True
+
+
 def background_prompt(text: str) -> str | None:
     """The PROMPT of `/new PROMPT`, which starts a session in a host beside this one.
 
@@ -262,11 +281,11 @@ class MessageOwner(Protocol):
 # One queued message: the queue generation it was sent in, its text, how it is
 # sent ("steering", "queue", "interrupt", "shell", "continue", "wake"), and its
 # owner, if anyone waits on it, and when it was sent (ISO 8601, UTC).
-Item = tuple[int, str, str, MessageOwner | None, str]
+Item = tuple[int, str, str, MessageOwner | None, str, str]
 
 
 class Steer(str):
-    """A steering message's text, carrying when the user sent it.
+    """A steering message's text, carrying when the user sent it and its origin.
 
     The journal's `steering` record is written when the message is delivered,
     after the tools ahead of it finish; `sent_at` lets it say how long that
@@ -274,16 +293,18 @@ class Steer(str):
     """
 
     sent_at: str
+    source: str
 
-    def __new__(cls, text: str, sent_at: str) -> "Steer":
+    def __new__(cls, text: str, sent_at: str, source: str = "") -> "Steer":
         steer = super().__new__(cls, text)
         steer.sent_at = sent_at
+        steer.source = source
         return steer
 
-    def __getnewargs__(self) -> tuple[str, str]:
+    def __getnewargs__(self) -> tuple[str, str, str]:
         # A guard: `copy` and `pickle` rebuild through `__new__`, which needs
-        # both. The view is handed plain text, so nothing copies one today.
-        return str(self), self.sent_at
+        # all fields. The view is handed plain text, so nothing copies one today.
+        return str(self), self.sent_at, self.source
 
 
 _last_sent = datetime.min.replace(tzinfo=timezone.utc)
@@ -322,18 +343,24 @@ class PromptQueue:
         return len(self.activity.queued_prompts)
 
     def put(
-        self, text: str, mode: str, *, first: bool = False, owner: MessageOwner | None = None
+        self,
+        text: str,
+        mode: str,
+        *,
+        first: bool = False,
+        owner: MessageOwner | None = None,
+        source: str = "",
     ) -> None:
         """Queue `text`; `first` puts it ahead of everything already waiting."""
         if first:
             waiting = self._drain()
-            self._items.put_nowait((self.generation, text, mode, owner, _now()))
+            self._items.put_nowait((self.generation, text, mode, owner, _now(), source))
             for item in waiting:
                 self._items.put_nowait(item)
             self.activity.queued_prompts.insert(0, text)
             self.activity.queued_modes.insert(0, mode)
         else:
-            self._items.put_nowait((self.generation, text, mode, owner, _now()))
+            self._items.put_nowait((self.generation, text, mode, owner, _now(), source))
             self.activity.queued_prompts.append(text)
             self.activity.queued_modes.append(mode)
         self._sync()
@@ -358,7 +385,7 @@ class PromptQueue:
         self.generation += 1
         # Only count unconsumed waiting items; deferred steers were already sent.
         count = max(0, len(self.activity.queued_prompts) - len(self._deferred_steering))
-        for _generation, _text, _mode, owner, _sent_at in self._drain():
+        for _generation, _text, _mode, owner, _sent_at, _source in self._drain():
             if owner is not None:
                 owner.dropped()
         self._deferred_steering.clear()
@@ -374,7 +401,7 @@ class PromptQueue:
             self._items.put_nowait(item)
         return sum(
             1
-            for generation, _text, mode, _owner, _sent_at in items
+            for generation, _text, mode, _owner, _sent_at, _source in items
             if generation == self.generation and mode == "steering"
         )
 
@@ -390,13 +417,13 @@ class PromptQueue:
         """
         messages = []
         for item in self._drain():
-            generation, text, mode, owner, sent_at = item
+            generation, text, mode, owner, sent_at, source = item
             if (
                 generation == self.generation
                 and mode == "steering"
                 and (limit is None or len(messages) < limit)
             ):
-                messages.append(Steer(text, sent_at))
+                messages.append(Steer(text, sent_at, source))
                 if owner is not None:
                     owner.started()
                 if keep_visible:
@@ -443,7 +470,7 @@ class PromptQueue:
         self.generation += 1
         return [
             (text, mode, sent_at)
-            for generation, text, mode, _owner, sent_at in items
+            for generation, text, mode, _owner, sent_at, _source in items
             if generation == self.generation - 1
         ]
 
@@ -466,7 +493,7 @@ class SessionView(Protocol):
     """
 
     # Scrollback
-    def user(self, text: str) -> None: ...
+    def user(self, text: str, *, source: str = "") -> None: ...
     def note(self, text: str) -> None: ...
     def retained_note(self, text: str) -> None: ...
     def flash(self, text: str) -> None: ...
@@ -490,6 +517,7 @@ class SessionView(Protocol):
         echo: bool,
         continuation: bool = False,
         continue_kind: str = "",
+        source: str = "",
     ) -> None: ...
     def turn_event(self, event) -> None: ...
     def turn_retry(self, text: str) -> None: ...
@@ -642,6 +670,8 @@ class SessionController:
         self.session_dir: Path | None = None
         # `/worktree remove` or `finish` took this workspace away on purpose.
         self.workspace_removed = False
+        # A side question and the main turn may both find it deleted at once.
+        self._restoring_workspace = asyncio.Lock()
         self.save_sessions = False
         # Consumed by the first saved session so it shares its ID with the
         # worktree created for it; later `/new` sessions get their own.
@@ -655,7 +685,18 @@ class SessionController:
         # A started task's own effort (`effort:`): this session only, never saved,
         # and dropped by /effort or a switch to another model.
         self.session_effort: str | None = None
-        # True for the global Conductor host: no coding/shell/file tools, independent
+        # When set, `self.model` was auto-switched away from this model spec because
+        # of a provider rate limit; cleared by any explicit model selection.
+        self.rate_limit_fallback_from: str | None = None
+        # Deferred `(from_spec, to_spec, previous_model, previous_fallback)` recorded
+        # mid-turn when rate-limit failover succeeds, promoted into `runtime.agent`
+        # once `stream()` exits. Kept set while `_adopt_failover_model` is in flight so
+        # a concurrent `/model` confirmation cannot take the no-op fast path.
+        self._pending_failover_model: tuple[str, str, str | None, str | None] | None = None
+        # Monotonic guard so an explicit `/model` or `/resume` always beats an in-flight
+        # failover adoption.
+        self._model_generation: int = 0
+        # True for the global Conductor host: file/shell tools for investigation, independent
         # `conductor_model`/`conductor_effort` persistence, and live workspace RPCs.
         self.conductor_mode = False
         self.conductor_context: dict[str, object] | None = None
@@ -713,6 +754,8 @@ class SessionController:
         self._side_records: set[asyncio.Task] = set()
         # Side threads being summarized for the model (`start_summary`).
         self._summaries: set[asyncio.Task] = set()
+        # Fan-outs (`Aside.fanout`) whose summary was already sent by the tool.
+        self._fanouts_summarized: set[str] = set()
         # Titling a session beside its first turn (`session_naming`): the running
         # request, and the sessions asked already while open, so a failure is
         # not retried on every turn. Opening a session (/new, /resume) clears it.
@@ -805,14 +848,13 @@ class SessionController:
             self.registry.register(command)
 
     def _aside_commands(self) -> tuple[Command, ...]:
-        """The side question command."""
+        """The side thread command (`/btw`, alias `/side`)."""
         return (
             Command(
                 "/btw",
-                "Ask a side question beside the running turn ($MODEL ... picks models, "
-                "+EFFORT the effort); "
-                "bare opens the answers, where /merge or /summarize brings a thread "
-                "into the conversation",
+                "Open or start a side thread beside the conversation (alias /side; "
+                "$MODEL ... picks models, +EFFORT the effort); "
+                "bare opens your side threads, where /merge or /summarize brings one into main",
                 self.aside,
                 aliases=("/side",),
                 free_arguments=True,
@@ -1112,6 +1154,7 @@ class SessionController:
                     arguments[command.name] = []
         return {
             "model": self.model,
+            "rate_limit_fallback_from": self.rate_limit_fallback_from or "",
             "effort": self.current_effort(),
             "context": self.context_label(),
             "workspace": str(self.workspace),
@@ -1696,7 +1739,14 @@ class SessionController:
 
     # --- Sending ---
 
-    def submit(self, text: str, mode: str, *, owner: MessageOwner | None = None) -> None:
+    def submit(
+        self,
+        text: str,
+        mode: str,
+        *,
+        owner: MessageOwner | None = None,
+        source: str = "",
+    ) -> None:
         """Queue a message for the model, sent the way `mode` says.
 
         `steering` joins the running turn at its next request, `queue` waits
@@ -1718,7 +1768,7 @@ class SessionController:
             self.set_cancel_policy("detach")
             if not self.live_task.cancelling():
                 self.live_task.cancel()
-        self.prompts.put(text, mode, owner=owner)
+        self.prompts.put(text, mode, owner=owner, source=source)
         # Set immediately so Enter + Ctrl+C in one input batch cancels the
         # pending request rather than clearing the user's draft.
         self.activity.busy = True
@@ -1903,13 +1953,13 @@ class SessionController:
         if live is not None and self._never_recorded(live):
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
-            text, mode, _owner, _active = live
+            text, mode, _owner, _active, source = live
             if mode in RESENT_MODES:
                 # Without its owner: a headless sender was told this turn
                 # started and then (`after_turn`) that it was cancelled, which
                 # is its result. Telling it again would break "exactly once",
                 # and where the message runs next nobody answers it.
-                self.prompts.put(text, mode, first=True)
+                self.prompts.put(text, mode, first=True, source=source)
                 self.activity.busy = True
                 interrupted = False
         self.cancel_asides()  # Summaries too.
@@ -1977,7 +2027,11 @@ class SessionController:
             if clear_visible:
                 self.prompts.finish_visible_steering(text)
             self.activity.start_prompt(text)
-            self.view.user(text)
+            source = getattr(steer, "source", "")
+            if source:
+                self.view.user(text, source=source)
+            else:
+                self.view.user(text)
         if messages:
             self.view.redraw()
 
@@ -2202,7 +2256,7 @@ class SessionController:
         while self.running:
             await self.idle()
             item = await self.prompts.get()
-            _generation, text, mode, owner, _sent_at = item
+            _generation, text, mode, owner, _sent_at, source = item
             if self.startup_error is not None:
                 self.clear_queue()
                 if owner is not None:
@@ -2222,19 +2276,21 @@ class SessionController:
             self.prompts.taken()
             self.turn_idle.clear()
             try:
-                if not await self._run_message(text, mode, owner):
+                if not await self._run_message(text, mode, owner, source=source):
                     return
             finally:
                 self.turn_idle.set()
 
-    async def _run_message(self, text: str, mode: str, owner: MessageOwner | None) -> bool:
+    async def _run_message(
+        self, text: str, mode: str, owner: MessageOwner | None, *, source: str = ""
+    ) -> bool:
         """Run one message `consume` took off the queue; False once the owner is closing."""
         await self.apply_pending_reload()
         if not self.handoff_idle.is_set():
             # A move began while the reload ran: the message is the move's to carry.
-            self.prompts.put(text, mode, first=True, owner=owner)
+            self.prompts.put(text, mode, first=True, owner=owner, source=source)
             return True
-        self.live_message = (text, mode, owner, self._active_node())
+        self.live_message = (text, mode, owner, self._active_node(), source)
         if owner is not None:
             # Everything shown from here to `after_turn` is this message's.
             owner.started()
@@ -2280,6 +2336,7 @@ class SessionController:
                         continuing=continuing,
                         wake=wake,
                         provider_wake=provider_wake,
+                        source=source,
                     )
                 )
                 try:
@@ -2310,7 +2367,7 @@ class SessionController:
         await self.view.after_turn()
         return True
 
-    async def stream_on(self, target: SideTarget, prompt: str):
+    async def stream_on(self, target: SideTarget, prompt: str, *, source: str = ""):
         """Stream a turn of `prompt` on `target` alone, from `$MODEL` or `+EFFORT`.
 
         The conversation keeps its own model: only this turn's requests go to
@@ -2322,6 +2379,8 @@ class SessionController:
             raise ValueError("Nothing to send after the model; add the prompt after it.")
         self.check_effort(target)
         options = await self.target_options(target)
+        if source:
+            options["source"] = source
         if "model" in options:
             self.view.note(
                 f"This prompt runs on {target.model}"
@@ -2342,6 +2401,7 @@ class SessionController:
         continuing: bool = False,
         wake: bool = False,
         provider_wake: bool = False,
+        source: str = "",
     ) -> bool:
         """Run a turn: `continuing` asks again from the last checkpoint, `wake` is one
         a finished job started, and `provider_wake` drains unsolicited post-turn
@@ -2353,15 +2413,17 @@ class SessionController:
         elif continuing:
             kind_fn = getattr(runtime, "continue_kind", None)
             continue_kind = kind_fn() if callable(kind_fn) else "checkpoint"
+        source_kw = {"source": source} if source else {}
         if continue_kind:
             self.view.turn_started(
                 "" if provider_wake else text,
                 echo=not (wake or provider_wake),
                 continuation=True,
                 continue_kind=continue_kind,
+                **source_kw,
             )
         else:
-            self.view.turn_started(text, echo=not wake)
+            self.view.turn_started(text, echo=not wake, **source_kw)
         if provider_wake:
             self.activity.start_prompt(
                 "Antigravity", kind="system", detail="Continuing from background work"
@@ -2392,8 +2454,34 @@ class SessionController:
             self.activity.status = f"Retrying · {text}"
             self.view.turn_retry(text)
 
+        turn_generation = self._model_generation
         if hasattr(runtime, "retry_notice"):
             runtime.retry_notice = retry_notice
+        if hasattr(runtime, "failover_activated"):
+
+            def failover_activated(from_spec: str, to_spec: str) -> None:
+                if self._model_generation != turn_generation:
+                    return
+                if not to_spec or to_spec == self.model:
+                    return
+                if self._pending_failover_model is not None:
+                    _, _, previous_model, previous_fallback = self._pending_failover_model
+                else:
+                    previous_model = self.model
+                    previous_fallback = self.rate_limit_fallback_from
+                self._pending_failover_model = (
+                    from_spec,
+                    to_spec,
+                    previous_model,
+                    previous_fallback,
+                )
+                self.model = to_spec
+                self.session_effort = None
+                self.rate_limit_fallback_from = from_spec
+                self.view.session_changed()
+                self.view.redraw()
+
+            runtime.failover_activated = failover_activated
         if hasattr(runtime, "warning_notice"):
             runtime.warning_notice = self.view.warning
         if hasattr(runtime, "notice"):
@@ -2411,12 +2499,12 @@ class SessionController:
         )
         # A `/model` during this turn says which model the rest of it is on.
         self.borrowed_turn = chosen
-        source = (
+        stream_source = (
             runtime.stream("", provider_continuation=True)
             if provider_wake
-            else self.stream_on(chosen, prompt)
+            else self.stream_on(chosen, prompt, source=source)
             if chosen is not None
-            else runtime.stream(None if continuing else text)
+            else runtime.stream(None if continuing else text, **source_kw)
         )
         # A turn creates the session's journal on first use. Attached terminals
         # read it from disk (/tools, /diffs), so they need its path mid-turn,
@@ -2436,7 +2524,7 @@ class SessionController:
         try:
             # Inside the try: an Esc during a slow setup script still ends the turn.
             await self.restore_workspace()
-            async with aclosing(source) as stream:
+            async with aclosing(stream_source) as stream:
                 async for event in stream:
                     if not journaled and getattr(runtime, "session", None) is not None:
                         journaled = True
@@ -2465,6 +2553,15 @@ class SessionController:
         # Abandoning a wait is the exception, not the rule: restore the safe
         # default so the next Ctrl+C-free cancellation cannot kill a command.
         self.set_cancel_policy("detach")
+        if self._pending_failover_model is not None and self._model_generation == turn_generation:
+            from_spec, to_spec, previous_model, previous_fallback = self._pending_failover_model
+            await self._adopt_failover_model(
+                to_spec,
+                from_spec=from_spec,
+                previous_model=previous_model,
+                previous_fallback=previous_fallback,
+                generation=turn_generation,
+            )
         outcome = "cancelled" if cancelled else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
         self.activity.turn_outcome = outcome
@@ -2791,6 +2888,10 @@ class SessionController:
         self.view.note(
             "Summarizing the side thread; the summary goes to the model when it is ready."
         )
+        self._track_summary(self.summarize_thread(follows, request.instructions))
+
+    def _track_summary(self, work) -> None:
+        """Run `work`, which sends a side thread's summary, reporting how it ended."""
 
         def finished(task):
             self._summaries.discard(task)
@@ -2799,7 +2900,7 @@ class SessionController:
             elif (error := task.exception()) is not None:
                 self.view.error(error_message(error), title="Side thread summary failed")
 
-        task = asyncio.create_task(self.summarize_thread(follows, request.instructions))
+        task = asyncio.create_task(work)
         self._summaries.add(task)
         task.add_done_callback(finished)
 
@@ -2876,14 +2977,16 @@ class SessionController:
     def refresh_jobs(self) -> bool:
         """Recompute the job count and watched tail. Returns whether they changed.
 
-        Count every running job, even while a tool waits on it. Completion
-        notices stay pending until the turn ends or the idle watcher reports them.
+        Count background, detached, adopted, and long-running waited jobs,
+        skipping brand-new foreground waits so quick commands don't flash the
+        badge. Completion notices stay pending until the turn ends or the idle
+        watcher reports them.
         """
         registry = getattr(self.runtime, "jobs", None)
         if registry is None:
             return False
         registry.refresh()
-        count = sum(job.running for job in registry.jobs.values())
+        count = sum(_counts_as_active_job(registry, job) for job in registry.jobs.values())
         changed = count != self.activity.job_count
         self.activity.job_count = count
         return self._refresh_watched(registry) or changed
@@ -4051,6 +4154,10 @@ class SessionController:
         session = SavedSession.create(
             model or self.model, self.workspace, self.session_dir, identity=identity
         )
+        if self.rate_limit_fallback_from:
+            session.info.rate_limit_fallback_from = self.rate_limit_fallback_from
+            with suppress(OSError):
+                session.save_info(touch=False)
         if self.worktree_owner and session.info.id != self.worktree_owner:
             from pcode.worktree import adopt
 
@@ -4128,15 +4235,114 @@ class SessionController:
                 else f"The request in flight finishes on {previous}; the next one uses {model}."
             )
 
+    async def _adopt_failover_model(
+        self,
+        model: str,
+        *,
+        from_spec: str,
+        previous_model: str | None,
+        previous_fallback: str | None,
+        generation: int,
+    ) -> None:
+        """Promote a rate-limit fallback model into the session's active agent.
+
+        Leaves the user's saved default preference (`preferences.json`) untouched while
+        updating the live runtime, `session.json`, and UI so subsequent prompts go
+        straight to the fallback model.
+        """
+        from pcode.agent import create_agent
+        from pcode.live import AgentRuntime
+
+        def rollback() -> None:
+            if self._model_generation != generation:
+                return
+            self._pending_failover_model = None
+            self.model = previous_model
+            self.rate_limit_fallback_from = previous_fallback
+            self.view.session_changed()
+
+        try:
+            if self.extensions is None:
+                self.extensions = await asyncio.to_thread(self._load_extensions)
+            capabilities = self.extensions.capabilities if self.extensions else ()
+            subagents = self.extensions.subagents if self.extensions else ()
+            agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
+            agent = await asyncio.to_thread(
+                create_agent,
+                model,
+                self.workspace,
+                capabilities,
+                subagents,
+                self.advisor,
+                **agent_kwargs,
+            )
+        except Exception as error:  # noqa: BLE001 - adoption failure must not break a completed turn.
+            if self._model_generation != generation:
+                return
+            rollback()
+            self.view.warning(
+                f"Could not switch session to fallback model {model}: {error_message(error)}"
+            )
+            return
+        except BaseException:
+            rollback()
+            raise
+        if self._model_generation != generation:
+            retire = getattr(agent.model, "retire", None)
+            if callable(retire):
+                retire()
+            return
+        apply_effort(agent, model, self.effort_for(model))
+        apply_thinking(agent, model, self.activity.thinking_mode)
+        save = self.save_sessions or getattr(self.runtime, "session_factory", None) is not None
+        factory = (lambda: self._create_session(model)) if save else None
+        if isinstance(self.runtime, AgentRuntime):
+            saved = self.runtime.session
+            if saved is not None:
+                prev_saved_model = saved.info.model
+                prev_saved_fallback = saved.info.rate_limit_fallback_from
+                saved.info.model = model
+                saved.info.rate_limit_fallback_from = from_spec
+                try:
+                    saved.save_info()
+                except OSError:
+                    saved.info.model = prev_saved_model
+                    saved.info.rate_limit_fallback_from = prev_saved_fallback
+            self.runtime.replace_agent(agent)
+            self.runtime.session_factory = factory
+            self._pending_failover_model = None
+            await self.runtime.refresh_context()
+        else:
+            self._pending_failover_model = None
+        if self._model_generation != generation:
+            return
+        self.model = model
+        self.rate_limit_fallback_from = from_spec
+        self._persist_session_context()
+        self.view.session_changed()
+
     async def activate_model(self, model: str) -> None:
         from pcode.agent import create_agent
         from pcode.live import AgentRuntime
 
         recovering = self.startup_error is not None
         starting = recovering or (self.starts_on_model and not self.model)
-        if model == self.model and not recovering:
+        if model == self.model and not recovering and self._pending_failover_model is None:
+            self._model_generation += 1
+            was_fallback = self.rate_limit_fallback_from is not None
+            self.rate_limit_fallback_from = None
+            if was_fallback and isinstance(self.runtime, AgentRuntime):
+                saved = self.runtime.session
+                if saved is not None and saved.info.rate_limit_fallback_from is not None:
+                    saved.info.rate_limit_fallback_from = None
+                    with suppress(OSError):
+                        saved.save_info(touch=False)
             self.persist_defaults(model=model)
-            self.view.note(f"Already using {model}.")
+            if was_fallback:
+                self.view.session_changed()
+                self.view.note(f"Model: {model}.")
+            else:
+                self.view.note(f"Already using {model}.")
             return
         if starting and self.extensions is None:
             self.extensions = await asyncio.to_thread(self._load_extensions)
@@ -4163,11 +4369,14 @@ class SessionController:
             saved = self.runtime.session
             if saved is not None:
                 previous_model = saved.info.model
+                previous_fallback = saved.info.rate_limit_fallback_from
                 saved.info.model = model
+                saved.info.rate_limit_fallback_from = None
                 try:
                     saved.save_info()
                 except OSError:
                     saved.info.model = previous_model
+                    saved.info.rate_limit_fallback_from = previous_fallback
                     raise
             self.runtime.replace_agent(agent)
             self.runtime.session_factory = factory
@@ -4178,6 +4387,9 @@ class SessionController:
         # Picking the first model (a task with none and no saved default) keeps it.
         if self.model is not None and model != self.model:
             self.session_effort = None
+        self._model_generation += 1
+        self._pending_failover_model = None
+        self.rate_limit_fallback_from = None
         self.model = model
         await self.runtime.refresh_context()
         self._persist_session_context()
@@ -4192,6 +4404,7 @@ class SessionController:
                 self.view.session_changed()
                 self.view.replay_conversation()
                 self.conversation_shown = True
+        self.view.session_changed()
         self.view.note(f"Model: {model}. Continuing the current conversation.")
         self.show_startup_context()
         self.warn_without_credentials()
@@ -4209,14 +4422,23 @@ class SessionController:
     def current_effort(self) -> str:
         if not self.model:
             return "n/a"
-        from pcode.preferences import current_effort
+        from pcode.preferences import current_effort, effort_setting
 
+        if self._pending_failover_model is not None:
+            if effort_setting(self.model, None) is None:
+                return "n/a"
+            return self.effort_for(self.model) or "default"
         return current_effort(getattr(self.runtime, "agent", None), self.model)
 
     def effort(self, argument: str) -> None:
         value = argument.strip().lower()
         agent = getattr(self.runtime, "agent", None)
-        gated = agent is not None and effort_setting(self.model, agent.model) is None
+        adopting = self._pending_failover_model is not None
+        gated = (
+            effort_setting(self.model, None) is None
+            if adopting
+            else (agent is not None and effort_setting(self.model, agent.model) is None)
+        )
         if not value:
             self.view.flash(
                 effort_unavailable(self.model)
@@ -4237,13 +4459,15 @@ class SessionController:
             self.view.flash(effort_unavailable(self.model))
             return
         # Replace rather than mutate: a request already sent keeps its settings,
-        # and a running turn's next request reads the new ones.
-        apply_effort(agent, self.model, value)
+        # and a running turn's next request reads the new ones. While failover
+        # adoption is pending, `agent` still belongs to the previous model; the
+        # saved effort is applied as soon as the adopted agent is built.
+        if not adopting:
+            apply_effort(agent, self.model, value)
+            apply_thinking(agent, self.model, self.activity.thinking_mode)
         self.session_effort = None
-        # On Gemini a level and readable thinking share one setting, so
-        # `default` must hand it back to the thinking mode.
-        apply_thinking(agent, self.model, self.activity.thinking_mode)
-        self.persist_defaults(model=self.model)
+        if not self.rate_limit_fallback_from:
+            self.persist_defaults(model=self.model)
         # Per model: raising effort on one model must not raise it on the next.
         # In Conductor mode, keep effort independent of project session defaults.
         try:
@@ -4633,7 +4857,7 @@ class SessionController:
             # every later /rename, and a host's idle stop, for good.
             async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
                 # Sent as it is: the side question framing would ask for an answer.
-                reply = await self.runtime.aside(RENAME_REQUEST, framing=str)
+                reply = await self.runtime.aside(RENAME_REQUEST, framing=str, headless=True)
         except Exception as error:  # noqa: BLE001 - nobody else is waiting to report it.
             # The warning is redacted as a turn's is, so the frames go where a turn's do.
             agent = getattr(self.runtime, "agent", None)
@@ -4806,13 +5030,14 @@ class SessionController:
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
         self.view.conversation_reset("New conversation")
-        self.view.note(
-            "Context reset; MCP servers are off unless marked enabled. Screen cleared; "
-            "input history is unchanged."
-        )
-        if self.model and self.runtime.session:
-            self.view.note(f"Saving session: {self.runtime.session.info.id}")
-        self.mcp_defaults_requested = True
+        if not self.conductor_mode:
+            self.view.note(
+                "Context reset; MCP servers are off unless marked enabled. Screen cleared; "
+                "input history is unchanged."
+            )
+            if self.model and self.runtime.session:
+                self.view.note(f"Saving session: {self.runtime.session.info.id}")
+            self.mcp_defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
 
@@ -4843,12 +5068,13 @@ class SessionController:
         self.view.conversation_reset("New conversation")
         if error is not None:
             self.view.warning(f"Could not delete session {identity[:8]}: {error}")
-        else:
+        elif not self.conductor_mode:
             self.view.note(
                 f"Deleted session {identity[:8]}. Context reset; MCP servers are off unless "
                 "marked enabled. Screen cleared; input history is unchanged."
             )
-        self.mcp_defaults_requested = True
+        if not self.conductor_mode:
+            self.mcp_defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
 
@@ -5406,6 +5632,13 @@ class SessionController:
         self.register_extension_commands()
         if self.resuming:
             await runtime.restore()
+            saved = getattr(runtime, "session", None)
+            if (
+                saved is not None
+                and self.rate_limit_fallback_from is None
+                and saved.info.model == self.model
+            ):
+                self.rate_limit_fallback_from = saved.info.rate_limit_fallback_from
             self._persist_session_context(only_if_missing=True, ignore_startup_pending=True)
             self.restore_side_threads()
             self._seen_stopped_host()
@@ -5437,14 +5670,11 @@ class SessionController:
         saved = SavedSession.open(identity, self.session_dir, fork_if_open=True)
         try:
             if self.conductor_mode:
-                from pcode.conductor_tools import conductor_state_dir
-
-                cond_dir = conductor_state_dir().resolve()
                 saved_ws = Path(saved.info.workspace).resolve()
-                if saved_ws != cond_dir and cond_dir not in saved_ws.parents:
+                if saved_ws != self.workspace.resolve():
                     raise ValueError(
-                        "Conductor can only resume Conductor conversations; open project "
-                        "sessions from the sidebar or use ask_host/send_to_host."
+                        "Conductor can only resume Conductor conversations for this profile; "
+                        "open project sessions from the sidebar or use ask_host/send_to_host."
                     )
             await self._restore_resumed_workspace(saved.info)
             target = self._resume_workspace(saved.info)
@@ -5471,6 +5701,7 @@ class SessionController:
                     self.model, target, capabilities, subagents, self.advisor, **agent_kwargs
                 )
                 saved.info.model = self.model
+                saved.info.rate_limit_fallback_from = None
             apply_effort(agent, saved.info.model, self.effort_for(saved.info.model))
             apply_thinking(agent, saved.info.model, self.activity.thinking_mode)
             runtime = AgentRuntime(agent, saved)
@@ -5507,7 +5738,12 @@ class SessionController:
         self._seen_stopped_host()
         self.restore_side_threads()
         self.session_effort = None  # a task's effort belongs to the conversation left
+        self._model_generation += 1
+        self._pending_failover_model = None
         self.model = saved.info.model
+        self.rate_limit_fallback_from = (
+            None if retired is not None else saved.info.rate_limit_fallback_from
+        )
         self._persist_session_context(only_if_missing=True)
         self.session_dir = saved.directory.parent
         self.activity.prompt = ""
@@ -5526,28 +5762,33 @@ class SessionController:
             )
         self.mcp_defaults_requested = True
 
-    async def restore_workspace(self) -> None:
+    async def restore_workspace(self, *, show_status: bool = True) -> None:
         """Recreate this session's worktree if it was deleted from elsewhere.
 
-        Otherwise every turn fails on the missing directory (`WorkspaceGuard`)
-        until the session is resumed somewhere else.
+        Otherwise every turn, side questions included, fails on the missing
+        directory (`WorkspaceGuard`) until the session is resumed somewhere
+        else. A side question passes `show_status=False`: the status line is
+        the main turn's.
         """
-        if self.workspace.is_dir() or self.workspace_removed:
-            return
-        session = getattr(self.runtime, "session", None)
-        if session is not None and session.info.workspace != str(self.workspace):
-            return  # Repointed on purpose (it was left or removed here).
-        from pcode.worktree import restore
+        async with self._restoring_workspace:
+            if self.workspace.is_dir() or self.workspace_removed:
+                return
+            session = getattr(self.runtime, "session", None)
+            if session is not None and session.info.workspace != str(self.workspace):
+                return  # Repointed on purpose (it was left or removed here).
+            from pcode.worktree import restore
 
-        info = session.info if session is not None else None
-        owners = (self.worktree_owner, *self._session_ids(info))
-        self.activity.status = "Recreating workspace…"
-        try:
-            note = await asyncio.to_thread(restore, self.workspace, owners, io.StringIO())
-        finally:
-            self.activity.status = "Waiting for model…"
-        if note:
-            self.view.note(f"Workspace {note}")
+            info = session.info if session is not None else None
+            owners = (self.worktree_owner, *self._session_ids(info))
+            if show_status:
+                self.activity.status = "Recreating workspace…"
+            try:
+                note = await asyncio.to_thread(restore, self.workspace, owners, io.StringIO())
+            finally:
+                if show_status:
+                    self.activity.status = "Waiting for model…"
+            if note:
+                self.view.note(f"Workspace {note}")
 
     @staticmethod
     def _session_ids(info) -> tuple[str, ...]:
@@ -5625,6 +5866,17 @@ class SessionController:
         self.record_aside(aside)
         if aside.status == "answered":
             self.view.aside_answered(aside)
+            # The user asked the thread to send itself (`send_to_host` to self).
+            if summary := getattr(aside.reply, "summary", ""):
+                if aside.fanout and aside.fanout in self._fanouts_summarized:
+                    self.view.note(
+                        f"Another model already sent this side question's summary; "
+                        f"{aside.label or 'this one'}'s was not sent."
+                    )
+                else:
+                    if aside.fanout:
+                        self._fanouts_summarized.add(aside.fanout)
+                    self._track_summary(self.send_side_summary(aside, summary))
             return
         if aside.status == "cancelled":
             self.view.note("Side question stopped.")
@@ -5751,7 +6003,7 @@ class SessionController:
         if not question:
             if not self.asides.items:
                 raise ValueError(
-                    "No side questions yet. Ask one with /btw QUESTION; "
+                    "No side threads yet. Start one with /side or /btw QUESTION; "
                     "it runs beside the conversation without interrupting it."
                 )
             await self._apply_aside_request(await self.view.read_asides())
@@ -5834,6 +6086,7 @@ class SessionController:
         options = [await self.target_options(target) for target in models]
         labels = model_labels(models)
         tree = getattr(self.runtime, "tree", None)
+        fanout = uuid4().hex if len(models) > 1 else ""
         started: list[Aside] = []
         for target, chosen in zip(models, options):
             started.append(
@@ -5845,6 +6098,7 @@ class SessionController:
                     effort=target.effort,
                     conversation=getattr(self.runtime, "conversation_id", ""),
                     base=tree.active if tree is not None else None,
+                    fanout=fanout,
                 )
             )
         return started
@@ -5870,6 +6124,7 @@ class SessionController:
             def report(answer: str, activity: str) -> None:
                 self.asides.update(aside, answer=answer, activity=activity)
 
+            await self.restore_workspace(show_status=False)
             chosen = options
             temporary_after = None
             if follows is not None:
@@ -6023,18 +6278,21 @@ class SessionController:
             finally:
                 if restored:
                     retire_reply(reply)
-            # Its node may still be on its way to the journal, where the mark goes.
-            await self.side_records_settled()
+        await self.send_side_summary(follows, summary)
+
+    async def send_side_summary(self, follows: Aside, summary: str) -> None:
+        """Send `summary` of `follows`'s thread to the model and mark the thread summarized."""
+        # Its node may still be on its way to the journal, where the mark goes.
+        await self.side_records_settled()
         try:
             # /new or /resume while it was written leaves it nowhere to go.
             self.check_bridge(follows.thread, "summary")
         except ValueError as error:
             self.view.warning(f"Side thread summary not sent: {error}.")
             return
-        # The model reads it as a plain message; only the transcript says where
-        # it came from (and the journal, through `mark_side` below).
-        self.view.note("Sent the side thread's summary to the model.")
-        self.submit(summary_message(summary), "steering")
+        # The model reads it as a plain message; the transcript marks it with
+        # `source="side"` so it renders with the side-thread header and tint.
+        self.submit(summary_message(summary), "steering", source="side")
         follows.bridged = "summarized"
         if follows.recorded:
             self.runtime.mark_side(follows.id, "summarized")
