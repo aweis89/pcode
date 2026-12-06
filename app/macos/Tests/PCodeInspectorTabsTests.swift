@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import Testing
@@ -177,7 +178,11 @@ struct PCodeInspectorTabsTests {
             now: t2
         )
         #expect(store.agents[0].nestedCalls.count == 2)
-        #expect(store.agents[0].nestedCalls[1].output == "scanning…")
+        // Output reaches the record and the agent's stream, not a republished list (only
+        // the detail's transcript draws it).
+        #expect(store.agent(for: "agent-1")?.nestedCalls[1].output == "scanning…")
+        #expect(store.streamEvents(for: "agent-1").contains(
+            .commandOutput(callID: "agent-1:child-2", command: "rg token src/", output: "scanning…")))
 
         store.apply(
             .toolSummary(
@@ -869,8 +874,18 @@ struct PCodeInspectorTabsTests {
         store.apply(.childPlan(callID: "unknown", items: planItems), now: t0)
 
         let updated = try #require(store.agent(for: "a-live"))
-        #expect(updated.liveThinking == "Checking files in src/\n\nNext hypothesis")
-        #expect(updated.liveText == "First finding.\n\nSecond finding")
+        #expect(updated.hasLiveOutput)
+        // Streamed text becomes the agent's own transcript stream: each new block closes
+        // the one before it, and consecutive deltas merge.
+        #expect(store.streamEvents(for: "a-live") == [
+            .thinkingDelta("Checking files in src/"),
+            .thinking(text: "Checking files in src/", elapsedSeconds: nil),
+            .thinkingDelta("Next hypothesis"),
+            .thinking(text: "Next hypothesis", elapsedSeconds: nil),
+            .textDelta("First finding."),
+            .message(markdown: ""),
+            .textDelta("Second finding"),
+        ])
         #expect(updated.livePlan == planItems)
         #expect(updated.workerID == "w5")
         #expect(updated.status == .waiting)
@@ -880,12 +895,85 @@ struct PCodeInspectorTabsTests {
         #expect(updated.review == "clean diff")
         #expect(updated.workspaceMode == "isolated")
 
-        // Live text caps at 8,000 chars, preserving the newest suffix.
-        let longChunk = String(repeating: "x", count: 8_500) + "TAIL"
-        store.apply(.childText(callID: "a-live", text: longChunk, thinking: false, start: false), now: t0)
-        let capped = try #require(store.agent(for: "a-live"))
-        #expect(capped.liveText.count == 8_000)
-        #expect(capped.liveText.hasSuffix("TAIL"))
+        #expect(store.streamEvents(for: "unknown").isEmpty)
+    }
+
+    @Test @MainActor
+    func agentStreamFeedInterleavesNestedCallsAndSendsLiveEvents() {
+        let store = PCodeInspectorAgentsStore()
+        let t0 = Date(timeIntervalSince1970: 14_000)
+        store.apply(
+            .toolStarted(
+                callID: "a1", parentCallID: "", name: "delegate_task", detail: "Fix", command: "", purpose: "Fix"),
+            now: t0)
+
+        var live: [PCodeHostEvent] = []
+        var reloads = 0
+        let cancellable = store.streamFeed(for: "a1").updates.sink { update in
+            switch update {
+            case .event(let event): live.append(event)
+            case .reload: reloads += 1
+            }
+        }
+        defer { cancellable.cancel() }
+
+        store.apply(.childText(callID: "a1", text: "Looking", thinking: false, start: true), now: t0)
+        store.apply(
+            .toolStarted(callID: "c1", parentCallID: "a1", name: "shell", detail: "ls", command: "ls", purpose: ""),
+            now: t0)
+        store.apply(.commandOutput(callID: "c1", command: "ls", output: "a"), now: t0)
+        store.apply(.commandOutput(callID: "c1", command: "ls", output: "a\nb"), now: t0)
+        store.apply(
+            .toolSummary(
+                callID: "c1", parentCallID: "a1", name: "shell", detail: "ls", command: "ls", failed: false,
+                elapsedSeconds: 1, error: "", result: "a\nb", isBackgroundJob: false),
+            now: t0)
+        // Another agent's events stay out of this feed.
+        store.apply(.childText(callID: "other", text: "nope", thinking: false, start: true), now: t0)
+        store.apply(
+            .toolSummary(
+                callID: "a1", parentCallID: "", name: "delegate_task", detail: "Fix", command: "", failed: false,
+                elapsedSeconds: 3, error: "", result: "Done", isBackgroundJob: false),
+            now: t0)
+
+        let started = PCodeHostEvent.toolStarted(
+            callID: "c1", parentCallID: "", name: "shell", detail: "ls", command: "ls", purpose: "")
+        let summary = PCodeHostEvent.toolSummary(
+            callID: "c1", parentCallID: "", name: "shell", detail: "ls", command: "ls", failed: false,
+            elapsedSeconds: 1, error: "", result: "a\nb", isBackgroundJob: false)
+        #expect(live == [
+            .textDelta("Looking"),
+            .message(markdown: ""),
+            started,
+            .commandOutput(callID: "c1", command: "ls", output: "a"),
+            .commandOutput(callID: "c1", command: "ls", output: "a\nb"),
+            summary,
+            .turnEnded(status: .complete),
+        ])
+        // The stored log keeps only the latest output snapshot.
+        #expect(store.streamEvents(for: "a1") == [
+            .textDelta("Looking"),
+            .message(markdown: ""),
+            started,
+            .commandOutput(callID: "c1", command: "ls", output: "a\nb"),
+            summary,
+            .turnEnded(status: .complete),
+        ])
+
+        store.reset()
+        #expect(reloads == 1)
+        #expect(store.streamEvents(for: "a1").isEmpty)
+    }
+
+    @Test
+    func transcriptFeedSplitsTheStreamingTail() {
+        let events: [PCodeHostEvent] = [
+            .textDelta("a"), .message(markdown: ""), .thinkingDelta("t"), .textDelta("b"),
+        ]
+        let split = PCodeTranscriptEventFeed.splitOpenTail(events)
+        #expect(split.settled == [.textDelta("a"), .message(markdown: "")])
+        #expect(split.open == [.thinkingDelta("t"), .textDelta("b")])
+        #expect(PCodeTranscriptEventFeed.splitOpenTail([.textDelta("x")]).settled.isEmpty)
     }
 
     // MARK: - PCodeInspectorCommandsStore

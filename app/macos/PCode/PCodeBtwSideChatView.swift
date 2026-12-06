@@ -521,7 +521,8 @@ struct PCodeBtwSideChatCard: View {
 
             ZStack {
                 PCodeBtwTranscriptRepresentable(
-                    items: PCodeBtwThread.items(for: asides, docked: false),
+                    asides: asides,
+                    docked: false,
                     theme: theme,
                     typography: typography,
                     swallowsQToReturnFocus: false,

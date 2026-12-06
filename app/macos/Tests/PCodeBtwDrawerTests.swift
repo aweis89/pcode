@@ -285,6 +285,105 @@ struct PCodeBtwDrawerTests {
         #expect(PCodeTranscriptItemSync.plan(from: new, to: PCodeBtwThread.items(for: [Self.aside("z")], docked: false)) == [.reset])
     }
 
+    @Test func insertionIndexSkipsPreservedRowsAfterThePredecessor() {
+        func row(_ id: String) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(id: id, payload: .note(text: id, tone: .info), spacingAfter: 0)
+        }
+        let raw = [row("p"), row("btw-stream-a-b0"), row("btw-stream-a-b1"), row("q")]
+        let new = [row("p"), row("status"), row("q")]
+        let preserved = PCodeBtwAnswerStreamer.isStreamRow
+        #expect(PCodeTranscriptItemSync.insertionIndex(of: 1, in: new, raw: raw, preserving: preserved) == 3)
+        #expect(PCodeTranscriptItemSync.insertionIndex(of: 0, in: new, raw: raw, preserving: preserved) == 0)
+        // Without preserved rows it is the index itself.
+        #expect(PCodeTranscriptItemSync.insertionIndex(of: 1, in: new, raw: [row("p"), row("q")], preserving: { _ in false }) == 1)
+    }
+
+    @MainActor
+    private func streamingDocument() -> (PCodeBtwTranscriptHostView, NSWindow) {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let hostView = PCodeBtwTranscriptHostView(typography: PCodeTypography.shared, theme: theme)
+        hostView.frame = NSRect(x: 0, y: 0, width: 420, height: 280)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 280),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = hostView
+        return (hostView, window)
+    }
+
+    @MainActor
+    @Test func runningAnswerStreamsAfterItsQuestionWithStatusBelow() throws {
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        let doc = hostView.scrollView.transcriptDocumentView
+        let streamer = PCodeBtwAnswerStreamer()
+
+        var asking = Self.aside("a", status: "running", answer: "", activity: "Thinking…")
+        streamer.sync([asking], docked: false, into: doc)
+        #expect(doc.rawItems.map(\.id) == ["btw-a-prompt", "btw-a-status"])
+        #expect(streamer.liveID == nil)
+
+        // Text arrives: it streams as settled blocks right after the question, status below.
+        asking.answer = "First paragraph.\n\nSecond"
+        streamer.sync([asking], docked: false, into: doc)
+        #expect(streamer.liveID == "a")
+        let ids = doc.rawItems.map(\.id)
+        #expect(ids.first == "btw-a-prompt")
+        #expect(ids.last == "btw-a-status")
+        #expect(ids.contains("btw-stream-a-b0"))
+        // The unfinished paragraph isn't committed yet.
+        #expect(!ids.contains("btw-stream-a-b1"))
+        #expect(!ids.contains("btw-a-md-0-0"))
+
+        // It settles: the tail commits, the status row goes, and the answer gets Copy.
+        var answered = asking
+        answered.answer = "First paragraph.\n\nSecond paragraph."
+        answered.status = "answered"
+        answered.finished = 104
+        streamer.sync([answered], docked: false, into: doc)
+        #expect(streamer.liveID == nil)
+        #expect(doc.rawItems.map(\.id) == ["btw-a-prompt", "btw-stream-a-b0", "btw-stream-a-b1"])
+        guard case .prose(_, _, _, let showCopy, _, _) = try #require(doc.rawItems.last).payload else {
+            Issue.record("not prose")
+            return
+        }
+        #expect(showCopy)
+
+        // A follow-up lands after the streamed answer.
+        streamer.sync([answered, Self.aside("b", status: "running", answer: "", activity: "")], docked: false, into: doc)
+        #expect(doc.rawItems.map(\.id) == [
+            "btw-a-prompt", "btw-stream-a-b0", "btw-stream-a-b1", "btw-b-prompt", "btw-b-status",
+        ])
+    }
+
+    @MainActor
+    @Test func rewrittenAnswerAndNewThreadDrawWholeAnswers() {
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        let doc = hostView.scrollView.transcriptDocumentView
+        let streamer = PCodeBtwAnswerStreamer()
+
+        var running = Self.aside("a", status: "running", answer: "Old text\n", activity: "")
+        streamer.sync([running], docked: true, into: doc)
+        #expect(streamer.liveID == "a")
+
+        // Text that no longer extends what was fed goes back to drawn rows.
+        running.answer = "Different.\n\nNext"
+        streamer.sync([running], docked: true, into: doc)
+        #expect(streamer.liveID == "a")
+        #expect(streamer.fed["a"] == "Different.\n\nNext")
+        let streamed = doc.rawItems.filter { PCodeBtwAnswerStreamer.isStreamRow($0.id) }.map(\.plainText).joined()
+        #expect(streamed.contains("Different."))
+        #expect(!streamed.contains("Old"))
+
+        // Opening a thread whose answers are done draws them whole, with nothing streaming.
+        let other = PCodeBtwAnswerStreamer()
+        let (otherHost, otherWindow) = streamingDocument()
+        defer { _ = otherWindow }
+        other.sync([Self.aside("z")], docked: false, into: otherHost.scrollView.transcriptDocumentView)
+        #expect(otherHost.scrollView.transcriptDocumentView.rawItems.map(\.id) == ["btw-z-prompt", "btw-z-md-0-0"])
+        #expect(other.liveID == nil)
+    }
+
     // MARK: - Hints
 
     @Test func hintsFollowTheBtwDrawerRules() {
@@ -419,7 +518,8 @@ struct PCodeBtwDrawerTests {
         var inspected: [(path: String, startLine: Int?, endLine: Int?)] = []
         var focusReturned = 0
         let representable = PCodeBtwTranscriptRepresentable(
-            items: items,
+            asides: [],
+            docked: false,
             theme: theme,
             typography: typography,
             onFocusTerminal: { focusReturned += 1 },
@@ -474,7 +574,8 @@ struct PCodeBtwDrawerTests {
 
         // Re-wiring without an inspector handler clears onInspectFile cleanly.
         let unwired = PCodeBtwTranscriptRepresentable(
-            items: items,
+            asides: [],
+            docked: false,
             theme: theme,
             typography: typography,
             onFocusTerminal: {},

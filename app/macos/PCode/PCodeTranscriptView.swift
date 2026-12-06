@@ -999,6 +999,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Invoked whenever the smooth-scroll conveyor glide starts or settles (drives bottom-edge dissolve).
     var onSmoothGlideActiveChanged: ((Bool) -> Void)?
     private var lastNotifiedGlideActive: Bool = false
+    /// The rows' total height whenever it changes, for an embedder that sizes itself to
+    /// its content (an inspector card's transcript) instead of filling a pane.
+    var onContentHeightChange: ((CGFloat) -> Void)?
+    private var lastReportedContentHeight: CGFloat = -1
     /// Invoked whenever the turn visible near the top of the viewport changes (drives Tree scroll-spy).
     var onVisibleTurnChanged: ((String?) -> Void)?
     /// Restores context before `turnID` and puts its prompt in the composer to edit & fork.
@@ -4757,6 +4761,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         allowSmoothGlide: Bool = true,
         pinnedShiftAbove: CGFloat = 0
     ) {
+        if let onContentHeightChange, abs(newHeight - lastReportedContentHeight) > 0.5 {
+            lastReportedContentHeight = newHeight
+            onContentHeightChange(newHeight)
+        }
         guard let scrollView = enclosingScrollView else {
             frame.size.height = newHeight
             return
@@ -6201,6 +6209,12 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     var isPaneActiveProvider: (() -> Bool)?
     /// Whether the docked composer has a selection of its own (it then keeps Cmd+C).
     var composerHasSelection: (() -> Bool)?
+    /// Maps the app's typography before the rows use it (an inspector card draws smaller).
+    private let typographyTransform: ((PCodeTypographySnapshot) -> PCodeTypographySnapshot)?
+    /// Set when this transcript sits inside another scroll view (an inspector card): a
+    /// gesture it can't scroll any further goes to the outer one instead of stopping here.
+    var forwardsEdgeScrollToOuter = false
+    private var scrollGestureGoesOuter = false
 
     var isJumpToBottomVisible: Bool { !jumpToBottomButton.isHidden }
 
@@ -6246,10 +6260,12 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     init(
         typography: PCodeTypography = .shared,
         theme: PCodeTranscriptTheme,
-        allowsNoteDemotion: Bool = true
+        allowsNoteDemotion: Bool = true,
+        typographyTransform: ((PCodeTypographySnapshot) -> PCodeTypographySnapshot)? = nil
     ) {
+        self.typographyTransform = typographyTransform
         self.transcriptDocumentView = PCodeTranscriptDocumentView(
-            typography: typography.snapshot,
+            typography: typographyTransform?(typography.snapshot) ?? typography.snapshot,
             theme: theme)
         if !allowsNoteDemotion {
             self.transcriptDocumentView.demoteNotes = false
@@ -6433,7 +6449,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         typographyCancellable = typography.snapshotPublisher.sink { [weak self] snapshot in
             guard let self else { return }
             self.transcriptDocumentView.updateAppearance(
-                typography: snapshot,
+                typography: self.typographyTransform?(snapshot) ?? snapshot,
                 theme: self.transcriptDocumentView.theme)
         }
     }
@@ -6446,6 +6462,35 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     @objc private func jumpToBottomPressed() {
         transcriptDocumentView.scrollToBottomAndPin()
         transcriptDocumentView.onUserScrolledToEnd?()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard forwardsEdgeScrollToOuter else {
+            super.scrollWheel(with: event)
+            return
+        }
+        // Decide once per gesture (and keep it through momentum) so a flick that reaches
+        // the end doesn't hand over to the outer scroll view halfway through.
+        let startsGesture = event.phase == .began || (event.phase == [] && event.momentumPhase == [])
+        if startsGesture {
+            scrollGestureGoesOuter = !canScrollInner(deltaY: event.scrollingDeltaY)
+        }
+        if scrollGestureGoesOuter, let outer = superview?.enclosingScrollView {
+            outer.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+
+    /// Whether a vertical scroll by `deltaY` (positive scrolls toward the top) moves this view.
+    private func canScrollInner(deltaY: CGFloat) -> Bool {
+        let clip = contentView.bounds
+        let docHeight = transcriptDocumentView.frame.height
+        let top = -contentInsets.top
+        let bottom = docHeight - clip.height + contentInsets.bottom
+        guard bottom > top + 1 else { return false }
+        if abs(deltaY) < 0.01 { return true }
+        return deltaY > 0 ? clip.origin.y > top + 0.5 : clip.origin.y < bottom - 0.5
     }
 
     /// Whether Cmd+C should copy the transcript's selection although the keyboard is
