@@ -2045,6 +2045,9 @@ final class PCodeWorkspace: ObservableObject {
 
     let ghostty: Ghostty.App
     let peek = PCodePeekController()
+    /// Dedicated publisher for `peek.target` so sidebar rows can outline the peeked item
+    /// without firing `PCodeWorkspace.objectWillChange`.
+    let peekTargetMirror: PCodePeekTargetMirror
     /// Transient handoff when a peeked session is clicked/opened into the active scrollback.
     @Published private(set) var peekPromotion: PCodePeekPromotion?
     let usageStore = PCodeUsageStore()
@@ -2207,25 +2210,10 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
     private var badgeSubscription: AnyCancellable?
-    /// Mirror of `peek.target` so sidebar rows (which observe the workspace, not Peek) can
-    /// outline the row being peeked without re-rendering on every Peek load-state change.
-    @Published private(set) var peekedTarget: PCodePeekTarget?
-    private var peekedTargetSubscription: AnyCancellable?
-
-    /// True when Peek is previewing this session's row (never the selected row, which has its own fill).
-    func isPeeked(paneID: UUID?, sessionID: String?) -> Bool {
-        if let paneID, paneID == selected { return false }
-        return peekedTarget?.matches(paneID: paneID, sessionID: sessionID) == true
-    }
-
-    /// True when Peek is previewing this backlog task.
-    func isPeeked(taskID: String, projectPath: String) -> Bool {
-        guard let taskTarget = peekedTarget?.taskTarget else { return false }
-        return taskTarget.task.id == taskID && taskTarget.projectPath == projectPath
-    }
 
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
+        self.peekTargetMirror = PCodePeekTargetMirror(peek: peek)
         PCodeStartupTrace.mark("workspace init")
         PCodeWorkspaceMode.warmLoginShellCache()
         typographySizeSubscription = PCodeTypography.shared.$size
@@ -2254,9 +2242,6 @@ final class PCodeWorkspace: ObservableObject {
         badgeSubscription = objectWillChange
             .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateDockBadge() }
-        peekedTargetSubscription = peek.$target
-            .removeDuplicates()
-            .sink { [weak self] target in self?.peekedTarget = target }
         peek.onTargetChange = { [weak self] in
             guard let self else { return }
             // A peeked pane was on screen too (stamped as the peek starts and ends).
@@ -8420,10 +8405,6 @@ struct PCodeWorkspaceView: View {
 
                                     if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
                                         let bgNSColor = NSColor(ghostty.config.backgroundColor)
-                                        let isDark = !bgNSColor.isLightColor
-                                        let borderNSColor: NSColor = activePromotion.wasLiveCard
-                                            ? NSColor.controlAccentColor.withAlphaComponent(0.75)
-                                            : (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.15)
                                         let leftPaneWidth = conductorIsSplit
                                             ? max(1, totalWidth - PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
                                             : totalWidth
@@ -8431,7 +8412,7 @@ struct PCodeWorkspaceView: View {
                                             token: activePromotion.token,
                                             detailWidth: leftPaneWidth,
                                             wasTerminalPane: activePromotion.wasTerminalPane,
-                                            borderColor: borderNSColor,
+                                            borderColor: PCodePeekStyle.outlineNSColor,
                                             surfaceBackground: bgNSColor,
                                             showsOuterVeil: !activePromotion.wasTerminalPane,
                                             startCornerRadius: activePromotion.wasTerminalPane ? 4 : 12,
@@ -8801,6 +8782,7 @@ struct PCodeWorkspaceView: View {
                 ForEach(rows, id: \.row.id) { entry in
                     PCodeSidebarRowView(
                         workspace: workspace,
+                        peekTarget: workspace.peekTargetMirror,
                         row: entry.row,
                         now: now,
                         folderName: entry.folder,
@@ -9041,6 +9023,7 @@ private struct PCodeNudge: ViewModifier {
 /// the workspace. Shared by the folder sections and the flat unread list.
 private struct PCodeSidebarRowView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var peekTarget: PCodePeekTargetMirror
     let row: PCodeSidebarRow
     let now: Date
     /// Named in the subtitle when the row is shown outside its folder (the unread list).
@@ -9080,7 +9063,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             now: now,
             folderName: folderName,
             isSelected: pane.id == workspace.selected,
-            isPeeked: workspace.isPeeked(paneID: pane.id, sessionID: sessionID),
+            isPeeked: peekTarget.isPeeked(paneID: pane.id, sessionID: sessionID, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(sessionID),
             forkEntry: forkEntry,
             onSelect: { workspace.select(pane) },
@@ -9111,7 +9094,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
-            isPeeked: workspace.isPeeked(paneID: nil, sessionID: info.id),
+            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: info.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.wake(info.id) },
@@ -9138,7 +9121,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
-            isPeeked: workspace.isPeeked(paneID: nil, sessionID: hosted.id),
+            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: hosted.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(hosted.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(hosted.info) },
@@ -9164,7 +9147,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
-            isPeeked: workspace.isPeeked(paneID: nil, sessionID: info.id),
+            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: info.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(info) },
@@ -9586,6 +9569,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                     }()
                     PCodeSidebarRowView(
                         workspace: workspace,
+                        peekTarget: workspace.peekTargetMirror,
                         row: entry.row,
                         now: now,
                         forkEntry: entry,
@@ -9659,6 +9643,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
             // A quiet footer under the folder's sessions, out of the status flow.
             PCodeSidebarBacklogSection(
                 workspace: workspace,
+                peekTarget: workspace.peekTargetMirror,
                 projectPath: group.path,
                 launchNamespace: taskLaunchNamespace
             )
@@ -10556,9 +10541,10 @@ private struct PCodeSessionRow<Actions: View>: View {
         let isActive = activity != nil && activity != .idle
         let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
         let hasOrphanForkBadge = !isNested && forkEntry?.isFork == true
+        let showsPeekOutline = isPeeked && !isSelected
         let titleColor: Color = {
             if isDraft { return Color.secondary }
-            if unread || isSelected || isPeeked { return Color.primary }
+            if unread || isSelected || showsPeekOutline { return Color.primary }
             if isNested {
                 return Color.primary.opacity(isActive ? 0.84 : 0.65)
             }
@@ -10625,7 +10611,6 @@ private struct PCodeSessionRow<Actions: View>: View {
         .padding(.vertical, isNested ? 2 : 4)
         .background {
             let pill = RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
-            let showsPeekOutline = isPeeked && !isSelected
             ZStack {
                 pill
                     .fill(
@@ -10635,10 +10620,14 @@ private struct PCodeSessionRow<Actions: View>: View {
                     )
                     .animation(nil, value: isSelected)
                     .animation(nil, value: hovering)
+                    .animation(nil, value: showsPeekOutline)
                 pill
                     .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
                     .opacity(showsPeekOutline ? 1 : 0)
-                    .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: showsPeekOutline)
+                    .animation(
+                        isSelected ? nil : PCodeMotion.micro(reduceMotion: reduceMotion),
+                        value: showsPeekOutline
+                    )
             }
         }
         .contentShape(Rectangle())
@@ -10666,7 +10655,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                     ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
                     topInset: PCodeSidebarForkTree.nestedRowTopGap,
                     isSelected: isSelected,
-                    isHovered: hovering
+                    isHovered: hovering || showsPeekOutline
                 )
             }
         }

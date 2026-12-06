@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Which session or backlog task the Peek overlay is previewing.
@@ -55,6 +56,36 @@ struct PCodePeekTarget: Equatable {
 /// so the two read as one object and never conflate with the selected row's accent fill.
 enum PCodePeekStyle {
     static let outline = Color.accentColor.opacity(0.75)
+    static let outlineNSColor = NSColor.controlAccentColor.withAlphaComponent(0.75)
+}
+
+/// Publishes only `peek.target` changes so sidebar rows can outline the peeked item
+/// without invalidating `PCodeWorkspace` or re-rendering on Peek load-state updates.
+final class PCodePeekTargetMirror: ObservableObject {
+    @Published private(set) var target: PCodePeekTarget?
+    private var subscription: AnyCancellable?
+
+    init(peek: PCodePeekController) {
+        self.target = peek.target
+        self.subscription = peek.$target
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] target in
+                self?.target = target
+            }
+    }
+
+    /// True when Peek is previewing this session's row (never the selected row, which has its own fill).
+    func isPeeked(paneID: UUID?, sessionID: String?, selectedPaneID: UUID?) -> Bool {
+        if let paneID, paneID == selectedPaneID { return false }
+        return target?.matches(paneID: paneID, sessionID: sessionID) == true
+    }
+
+    /// True when Peek is previewing this backlog task.
+    func isPeeked(taskID: String, projectPath: String) -> Bool {
+        guard let taskTarget = target?.taskTarget else { return false }
+        return taskTarget.task.id == taskID && taskTarget.projectPath == projectPath
+    }
 }
 
 /// Inline summary of a sub-agent's nested tool/diff calls, attached during projection so
