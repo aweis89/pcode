@@ -2252,7 +2252,10 @@ struct PCodeInspectorTabsTests {
 
         // Transcript reducer preserves `toolKind` when settling interrupted extension tools
         // and does not infer `exitCode` from MCP tool output.
-        let doc = PCodeTranscriptDocumentView(frame: .zero)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = false
+        doc.minimumLiveCardSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.apply(.turnStarted(prompt: "test", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(
