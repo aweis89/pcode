@@ -1114,13 +1114,11 @@ struct PCodeJournalBranches {
     }
 }
 
-/// SwiftUI `NSViewRepresentable` hosting `PCodeTranscriptScrollView` connected to
-/// `PCodeLiveTranscriptController`.
 private struct PCodeTranscriptPausePolicyKey: EnvironmentKey {
     static let defaultValue: PCodeTranscriptPausePolicy = .focus
 }
 
-/// Whether workspace-level surfaces (an overlay Conductor, Peek) cover the main session.
+/// Whether workspace-level surfaces (an overlay Conductor, Peek, modal overlays) cover the main session.
 private struct PCodeDetailCoveredKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -1139,6 +1137,8 @@ extension EnvironmentValues {
     }
 }
 
+/// SwiftUI `NSViewRepresentable` hosting `PCodeTranscriptScrollView` connected to
+/// `PCodeLiveTranscriptController`.
 struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
     let sessionID: String?
     var hostID: String? = nil
@@ -1482,8 +1482,9 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             }
             return false
         }
-        scrollView.isPaneActiveProvider = { [weak scrollView] in
-            scrollView?.evaluatePaneActive(input: input()) ?? false
+        scrollView.paneActivityProvider = { [weak scrollView] in
+            scrollView?.evaluatePaneActivity(input: input())
+                ?? PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false)
         }
         scrollView.refreshPaneActiveState()
     }

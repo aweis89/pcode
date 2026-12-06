@@ -5094,18 +5094,27 @@ struct PCodeTranscriptTests {
     @Test func transcriptPausePolicyPausesOnCoverageNotFocus() {
         let uncovered = PCodeTranscriptPausePolicy.coverage(covered: false)
         // Focus in a side panel, or in another app's window, doesn't matter while uncovered.
-        #expect(uncovered.paneIsActive(onScreen: true, isKeyWindow: false, hasAttachedSheet: false, focusInPane: false))
+        #expect(uncovered.evaluate(onScreen: true, isKeyWindow: false, hasAttachedSheet: false, focusInPane: false)
+            == PCodePaneActivity(isActive: true, isOnScreen: true, isCovered: false))
         #expect(uncovered.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false))
         // Covered by an overlay or a window sheet, or off screen: paused.
-        #expect(!PCodeTranscriptPausePolicy.coverage(covered: true).paneIsActive(
-            onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true))
-        #expect(!uncovered.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: true, focusInPane: true))
-        #expect(!uncovered.paneIsActive(onScreen: false, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true))
-        // Side panes keep the focus rule.
+        #expect(PCodeTranscriptPausePolicy.coverage(covered: true).evaluate(
+            onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: true))
+        #expect(uncovered.evaluate(onScreen: true, isKeyWindow: true, hasAttachedSheet: true, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: true))
+        #expect(uncovered.evaluate(onScreen: false, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false))
+        // Side panes keep the focus rule, and still report sheet coverage.
         let focus = PCodeTranscriptPausePolicy.focus
-        #expect(focus.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true))
-        #expect(!focus.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false))
-        #expect(!focus.paneIsActive(onScreen: true, isKeyWindow: false, hasAttachedSheet: false, focusInPane: true))
+        #expect(focus.evaluate(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true)
+            == PCodePaneActivity(isActive: true, isOnScreen: true, isCovered: false))
+        #expect(focus.evaluate(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: false))
+        #expect(focus.evaluate(onScreen: true, isKeyWindow: false, hasAttachedSheet: false, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: false))
+        #expect(focus.evaluate(onScreen: true, isKeyWindow: true, hasAttachedSheet: true, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: true))
     }
 
     private static func toolItem(_ index: Int, lines: Int, running: Bool, revision: UInt64) -> PCodeTranscriptItem {
@@ -5127,8 +5136,8 @@ struct PCodeTranscriptTests {
         PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
 
         var focusInPane = true
-        scrollView.isPaneActiveProvider = { [unowned scrollView] in
-            scrollView.pausePolicy.paneIsActive(
+        scrollView.paneActivityProvider = { [unowned scrollView] in
+            scrollView.pausePolicy.evaluate(
                 onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: focusInPane)
         }
         scrollView.pausePolicy = .coverage(covered: false)
@@ -5201,8 +5210,12 @@ struct PCodeTranscriptTests {
         }
         #expect(samples[firstShown...].allSatisfy { $0 }, "pill samples: \(samples)")
 
-        // Clicking it re-pins for real, so the next growth follows instead of bringing it back.
-        doc.scrollToBottomAndPin(byReader: true)
+        // Clicking the pill button re-pins for real and notifies `onUserScrolledToEnd`, so the
+        // next growth follows instead of bringing the pill back.
+        var scrolledToEndCalls = 0
+        doc.onUserScrolledToEnd = { scrolledToEndCalls += 1 }
+        scrollView.jumpToBottomButton.performClick(nil)
+        #expect(scrolledToEndCalls == 1)
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
         for step in 1...4 {
@@ -5215,6 +5228,158 @@ struct PCodeTranscriptTests {
         doc.setPaneActive(true)
         doc.setPaneActive(false)
         #expect(doc.stickyBottom.mode == .pausedAway)
+    }
+
+    @Test @MainActor func rePinnedInactivePanePausesAgainWhenHiddenOrCovered() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 300),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scrollView
+        window.orderFrontRegardless()
+        defer { window.close() }
+        scrollView.layoutSubtreeIfNeeded()
+
+        let doc = scrollView.transcriptDocumentView
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+
+        var onScreen = true
+        var hasAttachedSheet = false
+        let focusInPane = false
+        scrollView.paneActivityProvider = { [unowned scrollView] in
+            scrollView.pausePolicy.evaluate(
+                onScreen: onScreen,
+                isKeyWindow: true,
+                hasAttachedSheet: hasAttachedSheet,
+                focusInPane: focusInPane)
+        }
+        scrollView.pausePolicy = .focus
+        scrollView.refreshPaneActiveState()
+        #expect(!doc.isPaneActive)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+
+        // New content arrives below the fold while unfocused; clicking the pill re-pins.
+        doc.upsertItem(Self.toolItem(0, lines: 25, running: true, revision: 1), reveal: false)
+        #expect(scrollView.isJumpToBottomVisible)
+        scrollView.jumpToBottomButton.performClick(nil)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(!doc.isPaneActive)
+
+        // Focus churn while still on screen and uncovered leaves the reader's re-pin alone.
+        scrollView.refreshPaneActiveState()
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+
+        // Smooth glide starts the display link when content grows while reader-pinned.
+        doc.upsertItem(Self.toolItem(1, lines: 30, running: true, revision: 2), reveal: false)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+
+        // Going off screen (window minimized/occluded or view hidden) must pause it and stop
+        // the display link even though `isPaneActive` was already false.
+        onScreen = false
+        scrollView.refreshPaneActiveState()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(!doc.isDisplayLinkRunningForTesting)
+
+        // Same when a sheet opens over a reader-pinned unfocused pane.
+        onScreen = true
+        scrollView.refreshPaneActiveState()
+        scrollView.jumpToBottomButton.performClick(nil)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        doc.upsertItem(Self.toolItem(2, lines: 30, running: true, revision: 3), reveal: false)
+        hasAttachedSheet = true
+        scrollView.refreshPaneActiveState()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(!doc.isDisplayLinkRunningForTesting)
+    }
+
+    @Test @MainActor func nonReaderBoundsClampDoesNotRePinPausedPane() {
+        var state = PCodeStickyBottomState()
+        state.didLeavePane()
+        #expect(state.mode == .pausedAway)
+        state.didLegacyWheelScroll(distanceFromBottom: 0, movedUpward: false, isPaneActive: false)
+        #expect(state.mode == .pausedAway)
+        state.didLegacyWheelScroll(distanceFromBottom: 0, movedUpward: false, isPaneActive: true)
+        #expect(state.mode == .pinnedToBottom)
+
+        // At the document view level, an AppKit clip clamp (no scroll wheel event) while
+        // paused must keep `.pausedAway` rather than re-pinning behind a cover or unfocused split.
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let clip = scrollView.contentView
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+        doc.setPaneActive(false)
+        doc.upsertItem(Self.toolItem(0, lines: 25, running: true, revision: 1), reveal: false)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+
+        let bottomY = PCodeStickyBottomState.bottomOriginY(
+            documentHeight: doc.frame.height,
+            clipHeight: clip.bounds.height)
+        clip.scroll(to: CGPoint(x: 0, y: bottomY))
+        doc.handleBoundsDidChange()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+    }
+
+    @Test @MainActor func evaluatePaneActivityChecksHiddenAndResponderHierarchy() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 300))
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = NSRect(x: 0, y: 0, width: 500, height: 240)
+        let composer = NSTextField(frame: NSRect(x: 0, y: 240, width: 500, height: 60))
+        let sidePanel = NSTextField(frame: NSRect(x: 500, y: 0, width: 300, height: 300))
+        container.addSubview(scrollView)
+        container.addSubview(composer)
+        container.addSubview(sidePanel)
+
+        // Detached from any window: off screen and inactive.
+        scrollView.pausePolicy = .coverage(covered: false)
+        #expect(scrollView.evaluatePaneActivity(input: composer)
+            == PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 300),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        // Hidden view is off screen regardless of policy.
+        scrollView.isHidden = true
+        #expect(scrollView.evaluatePaneActivity(input: composer)
+            == PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false))
+        scrollView.isHidden = false
+
+        let visible = !window.isMiniaturized && window.occlusionState.contains(.visible)
+        // Focus in sibling side panel: `.coverage(covered: false)` stays active whenever visible.
+        window.makeFirstResponder(sidePanel)
+        scrollView.pausePolicy = .coverage(covered: false)
+        #expect(scrollView.evaluatePaneActivity(input: composer)
+            == PCodePaneActivity(isActive: visible, isOnScreen: visible, isCovered: false))
+
+        // Covering overlay pauses it.
+        scrollView.pausePolicy = .coverage(covered: true)
+        #expect(scrollView.evaluatePaneActivity(input: composer)
+            == PCodePaneActivity(isActive: false, isOnScreen: visible, isCovered: true))
+
+        // Focus policy pauses when focus sits in the sibling side panel.
+        scrollView.pausePolicy = .focus
+        #expect(!scrollView.evaluatePaneActivity(input: composer).isActive)
+
+        // When the test window can become key, focus in the composer activates `.focus`.
+        if window.isKeyWindow {
+            window.makeFirstResponder(composer)
+            #expect(scrollView.evaluatePaneActivity(input: composer).isActive == visible)
+        }
     }
 
     @Test @MainActor func hostNotesRenderWithMutedTypographyAndToneColors() {

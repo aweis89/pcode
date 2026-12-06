@@ -326,6 +326,16 @@ struct PCodeTranscriptLayoutEngine {
     }
 }
 
+/// Snapshot of a transcript pane's visibility, coverage, and policy-evaluated activity.
+struct PCodePaneActivity: Equatable {
+    /// Whether the pane should automatically follow the bottom.
+    let isActive: Bool
+    /// Whether the view and its window are currently visible on screen.
+    let isOnScreen: Bool
+    /// Whether a covering surface (overlay panel, Peek, modal, or sheet) blocks the pane.
+    let isCovered: Bool
+}
+
 /// What decides whether a live transcript counts as active (following the bottom) or
 /// `pausedAway`. Either way, a hidden transcript or one whose window is off screen is paused.
 enum PCodeTranscriptPausePolicy: Equatable {
@@ -335,18 +345,36 @@ enum PCodeTranscriptPausePolicy: Equatable {
     /// The workspace's main session transcript: active whenever its text is on screen, wherever
     /// focus is, so side panels laid out beside it (inspector split, `/btw`, docked Conductor,
     /// Usage card) never stop it following. Paused only while something covers the text: an
-    /// overlay or expanded inspector, a floating `/btw` card, an overlay Conductor, Peek, or a
-    /// window sheet.
+    /// overlay or expanded inspector, a floating `/btw` card, an overlay Conductor, Peek,
+    /// workspace modal overlays, or a window sheet/app-modal panel.
     case coverage(covered: Bool)
 
-    func paneIsActive(onScreen: Bool, isKeyWindow: Bool, hasAttachedSheet: Bool, focusInPane: Bool) -> Bool {
-        guard onScreen else { return false }
+    func evaluate(
+        onScreen: Bool,
+        isKeyWindow: Bool,
+        hasAttachedSheet: Bool,
+        focusInPane: Bool
+    ) -> PCodePaneActivity {
+        let isCovered: Bool
+        let isActive: Bool
         switch self {
         case .focus:
-            return isKeyWindow && focusInPane
+            isCovered = hasAttachedSheet
+            isActive = onScreen && isKeyWindow && focusInPane && !hasAttachedSheet
         case .coverage(let covered):
-            return !covered && !hasAttachedSheet
+            isCovered = covered || hasAttachedSheet
+            isActive = onScreen && !isCovered
         }
+        return PCodePaneActivity(isActive: isActive, isOnScreen: onScreen, isCovered: isCovered)
+    }
+
+    func paneIsActive(onScreen: Bool, isKeyWindow: Bool, hasAttachedSheet: Bool, focusInPane: Bool) -> Bool {
+        evaluate(
+            onScreen: onScreen,
+            isKeyWindow: isKeyWindow,
+            hasAttachedSheet: hasAttachedSheet,
+            focusInPane: focusInPane
+        ).isActive
     }
 }
 
@@ -502,12 +530,18 @@ struct PCodeStickyBottomState: Equatable {
 
     /// Legacy mouse wheels do not always fire `willStartLiveScroll`/`didEndLiveScroll`.
     /// Report actual movements only; a no-op bounds change must not re-pin.
-    mutating func didLegacyWheelScroll(distanceFromBottom: CGFloat, movedUpward: Bool) {
+    /// Pass `isPaneActive: false` for non-reader bounds changes (such as AppKit clamping
+    /// when a window grows) on an inactive pane so they stay `.pausedAway` instead of re-pinning.
+    mutating func didLegacyWheelScroll(
+        distanceFromBottom: CGFloat,
+        movedUpward: Bool,
+        isPaneActive: Bool = true
+    ) {
         if mode == .resumingDwell {
             if distanceFromBottom <= unpinThreshold
                 || (!movedUpward && distanceFromBottom <= bottomThreshold)
             {
-                mode = .pinnedToBottom
+                mode = isPaneActive ? .pinnedToBottom : .pausedAway
             } else {
                 mode = .userScrolledUp
             }
@@ -519,9 +553,9 @@ struct PCodeStickyBottomState: Equatable {
             || (!movedUpward && distanceFromBottom <= bottomThreshold)
         {
             // Landing on the bottom re-pins whatever the direction (e.g. AppKit clamping
-            // the origin up when the window grows while unpinned near the bottom), paused
-            // pane included (see `didEndLiveScroll`).
-            mode = .pinnedToBottom
+            // the origin up when the window grows while unpinned near the bottom) when the
+            // pane is active or the reader actually wheeled there.
+            mode = isPaneActive ? .pinnedToBottom : .pausedAway
         }
     }
 

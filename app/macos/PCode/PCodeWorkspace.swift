@@ -8425,7 +8425,11 @@ struct PCodeWorkspaceView: View {
                                     }
                                 }
                             }
-                            .modifier(PCodeDetailCoverage(peek: workspace.peek, coveredByPanel: conductorIsOverlay))
+                            .modifier(PCodeDetailCoverage(
+                                peek: workspace.peek,
+                                coveredByPanel: conductorIsOverlay
+                                    || workspace.showingDirectoryPicker
+                                    || workspace.showingQuickAddTask))
                             .environment(\.pcodeWorkspace, workspace)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
@@ -11929,8 +11933,9 @@ private struct PCodeTitleBarLayout: Layout {
 }
 
 /// Tells the main session's transcript when workspace-level surfaces cover its text (an
-/// overlay Conductor with its scrim, or Peek over the detail area), so it pauses following
-/// the bottom. A split Conductor and the Usage card sit beside or above the text and don't.
+/// overlay Conductor with its scrim, Peek over the detail area, or full-window modal overlays
+/// like the directory picker and Quick Add Task), so it pauses following the bottom. A split
+/// Conductor and the Usage card sit beside or above the text and don't.
 private struct PCodeDetailCoverage: ViewModifier {
     @ObservedObject var peek: PCodePeekController
     let coveredByPanel: Bool

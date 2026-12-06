@@ -3509,10 +3509,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Update whether this pane is currently focused and visible to the user.
     /// Leaving freezes auto-scrolling in place; returning enters a brief dwell before gently
     /// resuming if unread content accumulated below the fold.
-    func setPaneActive(_ active: Bool) {
-        guard active != isPaneActive else { return }
-        isPaneActive = active
+    /// `forcePause` pauses a pane that the reader manually re-pinned while inactive when its
+    /// visibility or coverage worsens (e.g. window minimized/occluded, view hidden, or covered).
+    func setPaneActive(_ active: Bool, forcePause: Bool = false) {
         if !active {
+            let changed = isPaneActive
+            isPaneActive = false
+            guard changed || forcePause else { return }
             cancelResumingDwellTimer()
             let wasFollowing = (stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .resumingDwell)
             stickyBottom.didLeavePane()
@@ -3525,6 +3528,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return
         }
+        guard !isPaneActive else { return }
+        isPaneActive = true
 
         guard stickyBottom.mode == .pausedAway else { return }
         completeAllReveals()
@@ -3825,7 +3830,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if stickyBottom.isLiveScrolling {
                 stickyBottom.didLiveScroll(distanceFromBottom: dist, movedUpward: movedUp)
             } else {
-                stickyBottom.didLegacyWheelScroll(distanceFromBottom: dist, movedUpward: movedUp)
+                // Only re-pin an inactive pane for genuine reader scroll wheel input, not AppKit
+                // clip clamping when the window grows or a bottom shell closes.
+                let canRePin = isPaneActive || NSApp?.currentEvent?.type == .scrollWheel
+                stickyBottom.didLegacyWheelScroll(
+                    distanceFromBottom: dist,
+                    movedUpward: movedUp,
+                    isPaneActive: canRePin)
                 if !movedUp && smoothGlide.isActive {
                     smoothGlide.clampToRemaining(dist)
                     notifyGlideActiveIfNeeded()
@@ -6219,10 +6230,14 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// Optional predicate gating `⌘F`/`⌘G`/`⌘⇧G` so the scroll view never steals shortcuts
     /// from overlays, `/btw` drawer, or the `⌘J` bottom shell.
     var canHandleFindShortcut: (() -> Bool)?
-    /// Whether this pane is currently active (see `evaluatePaneActive`).
-    /// When set, `PCodeTranscriptScrollView` observes window/responder/visibility changes
-    /// and forwards active transitions to `transcriptDocumentView.setPaneActive(_:)`.
+    /// Whether this pane is currently active (shorthand provider for callers/tests that do not
+    /// distinguish visibility from coverage; `paneActivityProvider` takes precedence when set).
     var isPaneActiveProvider: (() -> Bool)?
+    /// Full visibility/coverage/activity provider (see `evaluatePaneActivity`).
+    /// When set, `PCodeTranscriptScrollView` observes window/responder/visibility changes
+    /// and forwards transitions to `transcriptDocumentView.setPaneActive(_:forcePause:)`.
+    var paneActivityProvider: (() -> PCodePaneActivity)?
+    private var lastPaneActivity: PCodePaneActivity?
     /// What pauses this transcript's bottom-following: focus, or only being covered.
     var pausePolicy: PCodeTranscriptPausePolicy = .focus {
         didSet {
@@ -6231,19 +6246,22 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         }
     }
 
-    /// The standard active check for a session pane: on screen, then `pausePolicy`.
+    /// The standard activity check for a session pane: visibility, coverage, and `pausePolicy`.
     /// `input` is the pane's composer, which counts as focus inside the pane.
-    func evaluatePaneActive(input: NSView?) -> Bool {
-        guard !isHiddenOrHasHiddenAncestor, let window else { return false }
+    func evaluatePaneActivity(input: NSView?) -> PCodePaneActivity {
+        guard !isHiddenOrHasHiddenAncestor, let window else {
+            return PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false)
+        }
         var focusInPane = false
         if let responder = window.firstResponder as? NSView {
             focusInPane = responder === self || responder.isDescendant(of: self)
                 || input.map { responder === $0 || responder.isDescendant(of: $0) } ?? false
         }
-        return pausePolicy.paneIsActive(
+        let hasAppModal = NSApp?.modalWindow != nil && NSApp?.modalWindow !== window
+        return pausePolicy.evaluate(
             onScreen: !window.isMiniaturized && window.occlusionState.contains(.visible),
             isKeyWindow: window.isKeyWindow,
-            hasAttachedSheet: window.attachedSheet != nil,
+            hasAttachedSheet: window.attachedSheet != nil || hasAppModal,
             focusInPane: focusInPane)
     }
     /// Whether the docked composer has a selection of its own (it then keeps Cmd+C).
@@ -6469,8 +6487,22 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
     func refreshPaneActiveState() {
         pendingPaneActiveRefresh = false
-        guard let provider = isPaneActiveProvider else { return }
-        transcriptDocumentView.setPaneActive(provider())
+        let activity: PCodePaneActivity
+        if let provider = paneActivityProvider {
+            activity = provider()
+        } else if let provider = isPaneActiveProvider {
+            let active = provider()
+            activity = PCodePaneActivity(isActive: active, isOnScreen: active, isCovered: false)
+        } else {
+            return
+        }
+        let previous = lastPaneActivity
+        lastPaneActivity = activity
+        let lostVisibility = (previous?.isOnScreen ?? true) && !activity.isOnScreen
+        let becameCovered = !(previous?.isCovered ?? false) && activity.isCovered
+        transcriptDocumentView.setPaneActive(
+            activity.isActive,
+            forcePause: lostVisibility || becameCovered)
     }
 
     private func scheduleRefreshPaneActiveState() {
