@@ -84,6 +84,7 @@ from pcode.planning import SizedPlanItem
 from pcode.preferences import SETTINGS, load_preferences, parse_token_count
 from pcode.profiling import activity as profiled_activity
 from pcode.prompt_images import attach
+from pcode.response_boundary import ResponseBoundary
 from pcode.retries import RequestCheckpoint
 from pcode.runtime import (
     ChildPlan,
@@ -94,6 +95,7 @@ from pcode.runtime import (
     Event,
     Message,
     PlanPreview,
+    ResponseEnd,
     TextDelta,
     ThinkingDelta,
     ToolStarted,
@@ -1655,6 +1657,13 @@ class AgentRuntime:
                         # and prose must never enter replay/tree history.
                         yield event
                         continue
+                    if isinstance(event, ResponseEnd):
+                        # The reverse: a journal record nothing draws. Not
+                        # yielded, so a client attached with older code never
+                        # meets an event kind it cannot decode.
+                        if saved:
+                            saved.event(event, run_id=run_id)
+                        continue
                     if saved:
                         saved.event(event, run_id=run_id)
                     if saved is None:
@@ -1894,6 +1903,7 @@ class AgentRuntime:
                 context.checkpoint,
                 TokenAccounting(record=self.totals.add),
                 ContextTracking(self, context),
+                ResponseBoundary(),
             ]
             # Compaction rewrites the conversation's history, so it is
             # judged on the conversation's model, never on a model one

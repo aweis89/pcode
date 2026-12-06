@@ -6,6 +6,33 @@ from dataclasses import dataclass, field
 @dataclass(frozen=True)
 class Message:
     markdown: str
+    # The provider's own label for this text, where it gives one: OpenAI marks
+    # each message "commentary" or "final_answer". "" everywhere else.
+    phase: str = ""
+
+
+@dataclass(frozen=True)
+class ResponseEnd:
+    """One model response ended. Journaled only, never drawn or sent to a client.
+
+    `Message` is written the moment a text part ends, before anyone knows
+    whether the model then called a tool or stopped. This marks the point
+    where control came back to pcode, so a reader can tell text the model
+    wrote on its way into a tool call from text it stopped on: a `Message`
+    with no tool event between it and a `ResponseEnd` whose `tool_calls` is 0.
+    """
+
+    # Pydantic AI's normalized reason ("stop", "tool_call", "length", ...);
+    # "" where the provider reports none.
+    finish_reason: str = ""
+    # Function calls pcode now runs before asking the model again. Calls a
+    # provider ran inside its own loop (`claude:`, `antigravity:`) are not
+    # counted: by the time their response ends, they have already finished.
+    tool_calls: int = 0
+    # "complete" unless the provider paused or cut the response short.
+    state: str = "complete"
+    provider: str = ""
+    model: str = ""
 
 
 @dataclass(frozen=True)
@@ -216,6 +243,7 @@ class WorkerStatus:
 
 Event = (
     Message
+    | ResponseEnd
     | ToolStarted
     | ToolSummary
     | TextDelta

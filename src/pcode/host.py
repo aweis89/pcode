@@ -118,14 +118,15 @@ RESETS = {"conversation_reset", "replay_conversation", "show_branch"}
 REPLAYS = {"replay_conversation", "show_branch"}
 
 # Journal records a transcript observer never draws: streaming deltas (the
-# settled Message and Thinking follow them), status ticks, plan snapshots, and
-# model traffic. A long session's journal is mostly these, and its whole history
-# goes to an observer in one message.
+# settled Message and Thinking follow them), status ticks, plan snapshots,
+# response boundaries, and model traffic. A long session's journal is mostly
+# these, and its whole history goes to an observer in one message.
 OBSERVER_SKIPPED_KINDS = frozenset(
     {
         "TextDelta",
         "ThinkingDelta",
         "RunStatus",
+        "ResponseEnd",
         "PlanUpdated",
         "PlanPreview",
         "ChildText",
