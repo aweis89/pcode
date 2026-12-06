@@ -905,6 +905,9 @@ TURN_MARKS = {"done": "✓", "cancelled": "⊘", "failed": "✗"}
 # A settled tool call's mark on the live tool rows: a lighter tick than the
 # plan's `✓`, so a finished command never reads as a finished task beside it.
 TOOL_DONE_MARK = "√"
+# Narrowest text column `/expand-command` wraps a command into; a narrower
+# pane keeps the one-line row.
+EXPAND_MIN_CELLS = 16
 # A named session whose last outcome this process never saw (see `session_label`).
 UNKNOWN_TURN_MARK = "•"
 
@@ -1605,10 +1608,13 @@ class Activity:
         calls = [(current if has_current(g) else g[-1], len(g)) for g in shown]
         expanded = None
         if self.expand_command:
+            # The status row's call, else the newest still running, else the newest.
             commands = [call for call, _ in calls if call.event.command]
-            expanded = (
-                current if any(call is current for call in commands) else (commands or [None])[-1]
-            )
+            running = [call for call in commands if call.settled is None]
+            if any(call is current for call in commands):
+                expanded = current
+            elif running or commands:
+                expanded = (running or commands)[-1]
         rows: list[list[tuple[str, str]]] = []
         for call, repeats in calls:
             if call is expanded:
@@ -1666,31 +1672,42 @@ class Activity:
 
         Its stated purpose, then every line of the command as run, wrapped
         under the first row's text so the glyph column stays clear. Past
-        `rows`, the last row counts what is left and points at `/tools`;
-        with room for one row only, it is the usual one-line row.
+        `rows`, the last row counts the lines left and points at `/tools`;
+        with room for one row only, or a pane too narrow to wrap in, it is
+        the usual one-line row.
         """
-        if rows is not None and rows < 2:
-            return [self._tool_row(call, line, width, spinner, repeats)]
         label, _ = call_parts(call)
         glyph = _tool_glyph(label, self.tool_glyphs) or f"{label} ·"
         mark, pad = self._tool_mark(call, spinner)
         lead = f"{pad} {glyph} "
         indent = cell_len(mark[1]) + cell_len(lead)
-        room = max(1, width - indent)
+        room = width - indent
+        if (rows is not None and rows < 2) or room < EXPAND_MIN_CELLS:
+            return [self._tool_row(call, line, width, spinner, repeats)]
         lines = command_text(call.event.command).strip("\n").splitlines() or [""]
         if call.event.purpose:
             lines.insert(0, plain(call.event.purpose, limit=None))
         lines[0] += _row_tail(call, repeats)
-        texts = [piece for text in lines for piece in (chop_cells(text, room) or [""])]
-        if rows is not None and len(texts) > rows:
-            hidden = len(texts) - rows + 1
-            more = f"… {hidden} more row{'' if hidden == 1 else 's'} · /tools shows all"
-            texts = [*texts[: rows - 1], more]
+        # Each wrapped piece, and how many lines end by it; stops once past
+        # `rows`, so a long heredoc is not wrapped whole on every frame.
+        pieces: list[tuple[str, int]] = []
+        for done, text in enumerate(lines, 1):
+            chopped = [piece for piece in chop_cells(text, room) if piece] or [""]
+            pieces += [(piece, done - (i < len(chopped) - 1)) for i, piece in enumerate(chopped)]
+            if rows is not None and len(pieces) > rows:
+                break
         style = "class:activity.tool"
-        first, *rest = texts
+        footer = []
+        if rows is not None and len(pieces) > rows:
+            pieces = pieces[: rows - 1]
+            hidden = len(lines) - pieces[-1][1]
+            more = f"… {hidden} more line{'' if hidden == 1 else 's'} · /tools shows all"
+            footer = [fit_fragments([(style, " " * indent + more)], width)]
+        (first, _), *rest = pieces
         return [
             [mark, (style, lead + first)],
-            *([(style, " " * indent + text)] for text in rest),
+            *([(style, " " * indent + text)] for text, _ in rest),
+            *footer,
         ]
 
     @staticmethod

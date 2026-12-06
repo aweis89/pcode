@@ -317,11 +317,45 @@ def test_expand_command_spells_out_the_whole_script():
         "√ ⎘ a.py",
         "· $ checking",
         "    python3 - <<'EOF'",
-        "    … 4 more rows · /tools shows all",
+        "    … 3 more lines · /tools shows all",
     ]
     # With no room for a second row it is the usual one-line row.
     rows = activity.tool_rows(activity.status_line(), 60, expand_limit=2)
     assert len(rows) == 2 and "[3 more lines]" in "".join(text for _, text in rows[-1])
+
+
+def test_expanded_command_rows_fit_the_width():
+    from rich.cells import cell_len
+
+    from pcode.runtime import ToolStarted
+    from pcode.ui import Activity
+
+    activity = Activity(prompt="Fix bug", prompt_state="running", expand_command=True)
+    script = "\n".join(f"echo 中文 line {i} with some words" for i in range(30))
+    activity.tools.record(ToolStarted("shell", "x", "one", command=script))
+    for width in (60, 30, 20, 12, 4):
+        rows = activity.tool_rows(activity.status_line(), width, expand_limit=6)
+        texts = ["".join(text for _, text in row) for row in rows]
+        assert all(cell_len(text) <= width for text in texts), (width, texts)
+        assert all(text.strip() for text in texts), (width, texts)
+    # Too narrow to wrap in: the one-line row.
+    assert len(activity.tool_rows(activity.status_line(), 12, expand_limit=6)) == 1
+    # The footer counts command lines, whatever the width.
+    rows = activity.tool_rows(activity.status_line(), 60, expand_limit=6)
+    assert "".join(text for _, text in rows[-1]).strip().startswith("… 25 more lines")
+
+
+def test_expand_command_prefers_a_running_command():
+    from pcode.runtime import ToolStarted, ToolSummary
+    from pcode.ui import Activity
+
+    activity = Activity(prompt="Fix bug", prompt_state="running", expand_command=True)
+    activity.tools.record(ToolStarted("shell", "x", "one", command="make test\nmake lint"))
+    activity.tools.record(ToolStarted("shell", "x", "two", command="ls\npwd"))
+    activity.tools.record(ToolSummary("shell", "x", call_id="two"))
+    activity.tools.record(ToolStarted("read_file", "a.py", "three"))
+    rows = tool_row(activity).splitlines()
+    assert "    make lint" in rows and "    pwd" not in rows
 
 
 def test_expand_command_leaves_calls_without_a_command_alone():

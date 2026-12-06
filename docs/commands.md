@@ -479,8 +479,9 @@ A command row shows only the first line of a script, with a count of the rest
 (`python3 - <<'EOF' … [12 more lines]`), and is cut to the pane's width.
 `/expand-command on` spells out the command the status row is on instead:
 its stated purpose, then every line as run, wrapped, using up to half the
-pane. A longer one ends with a count of the rows left; `/tools` always has
-the whole thing. `/expand-command off` (or bare `/expand-command`, which
+pane. A longer one ends with a count of the lines left; `/tools` always has
+the whole thing. A pane too narrow to wrap in keeps the one-line row, and the
+editor box moves as the expanded block comes and goes. `/expand-command off` (or bare `/expand-command`, which
 toggles) goes back to one row. The setting lasts for the session; to put it on
 a key, `/bind` it (see [keybindings](keybindings.md)).
 
