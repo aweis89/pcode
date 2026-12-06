@@ -288,6 +288,51 @@ def test_tool_row_spells_out_verbs_with_glyphs_off(monkeypatch):
     assert tool_row(activity) == "√ Read file · example.py\n√ $ make test"
 
 
+def test_expand_command_spells_out_the_whole_script():
+    from pcode.runtime import ToolStarted, ToolSummary
+    from pcode.ui import Activity
+
+    activity = Activity(prompt="Fix bug", prompt_state="running")
+    activity.tools.record(ToolStarted("read_file", "a.py", "one"))
+    activity.tools.record(ToolSummary("read_file", "a.py", call_id="one"))
+    script = "python3 - <<'EOF'\nimport sys\n\tprint(sys.argv, 'long enough to wrap')\nEOF"
+    activity.tools.record(ToolStarted("shell", "x", "two", command=script, purpose="checking"))
+    # Off by default: one row, the script's first line and a count.
+    assert tool_row(activity, 60).splitlines()[-1].endswith("[3 more lines]")
+    activity.expand_command = True
+    # Only the command call expands: its purpose, then each line as run,
+    # tabs expanded, wrapped under the text so the glyph column stays clear.
+    assert tool_row(activity, 40) == (
+        "√ ⎘ a.py\n"
+        "· $ checking\n"
+        "    python3 - <<'EOF'\n"
+        "    import sys\n"
+        "        print(sys.argv, 'long enough to \n"
+        "    wrap')\n"
+        "    EOF"
+    )
+    # Capped, the last row counts what is left; the other call keeps its row.
+    rows = activity.tool_rows(activity.status_line(), 40, expand_limit=4)
+    assert ["".join(text for _, text in row) for row in rows] == [
+        "√ ⎘ a.py",
+        "· $ checking",
+        "    python3 - <<'EOF'",
+        "    … 4 more rows · /tools shows all",
+    ]
+    # With no room for a second row it is the usual one-line row.
+    rows = activity.tool_rows(activity.status_line(), 60, expand_limit=2)
+    assert len(rows) == 2 and "[3 more lines]" in "".join(text for _, text in rows[-1])
+
+
+def test_expand_command_leaves_calls_without_a_command_alone():
+    from pcode.runtime import ToolStarted
+    from pcode.ui import Activity
+
+    activity = Activity(prompt="Fix bug", prompt_state="running", expand_command=True)
+    activity.tools.record(ToolStarted("read_file", "example.py", "one"))
+    assert tool_row(activity) == "· ⎘ example.py"
+
+
 def test_tool_rows_line_up_under_a_wide_spinner():
     from pcode.runtime import ToolStarted, ToolSummary
     from pcode.ui import Activity
