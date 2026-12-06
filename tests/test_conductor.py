@@ -1030,6 +1030,91 @@ def test_normal_project_session_start_session_defaults_to_current_project(tmp_pa
                 res_named = await tools["start_session"](ctx, project="my-widget")
                 assert res_named["ok"] is True
                 assert res_named["workspace"] == str(project.resolve())
+
+                # Normal project sessions never create Conductor's state dir on disk.
+                assert not (tmp_path / "state" / "pcode" / "conductor").exists()
+            finally:
+                for h in active_hosts:
+                    await h.close()
+
+    asyncio.run(run())
+
+
+def test_normal_project_session_start_session_from_linked_worktree_uses_main_repo(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    from pcode.preferences import save_preferences
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    save_preferences(model="anthropic:claude-sonnet-4-6")
+
+    repo = tmp_path / "main-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "README.md").write_text("hi\n")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+    wt = tmp_path / "linked-wt"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "feat", str(wt)], cwd=repo, check=True)
+
+    sessions_dir = tmp_path / "sessions"
+    _, tools = _load_conductor(wt, session_dir=sessions_dir, is_worker=False)
+
+    async def run():
+        with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
+            hosts_dir = Path(raw_hosts)
+            monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+            spawned: list[dict] = []
+            active_hosts: list[SessionHost] = []
+            loop = asyncio.get_running_loop()
+
+            def fake_spawn(**kwargs):
+                spawned.append(dict(kwargs))
+                identity = f"wt00000{len(spawned)}"
+
+                async def responder(messages, info):
+                    yield "ok"
+
+                agent = Agent(FunctionModel(stream_function=responder))
+                entry = HostEntry(
+                    id=identity,
+                    pid=os.getpid(),
+                    model=kwargs["model"],
+                    workspace=str(kwargs["workspace"]),
+                    state="idle",
+                )
+                host = SessionHost(entry, directory=hosts_dir)
+                host.controller.model = kwargs["model"]
+                host.controller.workspace = kwargs["workspace"]
+                host.controller.session_dir = sessions_dir
+                host.controller.runtime = AgentRuntime(agent)
+                active_hosts.append(host)
+
+                async def _boot():
+                    await host.serve()
+                    host.start()
+
+                loop.create_task(_boot())
+                proc = SimpleNamespace(pid=os.getpid(), poll=lambda: None, terminate=lambda: None)
+                return identity, proc, hosts_dir / f"{identity}.log"
+
+            monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn)
+            ctx = _ctx("sess-wt-parent")
+            try:
+                for proj_arg in ("", "."):
+                    res = await tools["start_session"](ctx, project=proj_arg)
+                    assert res["ok"] is True
+                    assert Path(res["workspace"]).resolve() == repo.resolve()
+                assert [Path(call["workspace"]).resolve() for call in spawned] == [
+                    repo.resolve(),
+                    repo.resolve(),
+                ]
             finally:
                 for h in active_hosts:
                     await h.close()

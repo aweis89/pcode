@@ -10,10 +10,13 @@ notification tools are different: they belong to this conversation's main turn,
 so a write from a side thread would silently clobber what the main turn is
 doing.
 
-Headless side questions (started via `ask_host`, `/rename`, or `/summarize`,
-with nobody interactively watching) also refuse cross-session conductor
-controls and Conductor workspace mutations so `ask_host` cannot recurse across
-hosts or silently mutate other sessions.
+Headless side questions (started via `ask_host` or `/rename`, with nobody
+interactively watching) also refuse cross-session conductor controls and
+Conductor workspace mutations (including `send_to_host(target="self")`) so
+`ask_host` cannot recurse across hosts or silently mutate other sessions.
+`/summarize` runs with `allow_conductor=False` so it blocks cross-session and
+workspace mutations while still accepting `send_to_host(target="self")` and
+keeping a warm `/btw` thread's tool signature unchanged.
 
 The tools stay declared -- dropping them would change the request prefix and
 break the cache -- and a call is answered with a failed result instead, so the
@@ -45,7 +48,7 @@ ADVISOR_TOOLS = frozenset({"advisor"})
 SEND_TO_HOST_TOOL = "send_to_host"
 # Cross-session conductor controls and Conductor workspace mutations are allowed
 # in user-initiated `/btw`, but refused in headless side questions (`ask_host`,
-# `/rename`, `/summarize`) to prevent cross-host cycles and silent mutations.
+# `/rename`) and `/summarize` runs to prevent cross-host cycles and unintended mutations.
 CONDUCTOR_TOOLS = (
     frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host", "start_session"})
     | WORKSPACE_MUTATING_TOOLS
@@ -72,17 +75,23 @@ def _is_self_target(ctx, target: str) -> bool:
 class AsideGuard(AbstractCapability):
     """Per-run capability for side questions; see the module docstring.
 
-    `headless` is True for unattended side runs (`ask_host`, `/rename`,
-    `/summarize`), which additionally refuse cross-session conductor and
-    workspace-mutating tools.
+    `headless` is True for unattended side runs (`ask_host`, `/rename`), which
+    refuse all cross-session conductor and workspace-mutating tools (including
+    `send_to_host(target="self")`) and omit them from Antigravity's bridge.
+    `allow_conductor` defaults to `not headless`; passing `allow_conductor=False`
+    with `headless=False` (used by `/summarize`) blocks cross-session/workspace
+    mutations while still intercepting `send_to_host(target="self")` and keeping
+    a warm `/btw` thread's Antigravity tool signature unchanged.
     `summary` is what the run asked to send to the conversation, if anything.
     """
 
     headless: bool
+    allow_conductor: bool
     summary: str
 
-    def __init__(self, *, headless: bool = False) -> None:
+    def __init__(self, *, headless: bool = False, allow_conductor: bool | None = None) -> None:
         self.headless = headless
+        self.allow_conductor = (not headless) if allow_conductor is None else allow_conductor
         self.summary = ""
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
@@ -107,6 +116,12 @@ class AsideGuard(AbstractCapability):
             return (
                 "The summary will be sent to the main conversation once your answer "
                 "completes. Tell the user briefly; don't repeat it."
+            )
+        if not self.allow_conductor and call.tool_name in HEADLESS_REFUSED_TOOLS:
+            raise ToolFailed(
+                f"{call.tool_name} is unavailable while summarizing a side thread: "
+                "cross-session conductor controls and workspace mutations are disabled here. "
+                "Finish the summary without it."
             )
         refused = call.tool_name in REFUSED_TOOLS or (
             call.tool_name in ACTION_TOOLS and args.get("action") != "list"

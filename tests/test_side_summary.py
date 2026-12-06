@@ -199,3 +199,143 @@ def test_summarize_takes_a_summary_handed_over_through_send_to_host(tmp_path):
         return await runtime.summarize_aside(reply)
 
     assert asyncio.run(run()) == SENT
+
+
+def test_summarize_blocks_conductor_mutations_but_allows_self_and_keeps_agy_signature():
+    guard = AsideGuard(allow_conductor=False)
+    handler = AsyncMock(return_value="should not run")
+    ctx = SimpleNamespace(
+        conversation_id="sess-12345678abcd",
+        tool_manager=SimpleNamespace(tools={}, get_tool_def=lambda name: object()),
+        capabilities={
+            "aside": guard,
+            "ext.conductor": Capability(
+                id="ext.conductor",
+                tools=[Tool(_send_to_host_stub, takes_ctx=False, name=SEND_TO_HOST_TOOL)],
+            ),
+        },
+    )
+
+    async def invoke(tool_name: str, args: dict):
+        return await guard.wrap_tool_execute(
+            ctx,
+            call=ToolCallPart(tool_name=tool_name, args=args),
+            tool_def=ToolDefinition(name=tool_name),
+            args=args,
+            handler=handler,
+        )
+
+    # Cross-session and workspace mutations are refused while summarizing.
+    for blocked, args in (
+        ("ask_host", {"target": "h1", "question": "hi"}),
+        ("send_to_host", {"target": "other-host", "prompt": "hi"}),
+        ("start_session", {"project": "/tmp"}),
+        ("mark_sessions_done", {"session_ids": ["s1"]}),
+    ):
+        with pytest.raises(ToolFailed, match="summarizing"):
+            asyncio.run(invoke(blocked, args))
+    handler.assert_not_called()
+
+    # Self-summary is still intercepted cleanly, and Antigravity's exposed tool list matches
+    # an interactive /btw (so continuing a warm /btw thread does not drop the agy session).
+    reply = asyncio.run(invoke(SEND_TO_HOST_TOOL, {"target": "self", "prompt": SENT}))
+    assert "once your answer completes" in reply
+    assert guard.summary == SENT
+    assert SEND_TO_HOST_TOOL in _exposed_names(ctx, side=True, worker=False, servers=[])
+
+
+def test_aside_framing_omits_send_to_host_hint_when_headless_or_conductor_disabled(tmp_path):
+    requests: list = []
+
+    async def capture(messages, info):
+        requests.append(list(messages))
+        yield "ok"
+
+    def sent_prompt(agent, *, headless: bool = False) -> str:
+        requests.clear()
+        runtime = AgentRuntime(agent, None)
+        asyncio.run(runtime.aside("What happened?", headless=headless))
+        return " ".join(
+            str(p.content) for p in requests[-1][-1].parts if isinstance(p, UserPromptPart)
+        )
+
+    with_conductor = Agent(
+        FunctionModel(stream_function=capture),
+        capabilities=[
+            Capability(
+                id="ext.conductor",
+                tools=[Tool(_send_to_host_stub, takes_ctx=False, name=SEND_TO_HOST_TOOL)],
+            )
+        ],
+    )
+    without_conductor = Agent(FunctionModel(stream_function=capture))
+
+    assert "send_to_host(target='self'" in sent_prompt(with_conductor, headless=False)
+    assert "send_to_host(target='self'" not in sent_prompt(with_conductor, headless=True)
+    assert "send_to_host(target='self'" not in sent_prompt(without_conductor, headless=False)
+
+
+def test_real_conductor_extension_in_aside_intercepts_self_and_hints_on_own_host_id(
+    tmp_path, monkeypatch
+):
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from pcode.ext import BUNDLED_DIR, Extension, ExtensionUI, load_extension
+    from pcode.host_protocol import HostEntry, write_entry
+
+    ext = Extension("conductor", BUNDLED_DIR / "conductor.py", "bundled")
+    load_extension(ext, tmp_path, ExtensionUI(), off=set(), on={"conductor"})
+
+    async def run():
+        with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw:
+            hosts_dir = Path(raw)
+            monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+            write_entry(
+                HostEntry(
+                    id="self-host-1",
+                    pid=os.getpid(),
+                    model="test",
+                    workspace=str(tmp_path),
+                    session_id="sess-own-12345678",
+                    state="idle",
+                ),
+                hosts_dir,
+            )
+
+            returns: list[str] = []
+            step = 0
+
+            async def model(messages, info):
+                nonlocal step
+                step += 1
+                last = messages[-1].parts
+                returns.extend(str(p.content) for p in last if isinstance(p, ToolReturnPart))
+                if step == 1:
+                    # First try own host_id -> conductor hints to use target='self'.
+                    yield {
+                        0: DeltaToolCall(
+                            name=SEND_TO_HOST_TOOL,
+                            json_args=json.dumps({"target": "self-host-1", "prompt": SENT}),
+                        )
+                    }
+                    return
+                if step == 2:
+                    # Retry with target='self' -> AsideGuard intercepts and records summary.
+                    yield {
+                        0: DeltaToolCall(
+                            name=SEND_TO_HOST_TOOL,
+                            json_args=json.dumps({"target": "self", "prompt": SENT}),
+                        )
+                    }
+                    return
+                yield "Sent it."
+
+            agent = Agent(FunctionModel(stream_function=model), capabilities=ext.capabilities)
+            runtime = AgentRuntime(agent, None)
+            reply = await runtime.aside("Send summary to main")
+            assert reply.summary == SENT
+            assert any("send_to_host(target='self'" in r for r in returns)
+
+    asyncio.run(run())

@@ -416,7 +416,7 @@ def _capability_instructions(capability: Any, ctx: RunContext[Any]) -> list[str]
 
 
 def _is_headless_side_ctx(ctx: RunContext[Any] | None) -> bool:
-    """Whether `ctx` is running a headless side question (`ask_host`, `/rename`, `/summarize`)."""
+    """Whether `ctx` is running a headless side question (`ask_host`, `/rename`)."""
     if ctx is None:
         return False
     from pcode.aside_guard import AsideGuard
