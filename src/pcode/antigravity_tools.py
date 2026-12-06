@@ -184,7 +184,8 @@ CONDUCTOR_WORKER_ANTIGRAVITY_NOTE = (
     "`run_command`, etc.) — use only the read-only `mcp_pcode_*` tools "
     "(`mcp_pcode_list_workspace_sessions`, `mcp_pcode_get_workspace_context`, "
     "`mcp_pcode_list_tasks`, `mcp_pcode_list_hosts`, `mcp_pcode_inspect_host`, "
-    "`mcp_pcode_search_sessions`, `mcp_pcode_read_session`) to inspect sessions and "
+    "`mcp_pcode_search_sessions`, `mcp_pcode_read_session`, `mcp_pcode_search_pcode_docs`, "
+    "`mcp_pcode_read_pcode_docs`) to inspect sessions and "
     "return a concise summary."
 )
 

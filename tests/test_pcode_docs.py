@@ -279,6 +279,7 @@ def test_missing_docs_directory_degrades_gracefully(tmp_path):
         extension_guide_path=tmp_path / "missing_guide.md",
         include_harness_docs=False,
         auto_detect_repo=False,
+        include_cli_reference=False,
     )
     assert "No pcode documentation files" in empty.read("")
     assert "not found" in empty.read("docs/mcp.md").lower()
@@ -430,3 +431,83 @@ def test_pcode_docs_normalize_path_preserves_leading_dot_and_strips_dot_slash():
     assert index._resolve_doc("/docs/configuration.md") is docs[0]
     # Must not strip a bare leading `.` from `.hidden.md` into `hidden.md`.
     assert index._resolve_doc(".hidden.md") is None
+
+
+def test_installed_wheel_falls_back_to_bundled_docs(tmp_path, monkeypatch):
+    """Without a checkout, docs come from the copy packaged at `pcode/_docs`."""
+    from pcode import pcode_docs
+
+    bundled = tmp_path / "_docs"
+    (bundled / "docs" / "guide").mkdir(parents=True)
+    (bundled / "README.md").write_text("# pcode\n\nBundled readme.\n", encoding="utf-8")
+    (bundled / "docs" / "mcp.md").write_text("# MCP\n\nBundled MCP page.\n", encoding="utf-8")
+    (bundled / "docs" / "guide" / "shell.md").write_text("# Shell\n\nBody.\n", encoding="utf-8")
+    monkeypatch.setattr(pcode_docs, "detect_repo_root", lambda: None)
+    monkeypatch.setattr(pcode_docs, "BUNDLED_DOCS_DIR", bundled)
+
+    index = build_index(include_harness_docs=False, include_cli_reference=False)
+    catalog = index.read("")
+    assert "`README.md`" in catalog
+    assert "`docs/mcp.md`" in catalog
+    assert "`docs/guide/shell.md`" in catalog
+    assert "Bundled MCP page." in index.read("docs/mcp.md")
+
+    # A source checkout still wins over the bundled copy.
+    repo, guide = _write_fixture_repo(tmp_path)
+    monkeypatch.setattr(pcode_docs, "detect_repo_root", lambda: repo)
+    checkout = build_index(
+        extension_guide_path=guide, include_harness_docs=False, include_cli_reference=False
+    )
+    assert "`docs/guide/parallel.md`" in checkout.read("")
+    assert "Bundled MCP page." not in checkout.read("docs/mcp.md")
+
+
+def test_cli_reference_is_indexed_searchable_and_versioned(tmp_path, monkeypatch):
+    from pcode import pcode_docs
+
+    def fake_help(args):
+        return f"usage: pcode {' '.join(args[:-1])} [--attach [HOST]]".replace("  ", " ")
+
+    monkeypatch.setattr(pcode_docs, "_run_help", fake_help)
+    monkeypatch.setattr(pcode_docs, "installed_version", lambda: "9.9.9")
+    pcode_docs.cli_reference.cache_clear()
+    try:
+        repo, guide = _write_fixture_repo(tmp_path)
+        index = build_index(repo_root=repo, extension_guide_path=guide, include_harness_docs=False)
+        catalog = index.read("")
+        assert "Installed pcode version: 9.9.9" in catalog
+        assert "`reference/cli.md` — Command-line reference" in catalog
+        reference = index.read("reference/cli.md")
+        assert "pcode 9.9.9" in reference
+        for heading in ("## pcode\n", "## pcode task", "## pcode app-ui", "## pcode config"):
+            assert heading in reference
+        assert index.read("cli") == reference
+        assert "`reference/cli.md#pcode-config`" in index.search("pcode config set")
+        assert "`reference/cli.md#" in index.search("--attach")
+    finally:
+        pcode_docs.cli_reference.cache_clear()
+
+
+def test_run_help_captures_the_installed_cli_help():
+    from pcode.pcode_docs import _run_help
+
+    output = _run_help(("--help",))
+    assert output.startswith("usage: pcode")
+    assert "--worktree" in output
+    assert _run_help(("task", "--help")).startswith("usage:")
+
+
+def test_wheel_bundles_docs_where_pcode_docs_looks():
+    """pyproject's wheel mapping and BUNDLED_DOCS_DIR must agree."""
+    import tomllib
+
+    from pcode.pcode_docs import BUNDLED_DOCS_DIR
+
+    root = Path(__file__).resolve().parents[1]
+    wheel = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["hatch"]["build"][
+        "targets"
+    ]["wheel"]
+    bundled = f"pcode/{BUNDLED_DOCS_DIR.name}"
+    assert wheel["sources"]["docs"] == f"{bundled}/docs"
+    assert "docs" in wheel["only-include"]
+    assert wheel["force-include"]["README.md"] == f"{bundled}/README.md"

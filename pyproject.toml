@@ -79,7 +79,20 @@ build-backend = "hatchling.build"
 # An explicit list: hatch otherwise ships every non-ignored file, including
 # local scratch under tmp/ and agent config. Tests stay out: they read docs/,
 # dev/, scripts/ and .githooks/ and expect a git checkout.
-include = ["/src", "/LICENSE", "/README.md", "/pyproject.toml"]
+include = ["/src", "/docs/**/*.md", "/LICENSE", "/README.md", "/pyproject.toml"]
+
+# Ship the user docs inside the package so the `read_pcode_docs` and
+# `search_pcode_docs` tools (pcode/pcode_docs.py) answer from docs that match the
+# installed version, even with no git checkout. Markdown only: the screenshots
+# under docs/assets add 1.5 MB that no tool reads.
+[tool.hatch.build.targets.wheel]
+only-include = ["src/pcode", "docs"]
+exclude = ["/docs/assets"]
+sources = { "src" = "", "docs" = "pcode/_docs/docs" }
+
+# A single file, so `exclude` (which force-include ignores) does not matter here.
+[tool.hatch.build.targets.wheel.force-include]
+"README.md" = "pcode/_docs/README.md"
 
 # The version comes from the git tag (v0.1.0 -> 0.1.0); untagged commits get a
 # dev version such as 0.1.1.dev3+gabc1234. Builds without git metadata (the
