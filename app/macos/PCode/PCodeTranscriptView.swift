@@ -3638,11 +3638,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// Re-pin to bottom and scroll immediately (used by the floating "Jump to bottom" pill).
-    func scrollToBottomAndPin() {
+    /// Re-pin to bottom and scroll immediately. `byReader` (the floating "Jump to bottom"
+    /// pill) resumes following even in a paused pane, so the pill doesn't come straight back
+    /// with the next row that grows below the fold; programmatic calls leave it `.pausedAway`.
+    func scrollToBottomAndPin(byReader: Bool = false) {
         cancelResumingDwellTimer()
         resetSmoothGlide()
-        stickyBottom.pinToBottom(isPaneActive: isPaneActive)
+        stickyBottom.pinToBottom(isPaneActive: byReader || isPaneActive)
         setHasUnreadStreamingContent(false)
         settlingAtTrueBottom {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
@@ -3961,10 +3963,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Update whether this pane is currently focused and visible to the user.
     /// Leaving freezes auto-scrolling in place; returning enters a brief dwell before gently
     /// resuming if unread content accumulated below the fold.
-    func setPaneActive(_ active: Bool) {
-        guard active != isPaneActive else { return }
-        isPaneActive = active
+    /// `forcePause` pauses a pane that the reader manually re-pinned while inactive when its
+    /// visibility or coverage worsens (e.g. window minimized/occluded, view hidden, or covered).
+    func setPaneActive(_ active: Bool, forcePause: Bool = false) {
         if !active {
+            let changed = isPaneActive
+            isPaneActive = false
+            guard changed || forcePause else { return }
             cancelResumingDwellTimer()
             let wasFollowing = (stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .resumingDwell)
             stickyBottom.didLeavePane()
@@ -3977,6 +3982,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return
         }
+        guard !isPaneActive else { return }
+        isPaneActive = true
 
         guard stickyBottom.mode == .pausedAway else { return }
         completeAllReveals()
@@ -4247,12 +4254,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func handleDidEndLiveScroll() {
         guard let scrollView = enclosingScrollView else { return }
         let dist = distanceFromBottom(in: scrollView)
-        stickyBottom.didEndLiveScroll(
-            distanceFromBottom: dist,
-            isPaneActive: isPaneActive)
-        if stickyBottom.mode == .pinnedToBottom
-            || (stickyBottom.mode == .pausedAway && dist <= stickyBottom.bottomThreshold)
-        {
+        stickyBottom.didEndLiveScroll(distanceFromBottom: dist)
+        if stickyBottom.mode == .pinnedToBottom {
             setHasUnreadStreamingContent(false)
         } else {
             refreshJumpToBottomVisibility()
@@ -4281,17 +4284,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if stickyBottom.isLiveScrolling {
                 stickyBottom.didLiveScroll(distanceFromBottom: dist, movedUpward: movedUp)
             } else {
+                // Only re-pin an inactive pane for genuine reader scroll wheel input, not AppKit
+                // clip clamping when the window grows or a bottom shell closes.
+                let canRePin = isPaneActive || NSApp?.currentEvent?.type == .scrollWheel
                 stickyBottom.didLegacyWheelScroll(
                     distanceFromBottom: dist,
                     movedUpward: movedUp,
-                    isPaneActive: isPaneActive)
+                    isPaneActive: canRePin)
                 if !movedUp && smoothGlide.isActive {
                     smoothGlide.clampToRemaining(dist)
                     notifyGlideActiveIfNeeded()
                 }
-                if stickyBottom.mode == .pinnedToBottom
-                    || (stickyBottom.mode == .pausedAway && dist <= stickyBottom.bottomThreshold)
-                {
+                if stickyBottom.mode == .pinnedToBottom {
                     setHasUnreadStreamingContent(false)
                 }
             }
@@ -6680,10 +6684,40 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// Optional predicate gating `⌘F`/`⌘G`/`⌘⇧G` so the scroll view never steals shortcuts
     /// from overlays, `/btw` drawer, or the `⌘J` bottom shell.
     var canHandleFindShortcut: (() -> Bool)?
-    /// Whether this pane is currently the focused, visible pane in the key window.
-    /// When set, `PCodeTranscriptScrollView` observes window/responder/visibility changes
-    /// and forwards active transitions to `transcriptDocumentView.setPaneActive(_:)`.
+    /// Whether this pane is currently active (shorthand provider for callers/tests that do not
+    /// distinguish visibility from coverage; `paneActivityProvider` takes precedence when set).
     var isPaneActiveProvider: (() -> Bool)?
+    /// Full visibility/coverage/activity provider (see `evaluatePaneActivity`).
+    /// When set, `PCodeTranscriptScrollView` observes window/responder/visibility changes
+    /// and forwards transitions to `transcriptDocumentView.setPaneActive(_:forcePause:)`.
+    var paneActivityProvider: (() -> PCodePaneActivity)?
+    private var lastPaneActivity: PCodePaneActivity?
+    /// What pauses this transcript's bottom-following: focus, or only being covered.
+    var pausePolicy: PCodeTranscriptPausePolicy = .focus {
+        didSet {
+            guard pausePolicy != oldValue else { return }
+            refreshPaneActiveState()
+        }
+    }
+
+    /// The standard activity check for a session pane: visibility, coverage, and `pausePolicy`.
+    /// `input` is the pane's composer, which counts as focus inside the pane.
+    func evaluatePaneActivity(input: NSView?) -> PCodePaneActivity {
+        guard !isHiddenOrHasHiddenAncestor, let window else {
+            return PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false)
+        }
+        var focusInPane = false
+        if let responder = window.firstResponder as? NSView {
+            focusInPane = responder === self || responder.isDescendant(of: self)
+                || input.map { responder === $0 || responder.isDescendant(of: $0) } ?? false
+        }
+        let hasAppModal = NSApp?.modalWindow != nil && NSApp?.modalWindow !== window
+        return pausePolicy.evaluate(
+            onScreen: !window.isMiniaturized && window.occlusionState.contains(.visible),
+            isKeyWindow: window.isKeyWindow,
+            hasAttachedSheet: window.attachedSheet != nil || hasAppModal,
+            focusInPane: focusInPane)
+    }
     /// Whether the docked composer has a selection of its own (it then keeps Cmd+C).
     var composerHasSelection: (() -> Bool)?
     /// Maps the app's typography before the rows use it (an inspector card draws smaller).
@@ -6882,6 +6916,12 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                 self?.teardownWindowObservers()
                 self?.refreshPaneActiveState()
             })
+            // `attachedSheet` is only set once the sheet is up, so look again on the next turn.
+            for name in [NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
+                windowObservers.append(nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.scheduleRefreshPaneActiveState()
+                })
+            }
             firstResponderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
                 self?.scheduleRefreshPaneActiveState()
             }
@@ -6901,8 +6941,22 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
     func refreshPaneActiveState() {
         pendingPaneActiveRefresh = false
-        guard let provider = isPaneActiveProvider else { return }
-        transcriptDocumentView.setPaneActive(provider())
+        let activity: PCodePaneActivity
+        if let provider = paneActivityProvider {
+            activity = provider()
+        } else if let provider = isPaneActiveProvider {
+            let active = provider()
+            activity = PCodePaneActivity(isActive: active, isOnScreen: active, isCovered: false)
+        } else {
+            return
+        }
+        let previous = lastPaneActivity
+        lastPaneActivity = activity
+        let lostVisibility = (previous?.isOnScreen ?? true) && !activity.isOnScreen
+        let becameCovered = !(previous?.isCovered ?? false) && activity.isCovered
+        transcriptDocumentView.setPaneActive(
+            activity.isActive,
+            forcePause: lostVisibility || becameCovered)
     }
 
     private func scheduleRefreshPaneActiveState() {
@@ -6938,7 +6992,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     }
 
     @objc private func jumpToBottomPressed() {
-        transcriptDocumentView.scrollToBottomAndPin()
+        transcriptDocumentView.scrollToBottomAndPin(byReader: true)
         transcriptDocumentView.onUserScrolledToEnd?()
     }
 
