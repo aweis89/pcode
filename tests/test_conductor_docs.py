@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +10,7 @@ import pytest
 from pydantic_ai import ModelRetry
 from pydantic_ai.exceptions import ToolFailed
 
-from pcode import pcode_docs
+from pcode import pcode_docs, project_create
 from pcode.conductor_tools import (
     CONDUCTOR_INSTRUCTIONS,
     PARENT_ONLY_TOOLS,
@@ -115,13 +115,14 @@ def test_instructions_prefer_docs_then_escalate_to_a_project_session() -> None:
 async def test_create_project_makes_a_directory_and_reuses_existing(state_home: Path) -> None:
     create = _tools(WorkspaceControlCapability())["create_project"].function
     target = state_home / "projects" / "scratch"
-    made = await create(PARENT, path=str(target))
-    assert made == {"ok": True, "path": str(target.resolve()), "created": True}
+    made = await create(PARENT, path=str(target), init_git=False)
+    assert made["ok"] is True and made["path"] == str(target)
+    assert not made["already_existed"] and not made["registered"]
     assert target.is_dir()
 
-    again = await create(PARENT, path=str(target))
-    assert again["created"] is False
-    assert again["path"] == str(target.resolve())
+    again = await create(PARENT, path=str(target), init_git=False)
+    assert again["already_existed"] is True
+    assert again["path"] == str(target)
 
 
 @pytest.mark.anyio
@@ -170,34 +171,30 @@ async def test_create_project_is_parent_only(state_home: Path) -> None:
 async def test_create_project_clones_shallowly_with_safe_arguments(
     state_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[tuple[str, ...]] = []
+    calls: list[list[str]] = []
 
-    class FakeProcess:
-        returncode: int | None = None
+    def fake_run(argv, *, cwd=None, timeout):
+        calls.append(argv)
+        assert project_create._git_env()["GIT_TERMINAL_PROMPT"] == "0"
+        Path(argv[-1]).mkdir()
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
-        async def communicate(self):
-            Path(calls[-1][-1]).mkdir()
-            self.returncode = 0
-            return b"", b""
-
-    async def fake_exec(*command, **kwargs):
-        calls.append(command)
-        assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
-        return FakeProcess()
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(project_create, "_run", fake_run)
     target = state_home / "pcode-source"
     create = _tools(WorkspaceControlCapability())["create_project"].function
-    result = await create(PARENT, path=str(target), git_url=PCODE_SOURCE_URL, ref="v0.1.12")
+    result = await create(
+        PARENT, path=str(target), git_url=PCODE_SOURCE_URL, ref="v0.1.12", shallow=True
+    )
 
     assert result["ok"] is True
-    assert result["cloned"] == PCODE_SOURCE_URL
+    assert result["cloned"] is True
     assert result["ref"] == "v0.1.12"
     command = calls[0]
     assert command[0] == "git"
     assert "protocol.ext.allow=never" in command
     assert command[command.index("--branch") + 1] == "v0.1.12"
-    assert command[-3:] == ("--", PCODE_SOURCE_URL, str(target.resolve()))
+    assert command[command.index("--depth") + 1] == "1"
+    assert command[-3:] == ["--", PCODE_SOURCE_URL, str(target)]
 
 
 @pytest.mark.anyio

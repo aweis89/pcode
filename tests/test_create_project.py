@@ -37,8 +37,12 @@ def git(*args: str, cwd: Path | None = None) -> str:
 
 
 @pytest.fixture
-def remote(tmp_path: Path) -> str:
-    """A local repository with `main` and `feature` branches, cloned via file://."""
+def remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """An https:// URL with `main` and `feature` branches, served from a local repo.
+
+    `file://` remotes are refused, so the URL is rewritten with `insteadOf`, the way a
+    user's own git config would.
+    """
     source = tmp_path / "src" / "demo"
     source.mkdir(parents=True)
     git("init", "-q", "-b", "main", cwd=source)
@@ -50,7 +54,11 @@ def remote(tmp_path: Path) -> str:
     git("add", ".", cwd=source)
     git("commit", "-q", "-m", "feature", cwd=source)
     git("checkout", "-q", "main", cwd=source)
-    return source.as_uri() + "/"
+    url = "https://example.test/o/demo.git"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{source.as_uri()}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", url)
+    return url
 
 
 @pytest.fixture
@@ -93,21 +101,27 @@ def test_existing_local_directory_is_reused_untouched(tmp_path: Path) -> None:
 
 def test_clone_with_branch_and_reuse_of_same_remote(tmp_path: Path, remote: str) -> None:
     projects = str(tmp_path / "p")
-    result = create_project(git_url=remote, branch="feature", projects_dir=projects)
+    result = create_project(git_url=remote, ref="feature", projects_dir=projects)
     target = tmp_path / "p" / "demo"
-    assert result.cloned and result.name == "demo" and result.branch == "feature"
+    assert result.cloned and result.name == "demo" and result.ref == "feature"
     assert git("rev-parse", "--abbrev-ref", "HEAD", cwd=target) == "feature"
     assert (target / "FEATURE").exists()
 
-    again = create_project(git_url=remote.rstrip("/") + ".git", projects_dir=projects)
+    again = create_project(git_url=remote.removesuffix(".git"), projects_dir=projects)
     assert again.already_existed and not again.cloned
+
+
+def test_shallow_clone_fetches_one_commit(tmp_path: Path, remote: str) -> None:
+    result = create_project(git_url=remote, path=str(tmp_path / "s"), shallow=True)
+    assert result.cloned
+    assert git("rev-list", "--count", "HEAD", cwd=tmp_path / "s") == "1"
 
 
 def test_existing_directory_with_other_content_is_refused(tmp_path: Path, remote: str) -> None:
     other = tmp_path / "p" / "demo"
     other.mkdir(parents=True)
     (other / "file").write_text("x")
-    with pytest.raises(ProjectError, match="not a git clone"):
+    with pytest.raises(ProjectError, match="not empty and is not a git clone"):
         create_project(git_url=remote, projects_dir=str(tmp_path / "p"))
 
     git("init", "-q", cwd=other)
@@ -122,8 +136,12 @@ def test_existing_directory_with_other_content_is_refused(tmp_path: Path, remote
         ({}, "Provide a git_url"),
         ({"name": "a/b"}, "Invalid project name"),
         ({"path": "rel/dir"}, "Relative project path"),
-        ({"name": "x", "branch": "main"}, "branch only applies"),
+        ({"name": "x", "ref": "main"}, "ref only applies"),
         ({"git_url": "--upload-pack=evil"}, "Invalid git_url"),
+        ({"git_url": "ext::sh -c touch% /tmp/pwned"}, "Invalid git_url"),
+        ({"git_url": "file:///etc"}, "Invalid git_url"),
+        ({"git_url": "/some/local/repo"}, "Invalid git_url"),
+        ({"git_url": "o/r", "ref": "--evil"}, "Invalid git ref"),
     ],
 )
 def test_invalid_requests(tmp_path: Path, kwargs: dict, message: str) -> None:
@@ -132,7 +150,7 @@ def test_invalid_requests(tmp_path: Path, kwargs: dict, message: str) -> None:
 
 
 def test_home_and_forbidden_directories_are_refused(tmp_path: Path) -> None:
-    with pytest.raises(ProjectError, match="Refusing"):
+    with pytest.raises(ProjectError, match="home or root"):
         create_project(path=str(Path.home()))
     with pytest.raises(ProjectError, match="Cannot create a project inside"):
         create_project(path=str(tmp_path / "state" / "x"), forbidden=(tmp_path / "state",))
@@ -163,7 +181,7 @@ def test_auth_failure_is_reported_redacted_and_cleaned_up(
     assert "authentication failed" in message and "gh auth login" in message
     assert "s3cret" not in message
     assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
-    assert seen["argv"][:2] == ["git", "clone"]
+    assert seen["argv"][:4] == ["git", "-c", "protocol.ext.allow=never", "clone"]
     assert not (tmp_path / "p").exists()  # every parent the clone created is gone
 
 
@@ -207,7 +225,7 @@ def test_password_in_url_and_unknown_user_paths_are_refused(tmp_path: Path) -> N
 def test_reused_clone_reports_branch_not_checked_out(tmp_path: Path, remote: str) -> None:
     projects = str(tmp_path / "p")
     create_project(git_url=remote, projects_dir=projects)
-    again = create_project(git_url=remote, branch="feature", projects_dir=projects)
+    again = create_project(git_url=remote, ref="feature", projects_dir=projects)
     assert again.already_existed and "was not checked out" in again.note
 
 
@@ -232,7 +250,7 @@ def test_gh_shorthand_uses_gh_repo_clone(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(project_create, "_run", fake_run)
     monkeypatch.setattr(project_create.shutil, "which", lambda name: f"/usr/bin/{name}")
-    result = create_project(git_url="owner/tool", branch="v1", projects_dir=str(tmp_path))
+    result = create_project(git_url="owner/tool", ref="v1", projects_dir=str(tmp_path))
     assert result.cloned and result.name == "tool"
     assert calls == [
         ["gh", "repo", "clone", "owner/tool", str(tmp_path / "tool"), "--", "--branch", "v1"]

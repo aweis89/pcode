@@ -24,7 +24,6 @@ import asyncio
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -1213,11 +1212,12 @@ class WorkspaceControlCapability(Capability):
         async def create_project(
             ctx: RunContext,
             git_url: str = "",
-            branch: str = "",
+            ref: str = "",
             path: str = "",
             name: str = "",
             init_git: bool = True,
             register: bool = True,
+            shallow: bool = False,
         ) -> dict[str, Any]:
             """Clone or create a project directory and add it to Pcode.app's project list.
 
@@ -1228,9 +1228,10 @@ class WorkspaceControlCapability(Capability):
             never overwritten.
 
             Args:
-                git_url: Remote to clone (`https://...`, `git@host:owner/repo.git`, or GitHub
-                    `owner/repo` shorthand via `gh`). Omit to create a new local project.
-                branch: Branch or tag to check out when cloning.
+                git_url: Remote to clone (`https://...`, `ssh://...`, `git@host:owner/repo`,
+                    or GitHub `owner/repo` shorthand via `gh`). Omit to create a new local
+                    project.
+                ref: Branch or tag to check out when cloning (e.g. `v0.1.12`).
                 path: Exact absolute (or `~/`) project directory. Defaults to the
                     `default_projects_dir` setting plus `name`.
                 name: Project directory name under `default_projects_dir`. Defaults to the
@@ -1239,6 +1240,8 @@ class WorkspaceControlCapability(Capability):
                 init_git: Run `git init` in a brand-new local project (default True).
                 register: Add the project to Pcode.app's sidebar so it shows up as a known
                     project (default True).
+                shallow: Clone only the latest commit (`--depth 1`), for quick read-only
+                    inspection; leave False for projects you will work in.
             """
             if _in_worker(ctx):
                 raise ToolFailed("create_project is only available to Conductor, not workers.")
@@ -1253,10 +1256,11 @@ class WorkspaceControlCapability(Capability):
                 result = await asyncio.to_thread(
                     project_create.create_project,
                     git_url=git_url,
-                    branch=branch,
+                    ref=ref,
                     path=path,
                     name=name,
                     init_git=init_git,
+                    shallow=shallow,
                     projects_dir=projects_dir,
                     forbidden=(conductor_state_dir(),),
                 )
@@ -1385,7 +1389,6 @@ def conductor_state_dir(profile_id: str | None = None) -> Path:
     Conductor session history and `/resume` stay separated per profile.
     """
     import os
-    import re
 
     from pcode.profiles import DEFAULT_PROFILE_ID
 
