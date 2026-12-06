@@ -48,8 +48,9 @@
 #   PCODE_NO_WAIT            "1" to fail instead of waiting on tmp/ghostty.building
 #                            (same as --no-wait)
 #   PCODE_LOCK_WAIT_TIMEOUT  optional max seconds to wait for tmp/ghostty.building
-#   PCODE_LOCK_NOPID_GRACE   seconds before reclaiming a pid-less lock directory
-#                            with no active build in tmp/ghostty (default: 10)
+#   PCODE_LOCK_NOPID_GRACE   seconds before reclaiming a pid-less/corrupt lock
+#                            directory with no active build in tmp/ghostty
+#                            (default: 30)
 #   PCODE_BUILD_JOBS         max concurrent jobs for xcodebuild/zig (default:
 #                            min(4, max(2, ncpu/2)) locally, unthrottled in CI;
 #                            "0" disables the cap)
@@ -81,7 +82,7 @@ out=""
 config=""
 clean="${PCODE_CLEAN_BUILD:-0}"
 no_wait="${PCODE_NO_WAIT:-0}"
-no_pid_grace="${PCODE_LOCK_NOPID_GRACE:-10}"
+no_pid_grace="${PCODE_LOCK_NOPID_GRACE:-30}"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -183,11 +184,11 @@ else
     [ "$build_jobs" -lt 2 ] && build_jobs=2
     [ "$build_jobs" -gt 4 ] && build_jobs=4
 fi
-[ "$build_jobs" = "0" ] && build_jobs=""
 if [ -n "$build_jobs" ]; then
     case "$build_jobs" in
         *[!0-9]*) echo "error: PCODE_BUILD_JOBS must be a non-negative integer" >&2; exit 2 ;;
     esac
+    [ "$build_jobs" -eq 0 ] && build_jobs=""
 fi
 
 case "$no_pid_grace" in
@@ -303,6 +304,15 @@ upstream_is_clean() {
     [ "$(git -C "$real_src" write-tree 2>/dev/null || true)" = "$saved_tree" ] || return 1
     # Package.resolved is managed separately (overwritten with pcode's pins).
     git -C "$real_src" diff --quiet -- . ':!macos/Ghostty.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved' 2>/dev/null || return 1
+    # Xcode uses synchronized root groups for Sources/Tests, so any stray
+    # untracked file outside pcode's managed directories would be compiled in.
+    untracked=$(git -C "$real_src" ls-files --others --exclude-standard -- . \
+        ':!macos/Sources/Features/PCode' \
+        ':!macos/Tests/Features/PCode' \
+        ':!macos/PCodeDeps' \
+        ':!.pcode-upstream-stamp' \
+        ':!.pcode-zig-stamp' 2>/dev/null || echo err)
+    [ -z "$untracked" ] || return 1
     return 0
 }
 
@@ -323,6 +333,9 @@ zig_outputs_ready() {
 
 lock_dir=""
 lock_held=0
+lock_pid_written=0
+reap_dir=""
+reap_held=0
 tmp_real=""
 
 read_lock_pid() {
@@ -331,76 +344,136 @@ read_lock_pid() {
     fi
 }
 
+write_lock_pid() {
+    if printf '%s\n' "$$" > "$lock_dir/.pid.$$" 2>/dev/null && mv -f "$lock_dir/.pid.$$" "$lock_dir/pid" 2>/dev/null; then
+        lock_pid_written=1
+    fi
+}
+
 release_lock() {
+    if [ "$reap_held" = 1 ]; then
+        rmdir "$reap_dir" 2>/dev/null || true
+        reap_held=0
+    fi
     if [ "$lock_held" = 1 ]; then
         cur_pid=$(read_lock_pid)
-        if [ -z "$cur_pid" ] || [ "$cur_pid" = "$$" ]; then
+        if [ "$cur_pid" = "$$" ] || { [ "$lock_pid_written" = 0 ] && [ -z "$cur_pid" ]; }; then
             rm -f "$lock_dir/pid" "$lock_dir/.pid.$$" 2>/dev/null || true
             rmdir "$lock_dir" 2>/dev/null || true
         fi
         lock_held=0
+        lock_pid_written=0
     fi
 }
 
-try_reap_stale_lock() {
+ghostty_build_active() {
+    lsof_bin=$(command -v lsof 2>/dev/null || true)
+    if [ -z "$lsof_bin" ] && [ -x /usr/sbin/lsof ]; then
+        lsof_bin=/usr/sbin/lsof
+    fi
+    # Fail safe if lsof is unavailable: don't reap blindly.
+    [ -n "$lsof_bin" ] || return 0
+    "$lsof_bin" -a -d cwd -c xcodebuild -c zig -c git -c swift-frontend -F n 2>/dev/null \
+        | awk -v p="n$tmp_real/ghostty" '$0 == p || index($0, p "/") == 1 { found=1; exit } END { exit !found }'
+}
+
+# Reclaim a stale lock and immediately take ownership under a short-lived
+# reaper lock so concurrent waiters cannot TOCTOU-steal a freshly acquired lock.
+# Returns 0 only if this process now holds $lock_dir (with pid written).
+try_reap_and_acquire_stale_lock() {
     [ -d "$lock_dir" ] || return 1
-    if [ -f "$lock_dir/pid" ]; then
+
+    # Serialize reclamation across concurrent waiters.
+    if ! mkdir "$reap_dir" 2>/dev/null; then
+        reap_mtime=$(stat -f '%m' "$reap_dir" 2>/dev/null || echo "")
+        if [ -n "$reap_mtime" ]; then
+            reap_age=$(($(date +%s) - reap_mtime))
+            if [ "$reap_age" -ge 30 ]; then
+                rmdir "$reap_dir" 2>/dev/null || true
+            fi
+        fi
+        mkdir "$reap_dir" 2>/dev/null || return 1
+    fi
+    reap_held=1
+
+    reap_reason=""
+    if [ -d "$lock_dir" ]; then
         owner_pid=$(read_lock_pid)
+        valid_pid=0
         case "$owner_pid" in
-            ''|*[!0-9]*) return 1 ;;
+            ''|*[!0-9]*) valid_pid=0 ;;
+            *) valid_pid=1 ;;
         esac
-        kill -0 "$owner_pid" 2>/dev/null && return 1
-        # Re-check after a short pause so we don't race a fresh acquisition or clean release.
-        sleep 1
-        owner_pid2=$(read_lock_pid)
-        [ "$owner_pid2" = "$owner_pid" ] || return 1
-        kill -0 "$owner_pid" 2>/dev/null && return 1
+
+        if [ "$valid_pid" = 1 ]; then
+            if ! kill -0 "$owner_pid" 2>/dev/null; then
+                sleep 1
+                owner_pid2=$(read_lock_pid)
+                if [ "$owner_pid2" = "$owner_pid" ] && ! kill -0 "$owner_pid" 2>/dev/null && ! ghostty_build_active; then
+                    reap_reason="dead pid $owner_pid"
+                fi
+            fi
+        else
+            # Missing, empty, or corrupt pid file: wait out a grace window and
+            # verify no build tool is actively working inside tmp/ghostty.
+            lock_mtime=$(stat -f '%m' "$lock_dir" 2>/dev/null || echo "")
+            if [ -n "$lock_mtime" ]; then
+                age=$(($(date +%s) - lock_mtime))
+                if [ "$age" -ge "$no_pid_grace" ] && ! ghostty_build_active; then
+                    owner_pid2=$(read_lock_pid)
+                    lock_mtime2=$(stat -f '%m' "$lock_dir" 2>/dev/null || echo "")
+                    case "$owner_pid2" in
+                        ''|*[!0-9]*)
+                            if [ "$lock_mtime2" = "$lock_mtime" ]; then
+                                reap_reason="no valid pid after ${age}s"
+                            fi
+                            ;;
+                    esac
+                fi
+            fi
+        fi
+    fi
+
+    acquired=0
+    if [ -n "$reap_reason" ]; then
         stale="${lock_dir}.stale.$$"
         if mv "$lock_dir" "$stale" 2>/dev/null; then
             rm -rf "$stale"
-            echo "note: reclaimed stale lock tmp/ghostty.building (dead pid $owner_pid)" >&2
-            return 0
+            echo "note: reclaimed stale lock tmp/ghostty.building ($reap_reason)" >&2
+            if mkdir "$lock_dir" 2>/dev/null; then
+                lock_held=1
+                write_lock_pid
+                acquired=1
+            fi
         fi
-        return 1
     fi
 
-    # No pid file: wait out a brief grace window (covers the window right after
-    # mkdir or a legacy lock holder), and don't reclaim if a build tool is
-    # still active inside tmp/ghostty.
-    lock_mtime=$(stat -f '%m' "$lock_dir" 2>/dev/null || echo "")
-    [ -n "$lock_mtime" ] || return 1
-    now=$(date +%s)
-    age=$((now - lock_mtime))
-    [ "$age" -ge "$no_pid_grace" ] || return 1
-    if command -v lsof >/dev/null 2>&1; then
-        if lsof -a -d cwd -c xcodebuild -c zig -c git -c rsync -F n 2>/dev/null \
-            | grep -Fq "n$tmp_real/ghostty"; then
-            return 1
-        fi
-    fi
-    # Re-verify nothing wrote pid or recreated the dir while lsof ran.
-    [ ! -f "$lock_dir/pid" ] || return 1
-    lock_mtime2=$(stat -f '%m' "$lock_dir" 2>/dev/null || echo "")
-    [ "$lock_mtime2" = "$lock_mtime" ] || return 1
-    stale="${lock_dir}.stale.$$"
-    if mv "$lock_dir" "$stale" 2>/dev/null; then
-        rm -rf "$stale"
-        echo "note: reclaimed stale lock tmp/ghostty.building (no pid file after ${age}s)" >&2
-        return 0
-    fi
-    return 1
+    rmdir "$reap_dir" 2>/dev/null || true
+    reap_held=0
+    [ "$acquired" = 1 ]
 }
 
 acquire_lock() {
     mkdir -p tmp
     tmp_real=$(cd -P tmp && pwd)
     lock_dir="$tmp_real/ghostty.building"
+    reap_dir="${lock_dir}.reaping"
     waited=0
     announced=0
 
-    while ! mkdir "$lock_dir" 2>/dev/null; do
-        if try_reap_stale_lock; then
-            continue
+    trap 'release_lock' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+
+    while true; do
+        if mkdir "$lock_dir" 2>/dev/null; then
+            lock_held=1
+            write_lock_pid
+            return 0
+        fi
+        if try_reap_and_acquire_stale_lock; then
+            return 0
         fi
         if [ "$no_wait" = 1 ]; then
             echo "error: another build is using $src (remove tmp/ghostty.building if none is)" >&2
@@ -422,13 +495,6 @@ acquire_lock() {
         sleep 2
         waited=$((waited + 2))
     done
-
-    lock_held=1
-    trap 'release_lock' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
-    printf '%s\n' "$$" > "$lock_dir/.pid.$$" 2>/dev/null && mv -f "$lock_dir/.pid.$$" "$lock_dir/pid" 2>/dev/null || true
 }
 
 upstream_reset=0
@@ -554,7 +620,7 @@ if [ "$config" = "debug" ]; then
     built_products_dir=$(cd "$real_src/macos" && env \
         -u CC -u CXX -u CFLAGS -u CXXFLAGS -u LDFLAGS \
         -u SDKROOT -u MACOSX_DEPLOYMENT_TARGET -u CONFIGURATION -u ARCHS \
-        xcodebuild -scheme Ghostty -configuration Debug -showBuildSettings 2>/dev/null \
+        xcodebuild -scheme Ghostty -configuration Debug -skipPackagePluginValidation -showBuildSettings 2>/dev/null \
         | awk -F' = ' '/^[[:space:]]*BUILT_PRODUCTS_DIR = / { print $2; exit }')
     if [ -z "$built_products_dir" ] || [ ! -d "$built_products_dir/Ghostty.app" ]; then
         echo "error: could not locate built Debug Ghostty.app (BUILT_PRODUCTS_DIR=${built_products_dir:-<empty>})" >&2
