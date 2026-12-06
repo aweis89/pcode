@@ -53,6 +53,9 @@ class CommandRegistry:
     def __init__(self) -> None:
         self.commands: list[Command] = []
         self._lookup: dict[str, Command] = {}
+        # Fallback completer for inline `$MODEL` / `+EFFORT` prompt targets when
+        # `/btw` is omitted from the registry (e.g. Conductor).
+        self.target_completer: Callable[[str], Iterable[Completion]] | None = None
 
     def register(self, command: Command) -> None:
         names = (command.name, *command.aliases)
@@ -142,13 +145,16 @@ class SlashCompleter(Completer):
     def get_completions(self, document: Document, complete_event: CompleteEvent):
         text = document.text_before_cursor
         btw = self.registry.find("/btw")
-        if btw is not None and btw.argument_completer is not None and _names_targets(btw, text):
+        completer = (
+            btw.argument_completer if btw is not None else None
+        ) or self.registry.target_completer
+        if completer is not None and _names_targets(btw, text):
             after = document.text_after_cursor
             if not after or after[0].isspace():
                 # A `$MODEL` or `+EFFORT` word anywhere in a prompt or /btw
                 # picks its model, so each completes from /btw's catalog,
                 # which reads only the word being typed.
-                yield from btw.argument_completer(text)
+                yield from completer(text)
                 return
         if "\n" in document.text or document.text_after_cursor:
             return
@@ -197,7 +203,7 @@ class SlashCompleter(Completer):
                     )
 
 
-def _names_targets(btw: Command, text: str) -> bool:
+def _names_targets(btw: Command | None, text: str) -> bool:
     """Whether `text` ends in a `$`/`+` word that picks a model: in a prompt or /btw.
 
     Not in a `!command`, whose `$` is the shell's, or another slash command.
@@ -209,4 +215,4 @@ def _names_targets(btw: Command, text: str) -> bool:
         return False
     if not text.startswith("/"):
         return True
-    return text.split(maxsplit=1)[0] in (btw.name, *btw.aliases)
+    return btw is not None and text.split(maxsplit=1)[0] in (btw.name, *btw.aliases)

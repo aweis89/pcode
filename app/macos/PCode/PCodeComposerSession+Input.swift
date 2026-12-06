@@ -116,13 +116,15 @@ extension PCodeComposerSession {
         if snapshot.models.isEmpty, !completion.catalog.snapshot.models.isEmpty {
             snapshot.models = completion.catalog.snapshot.models
         }
-        if snapshot != completion.catalog.snapshot {
-            completion.catalog = PCodeCommandCatalog(snapshot: snapshot)
+        let excludedCommands = isConductor ? PCodeCommandCatalog.conductorExcludedCommands : []
+        if snapshot != completion.catalog.snapshot || completion.catalog.excludedCommands != excludedCommands {
+            completion.catalog = PCodeCommandCatalog(snapshot: snapshot, excludedCommands: excludedCommands)
             refreshBtwCompletionCatalog()
             if let text = textView?.string { updateDraftIndicators(for: text) }
             let store = catalogStore
             let workspace = (session["workspace"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? directory
-            DispatchQueue.global(qos: .utility).async { store.save(snapshot, workspace: workspace) }
+            let updateLast = !isConductor
+            DispatchQueue.global(qos: .utility).async { store.save(snapshot, workspace: workspace, updateLast: updateLast) }
         }
     }
 
