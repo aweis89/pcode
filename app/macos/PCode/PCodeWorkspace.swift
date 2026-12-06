@@ -7424,6 +7424,7 @@ final class PCodeWorkspace: ObservableObject {
             fresh.inspectorState.fileListFilter = pane.inspectorState.fileListFilter
             fresh.inspectorState.viewerMode = pane.inspectorState.viewerMode
             fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
+            fresh.inspectorState.activityToolFilter = pane.inspectorState.activityToolFilter
             fresh.inspectorState.diffScope = pane.inspectorState.diffScope
             fresh.inspectorState.diffLayout = pane.inspectorState.diffLayout
             fresh.inspectorState.splitFraction = pane.inspectorState.splitFraction

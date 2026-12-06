@@ -127,6 +127,8 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     let exitCode: Int?
     /// Optional human-readable purpose (`ToolStarted.purpose`, e.g. for `wait_for_job`).
     let purpose: String
+    /// Host Activity classification (`"shell"`, `"mcp"`, `"other"`, or `""`).
+    let toolKind: String
     /// Projected summary of a sub-agent's nested calls (populated by `PCodeToolGrouper`).
     let nestedSummary: PCodeDelegateNestedSummary?
 
@@ -144,6 +146,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         isJobFinished: Bool = false,
         exitCode: Int? = nil,
         purpose: String = "",
+        toolKind: String = "",
         nestedSummary: PCodeDelegateNestedSummary? = nil
     ) {
         self.id = id
@@ -159,6 +162,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         self.isJobFinished = isJobFinished
         self.exitCode = exitCode
         self.purpose = purpose
+        self.toolKind = toolKind
         self.nestedSummary = nestedSummary
     }
 
@@ -177,6 +181,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             isJobFinished: isJobFinished,
             exitCode: exitCode,
             purpose: purpose,
+            toolKind: toolKind,
             nestedSummary: summary)
     }
 

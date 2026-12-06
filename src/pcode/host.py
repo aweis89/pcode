@@ -138,9 +138,12 @@ OBSERVER_SKIPPED_KINDS = frozenset(
     }
 )
 # Fields an observer never reads; a tool's arguments can be most of a journal.
-# File-edit tools keep `arguments` so observers can synthesize diffs when a
-# backend records ToolStarted/ToolSummary without emitting EditCompleted, and
-# `delegate_task` keeps `arguments` so observers recover model/isolation/prompt.
+# File-edit tools keep full `arguments` so observers can synthesize diffs when a
+# backend records ToolStarted/ToolSummary without emitting EditCompleted,
+# `delegate_task` keeps full `arguments` for model/isolation/prompt, and
+# allowlisted non-shell Activity tools (MCP, web, workflow, user extensions)
+# keep a bounded `arguments` slice so the Inspector shows inputs without
+# bloating replay frames.
 OBSERVER_DROPPED_FIELDS = {"ToolStarted": ("arguments",)}
 OBSERVER_EDIT_ARGUMENT_TOOLS = frozenset({"edit_file", "write_file", "edit", "write"})
 OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
@@ -148,6 +151,40 @@ OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
     "delegate",
     "invoke_subagent",
 }
+OBSERVER_ACTIVITY_ARGUMENT_KINDS = frozenset({"mcp", "other"})
+OBSERVER_ACTIVITY_ARGUMENT_LIMIT = 8 * 1024
+_OBSERVER_ARGUMENT_TRUNCATION_NOTE = "\n… [arguments truncated at 8 KiB]"
+
+
+def _observer_argument_mode(obj: dict) -> str:
+    """Return `"full"`, `"capped"`, or `"drop"` for a `ToolStarted` record's `arguments`."""
+    name = obj.get("name")
+    if not isinstance(name, str) or not name.strip():
+        return "drop"
+    if name.strip().lower() in OBSERVER_KEPT_ARGUMENT_TOOLS:
+        return "full"
+    tool_kind = obj.get("tool_kind")
+    if isinstance(tool_kind, str) and tool_kind:
+        return "capped" if tool_kind in OBSERVER_ACTIVITY_ARGUMENT_KINDS else "drop"
+    # Legacy journal without `tool_kind`: derive from the single Python allowlist.
+    from pcode.tool_display import classify_activity_tool, unwrap_antigravity_bridge_name
+
+    command = obj.get("command") if isinstance(obj.get("command"), str) else ""
+    parsed_args = None
+    inner, _ = unwrap_antigravity_bridge_name(name)
+    if inner.lower() in {"read_resource", "list_resources"}:
+        raw_args = obj.get("arguments")
+        if isinstance(raw_args, dict):
+            parsed_args = raw_args
+        elif isinstance(raw_args, str) and raw_args.strip():
+            try:
+                candidate = json.loads(raw_args)
+                if isinstance(candidate, dict):
+                    parsed_args = candidate
+            except ValueError:
+                pass
+    inferred_kind, _, _ = classify_activity_tool(name, parsed_args, command=command)
+    return "capped" if inferred_kind in OBSERVER_ACTIVITY_ARGUMENT_KINDS else "drop"
 
 
 def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> dict:
@@ -200,13 +237,17 @@ def observer_history(journal, limit: int | None = None) -> list[dict]:
         if selected is not None and (obj.get("run_id") or recording) not in selected:
             continue
         kind = obj.get("kind")
-        keep_arguments = (
-            kind == "ToolStarted"
-            and isinstance(obj.get("name"), str)
-            and obj["name"].lower() in OBSERVER_KEPT_ARGUMENT_TOOLS
-        )
+        arg_mode = _observer_argument_mode(obj) if kind == "ToolStarted" else "drop"
         for name in OBSERVER_DROPPED_FIELDS.get(kind, ()):
-            if name == "arguments" and keep_arguments:
+            if name == "arguments" and arg_mode == "full":
+                continue
+            if name == "arguments" and arg_mode == "capped":
+                value = obj.get("arguments")
+                if isinstance(value, str) and len(value) > OBSERVER_ACTIVITY_ARGUMENT_LIMIT:
+                    obj["arguments"] = (
+                        value[:OBSERVER_ACTIVITY_ARGUMENT_LIMIT]
+                        + _OBSERVER_ARGUMENT_TRUNCATION_NOTE
+                    )
                 continue
             obj.pop(name, None)
         records.append(obj)

@@ -4879,7 +4879,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                       let ref = PCodeReadFileReference.parse(detail: call.detail),
                       let onInspectFile {
                 inspectAction = { onInspectFile(ref.path, ref.startLine, ref.endLine) }
-            } else if call.isShellLike && !call.isDelegate, let onInspectCommand {
+            } else if PCodeInspectorCommandsStore.isActivityTool(
+                name: call.name,
+                command: call.command,
+                toolKind: call.toolKind,
+                isBackgroundJob: call.isBackgroundJob
+            ), let onInspectCommand {
                 inspectAction = { onInspectCommand(rawCallID, call.command) }
             } else {
                 inspectAction = nil
@@ -4924,12 +4929,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             } else if let onInspectCommand {
                 let targetEntry = payload.entries.last(where: { entry in
                     if case .tool(let call) = entry.content {
-                        return call.isShellLike && !call.isDelegate && (call.failed || call.exitedNonZero)
+                        return PCodeInspectorCommandsStore.isActivityTool(
+                            name: call.name,
+                            command: call.command,
+                            toolKind: call.toolKind,
+                            isBackgroundJob: call.isBackgroundJob
+                        ) && (call.failed || call.exitedNonZero)
                     }
                     return false
                 }) ?? payload.entries.last(where: { entry in
                     if case .tool(let call) = entry.content {
-                        return call.isShellLike && !call.isDelegate
+                        return PCodeInspectorCommandsStore.isActivityTool(
+                            name: call.name,
+                            command: call.command,
+                            toolKind: call.toolKind,
+                            isBackgroundJob: call.isBackgroundJob
+                        )
                     }
                     return false
                 })

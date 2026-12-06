@@ -59,6 +59,11 @@ class ToolStarted:
     # Sessions saved before these existed restore without them.
     agent: str = ""
     task: str = ""
+    # High-level Activity classification ("shell", "mcp", "other", or "" when
+    # excluded from Activity) and parsed MCP server/tool names when `tool_kind == "mcp"`.
+    tool_kind: str = ""
+    mcp_server: str = ""
+    mcp_tool: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,11 @@ class ToolSummary:
     # verdict (could not run, or was killed); a non-zero status without it is a
     # command that ran and answered "no", which the UI marks apart from both.
     exit_code: int | None = None
+    # High-level Activity classification ("shell", "mcp", "other", or "") and
+    # parsed MCP server/tool names when `tool_kind == "mcp"`.
+    tool_kind: str = ""
+    mcp_server: str = ""
+    mcp_tool: str = ""
 
     def __post_init__(self) -> None:
         # Events also arrive decoded from a host or a journal; a bool or a
@@ -97,6 +107,7 @@ class JobFinished(ToolSummary):
     """A delayed command completion, not another tool invocation."""
 
     execution: str = "background"
+    tool_kind: str = "shell"
 
 
 @dataclass(frozen=True)

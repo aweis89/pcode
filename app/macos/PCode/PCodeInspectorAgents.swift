@@ -370,6 +370,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let agent,
             let task,
             let activity,
+            _,
+            _,
+            _,
             _
         ):
             guard !callID.isEmpty else { return }
@@ -431,6 +434,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let result,
             let isBackgroundJob,
             let exitCode,
+            _,
+            _,
+            _,
             _
         ):
             var changed = false
@@ -1456,6 +1462,9 @@ extension PCodeInspectorActivityView {
                     selectedEntryID = PCodeActivityEntry.id(agent: agent.id)
                     if state.focusedAgentID != agent.id {
                         state.focusedAgentID = agent.id
+                    }
+                    if state.focusedCommandID != nil {
+                        state.focusedCommandID = nil
                     }
                     if expandedAgentIDs.contains(agent.id) {
                         expandedAgentIDs.remove(agent.id)

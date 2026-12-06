@@ -156,7 +156,7 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     private func applyInternal(_ event: PCodeHostEvent, now: Date, replayingHistory: Bool) {
         switch event {
-        case .toolStarted(let callID, let parentCallID, let name, let detail, _, _, let arguments, _, _, _, _):
+        case .toolStarted(let callID, let parentCallID, let name, let detail, _, _, let arguments, _, _, _, _, _, _, _):
             if !callID.isEmpty, Self.isSynthesizableEditTool(name) {
                 pendingToolEditsByCallID[callID] = PendingToolEdit(
                     name: name,
@@ -213,7 +213,7 @@ final class PCodeSessionChangesStore: ObservableObject {
             resetSessionState()
             rebuildSessionFiles()
 
-        case .toolSummary(let callID, let parentCallID, let name, let detail, _, let failed, _, _, let result, _, _, _):
+        case .toolSummary(let callID, let parentCallID, let name, let detail, _, let failed, _, _, let result, _, _, _, _, _, _):
             if !callID.isEmpty,
                let pending = pendingToolEditsByCallID.removeValue(forKey: callID),
                !failed,

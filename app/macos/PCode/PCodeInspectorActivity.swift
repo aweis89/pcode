@@ -95,7 +95,8 @@ struct PCodeActivityEntry: Identifiable, Equatable, Sendable {
         commands: [PCodeInspectorCommandItem],
         filter: PCodeActivityFilter = .all,
         includeWorkerCommands: Bool = false,
-        activeSubtreeAgentIDs: Set<String> = []
+        activeSubtreeAgentIDs: Set<String> = [],
+        toolFilter: PCodeActivityToolFilter = .all
     ) -> [PCodeActivityEntry] {
         var entries: [PCodeActivityEntry] = []
         if filter != .commands {
@@ -119,9 +120,12 @@ struct PCodeActivityEntry: Identifiable, Equatable, Sendable {
             case .all:
                 visibleCommands = commands.filter { $0.parentCallID.isEmpty }
             case .commands:
-                visibleCommands = includeWorkerCommands
+                let base = includeWorkerCommands
                     ? commands
                     : commands.filter { $0.parentCallID.isEmpty }
+                visibleCommands = toolFilter == .all
+                    ? base
+                    : base.filter { toolFilter.matches($0) }
             case .agents:
                 visibleCommands = []
             }
@@ -910,7 +914,8 @@ struct PCodeInspectorActivityView: View {
             commands: commandsStore.commands,
             filter: state.activityFilter,
             includeWorkerCommands: includeWorkerCommands,
-            activeSubtreeAgentIDs: Set(roots.map(\.id).filter(outline.isSubtreeActive)))
+            activeSubtreeAgentIDs: Set(roots.map(\.id).filter(outline.isSubtreeActive)),
+            toolFilter: state.activityToolFilter)
     }
 
     /// Agents whose row must stay in the list: an open detail, and the row last clicked, so
@@ -954,7 +959,19 @@ struct PCodeInspectorActivityView: View {
     }
 
     private var commandsBadgeCount: Int {
-        includeWorkerCommands ? commandsStore.commands.count : commandsStore.mainSessionCommands.count
+        let includeWorkers = state.activityFilter == .commands && includeWorkerCommands
+        return commandsStore.count(for: .all, includeWorkerCommands: includeWorkers)
+    }
+
+    private var showToolFilterMenu: Bool {
+        guard state.activityFilter != .agents else { return false }
+        let includeWorkers = state.activityFilter == .commands && includeWorkerCommands
+        let kinds = commandsStore.availableToolKinds(includeWorkerCommands: includeWorkers)
+        let servers = commandsStore.availableMCPServers(includeWorkerCommands: includeWorkers)
+        return kinds.count > 1
+            || servers.count > 1
+            || commandsStore.workerCommandsCount > 0
+            || (state.activityFilter == .commands && (state.activityToolFilter != .all || includeWorkerCommands))
     }
 
     var body: some View {
@@ -966,12 +983,8 @@ struct PCodeInspectorActivityView: View {
                     .frame(height: PCodeInspectorFilesTabView.toolbarHeight)
                 Divider().opacity(0.6)
                 if let composer {
-                    // Above the list whatever the filter: the filter is about agents and commands.
+                    // Above the list whatever the filter: the filter is about sub-agents and tools.
                     PCodeInspectorPlanSection(state: state, session: composer, tabHeight: geometry.size.height)
-                }
-                if state.activityFilter == .commands && commandsStore.workerCommandsCount > 0 {
-                    workerCommandsFilterBar
-                    Divider().opacity(0.4)
                 }
                 content(entries: entries, outline: outline)
             }
@@ -983,6 +996,10 @@ struct PCodeInspectorActivityView: View {
         }
         .onChange(of: state.focusedAgentID) { focusAgent($0) }
         .onChange(of: state.focusedCommandID) { focusCommand($0) }
+        .onChange(of: state.activityRevealToken) { _ in
+            focusAgent(state.focusedAgentID)
+            focusCommand(state.focusedCommandID)
+        }
         .onChange(of: agentsStore.agents.map(\.id)) { reconcileAgents(for: $0) }
         .onChange(of: commandsStore.commands.map(\.id)) { ids in
             let valid = Set(ids)
@@ -1000,37 +1017,162 @@ struct PCodeInspectorActivityView: View {
 
     // MARK: - Toolbar
 
-    private var workerCommandsFilterBar: some View {
-        HStack(spacing: 6) {
-            Button {
-                withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
-                    includeWorkerCommands.toggle()
+    private var toolFilterMenu: some View {
+        let effectiveIncludeWorkers = state.activityFilter == .commands && includeWorkerCommands
+        let kinds = commandsStore.availableToolKinds(includeWorkerCommands: effectiveIncludeWorkers)
+        let servers = commandsStore.availableMCPServers(includeWorkerCommands: effectiveIncludeWorkers)
+        let totalCount = commandsStore.count(for: .all, includeWorkerCommands: effectiveIncludeWorkers)
+        let activeToolFilter = state.activityFilter == .commands ? state.activityToolFilter : .all
+        let isFiltered = activeToolFilter != .all || effectiveIncludeWorkers
+        let activeCount = activeToolFilter == .all
+            ? totalCount
+            : commandsStore.count(for: activeToolFilter, includeWorkerCommands: effectiveIncludeWorkers)
+
+        return Menu {
+            Section("Tool Type") {
+                Button {
+                    withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                        state.activityToolFilter = .all
+                    }
+                } label: {
+                    let title = totalCount > 0 ? "All Tools (\(totalCount))" : "All Tools"
+                    if activeToolFilter == .all {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: includeWorkerCommands ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 10))
-                        .foregroundStyle(includeWorkerCommands ? Color.accentColor : Color.secondary)
-                    Text("Include Sub-agent Commands (\(commandsStore.workerCommandsCount))")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(includeWorkerCommands ? .primary : .secondary)
+
+                ForEach(PCodeActivityToolKind.allCases, id: \.self) { kind in
+                    let filter = PCodeActivityToolFilter.kind(kind)
+                    let count = commandsStore.count(for: filter, includeWorkerCommands: effectiveIncludeWorkers)
+                    if count > 0 || activeToolFilter == filter {
+                        Button {
+                            withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                                state.activityFilter = .commands
+                                state.activityToolFilter = filter
+                            }
+                        } label: {
+                            let title = count > 0 ? "\(kind.title) (\(count))" : kind.title
+                            if activeToolFilter == filter {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Label(title, systemImage: kind.systemImage)
+                            }
+                        }
+                    }
                 }
+            }
+
+            if servers.count >= 2 {
+                Section("MCP Servers") {
+                    ForEach(servers, id: \.server) { entry in
+                        let filter = PCodeActivityToolFilter.mcpServer(entry.server)
+                        Button {
+                            withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                                state.activityFilter = .commands
+                                state.activityToolFilter = filter
+                            }
+                        } label: {
+                            let title = "\(entry.server) (\(entry.count))"
+                            if activeToolFilter == filter {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Label(title, systemImage: "puzzlepiece.extension")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if commandsStore.workerCommandsCount > 0 || includeWorkerCommands {
+                Divider()
+                Button {
+                    withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                        if state.activityFilter != .commands {
+                            state.activityFilter = .commands
+                            state.activityToolFilter = .all
+                            includeWorkerCommands = true
+                        } else {
+                            includeWorkerCommands.toggle()
+                        }
+                    }
+                } label: {
+                    let title = "Include Sub-agent Tools (\(commandsStore.workerCommandsCount))"
+                    if effectiveIncludeWorkers {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+
+            if isFiltered {
+                Divider()
+                Button("Reset Filters") {
+                    withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                        state.activityToolFilter = .all
+                        includeWorkerCommands = false
+                    }
+                }
+            }
+        } label: {
+            if activeToolFilter != .all {
+                HStack(spacing: 3.5) {
+                    Image(systemName: activeToolFilter.systemImage)
+                        .font(.system(size: 9.5, weight: .medium))
+                    Text(activeToolFilter.title)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+                    if activeCount > 0 {
+                        Text("\(activeCount)")
+                            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(Color.accentColor.opacity(0.8))
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(Color.accentColor.opacity(0.75))
+                }
+                .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 7)
-                .padding(.vertical, 3)
+                .frame(height: 20)
                 .background(
                     Capsule()
-                        .fill(Color.primary.opacity(includeWorkerCommands ? (isDark ? 0.12 : 0.08) : (isDark ? 0.05 : 0.03)))
+                        .fill(Color.accentColor.opacity(isDark ? 0.18 : 0.12))
                 )
+                .contentShape(Rectangle())
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 10, weight: .medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(isFiltered ? Color.accentColor.opacity(0.75) : Color.secondary.opacity(0.6))
+                }
+                .foregroundStyle(isFiltered ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(isFiltered ? Color.accentColor.opacity(isDark ? 0.16 : 0.10) : Color.clear)
+                )
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            Spacer(minLength: 4)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(
+            activeToolFilter != .all
+                ? "Filtered to \(activeToolFilter.title)"
+                : (kinds.count > 1 ? "Filter tools by type" : "Filter tools")
+        )
+        .accessibilityLabel("Filter tools")
+        .accessibilityValue(activeToolFilter.title)
     }
 
     private func toolbar(entries: [PCodeActivityEntry], outline: PCodeAgentOutline) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             PCodeInspectorSegments(
                 segments: [
                     .init(value: PCodeActivityFilter.all, title: PCodeActivityFilter.all.title),
@@ -1057,6 +1199,10 @@ struct PCodeInspectorActivityView: View {
                 }
                 .transition(.opacity)
                 .accessibilityElement(children: .combine)
+            }
+
+            if showToolFilterMenu {
+                toolFilterMenu
             }
 
             if !entries.isEmpty {
@@ -1172,9 +1318,11 @@ struct PCodeInspectorActivityView: View {
                     scroll(proxy, to: id, animated: true)
                 }
                 .onChange(of: state.activityRevealToken) { _ in
-                    focusAgent(state.focusedAgentID)
-                    focusCommand(state.focusedCommandID)
-                    scroll(proxy, to: selectedEntryID, animated: true)
+                    // Defer one tick so filter resets (e.g. widening `activityToolFilter`) mount
+                    // the target row in `LazyVStack` before scrolling.
+                    DispatchQueue.main.async {
+                        scroll(proxy, to: selectedEntryID, animated: true)
+                    }
                 }
             }
         }
@@ -1263,6 +1411,15 @@ struct PCodeInspectorActivityView: View {
             : agentsStore.agent(for: item.parentCallID)?.workerID
         let prominence = PCodeActivityRowProminence.forCommand(
             status: item.status, elapsedSeconds: item.elapsedSeconds)
+        let helpText: String = {
+            if item.isShell {
+                return Self.fullCommand(item)
+            }
+            if let subtitle = item.displaySubtitle {
+                return "\(item.displayTitle) — \(subtitle)"
+            }
+            return item.displayTitle
+        }()
         return PCodeActivityCard(
             isSelected: selectedEntryID == PCodeActivityEntry.id(command: item.id),
             isExpanded: isExpanded,
@@ -1271,10 +1428,10 @@ struct PCodeInspectorActivityView: View {
         ) {
             PCodeActivityRowHeader(
                 title: item.displayTitle,
-                subtitle: nil,
-                titleIsCode: true,
-                kindSystemImage: "terminal",
-                kindLabel: item.isBackgroundJob ? "Background job" : "Command",
+                subtitle: item.displaySubtitle,
+                titleIsCode: item.titleIsCode,
+                kindSystemImage: item.kindSystemImage,
+                kindLabel: item.kindAccessibilityLabel,
                 statusLabel: Self.statusLabel(for: item),
                 isExpanded: isExpanded,
                 prominence: prominence,
@@ -1283,21 +1440,36 @@ struct PCodeInspectorActivityView: View {
                     if let parentWorkerID, !parentWorkerID.isEmpty {
                         PCodeActivityChip(text: parentWorkerID)
                     }
-                    if item.isBackgroundJob {
+                    if item.isShell && item.isBackgroundJob {
                         PCodeActivityChip(text: "BG")
                     }
-                    if let code = item.exitCode, code != 0 {
+                    if item.isShell, let code = item.exitCode, code != 0 {
                         PCodeActivityChip(text: "exit \(code)", tint: item.status == .failed ? .red : .orange)
                     }
                     commandElapsedLabel(for: item)
                 },
                 action: { toggleCommand(item) }
             )
-            // The title is cut to one line: hovering shows the whole command, and the menu copies it.
-            .help(Self.fullCommand(item))
+            // The title is cut to one line: hovering shows the whole command/call, and the menu copies it.
+            .help(helpText)
             .contextMenu {
                 Button("Show in Transcript") { actions.revealInTranscript(item.id) }
-                Button("Copy Command") { actions.copyToClipboard(Self.fullCommand(item)) }
+                if item.isShell {
+                    Button("Copy Command") { actions.copyToClipboard(Self.fullCommand(item)) }
+                } else {
+                    let formattedArgs = PCodeInspectorCommandsStore.formattedArguments(
+                        item.arguments, unwrapMCPCall: item.isMCPProxyCall
+                    )
+                    if !formattedArgs.isEmpty {
+                        Button("Copy Arguments") { actions.copyToClipboard(formattedArgs) }
+                    }
+                }
+                let outputText = resolvedSpilledCommandOutputs[item.id] ?? item.output
+                if !outputText.isEmpty {
+                    Button(item.isShell ? "Copy Output" : "Copy Result") {
+                        actions.copyToClipboard(outputText)
+                    }
+                }
             }
         } detail: {
             commandDetailPane(for: item)
@@ -1331,20 +1503,38 @@ struct PCodeInspectorActivityView: View {
         if state.focusedCommandID != item.id {
             state.focusedCommandID = item.id
         }
+        if state.focusedAgentID != nil {
+            state.focusedAgentID = nil
+        }
     }
 
     private var emptyState: some View {
-        let (icon, title, detail): (String, String, String) = {
+        let (icon, title, detail, canResetFilter): (String, String, String, Bool) = {
             switch state.activityFilter {
             case .all:
                 return ("bolt.horizontal", "No activity yet",
-                        "Sub-agents and shell commands the session runs appear here, live.")
+                        "Sub-agents, shell commands, and MCP tools the session runs appear here, live.", false)
             case .agents:
                 return ("person.2", "No sub-agents",
-                        "Sub-agents appear here when the model delegates a task.")
+                        "Sub-agents appear here when the model delegates a task.", false)
             case .commands:
-                return ("terminal", "No commands yet",
-                        "Shell commands and background jobs appear here with live output.")
+                switch state.activityToolFilter {
+                case .all:
+                    return ("wrench.and.screwdriver", "No tools yet",
+                            "Shell commands, MCP calls, and other external tools appear here with live output.", false)
+                case .kind(.shell):
+                    return ("terminal", "No shell commands",
+                            "Shell commands and background jobs appear here with live output.", true)
+                case .kind(.mcp):
+                    return ("puzzlepiece.extension", "No MCP calls",
+                            "MCP server searches and tool calls appear here with inputs and results.", true)
+                case .kind(.other):
+                    return ("wrench.and.screwdriver", "No other tools",
+                            "Web searches, code runs, workflows, and extension tools appear here.", true)
+                case .mcpServer(let server):
+                    return ("puzzlepiece.extension", "No \(server) calls",
+                            "Calls to the \(server) MCP server appear here.", true)
+                }
             }
         }()
         return VStack(spacing: 8) {
@@ -1359,6 +1549,16 @@ struct PCodeInspectorActivityView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 250)
+            if canResetFilter && (!commandsStore.mainSessionCommands.isEmpty || (includeWorkerCommands && !commandsStore.commands.isEmpty)) {
+                Button("Show All Tools") {
+                    withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                        state.activityToolFilter = .all
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(24)
@@ -1395,6 +1595,9 @@ struct PCodeInspectorActivityView: View {
                 state.activityFilter = .commands
             }
             includeWorkerCommands = true
+        }
+        if state.activityFilter == .commands && !state.activityToolFilter.matches(command) {
+            state.activityToolFilter = .all
         }
         pendingFocusEntryID = nil
         selectedEntryID = PCodeActivityEntry.id(command: targetID)
