@@ -622,9 +622,10 @@ struct PCodeNativeSessionPaneContent: View {
                         .overlay(alignment: .topLeading) {
                             if interactive {
                                 PCodeComposerCompletionLayer(
-                                    session: session,
                                     completion: session.completion,
-                                    maxWidth: cardWidth)
+                                    maxWidth: cardWidth,
+                                    anchorX: { session.menuAnchorX() },
+                                    onAccept: { session.takeRow($0) })
                             }
                         }
                         .zIndex(2)
@@ -1815,13 +1816,15 @@ private struct PCodeMCPPopover: View {
     }
 }
 
-/// The composer's completion menu, hung above the card from where the completed word
-/// starts, in the same rows as the terminal editor's (`PCodeCompletionList`).
-private struct PCodeComposerCompletionLayer: View {
+/// A native composer's completion menu, hung above the input card from where the
+/// completed word starts, in the same rows as the terminal editor's (`PCodeCompletionList`).
+/// Shared by the main composer and the `/btw` side chat's mini-composer.
+struct PCodeComposerCompletionLayer: View {
     @EnvironmentObject var ghostty: Ghostty.App
-    let session: PCodeComposerSession
     @ObservedObject var completion: PCodeComposerCompletion
     let maxWidth: CGFloat
+    let anchorX: () -> CGFloat?
+    let onAccept: (Int) -> Void
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1837,7 +1840,7 @@ private struct PCodeComposerCompletionLayer: View {
                     let width = maxWidth > 0 ? min(size.width, maxWidth) : size.width
                     let boxSize = CGSize(width: width, height: size.height)
                     // The card's text starts at its own inset; the list's text lines up with the word.
-                    let rawX = (session.menuAnchorX() ?? 0)
+                    let rawX = (anchorX() ?? 0)
                         - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding
                     let x = min(max(0, rawX), max(0, maxWidth - width))
                     let shape = RoundedRectangle(cornerRadius: PCodeCompletionLayer.cornerRadius, style: .continuous)
@@ -1847,7 +1850,7 @@ private struct PCodeComposerCompletionLayer: View {
                         revision: completion.revision,
                         theme: theme,
                         rowHeight: rowHeight,
-                        onAccept: { session.takeRow($0) })
+                        onAccept: onAccept)
                         .frame(width: boxSize.width, height: boxSize.height)
                         .background(ghostty.config.backgroundColor)
                         .clipShape(shape)
