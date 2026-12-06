@@ -884,10 +884,12 @@ final class PCodeComposerSession: ObservableObject {
         startDebugPlanFeed()
         asides = [:]
         asideOrder = []
-        for aside in (welcome["asides"] as? [[String: Any]]) ?? [] {
-            if let id = aside["id"] as? String {
-                asides[id] = aside
-                asideOrder.append(id)
+        if !isConductor {
+            for aside in (welcome["asides"] as? [[String: Any]]) ?? [] {
+                if let id = aside["id"] as? String {
+                    asides[id] = aside
+                    asideOrder.append(id)
+                }
             }
         }
         next.applyAsides(asides)
@@ -1072,6 +1074,7 @@ final class PCodeComposerSession: ObservableObject {
             next.plan = PCodePlanItem.decode(args.first)
             setState(next)
         case "aside_changed", "aside_answered":
+            guard !isConductor else { return }
             guard let aside = args.first as? [String: Any], let id = aside["id"] as? String else { return }
             if asides[id] == nil { asideOrder.append(id) }
             asides[id] = aside

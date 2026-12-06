@@ -1617,3 +1617,25 @@ async def test_conductor_omits_and_rejects_btw() -> None:
     )
     controller.restore_side_threads()
     assert controller.asides.items == []
+
+    # Remote terminal attached to Conductor omits /btw from slash completion
+    # while keeping inline $MODEL / +EFFORT completion in regular prompts.
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from pcode.commands import SlashCompleter
+    from pcode.remote import RemoteController
+
+    remote = RemoteController(_DummyView(), Activity())
+    state = controller.session_state()
+    state["models"] = ["anthropic:claude-opus", "openai:gpt-5"]
+    remote.apply_state(state)
+    completer = SlashCompleter(remote.registry)
+    assert list(completer.get_completions(Document("/bt"), CompleteEvent())) == []
+    assert list(completer.get_completions(Document("/btw $cl"), CompleteEvent())) == []
+    assert [
+        c.text for c in completer.get_completions(Document("check this $gpt"), CompleteEvent())
+    ] == ["$openai:gpt-5"]
+    assert [c.text for c in completer.get_completions(Document("check +hi"), CompleteEvent())] == [
+        "high"
+    ]

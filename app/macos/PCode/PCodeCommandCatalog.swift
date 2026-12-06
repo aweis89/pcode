@@ -258,14 +258,14 @@ struct PCodeCommandCatalog: Equatable, Sendable {
     /// `_names_targets`: the text ends in a `$`/`+` word in a prompt or `/btw`,
     /// not in a `!command` (whose `$` is the shell's) or another slash command.
     private func namesTargets(_ text: String) -> Bool {
-        guard Self.typedWord(text) != nil, !text.drop(while: \.isWhitespace).hasPrefix("!") else { return false }
+        guard let word = Self.typedWord(text), !text.drop(while: \.isWhitespace).hasPrefix("!") else { return false }
         let btw = find("/btw").flatMap { ($0.models || $0.completer != nil) ? $0 : nil }
         if text.hasPrefix("/") {
             guard let btw else { return false }
             let first = text.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
             return ([btw.name] + btw.aliases).contains(first)
         }
-        return btw != nil || !snapshot.models.isEmpty
+        return btw != nil || !snapshot.models.isEmpty || word.hasPrefix("+")
     }
 
     /// `pcode.preferences.EFFORTS`, which `+effort` words complete from.

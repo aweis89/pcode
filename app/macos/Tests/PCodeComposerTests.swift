@@ -915,8 +915,18 @@ struct PCodeComposerTests {
         #expect(session.toast == "/btw is not supported in Conductor.")
         #expect(!session.btwDrawer.isOpen)
 
-        session.asideChanged(["id": "a1", "thread": "t1", "status": "answered", "read": false], answered: true)
+        session.receive("aside_changed", [["id": "a1", "thread": "t1", "status": "answered", "read": false]], [:])
+        #expect(session.asides.isEmpty)
+        #expect(session.btwThreadCount == 0)
         #expect(!session.btwDrawer.isOpen)
+
+        // Live `/help` catalog also excludes `/btw` even if an older host's `session_state` listed it.
+        if let raw = try JSONSerialization.jsonObject(with: Data(PCodeCommandCatalogTests.sessionState.utf8)) as? [String: Any] {
+            session.receive("session_state", [raw], [:])
+        }
+        let helpCatalog = PCodeNativeCommands.Context.live(session: session, client: nil).catalog()
+        #expect(helpCatalog.find("/btw") == nil)
+        #expect(helpCatalog.find("/compact") != nil)
     }
 
     @Test func btwPillsTargetWord() {

@@ -201,6 +201,13 @@ struct PCodeCommandCatalogTests {
         #expect(texts(catalog.completions(before: "why +hi")) == ["high"])
         #expect(catalog.completions(before: "!echo $gpt").isEmpty)
         #expect(catalog.completions(before: "/compact $gpt").isEmpty)
+
+        // Even before `models` has loaded, `+effort` words still complete in Conductor prompts.
+        let preModelCatalog = PCodeCommandCatalog(
+            snapshot: PCodeCommandCatalog.Snapshot(commands: snapshot.commands, models: []),
+            excludedCommands: PCodeCommandCatalog.conductorExcludedCommands)
+        #expect(texts(preModelCatalog.completions(before: "why +hi")) == ["high"])
+        #expect(preModelCatalog.completions(before: "/btw +hi").isEmpty)
     }
 
     @Test func saveWithUpdateLastFalsePreservesGlobalLastSnapshot() throws {

@@ -846,6 +846,7 @@ class SessionController:
             *self._resource_commands(),
         ):
             self.registry.register(command)
+        self.registry.target_completer = self.aside_completions
 
     def _aside_commands(self) -> tuple[Command, ...]:
         """The side thread command (`/btw`, alias `/side`)."""
