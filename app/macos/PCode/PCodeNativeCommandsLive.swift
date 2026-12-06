@@ -31,7 +31,10 @@ extension PCodeNativeCommands.Context {
             hostID: session.hostID,
             state: { session.state },
             catalog: {
-                PCodeCommandCatalog(snapshot: PCodeCommandCatalog.Snapshot(sessionState: session.sessionState) ?? .init())
+                let excluded = session.isConductor ? PCodeCommandCatalog.conductorExcludedCommands : []
+                return PCodeCommandCatalog(
+                    snapshot: PCodeCommandCatalog.Snapshot(sessionState: session.sessionState) ?? .init(),
+                    excludedCommands: excluded)
             },
             transcript: { [weak pane] in
                 PCodeNativeCommands.messages(pane?.transcriptScrollView?.transcriptDocumentView.items ?? [])
