@@ -770,7 +770,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var stickyBottom = PCodeStickyBottomState()
     private(set) var selection: PCodeTranscriptSelection? {
         didSet {
-            if selection != oldValue, window != nil {
+            // A plain click sets a collapsed selection on mouseDown and clears it
+            // on mouseUp; neither changes the selected text, so don't notify.
+            let effective = selection.flatMap { $0.isEmpty ? nil : $0 }
+            let previous = oldValue.flatMap { $0.isEmpty ? nil : $0 }
+            if effective != previous, window != nil {
                 NSAccessibility.post(element: self, notification: .selectedTextChanged)
             }
         }

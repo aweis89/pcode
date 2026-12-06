@@ -2202,15 +2202,22 @@ struct PCodeTranscriptTests {
             anchor: .init(itemIndex: 0, utf16Offset: 6),
             focus: .init(itemIndex: 0, utf16Offset: 11)))
         #expect(doc.accessibilitySelectedText() == "world")
-        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 6, length: 5))
+        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 5))
 
         // Cross-item selection.
         doc.setSelection(PCodeTranscriptSelection(
             anchor: .init(itemIndex: 0, utf16Offset: 6),
             focus: .init(itemIndex: 1, utf16Offset: 6)))
+        // The range length always matches the selected text's UTF-16 length.
         #expect(doc.accessibilitySelectedText() == "world\n\nSecond")
-        #expect(doc.accessibilitySelectedTextRange().location == 6)
-        #expect(doc.accessibilitySelectedTextRange().length == 12)
+        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 13))
+
+        // A collapsed selection (what mouseDown sets) reads as empty.
+        doc.setSelection(PCodeTranscriptSelection(
+            anchor: .init(itemIndex: 0, utf16Offset: 3),
+            focus: .init(itemIndex: 0, utf16Offset: 3)))
+        #expect(doc.accessibilitySelectedText() == "")
+        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
 
         // Cleared selection resets back to empty string and zero range.
         doc.setSelection(nil)
@@ -2261,6 +2268,15 @@ struct PCodeTranscriptTests {
         _ = window.makeFirstResponder(nil)
         #expect(view.accessibilitySelectedText() == "")
         #expect(view.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
+
+        // Markdown hard breaks (U+2028) come out as newlines.
+        view.update(
+            attributedText: NSAttributedString(string: "one\u{2028}two", attributes: [.font: NSFont.systemFont(ofSize: 14)]),
+            isDark: true,
+            onOpenURL: nil)
+        view.selectAll(nil)
+        #expect(view.accessibilitySelectedText() == "one\ntwo")
+        #expect(view.accessibilitySelectedTextRange() == NSRange(location: 0, length: 7))
     }
 
     @Test @MainActor func shortTranscriptWithBottomContentInsetDoesNotScrollTopOffscreen() {

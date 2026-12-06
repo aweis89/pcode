@@ -994,7 +994,9 @@ final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations, PCodeP
               range.length > 0,
               NSMaxRange(range) <= attributedText.length
         else { return "" }
+        // Markdown hard breaks render as U+2028; pasted text needs `\n` (same UTF-16 length).
         return (attributedText.string as NSString).substring(with: range)
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
     }
 
     func update(attributedText: NSAttributedString, isDark: Bool, onOpenURL: ((URL) -> Void)?) {
