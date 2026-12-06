@@ -288,7 +288,8 @@ private final class PCodeGyroSpinnerNSView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        spinnerLayer.isGeometryFlipped = true
+        // Inherits `isFlipped = true` from the view's backing layer so `contentsAreFlipped()`
+        // stays true and `PCodeGyroSpinnerLayer.draw(in:)` receives y-down coordinates.
         spinnerLayer.isOpaque = false
         spinnerLayer.needsDisplayOnBoundsChange = true
         layer?.addSublayer(spinnerLayer)

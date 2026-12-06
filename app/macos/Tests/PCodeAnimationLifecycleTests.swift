@@ -377,4 +377,73 @@ struct PCodeAnimationLifecycleTests {
 
         view.teardown()
     }
+
+    @MainActor @Test func morphSpinnerSublayerInheritsFlippedCoordinatesWithoutDoubleFlip() {
+        let view = PCodeMorphSpinnerNSView(frame: NSRect(x: 0, y: 0, width: 28, height: 22))
+        let sublayer = view.layer?.sublayers?.first
+        #expect(sublayer != nil)
+        #expect(sublayer?.contentsAreFlipped() == true)
+        view.teardown()
+    }
+
+    @MainActor @Test func windowActivityMonitorDeliversSingleInitialCallbackOnRegistration() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let monitor = PCodeWindowActivityMonitor.forWindow(window)
+        monitor.setStateForTesting(.active)
+        final class Owner {}
+        let owner = Owner()
+        var received: [PCodeWindowActivityState] = []
+        let token = monitor.addObserver(owner: owner) { state in
+            received.append(state)
+        }
+        #expect(received == [.active])
+        monitor.removeObserver(token)
+        monitor.setStateForTesting(nil)
+    }
+
+    @MainActor @Test func shimmerLabelRecoversSweepWidthAfterTransientZeroWidthLayout() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 60),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let monitor = PCodeWindowActivityMonitor.forWindow(window)
+        monitor.setStateForTesting(.active)
+
+        let view = PCodeShimmerLabelNSView(frame: NSRect(x: 0, y: 0, width: 120, height: 16))
+        window.contentView?.addSubview(view)
+        view.update(
+            text: "Waiting for model",
+            fontSize: 11.5,
+            fontWeight: .medium,
+            baseColor: .secondaryLabelColor,
+            highlightColor: .white,
+            steadyColor: .labelColor,
+            isLight: false,
+            shimmerEnabled: true,
+            environmentOnScreen: true
+        )
+        view.layout()
+
+        // Transient zero-width layout pass must not leave the sweep pinned to 1pt once width returns.
+        view.frame = NSRect(x: 0, y: 0, width: 0, height: 16)
+        view.layout()
+        view.frame = NSRect(x: 0, y: 0, width: 120, height: 16)
+        view.layout()
+
+        let gradientLayer = view.layer?.sublayers?.first?.sublayers?.first
+        let anim = gradientLayer?.animation(forKey: "pcode.shimmer.sweep") as? CABasicAnimation
+        #expect(anim != nil)
+        let toVal = (anim?.toValue as? Double) ?? 0
+        #expect(abs(toVal - 1.35 * 120.0) < 1.0)
+
+        view.teardown()
+        monitor.setStateForTesting(nil)
+    }
 }

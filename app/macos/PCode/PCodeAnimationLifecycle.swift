@@ -184,9 +184,9 @@ final class PCodeWindowActivityMonitor {
         handler: @escaping (PCodeWindowActivityState) -> Void
     ) -> UUID {
         pruneDeadObservers()
+        refresh()
         let id = UUID()
         entries.append(Entry(id: id, owner: owner, handler: handler))
-        refresh()
         handler(state)
         return id
     }
@@ -264,9 +264,9 @@ final class PCodeReduceMotionMonitor {
     @discardableResult
     func addObserver(owner: AnyObject, handler: @escaping (Bool) -> Void) -> UUID {
         entries.removeAll { $0.owner == nil }
+        refresh()
         let id = UUID()
         entries.append(Entry(id: id, owner: owner, handler: handler))
-        refresh()
         handler(reduceMotion)
         return id
     }
@@ -929,6 +929,7 @@ final class PCodeShimmerLabelNSView: NSView {
     private var lastRenderedBounds: CGSize = .zero
     private var lastRenderedScale: CGFloat = 0
     private var lastRenderedText: String = ""
+    private var lastAnimationWidth: CGFloat = 0
 
     override var isFlipped: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -961,6 +962,7 @@ final class PCodeShimmerLabelNSView: NSView {
             respectsReduceMotion: true,
             makeAnimation: { [weak self] _ in
                 let width = max(1, self?.bounds.width ?? 1)
+                self?.lastAnimationWidth = width
                 let anim = CABasicAnimation(keyPath: "position.x")
                 anim.fromValue = -0.35 * width
                 anim.toValue = 1.35 * width
@@ -1044,7 +1046,6 @@ final class PCodeShimmerLabelNSView: NSView {
 
     override func layout() {
         super.layout()
-        let widthChanged = abs(bounds.width - lastRenderedBounds.width) > 0.5
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         containerLayer.frame = bounds
@@ -1054,7 +1055,7 @@ final class PCodeShimmerLabelNSView: NSView {
         CATransaction.commit()
 
         rebuildTextMaskIfNeeded(force: false)
-        if widthChanged {
+        if bounds.width > 0.5 && abs(bounds.width - lastAnimationWidth) > 0.5 {
             animationController?.restartIfRunning()
         }
     }
@@ -1172,6 +1173,7 @@ final class PCodePulseDotNSView: NSView {
     private var animationController: PCodeRepeatingAnimationController?
     private let minOpacity: Float
     private let duration: TimeInterval
+    private var configuredDiameter: CGFloat = 0
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1224,6 +1226,7 @@ final class PCodePulseDotNSView: NSView {
     }
 
     func update(pulsing: Bool, diameter: CGFloat, environmentOnScreen: Bool) {
+        configuredDiameter = diameter
         animationController?.setEnvironmentVisible(environmentOnScreen)
         animationController?.setRequested(pulsing)
         applyLayoutAndColor(diameter: diameter)
@@ -1231,7 +1234,8 @@ final class PCodePulseDotNSView: NSView {
 
     override func layout() {
         super.layout()
-        applyLayoutAndColor(diameter: min(bounds.width, bounds.height))
+        let effective = configuredDiameter > 0 ? configuredDiameter : min(bounds.width, bounds.height)
+        applyLayoutAndColor(diameter: effective)
     }
 
     override func viewDidChangeEffectiveAppearance() {

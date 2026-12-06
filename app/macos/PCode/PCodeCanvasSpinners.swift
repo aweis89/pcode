@@ -209,6 +209,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
     private var reduceMotion: Bool = false
     private var windowState: PCodeWindowActivityState = .hidden
     private var hasRenderedOnce = false
+    private var lastRenderedSize: CGSize = .zero
 
     private weak var monitor: PCodeWindowActivityMonitor?
     private var monitorToken: UUID?
@@ -300,7 +301,9 @@ final class PCodeCanvasSpinnerHostView: NSView {
         CATransaction.setDisableActions(true)
         contentLayer.frame = bounds.insetBy(dx: -Self.bleed, dy: -Self.bleed)
         CATransaction.commit()
-        if !hasRenderedOnce && bounds.width > 0.5 && bounds.height > 0.5 {
+        let sizeChanged = abs(bounds.width - lastRenderedSize.width) > 0.5
+            || abs(bounds.height - lastRenderedSize.height) > 0.5
+        if (!hasRenderedOnce || sizeChanged) && bounds.width > 0.5 && bounds.height > 0.5 {
             renderFrame(at: CFAbsoluteTimeGetCurrent())
         }
     }
@@ -400,6 +403,7 @@ final class PCodeCanvasSpinnerHostView: NSView {
         renderer.scale = scale
         if let cgImage = renderer.cgImage {
             hasRenderedOnce = true
+            lastRenderedSize = slotSize
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             contentLayer.contentsScale = scale

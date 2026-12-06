@@ -2677,6 +2677,7 @@ final class PCodeDiffScrollView: PCodeVirtualizedScrollView {
         else {
             if !stickyHeaderView.isHidden {
                 stickyHeaderView.isHidden = true
+                stickyHeaderView.prepareForReuse()
                 lastStickyRowIndex = nil
             }
             return

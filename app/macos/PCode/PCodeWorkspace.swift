@@ -6291,19 +6291,19 @@ final class PCodeWorkspace: ObservableObject {
     /// windows do: a hidden session must not keep drawing frames that
     /// compete with the one being watched.
     func syncOcclusion() {
-        let windowVisible = windowVisible()
         let nextActivityState: PCodeWindowActivityState = {
+            guard windowVisible() else { return .hidden }
             if let window {
-                let live = MainActor.assumeIsolated {
+                return MainActor.assumeIsolated {
                     PCodeWindowActivityState.current(for: window)
                 }
-                return windowVisible ? (live.isVisible ? live : .inactiveVisible) : .hidden
             }
-            return windowVisible ? .active : .hidden
+            return .active
         }()
         let wasVisible = windowVisibility.onScreen
         windowVisibility.update(activityState: nextActivityState)
-        if !wasVisible && windowVisible {
+        let isVisible = nextActivityState.isVisible
+        if !wasVisible && isVisible {
             // The periodic history reload skips a hidden window: catch up now.
             if hasRestored, !restoring,
                Date().timeIntervalSince(lastHistoryReload) >= Self.historyReconcileInterval {
@@ -6312,7 +6312,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         let peekedPaneID = peek.target?.paneID
         for pane in panes {
-            let visible = windowVisible && (pane.id == selected || pane.id == peekedPaneID)
+            let visible = isVisible && (pane.id == selected || pane.id == peekedPaneID)
             for view in pane.surfaces {
                 // Always sent: a new surface's flag starts false while its
                 // renderer starts visible, so comparing would skip hiding it.
@@ -12531,8 +12531,8 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
         let activityMonitor = PCodeWindowActivityMonitor.forWindow(window)
         windowActivityMonitor = activityMonitor
-        windowActivityToken = activityMonitor.addObserver(owner: self) { [weak self] state in
-            self?.workspace.windowVisibility.update(activityState: state)
+        windowActivityToken = activityMonitor.addObserver(owner: self) { [weak self] _ in
+            self?.workspace.syncOcclusion()
         }
         // A light/dark switch (`theme = light:…,dark:…`) reloads the config;
         // the titlebar and any gap must take the new background too.

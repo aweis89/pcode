@@ -499,7 +499,8 @@ final class PCodeMorphSpinnerNSView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = false
-        spinnerLayer.isGeometryFlipped = true
+        // Inherits `isFlipped = true` from the view's backing layer so `contentsAreFlipped()`
+        // stays true and `PCodeMorphSpinnerLayer.draw(in:)` receives y-down coordinates.
         spinnerLayer.isOpaque = false
         spinnerLayer.needsDisplayOnBoundsChange = true
         layer?.addSublayer(spinnerLayer)
