@@ -155,7 +155,8 @@ def test_each_new_session_is_forked_from_the_spare_with_its_own_environment(host
             assert entry.log == str(log)
             assert entry.pid == process.pid
             assert Path(entry.workspace) == workspace.resolve()
-            assert "serving" in log.read_text()
+            # The socket is up before `serving` is logged, so wait for the line too.
+            _wait_for(lambda: "serving" in log.read_text(), "host never logged serving")
             # Its own session, so signals for the spare's group never reach it.
             assert os.getsid(process.pid) == process.pid
             # Told apart from the spare in `ps`, still matched as a host.
