@@ -56,7 +56,9 @@ def fake_agy(tmp_path, monkeypatch):
     def received(method: str | None = None) -> list[dict]:
         if not log.exists():
             return []
-        entries = [json.loads(line) for line in log.read_text().splitlines()]
+        # The fake may be mid-write: only lines it has finished are entries.
+        complete = log.read_text().split("\n")[:-1]
+        entries = [json.loads(line) for line in complete if line]
         return [e for e in entries if method is None or e.get("method") == method]
 
     return received
