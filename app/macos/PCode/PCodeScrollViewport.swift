@@ -15,7 +15,7 @@ extension NSView {
     var pcodeClipViewportRect: CGRect {
         guard let clipView = enclosingScrollView?.contentView else { return visibleRect }
         let rect = convert(clipView.bounds, from: clipView).intersection(bounds)
-        return rect.isNull ? .zero : rect
+        return rect.isEmpty ? .zero : rect
     }
 
     /// Expands an AppKit `prepareContent(in:)` rect to always cover at least
@@ -70,13 +70,17 @@ class PCodeVirtualizedScrollView: NSScrollView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil {
+        if window != nil, !bounds.isEmpty {
+            layoutVirtualizedContent()
             virtualizedDocument?.reconcileVirtualizedViewport()
         }
     }
 
     override func viewDidUnhide() {
         super.viewDidUnhide()
-        virtualizedDocument?.reconcileVirtualizedViewport()
+        if !bounds.isEmpty {
+            layoutVirtualizedContent()
+            virtualizedDocument?.reconcileVirtualizedViewport()
+        }
     }
 }

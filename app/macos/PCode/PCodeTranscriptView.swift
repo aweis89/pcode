@@ -4643,9 +4643,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             rawOriginY = clipView.bounds.origin.y + scrollOriginDelta
         }
 
+        let wasApplyingDocumentHeight = isApplyingDocumentHeight
         isApplyingDocumentHeight = true
         defer {
-            isApplyingDocumentHeight = false
+            isApplyingDocumentHeight = wasApplyingDocumentHeight
             lastClipOriginY = clipView.bounds.origin.y
             // A fold or collapse can bring a scrolled-up reader back near the bottom.
             refreshJumpToBottomVisibility()

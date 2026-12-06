@@ -6442,6 +6442,12 @@ struct PCodeTranscriptTests {
         let prepared = doc.pcodeEffectivePrepareRect(for: .zero)
         #expect(prepared == viewport)
 
+        // Effective prepare rect with a partial strip must union with the full clip viewport.
+        let strip = CGRect(x: 0, y: 900, width: 420, height: 150)
+        let unioned = doc.pcodeEffectivePrepareRect(for: strip)
+        #expect(abs(unioned.minY - 900) <= 0.5)
+        #expect(abs(unioned.maxY - 1800) <= 0.5)
+
         // Disjoint clip and view bounds must clamp to `.zero`, never `CGRect.null`.
         let offscreenChild = NSView(frame: CGRect(x: 0, y: 0, width: 420, height: 100))
         doc.addSubview(offscreenChild)
@@ -6449,9 +6455,51 @@ struct PCodeTranscriptTests {
         #expect(!disjoint.isNull)
         #expect(disjoint == .zero)
 
+        // Degenerate zero-width and zero-height intersections must normalize to `.zero`
+        // (and pcodeEffectivePrepareRect must fall back to a non-empty requestedRect).
+        let zeroWidthChild = NSView(frame: CGRect(x: 0, y: 1200, width: 0, height: 100))
+        doc.addSubview(zeroWidthChild)
+        #expect(zeroWidthChild.pcodeClipViewportRect == .zero)
+        let fallbackRect = CGRect(x: 0, y: 20, width: 100, height: 80)
+        #expect(zeroWidthChild.pcodeEffectivePrepareRect(for: fallbackRect) == fallbackRect)
+
+        let zeroHeightChild = NSView(frame: CGRect(x: 0, y: 1200, width: 420, height: 0))
+        doc.addSubview(zeroHeightChild)
+        #expect(zeroHeightChild.pcodeClipViewportRect == .zero)
+
         // Standalone view outside an NSScrollView falls back to visibleRect.
         let standalone = NSView(frame: CGRect(x: 0, y: 0, width: 200, height: 150))
         #expect(standalone.pcodeClipViewportRect == standalone.visibleRect)
+    }
+
+    @Test @MainActor func virtualizedScrollViewSyncsWidthAndReconcilesOnWindowAttachAndUnhide() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        let doc = scrollView.transcriptDocumentView
+        let items = (0..<8).map { idx in
+            PCodeTranscriptItem(
+                id: "attach-\(idx)",
+                payload: .prose(markdown: "Line \(idx) content.", referenceDefinitions: "", copyMarkdown: nil),
+                spacingAfter: 10)
+        }
+        doc.setItems(items, pinToBottom: true)
+        #expect(doc.subviews.isEmpty)
+
+        // Give the scroll view a non-zero frame while hidden, then attach to a window and unhide.
+        scrollView.isHidden = true
+        scrollView.frame = CGRect(x: 0, y: 0, width: 420, height: 500)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 420, height: 500),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.isHidden = false
+
+        #expect(abs(doc.frame.width - 420) <= 1)
+        #expect(doc.subviews.count == items.count)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        window.contentView = nil
     }
 
     @Test @MainActor func transcriptMountsRowsWhileAncestorClippedOffscreenBeforeSlideIn() {
