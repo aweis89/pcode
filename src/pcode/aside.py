@@ -47,11 +47,15 @@ ASIDE_FRAMING = (
     "over fresh investigation. Your answer appears in a popup beside the conversation "
     "and is not added to it, so do not address the main agent, continue its task, "
     "or promise work. Tools work normally, but the plan and delegation tools are "
-    "unavailable here. If the user asks to send this thread, or its gist, to the main "
-    "conversation, call send_to_host(target='self', prompt=...) with wait=False. "
+    "unavailable here. "
     # A side agent once quoted the main agent's thinking as a reply the user
     # had been given, and wrote a bug report on that premise.
     "The user may not see thinking, so don't assume they did."
+)
+
+ASIDE_SEND_TO_MAIN_HINT = (
+    " If the user asks to send this thread, or its gist, to the main conversation, "
+    "call send_to_host(target='self', prompt=...) with wait=False."
 )
 
 
@@ -59,20 +63,29 @@ ASIDE_FRAMING = (
 # so this only has to say the same rules still hold.
 FOLLOW_UP_FRAMING = (
     "[Side question follow-up] The user is following up on their side question above. "
-    "The same rules apply: answer only this, briefly; it is not added to the conversation "
-    "unless the user asks you to send it there with "
-    "send_to_host(target='self', prompt=...) and wait=False."
+    "The same rules apply: answer only this, briefly; it is not added to the conversation."
+)
+
+FOLLOW_UP_SEND_TO_MAIN_HINT = (
+    " If the user asks you to send it to the main conversation, call "
+    "send_to_host(target='self', prompt=...) with wait=False."
 )
 
 
-def framed(question: str) -> str:
+def framed(question: str, *, allow_send_to_main: bool = False) -> str:
     """The user message a side question is sent as."""
-    return f"{ASIDE_FRAMING}\n\nQuestion: {question}"
+    header = f"{ASIDE_FRAMING}{ASIDE_SEND_TO_MAIN_HINT}" if allow_send_to_main else ASIDE_FRAMING
+    return f"{header}\n\nQuestion: {question}"
 
 
-def framed_follow_up(question: str) -> str:
+def framed_follow_up(question: str, *, allow_send_to_main: bool = False) -> str:
     """The user message a follow-up to a side answer is sent as."""
-    return f"{FOLLOW_UP_FRAMING}\n\nQuestion: {question}"
+    header = (
+        f"{FOLLOW_UP_FRAMING}{FOLLOW_UP_SEND_TO_MAIN_HINT}"
+        if allow_send_to_main
+        else FOLLOW_UP_FRAMING
+    )
+    return f"{header}\n\nQuestion: {question}"
 
 
 # Asked in the thread, where its questions and answers are, so the summary

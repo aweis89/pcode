@@ -485,7 +485,7 @@ async def _resolve_project_workspace(
         if not expanded.is_dir():
             raise ModelRetry(f"Current project directory does not exist: {default_workspace}")
         workspace = await asyncio.to_thread(resolve_project, expanded.resolve())
-        cond_dir = conductor_state_dir().resolve()
+        cond_dir = conductor_state_dir(create=False).resolve()
         if workspace == cond_dir or cond_dir in workspace.parents:
             raise ModelRetry("Cannot start a project session inside Conductor's state directory.")
         return workspace, None
@@ -544,7 +544,7 @@ async def _resolve_project_workspace(
         )
         raise ModelRetry(f"No known project or existing directory matching {raw!r}. {hint}")
 
-    cond_dir = conductor_state_dir().resolve()
+    cond_dir = conductor_state_dir(create=False).resolve()
     if workspace == cond_dir or cond_dir in workspace.parents:
         raise ModelRetry("Cannot start a project session inside Conductor's state directory.")
     return workspace, app_project_path

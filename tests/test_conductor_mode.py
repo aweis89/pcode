@@ -1070,6 +1070,21 @@ async def test_start_session_schema_and_validation(
     for rel in (".", "..", "./foo", "../sessions", "sub/dir"):
         with pytest.raises(ModelRetry, match="Relative project path"):
             await fn(parent_ctx, project=rel)
+
+    # Even when load_conductor_extensions is given a non-conductor workspace path,
+    # Conductor's start_session still rejects omitted/relative project arguments.
+    loaded_conductor = load_conductor_extensions(
+        proj_a, ExtensionUI(workspace_action=fake_action), session_dir=tmp_path / "sess"
+    )
+    conductor_start = next(
+        cap.get_toolset().tools["start_session"]
+        for cap in loaded_conductor.capabilities
+        if cap.get_toolset() and "start_session" in cap.get_toolset().tools
+    )
+    with pytest.raises(ModelRetry, match="Provide a project"):
+        await conductor_start.function(parent_ctx, project="")
+    with pytest.raises(ModelRetry, match="Relative project path"):
+        await conductor_start.function(parent_ctx, project=".")
     with pytest.raises(ModelRetry, match="does not exist"):
         await fn(parent_ctx, project=str(tmp_path / "missing"))
 

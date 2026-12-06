@@ -223,6 +223,36 @@ class FollowAgent(AbstractCapability):
         return request_context
 
 
+def _agent_has_tool(agent: object, name: str) -> bool:
+    """Whether `agent` currently exposes a tool named `name` (directly or via capabilities)."""
+    seen: set[int] = set()
+
+    def walk(obj: object) -> bool:
+        if obj is None or id(obj) in seen:
+            return False
+        seen.add(id(obj))
+        tools = getattr(obj, "tools", None)
+        if isinstance(tools, dict) and name in tools:
+            return True
+        get_toolset = getattr(obj, "get_toolset", None)
+        if callable(get_toolset):
+            try:
+                if walk(get_toolset()):
+                    return True
+            except TypeError:
+                pass
+        for attr in ("wrapped", "_root_capability", "_function_toolset"):
+            if walk(getattr(obj, attr, None)):
+                return True
+        for attr in ("capabilities", "toolsets"):
+            items = getattr(obj, attr, None)
+            if isinstance(items, (list, tuple)) and any(walk(item) for item in items):
+                return True
+        return False
+
+    return walk(agent)
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -578,6 +608,7 @@ class AgentRuntime:
         fresh: bool = False,
         framing: Callable[[str], str] | None = None,
         headless: bool = False,
+        allow_conductor: bool | None = None,
     ) -> SideReply:
         """Answer `question` beside the conversation, recording nothing.
 
@@ -621,7 +652,7 @@ class AgentRuntime:
         question or follow-up framing; a thread's summary is asked that way.
         """
         from pcode.aside import framed, framed_follow_up
-        from pcode.aside_guard import AsideGuard
+        from pcode.aside_guard import SEND_TO_HOST_TOOL, AsideGuard
 
         agent = self.agent
         inherit = after is not None and not fresh and model is None and settings is None
@@ -671,9 +702,14 @@ class AgentRuntime:
         # question joins that request the way steering does, and the run
         # continues from history instead of adding a message of its own.
         joined = bool(messages) and isinstance(messages[-1], ModelRequest)
-        frame = framing or (framed_follow_up if after is not None else framed)
-        pending = [frame(question)]
-        guard = AsideGuard(headless=headless)
+        if framing is not None:
+            framed_question = framing(question)
+        else:
+            allow_send_to_main = not headless and _agent_has_tool(agent, SEND_TO_HOST_TOOL)
+            frame = framed_follow_up if after is not None else framed
+            framed_question = frame(question, allow_send_to_main=allow_send_to_main)
+        pending = [framed_question]
+        guard = AsideGuard(headless=headless, allow_conductor=allow_conductor)
         capabilities = [guard, TokenAccounting(record=self.totals.add)]
         if joined:
             capabilities.append(Steering(lambda: [pending.pop()] if pending else []))
@@ -927,7 +963,13 @@ class AgentRuntime:
         """
         from pcode.aside import framed_summary, retire_reply
 
-        summary = await self.aside(instructions, report=report, after=reply, framing=framed_summary)
+        summary = await self.aside(
+            instructions,
+            report=report,
+            after=reply,
+            framing=framed_summary,
+            allow_conductor=False,
+        )
         retire_reply(summary, keep=reply)
         # Asked to summarize, the model may hand it over through the tool instead.
         return summary.summary or summary.answer

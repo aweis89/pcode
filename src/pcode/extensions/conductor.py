@@ -188,6 +188,7 @@ async def _resume_session_host(
     my_session: str,
     directory: Path | None = None,
     timeout: float = 60.0,
+    self_hint: str = "",
 ) -> tuple[HostEntry, bool]:
     """Start a headless host for a stopped or historical session in its original workspace."""
     from pcode.host_protocol import find_host, socket_path
@@ -206,7 +207,7 @@ async def _resume_session_host(
         ) from None
 
     if my_session and info.id == my_session:
-        raise ModelRetry("Cannot target the current session.")
+        raise ModelRetry(self_hint or "Cannot target the current session.")
 
     from pcode.conductor_tools import conductor_state_dir
 
@@ -223,7 +224,7 @@ async def _resume_session_host(
         # for the same session share one spawned host instead of racing.
         if running := _find_running(info.id, directory):
             if _is_self(running, my_session):
-                raise ModelRetry("Cannot target the current session.")
+                raise ModelRetry(self_hint or "Cannot target the current session.")
             return running, False
 
         if is_open(session_path):
@@ -320,7 +321,11 @@ async def _ensure_host(
             raise ModelRetry(self_hint or "Cannot target the current session.")
         return entry, False
     return await _resume_session_host(
-        selector, session_dir=session_dir, my_session=my_session, directory=directory
+        selector,
+        session_dir=session_dir,
+        my_session=my_session,
+        directory=directory,
+        self_hint=self_hint,
     )
 
 
@@ -452,16 +457,7 @@ def setup(pcode) -> None:
         if not cleaned:
             raise ModelRetry("Provide a non-empty question.")
         my_session = _self_session(ctx)
-        self_hint = (
-            "Cannot target the current session by host_id; inside /btw, call "
-            "send_to_host(target='self', prompt=..., wait=False) to send a summary "
-            "to this conversation."
-            if _in_interactive_aside(ctx)
-            else ""
-        )
-        entry, resumed = await _ensure_host(
-            target, session_dir=session_dir, my_session=my_session, self_hint=self_hint
-        )
+        entry, resumed = await _ensure_host(target, session_dir=session_dir, my_session=my_session)
         try:
             reply = await remote.request_host(
                 entry,
@@ -516,7 +512,7 @@ def setup(pcode) -> None:
             raise ModelRetry("Provide timeout between 1 and 1800 seconds.")
         my_session = _self_session(ctx)
         self_hint = (
-            "Cannot target the current session by host_id; inside /btw, call "
+            "Cannot target the current session directly; inside /btw, call "
             "send_to_host(target='self', prompt=..., wait=False) to send a summary "
             "to this conversation."
             if _in_interactive_aside(ctx)
@@ -525,7 +521,6 @@ def setup(pcode) -> None:
         entry, resumed = await _ensure_host(
             target, session_dir=session_dir, my_session=my_session, self_hint=self_hint
         )
-
         env_note = (
             "Resumed in another workspace; the host inherited this conductor's environment."
             if resumed and _different_workspace(entry.workspace, own_workspace)
