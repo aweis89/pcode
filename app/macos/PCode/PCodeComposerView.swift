@@ -1358,7 +1358,8 @@ private struct PCodeNativeActivityStrip: View {
                                 text: PCodeComposerStatus.formatElapsed(elapsed),
                                 fontSize: 11,
                                 weight: .regular,
-                                color: NSColor.secondaryLabelColor.withAlphaComponent(0.75)
+                                color: .secondaryLabelColor,
+                                alpha: 0.75
                             )
                         }
                         .fixedSize()

@@ -930,7 +930,7 @@ final class PCodeShimmerLabelNSView: NSView {
     private var lastRenderedScale: CGFloat = 0
     private var lastRenderedText: String = ""
 
-    override var isFlipped: Bool { true }
+    override var isFlipped: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override var intrinsicContentSize: NSSize {
@@ -946,7 +946,6 @@ final class PCodeShimmerLabelNSView: NSView {
         setContentCompressionResistancePriority(.required, for: .vertical)
 
         containerLayer.masksToBounds = true
-        containerLayer.isGeometryFlipped = true
         gradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
         gradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
         gradientLayer.locations = [0.42, 0.50, 0.58]
@@ -1111,8 +1110,7 @@ final class PCodeShimmerLabelNSView: NSView {
               )
         else { return }
 
-        ctx.translateBy(x: 0, y: CGFloat(pixelH))
-        ctx.scaleBy(x: scale, y: -scale)
+        ctx.scaleBy(x: scale, y: scale)
 
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
@@ -1126,7 +1124,7 @@ final class PCodeShimmerLabelNSView: NSView {
         let y = floor((size.height - textHeight) * 0.5)
         let drawRect = CGRect(x: 0, y: y, width: size.width, height: textHeight)
 
-        let graphics = NSGraphicsContext(cgContext: ctx, flipped: true)
+        let graphics = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = graphics
         nsStr.draw(with: drawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
@@ -1438,11 +1436,14 @@ final class PCodePulsingSymbolNSView: NSView {
 // MARK: - AppKit Shared-Clock Elapsed Label
 
 /// Styling returned for a single elapsed duration sample.
+/// Pass `alpha` separately when using dynamic catalog colors (`NSColor.secondaryLabelColor`)
+/// so alpha is applied under the view's drawing appearance rather than eagerly in Light Mode.
 struct PCodeElapsedLabelStyle {
     let text: String
     let fontSize: CGFloat
     let weight: NSFont.Weight
     let color: NSColor
+    var alpha: CGFloat = 1.0
 }
 
 /// AppKit-drawn 1Hz elapsed duration label driven by `PCodeSharedSecondClock`.
@@ -1503,7 +1504,7 @@ final class PCodeElapsedLabelNSView: NSView {
     private var currentStyle: PCodeElapsedLabelStyle?
     private var cachedIntrinsicSize: NSSize = .zero
 
-    override var isFlipped: Bool { true }
+    override var isFlipped: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var intrinsicContentSize: NSSize { cachedIntrinsicSize }
 
@@ -1615,6 +1616,7 @@ final class PCodeElapsedLabelNSView: NSView {
         let prevFont = currentStyle?.fontSize
         let prevWeight = currentStyle?.weight
         let prevColor = currentStyle?.color
+        let prevAlpha = currentStyle?.alpha
         currentStyle = next
 
         let nextSize: NSSize
@@ -1636,7 +1638,8 @@ final class PCodeElapsedLabelNSView: NSView {
             || next?.text != prevText
             || next?.fontSize != prevFont
             || next?.weight != prevWeight
-            || next?.color != prevColor {
+            || next?.color != prevColor
+            || next?.alpha != prevAlpha {
             needsDisplay = true
         }
     }
@@ -1650,9 +1653,12 @@ final class PCodeElapsedLabelNSView: NSView {
 
         let appearance = isLightOverride.flatMap { NSAppearance(named: $0 ? .aqua : .darkAqua) } ?? effectiveAppearance
         appearance.performAsCurrentDrawingAppearance {
+            let resolvedColor = style.alpha < 0.999
+                ? style.color.withAlphaComponent(style.alpha)
+                : style.color
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
-                .foregroundColor: style.color,
+                .foregroundColor: resolvedColor,
                 .paragraphStyle: paragraph,
             ]
             let measured = (style.text as NSString).size(withAttributes: [.font: font])

@@ -839,25 +839,39 @@ struct PCodePhaseText: View {
 
     var body: some View {
         if shimmer && !reduceMotion {
-            let baseNS = attention
-                ? attentionNSColor.withAlphaComponent(isLight ? 0.80 : 0.70)
-                : NSColor.labelColor.withAlphaComponent(0.52)
-            let highlightNS: NSColor = attention
-                ? (isLight
-                    ? NSColor(srgbRed: 0.48, green: 0.22, blue: 0.0, alpha: 1.0)
-                    : NSColor(srgbRed: 1.0, green: 0.88, blue: 0.56, alpha: 0.98))
-                : (isLight ? NSColor(primary) : NSColor.white).withAlphaComponent(0.95)
-            let steadyNS = attention
-                ? attentionNSColor.withAlphaComponent(0.94)
-                : NSColor.labelColor.withAlphaComponent(0.82)
+            let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+            let resolved: (base: NSColor, highlight: NSColor, steady: NSColor) = {
+                var baseNS: NSColor = .labelColor
+                var highlightNS: NSColor = .white
+                var steadyNS: NSColor = .labelColor
+                let work = {
+                    baseNS = attention
+                        ? attentionNSColor.withAlphaComponent(isLight ? 0.80 : 0.70)
+                        : NSColor.labelColor.withAlphaComponent(0.52)
+                    highlightNS = attention
+                        ? (isLight
+                            ? NSColor(srgbRed: 0.48, green: 0.22, blue: 0.0, alpha: 1.0)
+                            : NSColor(srgbRed: 1.0, green: 0.88, blue: 0.56, alpha: 0.98))
+                        : (isLight ? NSColor(primary) : NSColor.white).withAlphaComponent(0.95)
+                    steadyNS = attention
+                        ? attentionNSColor.withAlphaComponent(0.94)
+                        : NSColor.labelColor.withAlphaComponent(0.82)
+                }
+                if let appearance {
+                    appearance.performAsCurrentDrawingAppearance(work)
+                } else {
+                    work()
+                }
+                return (baseNS, highlightNS, steadyNS)
+            }()
 
             PCodeShimmerTextRepresentable(
                 text: text,
                 fontSize: 11.5,
                 fontWeight: .medium,
-                baseColor: baseNS,
-                highlightColor: highlightNS,
-                steadyColor: steadyNS,
+                baseColor: resolved.base,
+                highlightColor: resolved.highlight,
+                steadyColor: resolved.steady,
                 isLight: isLight,
                 shimmerEnabled: true,
                 environmentOnScreen: onScreen
