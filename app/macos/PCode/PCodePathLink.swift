@@ -62,11 +62,12 @@ enum PCodePathLink {
               !trimmed.contains("://")
         else { return nil }
 
-        var path = trimmed
+        // pcode's own `@path` references (⌘L) name the path after the `@`.
+        var path = trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed
         var startLine: Int?
         var endLine: Int?
-        let ns = trimmed as NSString
-        if let match = suffixRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) {
+        let ns = path as NSString
+        if let match = suffixRegex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)) {
             func group(_ index: Int) -> Int? {
                 let range = match.range(at: index)
                 return range.location == NSNotFound ? nil : Int(ns.substring(with: range))
@@ -76,8 +77,12 @@ enum PCodePathLink {
             path = ns.substring(to: match.range.location)
         }
         if let start = startLine {
-            guard start >= 1 else { return nil }
-            if let end = endLine, end < start { endLine = nil }
+            if start < 1 {
+                startLine = nil
+                endLine = nil
+            } else if let end = endLine, end < start {
+                endLine = nil
+            }
         }
 
         let pathNS = path as NSString
@@ -121,7 +126,9 @@ enum PCodePathLink {
             }
             if stop > start {
                 let range = NSRange(location: start, length: stop - start)
-                if let url = markerURL(forPathText: ns.substring(with: range)) {
+                let word = ns.substring(with: range)
+                // Most prose words have neither; skip the regexes for them.
+                if word.contains("/") || word.contains("."), let url = markerURL(forPathText: word) {
                     results.append((range, url))
                 }
             }
@@ -132,12 +139,14 @@ enum PCodePathLink {
 
     // MARK: Resolution
 
-    /// The `file://` URL for a marker whose path names an existing regular file (absolute,
-    /// `~/`, or relative to the first of `baseDirectories` that has it), else `nil`.
+    /// The `file://` URL for a marker whose path names an existing file the inspector can show
+    /// (absolute, `~/`, or relative to the first of `baseDirectories` that has it), else `nil`.
+    /// Only viewable text qualifies: a click on anything else would fall through to the system
+    /// opener, which runs a binary or `.jar` the model merely mentioned.
     static func resolve(
         _ marker: URL,
         baseDirectories: [String],
-        isRegularFile: (String) -> Bool = PCodePathLink.isRegularFile
+        isViewableFile: (String) -> Bool = PCodeExternalEditor.canOpenInInspectorFiles(atPath:)
     ) -> URL? {
         guard isMarker(marker) else { return nil }
         // URLComponents reads a host-less `pcode-path:src/a.py` path reliably; URL.path may not.
@@ -156,7 +165,7 @@ enum PCodePathLink {
         }
         for candidate in candidates {
             let standardized = (candidate as NSString).standardizingPath
-            guard isRegularFile(standardized) else { continue }
+            guard isViewableFile(standardized) else { continue }
             var string = URL(fileURLWithPath: standardized).absoluteString
             if let fragment = marker.fragment, !fragment.isEmpty {
                 string += "#" + fragment
@@ -164,11 +173,6 @@ enum PCodePathLink {
             return URL(string: string)
         }
         return nil
-    }
-
-    static func isRegularFile(_ path: String) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
     }
 
     /// `url` unchanged unless it is a marker; a marker resolves against the nearest enclosing

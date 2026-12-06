@@ -18,6 +18,8 @@ struct PCodePathLinkTests {
         #expect(PCodePathLink.candidate(in: "../lib/x.ts")?.path == "../lib/x.ts")
         #expect(PCodePathLink.candidate(in: ".gitignore")?.path == ".gitignore")
         #expect(PCodePathLink.candidate(in: "Makefile/") != nil) // a slash: left to the existence check
+        #expect(PCodePathLink.candidate(in: "@src/a.py:7") == Candidate(path: "src/a.py", startLine: 7, endLine: nil))
+        #expect(PCodePathLink.candidate(in: "app.py:0") == Candidate(path: "app.py", startLine: nil, endLine: nil))
         // A reversed range keeps only its start line.
         #expect(PCodePathLink.candidate(in: "app.py:20-10") == Candidate(path: "app.py", startLine: 20, endLine: nil))
     }
@@ -25,7 +27,7 @@ struct PCodePathLinkTests {
     @Test func rejectsTextThatIsNotAPath() {
         for text in [
             "", "make test", "foo()", "x = 1", "https://example.com/a.py", "1.2.3", "v1.2",
-            "...", "--flag", "a//b.py", "app.py:0", "Makefile", "`", "a|b.py",
+            "...", "--flag", "a//b.py", "@", "Makefile", "`", "a|b.py",
         ] {
             #expect(PCodePathLink.candidate(in: text) == nil, "\(text)")
         }
@@ -36,7 +38,7 @@ struct PCodePathLinkTests {
         #expect(PCodePathLink.isMarker(marker))
         let resolved = try #require(PCodePathLink.resolve(
             marker, baseDirectories: ["/nope", "/repo"],
-            isRegularFile: { $0 == "/repo/src/my_file.py" }))
+            isViewableFile: { $0 == "/repo/src/my_file.py" }))
         #expect(resolved.absoluteString == "file:///repo/src/my_file.py#L10-L12")
         let target = PCodeExternalEditor.inspectorFileTarget(for: resolved, fileExists: { _ in true })
         #expect(target == PCodeExternalEditor.InspectorFileLinkTarget(path: "/repo/src/my_file.py", startLine: 10, endLine: 12))
@@ -44,18 +46,18 @@ struct PCodePathLinkTests {
 
     @Test func resolutionNeedsAnExistingFile() throws {
         let relative = try #require(PCodePathLink.markerURL(forPathText: "a/b.py"))
-        #expect(PCodePathLink.resolve(relative, baseDirectories: [], isRegularFile: { _ in true }) == nil)
-        #expect(PCodePathLink.resolve(relative, baseDirectories: ["/repo"], isRegularFile: { _ in false }) == nil)
+        #expect(PCodePathLink.resolve(relative, baseDirectories: [], isViewableFile: { _ in true }) == nil)
+        #expect(PCodePathLink.resolve(relative, baseDirectories: ["/repo"], isViewableFile: { _ in false }) == nil)
         // Relative base directories are ignored rather than resolved against the app's cwd.
-        #expect(PCodePathLink.resolve(relative, baseDirectories: ["repo"], isRegularFile: { _ in true }) == nil)
+        #expect(PCodePathLink.resolve(relative, baseDirectories: ["repo"], isViewableFile: { _ in true }) == nil)
 
         let absolute = try #require(PCodePathLink.markerURL(forPathText: "/etc/../repo/x.py"))
-        #expect(PCodePathLink.resolve(absolute, baseDirectories: [], isRegularFile: { $0 == "/repo/x.py" })?
+        #expect(PCodePathLink.resolve(absolute, baseDirectories: [], isViewableFile: { $0 == "/repo/x.py" })?
             .absoluteString == "file:///repo/x.py")
 
         let home = try #require(PCodePathLink.markerURL(forPathText: "~/x.md"))
         let expected = NSHomeDirectory() + "/x.md"
-        #expect(PCodePathLink.resolve(home, baseDirectories: [], isRegularFile: { $0 == expected }) != nil)
+        #expect(PCodePathLink.resolve(home, baseDirectories: [], isViewableFile: { $0 == expected }) != nil)
 
         #expect(PCodePathLink.resolve(URL(string: "https://example.com/a.py")!, baseDirectories: ["/"]) == nil)
     }
