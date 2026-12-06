@@ -867,6 +867,7 @@ final class PCodeComposerSession: ObservableObject {
         relaunchAttempts = 0
         let welcomeSession = welcome["session"] as? [String: Any]
         let welcomeModel = (welcomeSession?["model"] as? String) ?? ""
+        let welcomeFallback = (welcomeSession?["rate_limit_fallback_from"] as? String) ?? ""
         if let welcomeSession { applySessionState(welcomeSession) }
         var next = state
         if let activity = welcome["activity"] as? [String: Any] { next.applyActivity(activity) }
@@ -899,7 +900,7 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         offerForkDraft((welcome["draft"] as? String) ?? "")
-        flushPendingConfig(welcomeModel: welcomeModel)
+        flushPendingConfig(welcomeModel: welcomeModel, welcomeFallback: welcomeFallback)
         flushPendingSandbox()
         if pendingPromptAfterReset != nil, state.busy || !state.startupError.isEmpty {
             pendingPromptAfterReset = nil
@@ -936,12 +937,12 @@ final class PCodeComposerSession: ObservableObject {
 
     /// Flush pre-attach model/effort picks ahead of queued prompts so prompts run on the
     /// user's chosen model and effort.
-    private func flushPendingConfig(welcomeModel: String) {
+    private func flushPendingConfig(welcomeModel: String, welcomeFallback: String = "") {
         guard let client, connection == .attached else { return }
         let stillBooting = state.startupPending
         if let chosenModel = pendingModel {
             pendingModel = nil
-            if chosenModel != welcomeModel {
+            if chosenModel != welcomeModel || !welcomeFallback.isEmpty {
                 if stillBooting { holdAwaitingConfig(model: chosenModel) }
                 deliver(.command("/model \(chosenModel)", marksSent: false), to: client)
             }
@@ -1132,7 +1133,7 @@ final class PCodeComposerSession: ObservableObject {
             next.model = pendingModel
             next.rateLimitFallbackFrom = ""
         } else if let awaiting = awaitingConfigModel {
-            if !next.startupPending && next.model == awaiting {
+            if !next.startupPending && next.model == awaiting && next.rateLimitFallbackFrom.isEmpty {
                 awaitingConfigModel = nil
             } else {
                 next.model = awaiting

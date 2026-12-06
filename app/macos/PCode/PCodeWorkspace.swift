@@ -1331,11 +1331,15 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private func observeComposer(_ composer: PCodeComposerSession) {
         isReady = true
         if !composer.state.model.isEmpty { modelName = composer.state.model }
+        if !composer.state.rateLimitFallbackFrom.isEmpty {
+            rateLimitFallbackFrom = composer.state.rateLimitFallbackFrom
+        }
         if !composer.state.effort.isEmpty { modelEffort = composer.state.effort }
         if !composer.state.context.isEmpty { contextUsage = composer.state.context }
         observeBlank(composer)
         struct ComposerMetadata: Equatable {
             let model: String
+            let rateLimitFallbackFrom: String
             let effort: String
             let context: String
             let startupPending: Bool
@@ -1344,6 +1348,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             .map {
                 ComposerMetadata(
                     model: $0.model,
+                    rateLimitFallbackFrom: $0.rateLimitFallbackFrom,
                     effort: $0.effort,
                     context: $0.context,
                     startupPending: $0.startupPending
@@ -1354,6 +1359,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 guard let self else { return }
                 if !meta.startupPending || !meta.model.isEmpty {
                     if self.modelName != meta.model { self.modelName = meta.model }
+                    if self.rateLimitFallbackFrom != meta.rateLimitFallbackFrom {
+                        self.rateLimitFallbackFrom = meta.rateLimitFallbackFrom
+                    }
                 }
                 if !meta.startupPending || !meta.effort.isEmpty {
                     if self.modelEffort != meta.effort { self.modelEffort = meta.effort }
@@ -7712,6 +7720,9 @@ final class PCodeWorkspace: ObservableObject {
         }
         // A task's own model (the host starts with it too): shown before the host reports.
         if !model.isEmpty {
+            if model != savedInfo?.model {
+                seed.rateLimitFallbackFrom = ""
+            }
             seed.model = model
             seed.effort = PCodeSessionSeed.effort(forModel: model, workspace: directory, projectPath: projectPath)
         }
@@ -12146,7 +12157,7 @@ private struct PCodeActiveSessionTitleContent: View {
                         ? "Switched from \(pane.rateLimitFallbackFrom) due to rate limit"
                         : pane.modelName
                 )
-                .allowsHitTesting(false)
+                .allowsHitTesting(isRateLimitFallback)
             }
 
             if showTitlebarContext {

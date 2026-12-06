@@ -422,6 +422,85 @@ struct PCodeSessionSeedTests {
         #expect(session.pendingEffort == nil)
     }
 
+    @Test @MainActor func composerAndPaneSyncAndConfirmRateLimitFallbackModel() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seed = PCodeSessionSeed(
+            model: "antigravity:gemini-4-neon",
+            rateLimitFallbackFrom: "claude:claude-opus-4-6",
+            effort: "high",
+            context: "20k/200k"
+        )
+        let session = PCodeComposerSession(
+            directory: dir.path,
+            resumeSessionID: "sess-fallback",
+            launchHostID: "feedface",
+            seed: seed,
+            history: PCodePromptHistory(drafts: nil)
+        )
+        defer { session.stop() }
+        let pane = PCodeSessionPane(
+            composer: session,
+            directory: dir.path,
+            projectPath: dir.path,
+            sessionID: "sess-fallback"
+        )
+
+        #expect(session.state.model == "antigravity:gemini-4-neon")
+        #expect(session.state.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        #expect(pane.modelName == "antigravity:gemini-4-neon")
+        #expect(pane.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+
+        // Startup-pending session_state without fallback preserves disk-seeded fallback indicator.
+        session.receive("session_state", [[
+            "model": "antigravity:gemini-4-neon",
+            "rate_limit_fallback_from": "",
+            "effort": "default",
+            "startup_pending": true,
+            "commands": [],
+            "models": [],
+        ]], [:])
+        #expect(session.state.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        #expect(pane.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+
+        // Confirming the same fallback model pre-attach clears the indicator and queues pendingModel.
+        session.selectModel("antigravity:gemini-4-neon")
+        #expect(session.state.model == "antigravity:gemini-4-neon")
+        #expect(session.state.rateLimitFallbackFrom == "")
+        #expect(session.pendingModel == "antigravity:gemini-4-neon")
+        #expect(pane.rateLimitFallbackFrom == "")
+
+        // Live session_state carrying a new rate-limit fallback syncs to both session and pane.
+        session.selectModel("openai-codex:gpt-5.4")
+        #expect(session.pendingModel == "openai-codex:gpt-5.4")
+        let liveSession = PCodeComposerSession(
+            directory: dir.path,
+            resumeSessionID: "sess-fallback-2",
+            launchHostID: "beefcafe",
+            seed: PCodeSessionSeed(model: "claude:claude-opus-4-6", effort: "high"),
+            history: PCodePromptHistory(drafts: nil)
+        )
+        defer { liveSession.stop() }
+        let livePane = PCodeSessionPane(
+            composer: liveSession,
+            directory: dir.path,
+            projectPath: dir.path,
+            sessionID: "sess-fallback-2"
+        )
+        liveSession.receive("session_state", [[
+            "model": "antigravity:gemini-4-neon",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
+            "effort": "high",
+            "startup_pending": false,
+            "commands": [],
+            "models": [],
+        ]], [:])
+        #expect(liveSession.state.model == "antigravity:gemini-4-neon")
+        #expect(liveSession.state.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        #expect(livePane.modelName == "antigravity:gemini-4-neon")
+        #expect(livePane.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+    }
+
     @Test @MainActor func paneClearsStaleContextUsageOnceBooted() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

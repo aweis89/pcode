@@ -677,9 +677,11 @@ class SessionController:
         # When set, `self.model` was auto-switched away from this model spec because
         # of a provider rate limit; cleared by any explicit model selection.
         self.rate_limit_fallback_from: str | None = None
-        # Deferred `(from_spec, to_spec, previous_model)` recorded mid-turn when
-        # rate-limit failover succeeds, promoted into `runtime.agent` once `stream()` exits.
-        self._pending_failover_model: tuple[str, str, str | None] | None = None
+        # Deferred `(from_spec, to_spec, previous_model, previous_fallback)` recorded
+        # mid-turn when rate-limit failover succeeds, promoted into `runtime.agent`
+        # once `stream()` exits. Kept set while `_adopt_failover_model` is in flight so
+        # a concurrent `/model` confirmation cannot take the no-op fast path.
+        self._pending_failover_model: tuple[str, str, str | None, str | None] | None = None
         # Monotonic guard so an explicit `/model` or `/resume` always beats an in-flight
         # failover adoption.
         self._model_generation: int = 0
@@ -2423,19 +2425,27 @@ class SessionController:
             self.activity.status = f"Retrying · {text}"
             self.view.turn_retry(text)
 
+        turn_generation = self._model_generation
         if hasattr(runtime, "retry_notice"):
             runtime.retry_notice = retry_notice
         if hasattr(runtime, "failover_activated"):
 
             def failover_activated(from_spec: str, to_spec: str) -> None:
+                if self._model_generation != turn_generation:
+                    return
                 if not to_spec or to_spec == self.model:
                     return
-                previous = (
-                    self._pending_failover_model[2]
-                    if self._pending_failover_model is not None
-                    else self.model
+                if self._pending_failover_model is not None:
+                    _, _, previous_model, previous_fallback = self._pending_failover_model
+                else:
+                    previous_model = self.model
+                    previous_fallback = self.rate_limit_fallback_from
+                self._pending_failover_model = (
+                    from_spec,
+                    to_spec,
+                    previous_model,
+                    previous_fallback,
                 )
-                self._pending_failover_model = (from_spec, to_spec, previous)
                 self.model = to_spec
                 self.session_effort = None
                 self.rate_limit_fallback_from = from_spec
@@ -2514,11 +2524,14 @@ class SessionController:
         # Abandoning a wait is the exception, not the rule: restore the safe
         # default so the next Ctrl+C-free cancellation cannot kill a command.
         self.set_cancel_policy("detach")
-        if self._pending_failover_model is not None:
-            from_spec, to_spec, previous_model = self._pending_failover_model
-            self._pending_failover_model = None
+        if self._pending_failover_model is not None and self._model_generation == turn_generation:
+            from_spec, to_spec, previous_model, previous_fallback = self._pending_failover_model
             await self._adopt_failover_model(
-                to_spec, from_spec=from_spec, previous_model=previous_model
+                to_spec,
+                from_spec=from_spec,
+                previous_model=previous_model,
+                previous_fallback=previous_fallback,
+                generation=turn_generation,
             )
         outcome = "cancelled" if cancelled else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
@@ -4194,7 +4207,13 @@ class SessionController:
             )
 
     async def _adopt_failover_model(
-        self, model: str, *, from_spec: str, previous_model: str | None
+        self,
+        model: str,
+        *,
+        from_spec: str,
+        previous_model: str | None,
+        previous_fallback: str | None,
+        generation: int,
     ) -> None:
         """Promote a rate-limit fallback model into the session's active agent.
 
@@ -4205,13 +4224,20 @@ class SessionController:
         from pcode.agent import create_agent
         from pcode.live import AgentRuntime
 
-        generation = self._model_generation
-        if self.extensions is None:
-            self.extensions = await asyncio.to_thread(self._load_extensions)
-        capabilities = self.extensions.capabilities if self.extensions else ()
-        subagents = self.extensions.subagents if self.extensions else ()
-        agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
+        def rollback() -> None:
+            if self._model_generation != generation:
+                return
+            self._pending_failover_model = None
+            self.model = previous_model
+            self.rate_limit_fallback_from = previous_fallback
+            self.view.session_changed()
+
         try:
+            if self.extensions is None:
+                self.extensions = await asyncio.to_thread(self._load_extensions)
+            capabilities = self.extensions.capabilities if self.extensions else ()
+            subagents = self.extensions.subagents if self.extensions else ()
+            agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
             agent = await asyncio.to_thread(
                 create_agent,
                 model,
@@ -4224,13 +4250,14 @@ class SessionController:
         except Exception as error:  # noqa: BLE001 - adoption failure must not break a completed turn.
             if self._model_generation != generation:
                 return
-            self.model = previous_model
-            self.rate_limit_fallback_from = None
+            rollback()
             self.view.warning(
                 f"Could not switch session to fallback model {model}: {error_message(error)}"
             )
-            self.view.session_changed()
             return
+        except BaseException:
+            rollback()
+            raise
         if self._model_generation != generation:
             retire = getattr(agent.model, "retire", None)
             if callable(retire):
@@ -4254,7 +4281,12 @@ class SessionController:
                     saved.info.rate_limit_fallback_from = prev_saved_fallback
             self.runtime.replace_agent(agent)
             self.runtime.session_factory = factory
+            self._pending_failover_model = None
             await self.runtime.refresh_context()
+        else:
+            self._pending_failover_model = None
+        if self._model_generation != generation:
+            return
         self.model = model
         self.rate_limit_fallback_from = from_spec
         self._persist_session_context()
@@ -4372,7 +4404,12 @@ class SessionController:
     def effort(self, argument: str) -> None:
         value = argument.strip().lower()
         agent = getattr(self.runtime, "agent", None)
-        gated = agent is not None and effort_setting(self.model, agent.model) is None
+        adopting = self._pending_failover_model is not None
+        gated = (
+            effort_setting(self.model, None) is None
+            if adopting
+            else (agent is not None and effort_setting(self.model, agent.model) is None)
+        )
         if not value:
             self.view.flash(
                 effort_unavailable(self.model)
@@ -4393,13 +4430,15 @@ class SessionController:
             self.view.flash(effort_unavailable(self.model))
             return
         # Replace rather than mutate: a request already sent keeps its settings,
-        # and a running turn's next request reads the new ones.
-        apply_effort(agent, self.model, value)
+        # and a running turn's next request reads the new ones. While failover
+        # adoption is pending, `agent` still belongs to the previous model; the
+        # saved effort is applied as soon as the adopted agent is built.
+        if not adopting:
+            apply_effort(agent, self.model, value)
+            apply_thinking(agent, self.model, self.activity.thinking_mode)
         self.session_effort = None
-        # On Gemini a level and readable thinking share one setting, so
-        # `default` must hand it back to the thinking mode.
-        apply_thinking(agent, self.model, self.activity.thinking_mode)
-        self.persist_defaults(model=self.model)
+        if not self.rate_limit_fallback_from:
+            self.persist_defaults(model=self.model)
         # Per model: raising effort on one model must not raise it on the next.
         # In Conductor mode, keep effort independent of project session defaults.
         try:
@@ -5633,6 +5672,7 @@ class SessionController:
                     self.model, target, capabilities, subagents, self.advisor, **agent_kwargs
                 )
                 saved.info.model = self.model
+                saved.info.rate_limit_fallback_from = None
             apply_effort(agent, saved.info.model, self.effort_for(saved.info.model))
             apply_thinking(agent, saved.info.model, self.activity.thinking_mode)
             runtime = AgentRuntime(agent, saved)
