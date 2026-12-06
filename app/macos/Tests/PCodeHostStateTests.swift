@@ -923,6 +923,70 @@ struct PCodeHostStateTests {
         }
     }
 
+    @Test func resolvesUsagePanelPlacementInRightMarginAndFallbacks() {
+        // Wide session pane (14"/16" laptop with sidebar): generous right padding beside
+        // the centered prose column docks the Usage panel inside the margin without overlap.
+        let wide = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 911),
+            proseRightPadding: 301,
+            hasRightSidePanel: false
+        )
+        #expect(wide.isDockedInMargin)
+        #expect(wide.width == PCodeUsagePanelLayout.maxWidth)
+        #expect(wide.topInset == PCodeUsagePanelLayout.defaultTopInset)
+        #expect(wide.trailingInset == PCodeUsagePanelLayout.trailingInset)
+        #expect(wide.width + wide.trailingInset + PCodeUsagePanelLayout.columnGap <= 301)
+
+        // Medium pane: panel adapts width to fit cleanly inside the available right margin.
+        let medium = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1150, height: 800),
+            proseRightPadding: 270,
+            hasRightSidePanel: false
+        )
+        #expect(medium.isDockedInMargin)
+        #expect(medium.width == 270 - PCodeUsagePanelLayout.trailingInset - PCodeUsagePanelLayout.columnGap)
+
+        // Narrow pane: insufficient right padding falls back to elevated floating card mode
+        // at idealWidth, still hugging the trailing edge.
+        let narrow = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 900, height: 760),
+            proseRightPadding: 145,
+            hasRightSidePanel: false
+        )
+        #expect(!narrow.isDockedInMargin)
+        #expect(narrow.width == PCodeUsagePanelLayout.idealWidth)
+        #expect(narrow.topInset == PCodeUsagePanelLayout.defaultTopInset)
+
+        // Right-side panel (Inspector / Conductor / Global Browser) open: floats below its
+        // top header bar so close/expand/pop-out buttons stay clickable.
+        let withInspector = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 911),
+            proseRightPadding: nil,
+            hasRightSidePanel: true,
+            hasRightPanelHeader: true
+        )
+        #expect(!withInspector.isDockedInMargin)
+        #expect(withInspector.topInset == PCodeUsagePanelLayout.clearPanelHeaderTopInset)
+        #expect(withInspector.width == PCodeUsagePanelLayout.idealWidth)
+
+        // Legacy full-width terminal pane: floats near the top-right without shifting down.
+        let terminalPane = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 911),
+            proseRightPadding: nil,
+            hasRightSidePanel: false
+        )
+        #expect(!terminalPane.isDockedInMargin)
+        #expect(terminalPane.topInset == PCodeUsagePanelLayout.defaultTopInset)
+
+        // Very short window never shrinks body height below the usable floor.
+        let short = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 180),
+            proseRightPadding: 301,
+            hasRightSidePanel: false
+        )
+        #expect(short.maxBodyHeight == PCodeUsagePanelLayout.minBodyHeight)
+    }
+
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
         let json = """
         {"busy":true,"phase":"Thinking","send_mode":"steering","send_mode_once":true,"starting":false,"steering_pending":1,"queued":2,"jobs":0,"btw_running":0,"btw_ready":1,"cache_note":""}

@@ -3235,7 +3235,6 @@ final class PCodeWorkspace: ObservableObject {
             PCode.keyboardPicker(in: $0) != nil || PCode.keyboardOverlay(in: $0) != nil
         } ?? false
         let hasBlockingWorkspaceOverlay = showingDirectoryPicker
-            || usagePopoverShown
             || showingQuickAddTask
             || editingTask != nil
             || peek.isShowing
@@ -4977,9 +4976,7 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     @discardableResult
     func dismissTopmostPopup() -> Bool {
-        if usagePopoverShown {
-            usagePopoverShown = false
-        } else if showingQuickAddTask {
+        if showingQuickAddTask {
             showingQuickAddTask = false
         } else if showingDirectoryPicker {
             dismissDirectoryPicker()
@@ -5014,8 +5011,8 @@ final class PCodeWorkspace: ObservableObject {
     /// the keyboard, or a popup whose own Escape clears its query before closing.
     @MainActor
     func escapeHandledByFocusedPopup(in window: NSWindow?) -> Bool {
-        // These sit above the picker and Peek, so they close first.
-        if usagePopoverShown || showingQuickAddTask { return window?.attachedSheet != nil }
+        // Quick-add sits above the picker and Peek, so it closes first.
+        if showingQuickAddTask { return window?.attachedSheet != nil }
         return window?.attachedSheet != nil
             || showingDirectoryPicker
             || peek.isShowing
@@ -5033,7 +5030,7 @@ final class PCodeWorkspace: ObservableObject {
            diff.onOpenFocusedInEditor?() == true {
             return
         }
-        guard !showingDirectoryPicker, !showingQuickAddTask, !usagePopoverShown, !isGlobalBrowserFullWidth,
+        guard !showingDirectoryPicker, !showingQuickAddTask, !isGlobalBrowserFullWidth,
               let pane = selectedPane,
               PCodeExternalEditor.openDirectory(path: pane.directory)
         else {
@@ -8157,30 +8154,6 @@ struct PCodeWorkspaceView: View {
                 // Each overlay owns its own ZStack, hit-testing gate, and scoped animation so
                 // dismissing overlays never leak animations into `sidebar`/`detailPane`, never
                 // swallow clicks during fade-out, and preserve strict z-ordering.
-                ZStack(alignment: .topTrailing) {
-                    if workspace.usagePopoverShown {
-                        Color.black.opacity(0.001)
-                            .contentShape(Rectangle())
-                            .onTapGesture { workspace.usagePopoverShown = false }
-                            .transition(.opacity)
-
-                        PCodeUsageCardHost(
-                            workspace: workspace,
-                            pane: workspace.selectedPane,
-                            maxBodyHeight: max(180, (workspace.detailSize.height > 0 ? workspace.detailSize.height : 600) - 90))
-                            .padding(.top, 6)
-                            .padding(.trailing, PCodeWindowTitleBar.trailingClearance)
-                            .transition(PCodeMotion.popoverTransition(anchor: .topTrailing, upward: false, reduceMotion: reduceMotion))
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .allowsHitTesting(workspace.usagePopoverShown)
-                .animation(
-                    PCodeMotion.popover(isOpen: workspace.usagePopoverShown, reduceMotion: reduceMotion),
-                    value: workspace.usagePopoverShown
-                )
-                .zIndex(20)
-
                 ZStack(alignment: .top) {
                     if showingDirectoryOverlay {
                         Color.black.opacity(0.32)
@@ -8437,6 +8410,13 @@ struct PCodeWorkspaceView: View {
                     totalWidth: totalWidth,
                     cardWidth: conductorCardWidth,
                     isOverlay: conductorIsOverlay
+                )
+
+                PCodeUsageCardHost(
+                    workspace: workspace,
+                    pane: workspace.selectedPane,
+                    detailSize: proxy.size,
+                    conductorVisible: conductorVisible
                 )
 
                 PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
@@ -11403,10 +11383,9 @@ private struct PCodeProjectLauncher: View {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased()
 
-        // Bare Escape (the usage card or quick-add above the picker closes first,
-        // in the window's monitor)
+        // Bare Escape (quick-add above the picker closes first, in the window's monitor)
         if flags.isEmpty && event.keyCode == 53 {
-            if workspace.usagePopoverShown || workspace.showingQuickAddTask {
+            if workspace.showingQuickAddTask {
                 return event
             }
             if !query.isEmpty {
@@ -11635,7 +11614,7 @@ private struct PCodeWindowTitleBar: View {
     /// Conductor + inspector toggles at the trailing edge.
     private static let toggleWidth: CGFloat = 26
     private static let trailingInset: CGFloat = 12
-    /// Where the trailing content (the usage pill) ends; the usage card aligns under it.
+    /// Where the trailing titlebar content (the usage pill) ends before the right toggles.
     static let trailingClearance: CGFloat = trailingInset + toggleWidth * 2 + 4
 
     private var showingGlobalBrowserTitle: Bool {
@@ -11891,39 +11870,127 @@ private struct PCodeTitleBarLayout: Layout {
     }
 }
 
-/// Observes the active pane (when present) so `PCodeUsageCard` updates its Active badge
-/// and provider order live if the pane's model loads or changes while the card is open.
+/// Mounts the non-modal right-margin Plan Usage panel inside `detailPane`.
+/// Observes the active pane (and its right-hand panel state + typography) so the panel
+/// fits cleanly inside empty right-side padding without stealing focus or blocking hover/clicks
+/// on the sidebar or conversation.
 private struct PCodeUsageCardHost: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let pane: PCodeSessionPane?
-    let maxBodyHeight: CGFloat
+    let detailSize: CGSize
+    let conductorVisible: Bool
+
+    private var showingFullWidthOverlay: Bool {
+        workspace.showingBoard
+            || (workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut)
+    }
 
     var body: some View {
-        if let pane {
-            PCodeActivePaneUsageCard(workspace: workspace, pane: pane, maxBodyHeight: maxBodyHeight)
-        } else {
-            PCodeUsageCard(
-                usageStore: workspace.usageStore,
-                activeModel: "",
-                directory: NSHomeDirectory(),
-                maxBodyHeight: maxBodyHeight,
-                dismiss: { workspace.usagePopoverShown = false })
+        ZStack(alignment: .topTrailing) {
+            if workspace.usagePopoverShown {
+                Group {
+                    if let pane {
+                        PCodeActivePaneUsageCard(
+                            workspace: workspace,
+                            pane: pane,
+                            detailSize: detailSize,
+                            conductorVisible: conductorVisible,
+                            showingFullWidthOverlay: showingFullWidthOverlay
+                        )
+                    } else {
+                        let hasRightPanel = conductorVisible || showingFullWidthOverlay
+                        let launcherRightPadding = hasRightPanel ? nil : max(0, (detailSize.width - 600) * 0.5)
+                        let placement = PCodeUsagePanelLayout.resolve(
+                            detailSize: detailSize,
+                            proseRightPadding: launcherRightPadding,
+                            hasRightSidePanel: hasRightPanel,
+                            hasRightPanelHeader: hasRightPanel
+                        )
+                        PCodeUsageCard(
+                            usageStore: workspace.usageStore,
+                            activeModel: "",
+                            directory: NSHomeDirectory(),
+                            width: placement.width,
+                            isDockedInMargin: placement.isDockedInMargin,
+                            maxBodyHeight: placement.maxBodyHeight,
+                            dismiss: { workspace.usagePopoverShown = false })
+                            .padding(.top, placement.topInset)
+                            .padding(.trailing, placement.trailingInset)
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .allowsHitTesting(workspace.usagePopoverShown)
+        .animation(
+            PCodeMotion.panel(reduceMotion: reduceMotion),
+            value: workspace.usagePopoverShown
+        )
     }
 }
 
 private struct PCodeActivePaneUsageCard: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
-    let maxBodyHeight: CGFloat
+    @ObservedObject var inspectorState: PCodeInspectorState
+    @ObservedObject var btwDrawer: PCodeDrawer
+    @ObservedObject private var typography = PCodeTypography.shared
+    let detailSize: CGSize
+    let conductorVisible: Bool
+    let showingFullWidthOverlay: Bool
+
+    init(
+        workspace: PCodeWorkspace,
+        pane: PCodeSessionPane,
+        detailSize: CGSize,
+        conductorVisible: Bool,
+        showingFullWidthOverlay: Bool
+    ) {
+        self.workspace = workspace
+        self.pane = pane
+        self.inspectorState = pane.inspectorState
+        self.btwDrawer = pane.composer?.btwDrawer ?? PCodeDrawer.empty
+        self.detailSize = detailSize
+        self.conductorVisible = conductorVisible
+        self.showingFullWidthOverlay = showingFullWidthOverlay
+    }
+
+    private var placement: PCodeUsagePanelLayout.Placement {
+        let inspectorOpen = inspectorState.isOpen && !conductorVisible
+        let btwOpen = pane.composer != nil && btwDrawer.isOpen && !conductorVisible
+        let hasRightPanel = conductorVisible || showingFullWidthOverlay || inspectorOpen || btwOpen
+        let proseRightPadding: CGFloat?
+        if !hasRightPanel && pane.surface == nil {
+            let column = PCodeTranscriptDocumentView.columnMetrics(
+                forAvailableWidth: detailSize.width,
+                typography: typography.snapshot
+            )
+            proseRightPadding = max(0, detailSize.width - (column.originX + column.proseWidth))
+        } else {
+            proseRightPadding = nil
+        }
+        return PCodeUsagePanelLayout.resolve(
+            detailSize: detailSize,
+            proseRightPadding: proseRightPadding,
+            hasRightSidePanel: hasRightPanel,
+            hasRightPanelHeader: hasRightPanel
+        )
+    }
 
     var body: some View {
+        let layout = placement
         PCodeUsageCard(
             usageStore: workspace.usageStore,
             activeModel: pane.modelName,
             directory: pane.projectPath,
-            maxBodyHeight: maxBodyHeight,
+            width: layout.width,
+            isDockedInMargin: layout.isDockedInMargin,
+            maxBodyHeight: layout.maxBodyHeight,
             dismiss: { workspace.usagePopoverShown = false })
+            .padding(.top, layout.topInset)
+            .padding(.trailing, layout.trailingInset)
     }
 }
 

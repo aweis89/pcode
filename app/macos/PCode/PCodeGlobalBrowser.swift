@@ -135,7 +135,6 @@ struct PCodeGlobalBrowserView: View {
 
     private var escapeEnabled: Bool {
         !workspace.peek.isShowing
-            && !workspace.usagePopoverShown
             && !workspace.showingQuickAddTask
             && workspace.editingTask == nil
             && !workspace.showingDirectoryPicker
