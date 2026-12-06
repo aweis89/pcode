@@ -131,7 +131,9 @@ enum PCodeHostEvent: Equatable {
         exitCode: Int? = nil,
         isJobFinished: Bool = false)
     case commandOutput(callID: String, command: String, output: String)
-    case editPreview(callID: String, path: String, text: String, kind: String)
+    /// `successor` (on a clear, where `path` is empty) is the call that now runs the previewed
+    /// arguments: its row takes the preview's place instead of the preview vanishing.
+    case editPreview(callID: String, path: String, text: String, kind: String, successor: String = "")
     case editCompleted(
         callID: String,
         parentCallID: String,
@@ -606,7 +608,8 @@ enum PCodeHostEventDecoder {
                 callID: callID,
                 path: (fields["path"] as? String) ?? "",
                 text: (fields["text"] as? String) ?? "",
-                kind: (fields["kind"] as? String) ?? "edit")
+                kind: (fields["kind"] as? String) ?? "edit",
+                successor: (fields["successor"] as? String) ?? "")
         case "EditCompleted":
             let callID = (fields["call_id"] as? String) ?? ""
             return .editCompleted(
@@ -685,6 +688,11 @@ final class PCodeTranscriptEventReducer {
     private var diffsByCallID: [String: PCodeDiffPayload] = [:]
     private var toolDepthByID: [String: Int] = [:]
     private var pendingChildrenByParent: [String: [PCodeTranscriptItem]] = [:]
+    /// A cleared edit preview (`edit-preview:N`) still shown, keyed by the `call_id` about to
+    /// run it: that call's `ToolStarted` turns the preview row into its own row, so an edit
+    /// is one row from its first streamed line to its result rather than a row that vanishes
+    /// and another that appears.
+    private var handoffPreviewIDBySuccessor: [String: String] = [:]
     /// Maps a registry background job ID (e.g. `"j42"`) to the `call_id` that launched it,
     /// so its later `JobFinished` updates that row in place instead of appending beneath the answer.
     private var jobCallIDByJobID: [String: String] = [:]
@@ -712,6 +720,7 @@ final class PCodeTranscriptEventReducer {
         diffsByCallID.removeAll()
         toolDepthByID.removeAll()
         pendingChildrenByParent.removeAll()
+        handoffPreviewIDBySuccessor.removeAll()
         jobCallIDByJobID.removeAll()
         activeBackgroundJobCallIDs.removeAll()
     }
@@ -741,6 +750,8 @@ final class PCodeTranscriptEventReducer {
             loadHistory(events)
 
         case .turnStarted(let prompt, let isSide, let runID, let continuation, let source):
+            doc.flushDeferredSettles()
+            doc.flushHeldOpenToolFolds()
             settleRunningItems(failed: false, in: doc)
             settleActiveThinking(in: doc, reveal: reveal)
             activeShellModeCallID = nil
@@ -830,6 +841,13 @@ final class PCodeTranscriptEventReducer {
                 settleActiveThinking(in: doc, reveal: reveal)
                 finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             }
+            if let previewID = handoffPreviewIDBySuccessor.removeValue(forKey: callID) {
+                if parentCallID.isEmpty, adoptEditPreview(previewID, as: callID, toolName: name, in: doc) {
+                    return
+                }
+                diffsByCallID.removeValue(forKey: previewID)
+                doc.removeItem(id: "call-\(previewID)")
+            }
             let existing = toolCallsByID[callID]
             if existing == nil {
                 toolCounter += 1
@@ -917,7 +935,19 @@ final class PCodeTranscriptEventReducer {
             toolCounter += 1
             let key = callID.isEmpty ? "anon-\(toolCounter)" : callID
             let itemID = "call-\(key)"
-            // If an `EditCompleted` / `EditPreview` diff already owns this `call_id`, merge
+            if let previewID = handoffPreviewIDBySuccessor.removeValue(forKey: key) {
+                if !(parentCallID.isEmpty && adoptEditPreview(previewID, as: key, toolName: name, in: doc)) {
+                    diffsByCallID.removeValue(forKey: previewID)
+                    doc.removeItem(id: "call-\(previewID)")
+                }
+            }
+            // An adopted edit preview that never got its `EditCompleted` shows arguments that
+            // were not applied (the edit failed, or changed nothing): the row becomes a plain
+            // tool row again, with the result's own detail or error.
+            if diffsByCallID[key]?.isPreview == true {
+                diffsByCallID.removeValue(forKey: key)
+            }
+            // If an `EditCompleted` diff already owns this `call_id`, merge
             // tool name / status / elapsed onto the collapsible diff row instead of replacing it.
             if let existingDiff = diffsByCallID[key] {
                 let merged = PCodeDiffPayload(
@@ -1047,14 +1077,29 @@ final class PCodeTranscriptEventReducer {
                 depth: depth)
             doc.upsertItem(item, reveal: false)
 
-        case .editPreview(let callID, let path, let text, let kind):
+        case .editPreview(let callID, let path, let text, let kind, let successor):
             let itemID = "call-\(callID)"
+            // Whatever happens to this preview now, an earlier handoff of it is over.
+            handoffPreviewIDBySuccessor = handoffPreviewIDBySuccessor.filter { $0.value != callID }
             if path.isEmpty {
+                // Its call is about to start: keep the row for that call's `ToolStarted` to
+                // take over, rather than removing one row and adding another.
+                if !successor.isEmpty, diffsByCallID[callID]?.isPreview == true,
+                   doc.indexOfRawItem(id: itemID) != nil
+                {
+                    handoffPreviewIDBySuccessor[successor] = callID
+                    return
+                }
                 diffsByCallID.removeValue(forKey: callID)
                 doc.removeItem(id: itemID)
                 return
             }
             guard kind == "edit" else { return }
+            if doc.indexOfRawItem(id: itemID) == nil {
+                // A new row at the tail: whatever streamed above it is complete.
+                settleActiveThinking(in: doc, reveal: reveal)
+                finishActiveStreamIfNeeded(in: doc, reveal: reveal)
+            }
             let depth = toolDepthByID[callID] ?? 0
             let existingTool = toolCallsByID.removeValue(forKey: callID)
             let existingDiff = diffsByCallID[callID]
@@ -1085,6 +1130,12 @@ final class PCodeTranscriptEventReducer {
             }
             toolCounter += 1
             let key = callID.isEmpty ? "edit-\(toolCounter)" : callID
+            if let previewID = handoffPreviewIDBySuccessor.removeValue(forKey: key) {
+                if !(parentCallID.isEmpty && adoptEditPreview(previewID, as: key, toolName: "", in: doc)) {
+                    diffsByCallID.removeValue(forKey: previewID)
+                    doc.removeItem(id: "call-\(previewID)")
+                }
+            }
             let depth = parentCallID.isEmpty ? (toolDepthByID[key] ?? 0) : 1
             let existingTool = toolCallsByID.removeValue(forKey: key)
             let existingDiff = diffsByCallID[key]
@@ -1130,9 +1181,11 @@ final class PCodeTranscriptEventReducer {
             }
             // Settle any tool calls or edit previews that were still running when the turn ended
             // (e.g. cancelled or failed turns, or historical replays without a closing ToolSummary).
-            settleRunningItems(failed: status != .complete, in: doc)
+            settleRunningItems(failed: status != .complete, reveal: reveal, in: doc)
             if turnAlreadyTerminated && status == .complete {
                 // `cancelled` was already emitted right before `after_turn`; don't overwrite with `.complete`.
+                doc.flushDeferredSettles()
+                doc.flushHeldOpenToolFolds()
                 return
             }
             if status != .complete {
@@ -1299,9 +1352,48 @@ final class PCodeTranscriptEventReducer {
         return nil
     }
 
+    /// Turn a cleared edit preview's row into `callID`'s own row, still previewing: the call's
+    /// `EditCompleted` and `ToolSummary` then settle that same row in place.
+    private func adoptEditPreview(
+        _ previewID: String,
+        as callID: String,
+        toolName: String,
+        in doc: PCodeTranscriptDocumentView
+    ) -> Bool {
+        let previewItemID = "call-\(previewID)"
+        let itemID = "call-\(callID)"
+        guard let preview = diffsByCallID[previewID], preview.isPreview,
+              doc.indexOfRawItem(id: previewItemID) != nil,
+              doc.indexOfRawItem(id: itemID) == nil
+        else { return false }
+        diffsByCallID.removeValue(forKey: previewID)
+        let adopted = PCodeDiffPayload(
+            callID: callID,
+            path: preview.path,
+            operation: preview.operation,
+            patch: preview.patch,
+            added: preview.added,
+            removed: preview.removed,
+            isPreview: true,
+            truncated: preview.truncated,
+            depth: preview.depth,
+            toolName: toolName.isEmpty ? preview.toolName : toolName)
+        diffsByCallID[callID] = adopted
+        toolCallsByID.removeValue(forKey: callID)
+        toolDepthByID[callID] = preview.depth
+        let item = PCodeTranscriptItem(
+            id: itemID,
+            payload: .diff(adopted, isExpanded: doc.isItemExpanded(id: previewItemID)),
+            spacingAfter: 5,
+            depth: preview.depth)
+        doc.replaceItem(id: previewItemID, with: item)
+        return true
+    }
+
     private func settleRunningItems(
         failed: Bool,
         includeBackgroundJobs: Bool = false,
+        reveal: Bool = false,
         in doc: PCodeTranscriptDocumentView
     ) {
         for (callID, call) in toolCallsByID where call.isRunning && diffsByCallID[callID] == nil {
@@ -1330,35 +1422,36 @@ final class PCodeTranscriptEventReducer {
                 payload: .tool(settled, isExpanded: (settled.canExpand || settled.isDelegate) && doc.isItemExpanded(id: itemID)),
                 spacingAfter: 5,
                 depth: toolDepthByID[callID] ?? 0)
-            doc.upsertItem(item, reveal: false)
+            doc.upsertItem(item, reveal: reveal)
         }
+        handoffPreviewIDBySuccessor.removeAll()
         for (callID, diff) in diffsByCallID where diff.isPreview {
             let itemID = "call-\(callID)"
-            if callID.hasPrefix("edit-preview:") {
-                diffsByCallID.removeValue(forKey: callID)
+            diffsByCallID.removeValue(forKey: callID)
+            if callID.hasPrefix("edit-preview:") || !failed {
+                // Unapplied preview arguments must never freeze into a settled diff card.
                 doc.removeItem(id: itemID)
                 continue
             }
-            let settled = PCodeDiffPayload(
-                callID: diff.callID,
-                path: diff.path,
-                operation: diff.operation,
-                patch: diff.patch,
-                added: diff.added,
-                removed: diff.removed,
-                isPreview: false,
-                truncated: diff.truncated,
-                depth: diff.depth,
-                toolName: diff.toolName,
-                failed: diff.failed || failed,
-                elapsedSeconds: diff.elapsedSeconds)
-            diffsByCallID[callID] = settled
+            // An adopted edit preview interrupted before `EditCompleted` becomes a plain
+            // failed tool row (mirroring `toolSummary`), rather than showing unapplied diff lines.
+            toolCounter += 1
+            let settled = PCodePeekToolCall(
+                id: toolCounter,
+                name: diff.toolName.isEmpty ? "edit_file" : diff.toolName,
+                detail: diff.path,
+                failed: true,
+                elapsedSeconds: diff.elapsedSeconds,
+                command: "",
+                isRunning: false,
+                startedAt: nil)
+            toolCallsByID[callID] = settled
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .diff(settled, isExpanded: doc.isItemExpanded(id: itemID)),
+                payload: .tool(settled, isExpanded: false),
                 spacingAfter: 5,
                 depth: diff.depth)
-            doc.upsertItem(item, reveal: false)
+            doc.upsertItem(item, reveal: reveal)
         }
     }
 

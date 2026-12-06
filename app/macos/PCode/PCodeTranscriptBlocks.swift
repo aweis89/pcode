@@ -2908,9 +2908,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
     /// The last non-blank line a running shell-like call has printed, bounded for one row;
     /// nil for delegates, background jobs (whose height must stay a fixed single line), any
-    /// other call, or before output.
-    static func latestOutputLine(for call: PCodePeekToolCall) -> String? {
-        guard call.isRunning, call.isShellLike, !call.isDelegate, !call.isBackgroundJob else { return nil }
+    /// other call, before output, or before the call has run long enough to be worth a
+    /// second line (`PCodePeekToolCall.showsLiveOutput`).
+    static func latestOutputLine(for call: PCodePeekToolCall, now: Date = Date()) -> String? {
+        guard call.isRunning, call.isShellLike, !call.isDelegate, !call.isBackgroundJob,
+              call.showsLiveOutput(now: now)
+        else { return nil }
         guard let line = call.output.split(separator: "\n").last(where: {
             !$0.trimmingCharacters(in: .whitespaces).isEmpty
         }) else { return nil }
@@ -2935,7 +2938,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         for call: PCodePeekToolCall,
         isExpanded: Bool,
         typography: PCodeTypographySnapshot,
-        theme: PCodeTranscriptTheme
+        theme: PCodeTranscriptTheme,
+        now: Date = Date()
     ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let lineHeight = typography.lineHeight(scale: 0.84)
@@ -3141,7 +3145,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             let lineCount = expandableLineCount(for: call)
             if call.isRunning {
                 let lines = lineCount == 1 ? "1 line" : "\(lineCount) lines"
-                if let latest = latestOutputLine(for: call) {
+                if let latest = latestOutputLine(for: call, now: now) {
                     // A running command's newest line, on a line of its own so a long
                     // command on the header can't push it (or the count) out of view:
                     // the stream is visible without expanding the card.
@@ -3241,6 +3245,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         self.lastTheme = theme
         self.lastIsExpanded = isExpanded
         self.lastStackPosition = stackPosition
+        // The same call going from running to settled: fade between the two looks.
+        let settlesInPlace = currentCall.map { $0.id == call.id && Self.isEffectivelyRunning($0) } ?? false
         self.currentCall = call
         self.textToCopy = !call.output.isEmpty ? call.output : call.summaryText
 
@@ -3250,6 +3256,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let running = Self.isEffectivelyRunning(call)
         let quiet = Self.isQuiet(call, isExpanded: isExpanded)
+        if settlesInPlace && !running {
+            PCodeMotion.crossfadeSettle(self)
+        }
         if running {
             iconView.isHidden = true
             spinnerView.isHidden = false
@@ -3273,8 +3282,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             }
         }
 
-        let showLiveElapsed = running && call.startedAt != nil
-        let settledElapsedText: String? = running ? nil : call.formattedElapsed
+        // A call held in its running look after it finished shows the time it took.
+        let showLiveElapsed = running && call.startedAt != nil && !call.isClockFrozen
+        let settledElapsedText: String? = (running && !call.isClockFrozen) ? nil : call.formattedElapsed
         let showsElapsed = showLiveElapsed || settledElapsedText != nil
         let copyWidth: CGFloat = showCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let inspectWidth: CGFloat = showInspect ? 20 : 0
@@ -3355,7 +3365,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             updateLiveElapsed()
         } else if let settledElapsedText {
             elapsedLabel.stringValue = settledElapsedText
-            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: PCodeToolRowColumns.settledElapsedColor(theme))
+            PCodeToolRowColumns.styleElapsedLabel(
+                elapsedLabel,
+                color: running ? theme.accent.withAlphaComponent(0.85) : PCodeToolRowColumns.settledElapsedColor(theme))
             elapsedLabel.isHidden = false
             elapsedLabel.frame = elapsedFrame
         } else {
@@ -4525,6 +4537,8 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     private var lastIsExpanded: Bool = false
     private var lastHovered: Bool = false
     private var lastStackPosition: PCodeToolStackPosition = .standalone
+    /// The edit this row is previewing, so settling that same edit can fade in place.
+    private var previewingCallID: String?
 
     var primaryTextView: PCodeTextKit2BlockView? { scrollView.isHidden ? nil : textView }
     var selectableTextLength: Int { scrollView.isHidden ? 0 : (textView.textContentStorage.attributedString?.length ?? 0) }
@@ -4624,6 +4638,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         lastHovered = false
         lastIsExpanded = false
         lastStackPosition = .standalone
+        previewingCallID = nil
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         textView.inkSweepFrontier = nil
@@ -4750,6 +4765,11 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         let iconFrame = CGRect(x: 9, y: floor((Self.headerHeight - 12) * 0.5), width: 12, height: 12)
         iconView.frame = iconFrame
         spinnerView.frame = iconFrame
+        // The same edit going from preview to applied: fade between the two looks.
+        if !payload.isPreview, previewingCallID == payload.callID {
+            PCodeMotion.crossfadeSettle(self)
+        }
+        previewingCallID = payload.isPreview ? payload.callID : nil
         if payload.isPreview {
             iconView.isHidden = true
             spinnerView.isHidden = false

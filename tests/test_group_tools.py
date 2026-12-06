@@ -195,6 +195,19 @@ def test_slash_command_toggles_and_saves_the_default():
         app.registry.dispatch("/group-tools yes")
 
 
+def test_expand_command_toggles_without_saving():
+    stream = StringIO()
+    app = PreviewApp(console=Console(file=stream, width=80, color_system=None))
+    assert app.registry.dispatch("/expand-command on")
+    assert app.activity.expand_command is True
+    assert "Expand command: on" in stream.getvalue()
+    assert app.registry.dispatch("/expand-command")
+    assert app.activity.expand_command is False
+    assert "expand_command" not in load_preferences()
+    with pytest.raises(ValueError, match=r"Usage: /expand-command"):
+        app.registry.dispatch("/expand-command yes")
+
+
 def render_panel(running: bool) -> list[str]:
     async def render():
         stream = StringIO()
