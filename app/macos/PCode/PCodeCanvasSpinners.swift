@@ -1,3 +1,5 @@
+import AppKit
+import QuartzCore
 import SwiftUI
 
 // Canvas-drawn activity spinners for the status strip. Each design is one
@@ -120,60 +122,290 @@ struct PCodeCanvasMorphSpinner: View {
 
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var box = Box()
-
-    /// Glows reach past the 28x22 slot. The canvas is this much larger on every
-    /// side, without taking more room in the strip, so they fade out instead
-    /// of being cut off at the slot's edge.
-    private static let bleed: CGFloat = 4
-
-    private final class Box {
-        var engine = PCodeActivityMorphEngine()
-        let scratch = PCodeSpinScratch()
-        var last: Double?
-    }
 
     var body: some View {
-        let baseC1 = PCodeGyroSpinner.RGB(primary, isLight: isLight)
-        let baseC2 = PCodeGyroSpinner.RGB(secondary, isLight: isLight)
-        let attn = PCodeActivityState.attentionColors(isLight: isLight)
-        let target = PCodeActivityState.classify(phase)
-        let attention = PCodeActivityState.isAttention(phase)
-        let paused = !onScreen || reduceMotion
-
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: paused)) { context in
-            let now = context.date.timeIntervalSinceReferenceDate
-            Canvas { gc, size in
-                box.engine.step(
-                    rawTarget: target,
-                    attention: attention,
-                    at: now,
-                    reduceMotion: reduceMotion,
-                    paused: paused,
-                    dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
-                )
-                // Capped, so after a pause off screen the integrated phases
-                // carry on from where they stopped instead of leaping ahead.
-                let dt = reduceMotion ? 0.0 : box.last.map { max(0.0, min(now - $0, 0.1)) } ?? 0.0
-                box.last = now
-                let k = box.engine.attentionWeight
-                let frame = PCodeSpinFrame(
-                    size: CGSize(width: size.width - 2 * Self.bleed, height: size.height - 2 * Self.bleed),
-                    t: reduceMotion ? 0.65 : now,
-                    dt: dt,
-                    w: PCodeActivityState.allCases.map { box.engine.weight(for: $0) },
-                    c1: baseC1.mixed(with: attn.primary, t: k),
-                    c2: baseC2.mixed(with: attn.secondary, t: k),
-                    isLight: isLight,
-                    isStill: reduceMotion,
-                    bleed: Double(Self.bleed)
-                )
-                gc.translateBy(x: Self.bleed, y: Self.bleed)
-                draw(&gc, frame, box.scratch)
-            }
-            .padding(-Self.bleed)
-        }
+        PCodeCanvasMorphSpinnerRepresentable(
+            draw: draw,
+            rawTarget: PCodeActivityState.classify(phase),
+            attention: PCodeActivityState.isAttention(phase),
+            baseC1: PCodeGyroSpinner.RGB(primary, isLight: isLight),
+            baseC2: PCodeGyroSpinner.RGB(secondary, isLight: isLight),
+            isLight: isLight,
+            phaseStabilized: phaseStabilized,
+            environmentOnScreen: onScreen,
+            reduceMotion: reduceMotion
+        )
         .accessibilityHidden(true)
+    }
+}
+
+private struct PCodeCanvasMorphSpinnerRepresentable: NSViewRepresentable {
+    let draw: PCodeSpinDraw
+    let rawTarget: PCodeActivityState
+    let attention: Bool
+    let baseC1: PCodeGyroSpinner.RGB
+    let baseC2: PCodeGyroSpinner.RGB
+    let isLight: Bool
+    let phaseStabilized: Bool
+    let environmentOnScreen: Bool
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> PCodeCanvasSpinnerHostView {
+        let view = PCodeCanvasSpinnerHostView(draw: draw)
+        view.update(
+            draw: draw,
+            rawTarget: rawTarget,
+            attention: attention,
+            baseC1: baseC1,
+            baseC2: baseC2,
+            isLight: isLight,
+            phaseStabilized: phaseStabilized,
+            environmentOnScreen: environmentOnScreen,
+            reduceMotion: reduceMotion
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: PCodeCanvasSpinnerHostView, context: Context) {
+        nsView.update(
+            draw: draw,
+            rawTarget: rawTarget,
+            attention: attention,
+            baseC1: baseC1,
+            baseC2: baseC2,
+            isLight: isLight,
+            phaseStabilized: phaseStabilized,
+            environmentOnScreen: environmentOnScreen,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    static func dismantleNSView(_ nsView: PCodeCanvasSpinnerHostView, coordinator: ()) {
+        nsView.teardown()
+    }
+}
+
+/// AppKit host that renders a `PCodeSpinDraw` design off the main SwiftUI `ViewGraph` via
+/// `ImageRenderer` into a single `CALayer`, driven by `PCodeSharedFrameClock` (30fps active,
+/// 8fps inactive, paused when hidden or under Reduce Motion).
+final class PCodeCanvasSpinnerHostView: NSView {
+    /// Glows reach past the 28x22 slot. The bitmap layer is this much larger on every side
+    /// without taking more room in the strip, so glows fade out instead of being clipped.
+    private static let bleed: CGFloat = 4
+
+    private let contentLayer = CALayer()
+    private var draw: PCodeSpinDraw
+    private var engine = PCodeActivityMorphEngine()
+    private let scratch = PCodeSpinScratch()
+    private var lastTickTime: Double?
+
+    private var rawTarget: PCodeActivityState = .thinking
+    private var attention: Bool = false
+    private var baseC1 = PCodeGyroSpinner.RGB(r: 0.35, g: 0.65, b: 0.95)
+    private var baseC2 = PCodeGyroSpinner.RGB(r: 0.65, g: 0.45, b: 0.95)
+    private var isLight: Bool = false
+    private var phaseStabilized: Bool = false
+    private var environmentOnScreen: Bool = true
+    private var reduceMotion: Bool = false
+    private var windowState: PCodeWindowActivityState = .hidden
+    private var hasRenderedOnce = false
+
+    private weak var monitor: PCodeWindowActivityMonitor?
+    private var monitorToken: UUID?
+    private var clockToken: UUID?
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    init(draw: @escaping PCodeSpinDraw) {
+        self.draw = draw
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        contentLayer.isOpaque = false
+        contentLayer.contentsGravity = .resize
+        layer?.addSublayer(contentLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        let m = monitor
+        let mToken = monitorToken
+        let cToken = clockToken
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                if let m, let mToken { m.removeObserver(mToken) }
+                if let cToken { PCodeSharedFrameClock.shared.unsubscribe(cToken) }
+            }
+        }
+    }
+
+    func teardown() {
+        if let monitor, let token = monitorToken {
+            monitor.removeObserver(token)
+        }
+        monitor = nil
+        monitorToken = nil
+        if let token = clockToken {
+            PCodeSharedFrameClock.shared.unsubscribe(token)
+            clockToken = nil
+        }
+    }
+
+    func update(
+        draw: @escaping PCodeSpinDraw,
+        rawTarget: PCodeActivityState,
+        attention: Bool,
+        baseC1: PCodeGyroSpinner.RGB,
+        baseC2: PCodeGyroSpinner.RGB,
+        isLight: Bool,
+        phaseStabilized: Bool,
+        environmentOnScreen: Bool,
+        reduceMotion: Bool
+    ) {
+        let visualChanged =
+            self.rawTarget != rawTarget
+            || self.attention != attention
+            || self.isLight != isLight
+            || self.phaseStabilized != phaseStabilized
+            || self.reduceMotion != reduceMotion
+            || self.baseC1.r != baseC1.r
+            || self.baseC1.g != baseC1.g
+            || self.baseC1.b != baseC1.b
+            || self.baseC2.r != baseC2.r
+            || self.baseC2.g != baseC2.g
+            || self.baseC2.b != baseC2.b
+
+        self.draw = draw
+        self.rawTarget = rawTarget
+        self.attention = attention
+        self.baseC1 = baseC1
+        self.baseC2 = baseC2
+        self.isLight = isLight
+        self.phaseStabilized = phaseStabilized
+        self.environmentOnScreen = environmentOnScreen
+        self.reduceMotion = reduceMotion
+
+        syncClock()
+        if visualChanged || !hasRenderedOnce {
+            renderFrame(at: CFAbsoluteTimeGetCurrent())
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentLayer.frame = bounds.insetBy(dx: -Self.bleed, dy: -Self.bleed)
+        CATransaction.commit()
+        if !hasRenderedOnce && bounds.width > 0.5 && bounds.height > 0.5 {
+            renderFrame(at: CFAbsoluteTimeGetCurrent())
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor, let token = monitorToken {
+            monitor.removeObserver(token)
+        }
+        monitor = nil
+        monitorToken = nil
+
+        if let window {
+            let nextMonitor = PCodeWindowActivityMonitor.forWindow(window)
+            monitor = nextMonitor
+            monitorToken = nextMonitor.addObserver(owner: self) { [weak self] state in
+                guard let self else { return }
+                let wasHidden = !self.windowState.isVisible
+                self.windowState = state
+                self.syncClock()
+                if state.isVisible && wasHidden {
+                    self.renderFrame(at: CFAbsoluteTimeGetCurrent())
+                }
+            }
+        } else {
+            windowState = .hidden
+            syncClock()
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        renderFrame(at: CFAbsoluteTimeGetCurrent())
+    }
+
+    private func effectiveTier() -> PCodeWindowActivityState {
+        guard environmentOnScreen, !reduceMotion else { return .hidden }
+        return windowState
+    }
+
+    private func syncClock() {
+        let tier = effectiveTier()
+        if tier == .hidden {
+            if let token = clockToken {
+                PCodeSharedFrameClock.shared.unsubscribe(token)
+                clockToken = nil
+            }
+        } else if let token = clockToken {
+            PCodeSharedFrameClock.shared.updateTier(tier, for: token)
+        } else {
+            clockToken = PCodeSharedFrameClock.shared.subscribe(owner: self, tier: tier) { [weak self] now in
+                self?.renderFrame(at: now)
+            }
+        }
+    }
+
+    private func renderFrame(at now: CFTimeInterval) {
+        let slotSize = bounds.size
+        guard slotSize.width > 0.5, slotSize.height > 0.5 else { return }
+        let paused = effectiveTier() == .hidden
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+
+        engine.step(
+            rawTarget: rawTarget,
+            attention: attention,
+            at: now,
+            reduceMotion: reduceMotion,
+            paused: paused || reduceMotion,
+            dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
+        )
+        let dt = reduceMotion ? 0.0 : lastTickTime.map { max(0.0, min(now - $0, 0.1)) } ?? 0.0
+        lastTickTime = now
+
+        let attn = PCodeActivityState.attentionColors(isLight: isLight)
+        let k = engine.attentionWeight
+        let frame = PCodeSpinFrame(
+            size: slotSize,
+            t: reduceMotion ? 0.65 : now,
+            dt: dt,
+            w: PCodeActivityState.allCases.map { engine.weight(for: $0) },
+            c1: baseC1.mixed(with: attn.primary, t: k),
+            c2: baseC2.mixed(with: attn.secondary, t: k),
+            isLight: isLight,
+            isStill: reduceMotion,
+            bleed: Double(Self.bleed)
+        )
+        let bleed = Self.bleed
+        let drawFn = draw
+        let scratchRef = scratch
+        let canvas = Canvas { gc, _ in
+            gc.translateBy(x: bleed, y: bleed)
+            drawFn(&gc, frame, scratchRef)
+        }
+        .frame(width: slotSize.width + 2 * bleed, height: slotSize.height + 2 * bleed)
+
+        let renderer = ImageRenderer(content: canvas)
+        renderer.scale = scale
+        if let cgImage = renderer.cgImage {
+            hasRenderedOnce = true
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            contentLayer.contentsScale = scale
+            contentLayer.contents = cgImage
+            CATransaction.commit()
+        }
     }
 }
 

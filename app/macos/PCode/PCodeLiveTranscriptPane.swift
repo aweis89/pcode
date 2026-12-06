@@ -1773,15 +1773,13 @@ private struct PCodeTranscriptColumn: ViewModifier {
 /// it floats over scrolling transcript text.
 private struct PCodePendingPromptBubble: View {
     @EnvironmentObject var ghostty: Ghostty.App
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
     let prompt: PCodePendingPrompt
     let style: PCodePromptStyle
     let theme: PCodeTranscriptTheme
     let bodyFont: Font
     let columnWidth: CGFloat
-
-    @State private var pulse = false
 
     private var isSteering: Bool { prompt.mode == .steering }
 
@@ -1846,16 +1844,16 @@ private struct PCodePendingPromptBubble: View {
     @ViewBuilder private var label: some View {
         HStack(spacing: 5) {
             if isSteering {
-                Image(systemName: "arrow.turn.up.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(accentColor)
-                    .opacity(pulse ? 0.45 : 1.0)
-                    .onAppear {
-                        guard let pulseAnimation = PCodeMotion.pulse(reduceMotion: reduceMotion) else { return }
-                        withAnimation(pulseAnimation) {
-                            pulse = true
-                        }
-                    }
+                PCodePulsingSymbolRepresentable(
+                    symbolName: "arrow.turn.up.right",
+                    pointSize: 9.5,
+                    weight: .semibold,
+                    tintColor: theme.accent,
+                    minOpacity: 0.45,
+                    duration: PCodeMotion.scaled(PCodeMotion.pulseDuration),
+                    environmentOnScreen: onScreen
+                )
+                .fixedSize()
                 Text("Steering")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(accentColor)

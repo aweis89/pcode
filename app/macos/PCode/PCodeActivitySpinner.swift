@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// High-level visual state for the adaptive morphing activity indicator.
@@ -418,11 +419,254 @@ struct PCodeMorphSpinner: View {
 
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var engineBox = EngineBox()
 
-    private final class EngineBox {
-        var engine = PCodeActivityMorphEngine()
+    var body: some View {
+        PCodeMorphSpinnerRepresentable(
+            rawTarget: PCodeActivityState.classify(phase),
+            attention: PCodeActivityState.isAttention(phase),
+            baseC1: PCodeGyroSpinner.RGB(primary, isLight: isLight),
+            baseC2: PCodeGyroSpinner.RGB(secondary, isLight: isLight),
+            isLight: isLight,
+            phaseStabilized: phaseStabilized,
+            environmentOnScreen: onScreen,
+            reduceMotion: reduceMotion
+        )
+        .accessibilityHidden(true)
     }
+}
+
+private struct PCodeMorphSpinnerRepresentable: NSViewRepresentable {
+    let rawTarget: PCodeActivityState
+    let attention: Bool
+    let baseC1: PCodeGyroSpinner.RGB
+    let baseC2: PCodeGyroSpinner.RGB
+    let isLight: Bool
+    let phaseStabilized: Bool
+    let environmentOnScreen: Bool
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> PCodeMorphSpinnerNSView {
+        let view = PCodeMorphSpinnerNSView()
+        view.update(
+            rawTarget: rawTarget,
+            attention: attention,
+            baseC1: baseC1,
+            baseC2: baseC2,
+            isLight: isLight,
+            phaseStabilized: phaseStabilized,
+            environmentOnScreen: environmentOnScreen,
+            reduceMotion: reduceMotion
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: PCodeMorphSpinnerNSView, context: Context) {
+        nsView.update(
+            rawTarget: rawTarget,
+            attention: attention,
+            baseC1: baseC1,
+            baseC2: baseC2,
+            isLight: isLight,
+            phaseStabilized: phaseStabilized,
+            environmentOnScreen: environmentOnScreen,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    static func dismantleNSView(_ nsView: PCodeMorphSpinnerNSView, coordinator: ()) {
+        nsView.teardown()
+    }
+}
+
+/// AppKit `CALayer`-backed host for `PCodeMorphSpinner`.
+///
+/// Driven by `PCodeSharedFrameClock` calling `setNeedsDisplay()` on the small 28×22 layer
+/// so zero SwiftUI `TimelineView` ticks or root `NSHostingView.layout()` cycles occur.
+final class PCodeMorphSpinnerNSView: NSView {
+    private let spinnerLayer = PCodeMorphSpinnerLayer()
+    private weak var monitor: PCodeWindowActivityMonitor?
+    private var monitorToken: UUID?
+    private var clockToken: UUID?
+
+    private var windowState: PCodeWindowActivityState = .hidden
+    private var environmentOnScreen = true
+    private var reduceMotion = false
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        spinnerLayer.isGeometryFlipped = true
+        spinnerLayer.isOpaque = false
+        spinnerLayer.needsDisplayOnBoundsChange = true
+        layer?.addSublayer(spinnerLayer)
+        applyBackingScale()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        let m = monitor
+        let mToken = monitorToken
+        let cToken = clockToken
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                if let m, let mToken { m.removeObserver(mToken) }
+                if let cToken { PCodeSharedFrameClock.shared.unsubscribe(cToken) }
+            }
+        }
+    }
+
+    func teardown() {
+        if let monitor, let token = monitorToken {
+            monitor.removeObserver(token)
+        }
+        monitor = nil
+        monitorToken = nil
+        if let token = clockToken {
+            PCodeSharedFrameClock.shared.unsubscribe(token)
+            clockToken = nil
+        }
+    }
+
+    func update(
+        rawTarget: PCodeActivityState,
+        attention: Bool,
+        baseC1: PCodeGyroSpinner.RGB,
+        baseC2: PCodeGyroSpinner.RGB,
+        isLight: Bool,
+        phaseStabilized: Bool,
+        environmentOnScreen: Bool,
+        reduceMotion: Bool
+    ) {
+        let visualChanged =
+            spinnerLayer.rawTarget != rawTarget
+            || spinnerLayer.attention != attention
+            || spinnerLayer.isLight != isLight
+            || spinnerLayer.phaseStabilized != phaseStabilized
+            || spinnerLayer.reduceMotion != reduceMotion
+            || spinnerLayer.baseC1.r != baseC1.r
+            || spinnerLayer.baseC1.g != baseC1.g
+            || spinnerLayer.baseC1.b != baseC1.b
+            || spinnerLayer.baseC2.r != baseC2.r
+            || spinnerLayer.baseC2.g != baseC2.g
+            || spinnerLayer.baseC2.b != baseC2.b
+
+        spinnerLayer.rawTarget = rawTarget
+        spinnerLayer.attention = attention
+        spinnerLayer.baseC1 = baseC1
+        spinnerLayer.baseC2 = baseC2
+        spinnerLayer.isLight = isLight
+        spinnerLayer.phaseStabilized = phaseStabilized
+        spinnerLayer.reduceMotion = reduceMotion
+
+        self.environmentOnScreen = environmentOnScreen
+        self.reduceMotion = reduceMotion
+        syncClock()
+
+        if visualChanged || !spinnerLayer.hasDrawnOnce {
+            spinnerLayer.renderTimestamp = CFAbsoluteTimeGetCurrent()
+            spinnerLayer.setNeedsDisplay()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spinnerLayer.frame = bounds
+        CATransaction.commit()
+        applyBackingScale()
+        if !spinnerLayer.hasDrawnOnce && bounds.width > 0 && bounds.height > 0 {
+            spinnerLayer.renderTimestamp = CFAbsoluteTimeGetCurrent()
+            spinnerLayer.setNeedsDisplay()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor, let token = monitorToken {
+            monitor.removeObserver(token)
+        }
+        monitor = nil
+        monitorToken = nil
+
+        if let window {
+            applyBackingScale()
+            let nextMonitor = PCodeWindowActivityMonitor.forWindow(window)
+            monitor = nextMonitor
+            monitorToken = nextMonitor.addObserver(owner: self) { [weak self] state in
+                guard let self else { return }
+                let wasHidden = !self.windowState.isVisible
+                self.windowState = state
+                self.syncClock()
+                if state.isVisible && wasHidden {
+                    self.spinnerLayer.renderTimestamp = CFAbsoluteTimeGetCurrent()
+                    self.spinnerLayer.setNeedsDisplay()
+                }
+            }
+        } else {
+            windowState = .hidden
+            syncClock()
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyBackingScale()
+        spinnerLayer.setNeedsDisplay()
+    }
+
+    private func applyBackingScale() {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spinnerLayer.contentsScale = scale
+        CATransaction.commit()
+    }
+
+    private func effectiveTier() -> PCodeWindowActivityState {
+        guard environmentOnScreen, !reduceMotion else { return .hidden }
+        return windowState
+    }
+
+    private func syncClock() {
+        let tier = effectiveTier()
+        spinnerLayer.isPaused = (tier == .hidden)
+        if tier == .hidden {
+            if let token = clockToken {
+                PCodeSharedFrameClock.shared.unsubscribe(token)
+                clockToken = nil
+            }
+        } else if let token = clockToken {
+            PCodeSharedFrameClock.shared.updateTier(tier, for: token)
+        } else {
+            clockToken = PCodeSharedFrameClock.shared.subscribe(owner: self, tier: tier) { [weak self] now in
+                guard let self else { return }
+                self.spinnerLayer.renderTimestamp = now
+                self.spinnerLayer.setNeedsDisplay()
+            }
+        }
+    }
+}
+
+/// CoreGraphics `CALayer` drawing the 10-particle 3D morphing activity indicator.
+final class PCodeMorphSpinnerLayer: CALayer {
+    private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let particleCount = 10
+    private static let perspectiveK = 0.16
+
+    // Octahedron edges indexing into the 6 vertex particles (indices 2...7):
+    // 2 = top pole, 3 = bottom pole, 4..7 = equatorial square.
+    private static let octaEdges: [(Int, Int)] = [
+        (2, 4), (2, 5), (2, 6), (2, 7),
+        (3, 4), (3, 5), (3, 6), (3, 7),
+        (4, 5), (5, 6), (6, 7), (7, 4),
+    ]
 
     private struct Particle3D {
         var x: Double = 0
@@ -436,7 +680,7 @@ struct PCodeMorphSpinner: View {
     }
 
     private enum DrawItem {
-        case segment(ax: Double, ay: Double, bx: Double, by: Double, width: Double, color: Color)
+        case segment(ax: Double, ay: Double, bx: Double, by: Double, width: Double, color: CGColor)
         case disc(
             x: Double,
             y: Double,
@@ -448,304 +692,296 @@ struct PCodeMorphSpinner: View {
         )
     }
 
-    private static let particleCount = 10
-    private static let perspectiveK = 0.16
+    var rawTarget: PCodeActivityState = .thinking
+    var attention: Bool = false
+    var baseC1 = PCodeGyroSpinner.RGB(r: 0.35, g: 0.65, b: 0.95)
+    var baseC2 = PCodeGyroSpinner.RGB(r: 0.65, g: 0.45, b: 0.95)
+    var isLight: Bool = false
+    var phaseStabilized: Bool = false
+    var reduceMotion: Bool = false
+    var isPaused: Bool = false
+    var renderTimestamp: CFTimeInterval = CFAbsoluteTimeGetCurrent()
+    private(set) var hasDrawnOnce: Bool = false
 
-    // Octahedron edges indexing into the 6 vertex particles (indices 2...7):
-    // 2 = top pole, 3 = bottom pole, 4..7 = equatorial square.
-    private static let octaEdges: [(Int, Int)] = [
-        (2, 4), (2, 5), (2, 6), (2, 7),
-        (3, 4), (3, 5), (3, 6), (3, 7),
-        (4, 5), (5, 6), (6, 7), (7, 4),
-    ]
+    private var engine = PCodeActivityMorphEngine()
 
-    var body: some View {
-        let baseC1 = PCodeGyroSpinner.RGB(primary, isLight: isLight)
-        let baseC2 = PCodeGyroSpinner.RGB(secondary, isLight: isLight)
+    override func draw(in ctx: CGContext) {
+        let size = bounds.size
+        guard size.width > 0.5, size.height > 0.5 else { return }
+        hasDrawnOnce = true
+
+        let now = renderTimestamp
+        let t = reduceMotion ? 0.65 : now
+
+        engine.step(
+            rawTarget: rawTarget,
+            attention: attention,
+            at: now,
+            reduceMotion: reduceMotion,
+            paused: isPaused || reduceMotion,
+            dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
+        )
+
         let (attnC1, attnC2) = PCodeActivityState.attentionColors(isLight: isLight)
+        let wWait = engine.weight(for: .waiting)
+        let wThink = engine.weight(for: .thinking)
+        let wExec = engine.weight(for: .executing)
+        let wResp = engine.weight(for: .responding)
+        let wAttn = engine.attentionWeight
+        let energy = engine.morphEnergy
 
-        let rawTarget = PCodeActivityState.classify(phase)
-        let attention = PCodeActivityState.isAttention(phase)
+        let c1 = baseC1.mixed(with: attnC1, t: wAttn)
+        let c2 = baseC2.mixed(with: attnC2, t: wAttn)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen || reduceMotion)) { context in
-            let now = context.date.timeIntervalSinceReferenceDate
-            // Under Reduce Motion, render a crisp static 3D pose for the active
-            // state rather than driving a continuous 30fps spin.
-            let t = reduceMotion ? 0.65 : now
+        let scale = Double(size.height) * 0.5
+        let cx = Double(size.width) * 0.5
+        let cy = Double(size.height) * 0.5
 
-            Canvas { gc, size in
-                engineBox.engine.step(
-                    rawTarget: rawTarget,
-                    attention: attention,
-                    at: now,
-                    reduceMotion: reduceMotion,
-                    paused: !onScreen || reduceMotion,
-                    dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
-                )
+        func project(_ x: Double, _ y: Double, _ z: Double) -> (sx: Double, sy: Double, p: Double) {
+            let p = 1.0 / (1.0 - max(-1.2, min(1.2, z)) * Self.perspectiveK)
+            return (cx + x * scale * p, cy + y * scale * p, p)
+        }
 
-                let wWait = engineBox.engine.weight(for: .waiting)
-                let wThink = engineBox.engine.weight(for: .thinking)
-                let wExec = engineBox.engine.weight(for: .executing)
-                let wResp = engineBox.engine.weight(for: .responding)
-                let wAttn = engineBox.engine.attentionWeight
-                let energy = engineBox.engine.morphEnergy
+        let waitP = wWait > 0.001 ? Self.waitingParticles(t: t, attention: wAttn) : nil
+        let thinkP = wThink > 0.001 ? Self.thinkingParticles(t: t) : nil
+        let execP = wExec > 0.001 ? Self.executingParticles(t: t) : nil
+        let respP = wResp > 0.001 ? Self.respondingParticles(t: t) : nil
 
-                let c1 = baseC1.mixed(with: attnC1, t: wAttn)
-                let c2 = baseC2.mixed(with: attnC2, t: wAttn)
+        let swirlAngle = reduceMotion ? 0.0 : energy * 0.58
+        let cosS = cos(swirlAngle)
+        let sinS = sin(swirlAngle)
 
-                let scale = Double(size.height) * 0.5
-                let cx = Double(size.width) * 0.5
-                let cy = Double(size.height) * 0.5
+        var blended = Array(repeating: Particle3D(), count: Self.particleCount)
+        for i in 0..<Self.particleCount {
+            var p = Particle3D()
+            if let arr = waitP { Self.accumulate(&p, arr[i], weight: wWait) }
+            if let arr = thinkP { Self.accumulate(&p, arr[i], weight: wThink) }
+            if let arr = execP { Self.accumulate(&p, arr[i], weight: wExec) }
+            if let arr = respP { Self.accumulate(&p, arr[i], weight: wResp) }
 
-                func project(_ x: Double, _ y: Double, _ z: Double) -> (sx: Double, sy: Double, p: Double) {
-                    let p = 1.0 / (1.0 - max(-1.2, min(1.2, z)) * Self.perspectiveK)
-                    return (cx + x * scale * p, cy + y * scale * p, p)
-                }
+            if swirlAngle > 0.001 {
+                let rx = p.x * cosS - p.y * sinS
+                let ry = p.x * sinS + p.y * cosS
+                p.x = rx
+                p.y = ry
+            }
+            blended[i] = p
+        }
 
-                // Evaluate only the formations that currently contribute weight.
-                let waitP = wWait > 0.001 ? Self.waitingParticles(t: t, attention: wAttn) : nil
-                let thinkP = wThink > 0.001 ? Self.thinkingParticles(t: t) : nil
-                let execP = wExec > 0.001 ? Self.executingParticles(t: t) : nil
-                let respP = wResp > 0.001 ? Self.respondingParticles(t: t) : nil
+        var items: [(z: Double, item: DrawItem)] = []
+        items.reserveCapacity(96)
 
-                // Blend all 10 persistent particles in 3D, with a gentle swirl mid-morph
-                // so beads arc smoothly into formation instead of crossing linearly.
-                let swirlAngle = reduceMotion ? 0.0 : energy * 0.58
-                let cosS = cos(swirlAngle)
-                let sinS = sin(swirlAngle)
+        // 1. Waiting: delicate tilted orbital halo track.
+        if wWait > 0.015 {
+            let slow = (t.truncatingRemainder(dividingBy: 4.6) / 4.6) * (2.0 * .pi)
+            let breath = 0.5 + 0.5 * sin((t.truncatingRemainder(dividingBy: 2.8) / 2.8) * (2.0 * .pi))
+            let r = (0.56 + 0.05 * breath) * (0.78 + 0.22 * wWait)
+            let tiltX = 0.78
+            let roll = 0.26 * sin(slow)
+            let steps = 32
+            let trackCol = c1.mixed(with: c2, t: 0.5)
+            var prev = Self.orbitPoint(theta: 0, radius: r, yaw: slow, tiltX: tiltX, roll: roll)
+            for step in 1...steps {
+                let theta = (Double(step) / Double(steps)) * (2.0 * .pi)
+                let next = Self.orbitPoint(theta: theta, radius: r, yaw: slow, tiltX: tiltX, roll: roll)
+                let zm = 0.5 * (prev.z + next.z)
+                let depth = 0.5 + 0.5 * max(-1.0, min(1.0, zm))
+                let aProj = project(prev.x, prev.y, prev.z)
+                let bProj = project(next.x, next.y, next.z)
+                let width = (0.026 + 0.018 * depth) * scale * 0.5 * (aProj.p + bProj.p)
+                let alpha = (0.08 + 0.16 * depth) * wWait
+                items.append((
+                    zm - 0.02,
+                    .segment(
+                        ax: aProj.sx, ay: aProj.sy,
+                        bx: bProj.sx, by: bProj.sy,
+                        width: width,
+                        color: trackCol.cgColor(opacity: alpha)
+                    )
+                ))
+                prev = next
+            }
+        }
 
-                var blended = Array(repeating: Particle3D(), count: Self.particleCount)
-                for i in 0..<Self.particleCount {
-                    var p = Particle3D()
-                    if let arr = waitP { Self.accumulate(&p, arr[i], weight: wWait) }
-                    if let arr = thinkP { Self.accumulate(&p, arr[i], weight: wThink) }
-                    if let arr = execP { Self.accumulate(&p, arr[i], weight: wExec) }
-                    if let arr = respP { Self.accumulate(&p, arr[i], weight: wResp) }
-
-                    if swirlAngle > 0.001 {
-                        let rx = p.x * cosS - p.y * sinS
-                        let ry = p.x * sinS + p.y * cosS
-                        p.x = rx
-                        p.y = ry
-                    }
-                    blended[i] = p
-                }
-
-                var items: [(z: Double, item: DrawItem)] = []
-                items.reserveCapacity(96)
-
-                // 1. Waiting: delicate tilted orbital halo track.
-                if wWait > 0.015 {
-                    let slow = (t.truncatingRemainder(dividingBy: 4.6) / 4.6) * (2.0 * .pi)
-                    let breath = 0.5 + 0.5 * sin((t.truncatingRemainder(dividingBy: 2.8) / 2.8) * (2.0 * .pi))
-                    let r = (0.56 + 0.05 * breath) * (0.78 + 0.22 * wWait)
-                    let tiltX = 0.78
-                    let roll = 0.26 * sin(slow)
-                    let steps = 32
-                    let trackCol = c1.mixed(with: c2, t: 0.5)
-                    var prev = Self.orbitPoint(theta: 0, radius: r, yaw: slow, tiltX: tiltX, roll: roll)
-                    for step in 1...steps {
-                        let theta = (Double(step) / Double(steps)) * (2.0 * .pi)
-                        let next = Self.orbitPoint(theta: theta, radius: r, yaw: slow, tiltX: tiltX, roll: roll)
-                        let zm = 0.5 * (prev.z + next.z)
-                        let depth = 0.5 + 0.5 * max(-1.0, min(1.0, zm))
-                        let aProj = project(prev.x, prev.y, prev.z)
-                        let bProj = project(next.x, next.y, next.z)
-                        let width = (0.026 + 0.018 * depth) * scale * 0.5 * (aProj.p + bProj.p)
-                        let alpha = (0.08 + 0.16 * depth) * wWait
-                        items.append((
-                            zm - 0.02,
-                            .segment(
-                                ax: aProj.sx, ay: aProj.sy,
-                                bx: bProj.sx, by: bProj.sy,
-                                width: width,
-                                color: trackCol.color(opacity: alpha)
-                            )
-                        ))
-                        prev = next
-                    }
-                }
-
-                // 2. Thinking: dual counter-precessing 3D gyroscope rings (blooming open with wThink).
-                if wThink > 0.015 {
-                    let ang = (t.truncatingRemainder(dividingBy: 2.8) / 2.8) * (2.0 * .pi)
-                    let ringRadius = 0.78 * (0.70 + 0.30 * wThink)
-                    let steps = 32
-                    let rings: [(PCodeGyroSpinner.RGB, Double, Double, Double)] = [
-                        (c1, ang, 0.92, 0.38),
-                        (c2, -ang + 0.8, 1.02, -0.58),
-                    ]
-                    for (col, yaw, tiltX, roll) in rings {
-                        var prev = Self.orbitPoint(theta: 0, radius: ringRadius, yaw: yaw, tiltX: tiltX, roll: roll)
-                        for step in 1...steps {
-                            let theta = (Double(step) / Double(steps)) * (2.0 * .pi)
-                            let next = Self.orbitPoint(theta: theta, radius: ringRadius, yaw: yaw, tiltX: tiltX, roll: roll)
-                            let zm = 0.5 * (prev.z + next.z)
-                            let depth = 0.5 + 0.5 * max(-1.0, min(1.0, zm))
-                            let aProj = project(prev.x, prev.y, prev.z)
-                            let bProj = project(next.x, next.y, next.z)
-                            let width = (0.048 + 0.052 * depth) * scale * 0.5 * (aProj.p + bProj.p)
-                            let alpha = (0.22 + 0.76 * pow(depth, 1.25)) * wThink
-                            items.append((
-                                zm,
-                                .segment(
-                                    ax: aProj.sx, ay: aProj.sy,
-                                    bx: bProj.sx, by: bProj.sy,
-                                    width: width,
-                                    color: col.color(opacity: alpha)
-                                )
-                            ))
-                            prev = next
-                        }
-                    }
-                }
-
-                // 3. Executing: 12 crisp 3D octahedron edges connecting the ACTUAL morphed vertex beads (2...7).
-                if wExec > 0.015 {
-                    for (u, v) in Self.octaEdges {
-                        let pu = blended[u]
-                        let pv = blended[v]
-                        let zm = 0.5 * (pu.z + pv.z)
-                        let depth = 0.5 + 0.5 * max(-1.0, min(1.0, zm))
-                        let aProj = project(pu.x, pu.y, pu.z)
-                        let bProj = project(pv.x, pv.y, pv.z)
-                        // Upper pyramid leans primary (c1), lower pyramid leans secondary (c2),
-                        // equator shifts cleanly across depth so both palette hues shine.
-                        let mixT: Double
-                        if u == 2 || v == 2 {
-                            mixT = 0.15
-                        } else if u == 3 || v == 3 {
-                            mixT = 0.85
-                        } else {
-                            mixT = 0.5 * (pu.colorMix + pv.colorMix)
-                        }
-                        let edgeCol = c1.mixed(with: c2, t: mixT)
-                            .lit(0.18 * depth, isLight: isLight)
-                        let width = (0.042 + 0.044 * depth) * scale * 0.5 * (aProj.p + bProj.p)
-                        let alpha = (0.24 + 0.74 * depth) * wExec
-                        items.append((
-                            zm - 0.01,
-                            .segment(
-                                ax: aProj.sx, ay: aProj.sy,
-                                bx: bProj.sx, by: bProj.sy,
-                                width: width,
-                                color: edgeCol.color(opacity: alpha)
-                            )
-                        ))
-                    }
-                }
-
-                // 4. Responding: delicate DNA base-pair rungs connecting each morphed pair (2k, 2k+1).
-                if wResp > 0.015 {
-                    let rungBase = c1.mixed(with: c2, t: 0.5)
-                    for k in 0..<5 {
-                        let pa = blended[k * 2]
-                        let pb = blended[k * 2 + 1]
-                        let zm = 0.5 * (pa.z + pb.z)
-                        let depth = 0.5 + 0.5 * max(-1.0, min(1.0, zm))
-                        let aProj = project(pa.x, pa.y, pa.z)
-                        let bProj = project(pb.x, pb.y, pb.z)
-                        let width = (0.032 + 0.018 * depth) * scale
-                        let alpha = (0.14 + 0.16 * depth) * wResp
-                        items.append((
-                            zm - 0.02,
-                            .segment(
-                                ax: aProj.sx, ay: aProj.sy,
-                                bx: bProj.sx, by: bProj.sy,
-                                width: width,
-                                color: rungBase.color(opacity: alpha)
-                            )
-                        ))
-                    }
-                }
-
-                // 5. All 10 persistent glossy 3D beads.
-                for p in blended {
-                    guard p.alpha > 0.008, p.radius > 0.005 else { continue }
-                    let proj = project(p.x, p.y, p.z)
-                    let depth = 0.5 + 0.5 * max(-1.0, min(1.0, p.z))
-                    let baseRGB = c1.mixed(with: c2, t: max(0.0, min(1.0, p.colorMix)))
-                    let litRGB = baseRGB.lit(0.24 * depth, isLight: isLight)
+        // 2. Thinking: dual counter-precessing 3D gyroscope rings (blooming open with wThink).
+        if wThink > 0.015 {
+            let ang = (t.truncatingRemainder(dividingBy: 2.8) / 2.8) * (2.0 * .pi)
+            let ringRadius = 0.78 * (0.70 + 0.30 * wThink)
+            let steps = 32
+            let rings: [(PCodeGyroSpinner.RGB, Double, Double, Double)] = [
+                (c1, ang, 0.92, 0.38),
+                (c2, -ang + 0.8, 1.02, -0.58),
+            ]
+            for (col, yaw, tiltX, roll) in rings {
+                var prev = Self.orbitPoint(theta: 0, radius: ringRadius, yaw: yaw, tiltX: tiltX, roll: roll)
+                for step in 1...steps {
+                    let theta = (Double(step) / Double(steps)) * (2.0 * .pi)
+                    let next = Self.orbitPoint(theta: theta, radius: ringRadius, yaw: yaw, tiltX: tiltX, roll: roll)
+                    let zm = 0.5 * (prev.z + next.z)
+                    let depth = 0.5 + 0.5 * max(-1.0, min(1.0, zm))
+                    let aProj = project(prev.x, prev.y, prev.z)
+                    let bProj = project(next.x, next.y, next.z)
+                    let width = (0.048 + 0.052 * depth) * scale * 0.5 * (aProj.p + bProj.p)
+                    let alpha = (0.22 + 0.76 * pow(depth, 1.25)) * wThink
                     items.append((
-                        p.z + 0.04,
-                        .disc(
-                            x: proj.sx,
-                            y: proj.sy,
-                            radius: p.radius * scale * proj.p,
-                            rgb: litRGB,
-                            alpha: max(0.0, min(1.0, p.alpha)),
-                            specular: p.specular,
-                            glow: p.glow
+                        zm,
+                        .segment(
+                            ax: aProj.sx, ay: aProj.sy,
+                            bx: bProj.sx, by: bProj.sy,
+                            width: width,
+                            color: col.cgColor(opacity: alpha)
                         )
                     ))
+                    prev = next
+                }
+            }
+        }
+
+        // 3. Executing: 12 crisp 3D octahedron edges connecting the ACTUAL morphed vertex beads (2...7).
+        if wExec > 0.015 {
+            for (u, v) in Self.octaEdges {
+                let pu = blended[u]
+                let pv = blended[v]
+                let zm = 0.5 * (pu.z + pv.z)
+                let depth = 0.5 + 0.5 * max(-1.0, min(1.0, zm))
+                let aProj = project(pu.x, pu.y, pu.z)
+                let bProj = project(pv.x, pv.y, pv.z)
+                let mixT: Double
+                if u == 2 || v == 2 {
+                    mixT = 0.15
+                } else if u == 3 || v == 3 {
+                    mixT = 0.85
+                } else {
+                    mixT = 0.5 * (pu.colorMix + pv.colorMix)
+                }
+                let edgeCol = c1.mixed(with: c2, t: mixT)
+                    .lit(0.18 * depth, isLight: isLight)
+                let width = (0.042 + 0.044 * depth) * scale * 0.5 * (aProj.p + bProj.p)
+                let alpha = (0.24 + 0.74 * depth) * wExec
+                items.append((
+                    zm - 0.01,
+                    .segment(
+                        ax: aProj.sx, ay: aProj.sy,
+                        bx: bProj.sx, by: bProj.sy,
+                        width: width,
+                        color: edgeCol.cgColor(opacity: alpha)
+                    )
+                ))
+            }
+        }
+
+        // 4. Responding: delicate DNA base-pair rungs connecting each morphed pair (2k, 2k+1).
+        if wResp > 0.015 {
+            let rungBase = c1.mixed(with: c2, t: 0.5)
+            for k in 0..<5 {
+                let pa = blended[k * 2]
+                let pb = blended[k * 2 + 1]
+                let zm = 0.5 * (pa.z + pb.z)
+                let depth = 0.5 + 0.5 * max(-1.0, min(1.0, zm))
+                let aProj = project(pa.x, pa.y, pa.z)
+                let bProj = project(pb.x, pb.y, pb.z)
+                let width = (0.032 + 0.018 * depth) * scale
+                let alpha = (0.14 + 0.16 * depth) * wResp
+                items.append((
+                    zm - 0.02,
+                    .segment(
+                        ax: aProj.sx, ay: aProj.sy,
+                        bx: bProj.sx, by: bProj.sy,
+                        width: width,
+                        color: rungBase.cgColor(opacity: alpha)
+                    )
+                ))
+            }
+        }
+
+        // 5. All 10 persistent glossy 3D beads.
+        for p in blended {
+            guard p.alpha > 0.008, p.radius > 0.005 else { continue }
+            let proj = project(p.x, p.y, p.z)
+            let depth = 0.5 + 0.5 * max(-1.0, min(1.0, p.z))
+            let baseRGB = c1.mixed(with: c2, t: max(0.0, min(1.0, p.colorMix)))
+            let litRGB = baseRGB.lit(0.24 * depth, isLight: isLight)
+            items.append((
+                p.z + 0.04,
+                .disc(
+                    x: proj.sx,
+                    y: proj.sy,
+                    radius: p.radius * scale * proj.p,
+                    rgb: litRGB,
+                    alpha: max(0.0, min(1.0, p.alpha)),
+                    specular: p.specular,
+                    glow: p.glow
+                )
+            ))
+        }
+
+        items.sort { $0.z < $1.z }
+
+        ctx.setShouldAntialias(true)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setLineCap(.round)
+
+        let whiteSpec = Self.srgbSpace
+        for entry in items {
+            switch entry.item {
+            case let .segment(ax, ay, bx, by, width, color):
+                ctx.setLineWidth(width)
+                ctx.setStrokeColor(color)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: ax, y: ay))
+                ctx.addLine(to: CGPoint(x: bx, y: by))
+                ctx.strokePath()
+
+            case let .disc(x, y, radius, rgb, alpha, specular, glow):
+                if glow > 0 {
+                    let glowR = radius * (isLight ? 1.45 : 1.75)
+                    let center = CGPoint(x: x, y: y)
+                    let colors = [
+                        rgb.cgColor(opacity: alpha * glow),
+                        rgb.cgColor(opacity: 0),
+                    ] as CFArray
+                    let locations: [CGFloat] = [0, 1]
+                    if let grad = CGGradient(colorsSpace: whiteSpec, colors: colors, locations: locations) {
+                        ctx.drawRadialGradient(
+                            grad,
+                            startCenter: center,
+                            startRadius: radius * 0.35,
+                            endCenter: center,
+                            endRadius: glowR,
+                            options: []
+                        )
+                    }
                 }
 
-                items.sort { $0.z < $1.z }
+                let rect = CGRect(
+                    x: x - radius,
+                    y: y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+                ctx.setFillColor(rgb.cgColor(opacity: alpha))
+                ctx.fillEllipse(in: rect)
 
-                for entry in items {
-                    switch entry.item {
-                    case let .segment(ax, ay, bx, by, width, color):
-                        var path = Path()
-                        path.move(to: CGPoint(x: ax, y: ay))
-                        path.addLine(to: CGPoint(x: bx, y: by))
-                        gc.stroke(
-                            path,
-                            with: .color(color),
-                            style: StrokeStyle(lineWidth: width, lineCap: .round)
-                        )
-
-                    case let .disc(x, y, radius, rgb, alpha, specular, glow):
-                        if glow > 0 {
-                            let glowR = radius * (isLight ? 1.45 : 1.75)
-                            let glowRect = CGRect(
-                                x: x - glowR,
-                                y: y - glowR,
-                                width: glowR * 2,
-                                height: glowR * 2
-                            )
-                            let grad = Gradient(stops: [
-                                .init(color: rgb.color(opacity: alpha * glow), location: 0),
-                                .init(color: rgb.color(opacity: 0), location: 1),
-                            ])
-                            gc.fill(
-                                Path(ellipseIn: glowRect),
-                                with: .radialGradient(
-                                    grad,
-                                    center: CGPoint(x: x, y: y),
-                                    startRadius: radius * 0.35,
-                                    endRadius: glowR
-                                )
-                            )
-                        }
-
-                        let rect = CGRect(
-                            x: x - radius,
-                            y: y - radius,
-                            width: radius * 2,
-                            height: radius * 2
-                        )
-                        gc.fill(Path(ellipseIn: rect), with: .color(rgb.color(opacity: alpha)))
-
-                        if specular > 0 && !isLight {
-                            let specR = radius * 0.42
-                            let sx = x - radius * 0.28
-                            let sy = y - radius * 0.28
-                            let specRect = CGRect(
-                                x: sx - specR,
-                                y: sy - specR,
-                                width: specR * 2,
-                                height: specR * 2
-                            )
-                            gc.fill(
-                                Path(ellipseIn: specRect),
-                                with: .color(Color.white.opacity(alpha * specular))
-                            )
-                        }
+                if specular > 0 && !isLight {
+                    let specR = radius * 0.42
+                    let sx = x - radius * 0.28
+                    let sy = y - radius * 0.28
+                    let specRect = CGRect(
+                        x: sx - specR,
+                        y: sy - specR,
+                        width: specR * 2,
+                        height: specR * 2
+                    )
+                    if let specColor = CGColor(
+                        colorSpace: whiteSpec,
+                        components: [1, 1, 1, CGFloat(alpha * specular)]
+                    ) {
+                        ctx.setFillColor(specColor)
+                        ctx.fillEllipse(in: specRect)
                     }
                 }
             }
         }
-        .accessibilityHidden(true)
     }
 
     // MARK: - 3D Formations
