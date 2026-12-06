@@ -290,6 +290,18 @@ extension PCodeTranscriptDocumentView {
         "Conversation transcript"
     }
 
+    override func accessibilitySelectedText() -> String? {
+        selectedPlainText()
+    }
+
+    /// The `.list` role exposes no flat `AXValue` to index into, so report the
+    /// range relative to the selected text itself. That keeps its length equal
+    /// to `accessibilitySelectedText()` and avoids rebuilding the whole-transcript
+    /// search index (`firstSelectedRange`) on every AX query.
+    override func accessibilitySelectedTextRange() -> NSRange {
+        NSRange(location: 0, length: (selectedPlainText() as NSString).length)
+    }
+
     override func accessibilityChildren() -> [Any]? {
         guard !items.isEmpty else {
             accessibilityRowProxies.removeAll(keepingCapacity: false)

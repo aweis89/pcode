@@ -2183,6 +2183,104 @@ struct PCodeTranscriptTests {
         #expect(children[1].isAccessibilitySelectorAllowed(#selector(NSAccessibilityElement.accessibilityPerformPress)))
     }
 
+    @Test @MainActor func transcriptExposesAccessibilitySelectedTextAndRange() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+
+        doc.setItems([
+            PCodeTranscriptItem(id: "p1", payload: .prompt(label: "", text: "Hello world", isSide: false), spacingAfter: 10),
+            PCodeTranscriptItem(id: "m1", payload: .prose(markdown: "Second block", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 10),
+        ], pinToBottom: false)
+
+        // Empty selection returns "" (not nil) so AX clients know selection is supported.
+        #expect(doc.accessibilitySelectedText() == "")
+        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
+
+        // Single-item selection.
+        doc.setSelection(PCodeTranscriptSelection(
+            anchor: .init(itemIndex: 0, utf16Offset: 6),
+            focus: .init(itemIndex: 0, utf16Offset: 11)))
+        #expect(doc.accessibilitySelectedText() == "world")
+        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 5))
+
+        // Cross-item selection.
+        doc.setSelection(PCodeTranscriptSelection(
+            anchor: .init(itemIndex: 0, utf16Offset: 6),
+            focus: .init(itemIndex: 1, utf16Offset: 6)))
+        // The range length always matches the selected text's UTF-16 length.
+        #expect(doc.accessibilitySelectedText() == "world\n\nSecond")
+        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 13))
+
+        // A collapsed selection (what mouseDown sets) reads as empty.
+        doc.setSelection(PCodeTranscriptSelection(
+            anchor: .init(itemIndex: 0, utf16Offset: 3),
+            focus: .init(itemIndex: 0, utf16Offset: 3)))
+        #expect(doc.accessibilitySelectedText() == "")
+        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
+
+        // Cleared selection resets back to empty string and zero range.
+        doc.setSelection(nil)
+        #expect(doc.accessibilitySelectedText() == "")
+        #expect(doc.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
+    }
+
+    @Test @MainActor func selectableProseViewExposesAccessibilitySelectedText() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 240),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false)
+        let view = PCodeSelectableProseView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
+        window.contentView = view
+        defer { window.contentView = nil }
+
+        let attr = NSAttributedString(
+            string: "Alpha beta gamma",
+            attributes: [.font: NSFont.systemFont(ofSize: 14)])
+        view.update(attributedText: attr, isDark: true, onOpenURL: nil)
+        view.layoutSubtreeIfNeeded()
+
+        #expect(view.accessibilitySelectedText() == "")
+        #expect(view.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
+
+        view.selectAll(nil)
+        #expect(view.accessibilitySelectedText() == "Alpha beta gamma")
+        #expect(view.accessibilitySelectedTextRange() == NSRange(location: 0, length: 16))
+
+        // Double-click selects a single word.
+        let clickPoint = view.convert(NSPoint(x: 10, y: 8), to: nil)
+        let doubleClick = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 2,
+            pressure: 1))
+        view.mouseDown(with: doubleClick)
+        #expect(view.accessibilitySelectedText() == "Alpha")
+        #expect(view.accessibilitySelectedTextRange() == NSRange(location: 0, length: 5))
+
+        // Resigning first responder clears selection and AX selected text.
+        _ = window.makeFirstResponder(nil)
+        #expect(view.accessibilitySelectedText() == "")
+        #expect(view.accessibilitySelectedTextRange() == NSRange(location: 0, length: 0))
+
+        // Markdown hard breaks (U+2028) come out as newlines.
+        view.update(
+            attributedText: NSAttributedString(string: "one\u{2028}two", attributes: [.font: NSFont.systemFont(ofSize: 14)]),
+            isDark: true,
+            onOpenURL: nil)
+        view.selectAll(nil)
+        #expect(view.accessibilitySelectedText() == "one\ntwo")
+        #expect(view.accessibilitySelectedTextRange() == NSRange(location: 0, length: 7))
+    }
+
     @Test @MainActor func shortTranscriptWithBottomContentInsetDoesNotScrollTopOffscreen() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)

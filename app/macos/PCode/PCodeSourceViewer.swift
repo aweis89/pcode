@@ -937,7 +937,7 @@ private struct PCodeTextKit2ProseView: NSViewRepresentable {
     }
 }
 
-private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations, PCodePathLinkResolving {
+final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations, PCodePathLinkResolving {
     var pathLinkBaseDirectories: [String] = []
     private let blockView = PCodeTextKit2BlockView()
     private let measureView = PCodeTextKit2BlockView()
@@ -972,6 +972,32 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
     override func accessibilityValue() -> Any? { attributedText.string }
+    override func accessibilitySelectedText() -> String? { selectedPlainText() }
+    override func accessibilitySelectedTextRange() -> NSRange {
+        guard let range = blockView.selectedRange,
+              range.length > 0,
+              NSMaxRange(range) <= attributedText.length
+        else { return NSRange(location: 0, length: 0) }
+        return range
+    }
+
+    private func setSelectedRange(_ newRange: NSRange?) {
+        let oldRange = blockView.selectedRange
+        blockView.selectedRange = newRange
+        if oldRange != newRange, window != nil {
+            NSAccessibility.post(element: self, notification: .selectedTextChanged)
+        }
+    }
+
+    func selectedPlainText() -> String {
+        guard let range = blockView.selectedRange,
+              range.length > 0,
+              NSMaxRange(range) <= attributedText.length
+        else { return "" }
+        // Markdown hard breaks render as U+2028; pasted text needs `\n` (same UTF-16 length).
+        return (attributedText.string as NSString).substring(with: range)
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+    }
 
     func update(attributedText: NSAttributedString, isDark: Bool, onOpenURL: ((URL) -> Void)?) {
         self.onOpenURL = onOpenURL
@@ -984,7 +1010,7 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         }
         guard !self.attributedText.isEqual(to: attributedText) else { return }
         self.attributedText = (attributedText.copy() as? NSAttributedString) ?? attributedText
-        blockView.selectedRange = nil
+        setSelectedRange(nil)
         selectionAnchor = nil
         pendingLinkURL = nil
         contextMenuLinkURL = nil
@@ -1070,7 +1096,7 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         if event.clickCount == 1, let url = blockView.linkURL(at: pt) {
             pendingLinkURL = url
             selectionAnchor = offset
-            blockView.selectedRange = nil
+            setSelectedRange(nil)
             window?.makeFirstResponder(self)
             return
         }
@@ -1081,16 +1107,16 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         if event.clickCount == 2 {
             let clamped = min(offset, length - 1)
             let range = attributedText.doubleClick(at: clamped)
-            blockView.selectedRange = range.length > 0 ? range : nil
+            setSelectedRange(range.length > 0 ? range : nil)
             selectionAnchor = nil
         } else if event.clickCount >= 3 {
             let clamped = min(offset, length - 1)
             let range = (attributedText.string as NSString).paragraphRange(for: NSRange(location: clamped, length: 0))
-            blockView.selectedRange = range.length > 0 ? range : nil
+            setSelectedRange(range.length > 0 ? range : nil)
             selectionAnchor = nil
         } else {
             selectionAnchor = offset
-            blockView.selectedRange = nil
+            setSelectedRange(nil)
         }
     }
 
@@ -1103,21 +1129,21 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         guard pendingLinkURL == nil else { return }
         let length = attributedText.length
         guard length > 0 else {
-            blockView.selectedRange = nil
+            setSelectedRange(nil)
             return
         }
         let clampedAnchor = min(max(0, anchor), length)
         let current = min(max(0, blockView.utf16Offset(at: pt)), length)
         let lo = min(clampedAnchor, current)
         let hi = max(clampedAnchor, current)
-        blockView.selectedRange = hi > lo ? NSRange(location: lo, length: hi - lo) : nil
+        setSelectedRange(hi > lo ? NSRange(location: lo, length: hi - lo) : nil)
     }
 
     override func mouseUp(with event: NSEvent) {
         if let url = pendingLinkURL {
             pendingLinkURL = nil
             selectionAnchor = nil
-            blockView.selectedRange = nil
+            setSelectedRange(nil)
             onOpenURL?(url)
             return
         }
@@ -1125,16 +1151,13 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
     }
 
     override func resignFirstResponder() -> Bool {
-        blockView.selectedRange = nil
+        setSelectedRange(nil)
         return super.resignFirstResponder()
     }
 
     @objc func copy(_ sender: Any?) {
-        guard let range = blockView.selectedRange,
-              range.length > 0,
-              NSMaxRange(range) <= attributedText.length
-        else { return }
-        let text = (attributedText.string as NSString).substring(with: range)
+        let text = selectedPlainText()
+        guard !text.isEmpty else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
@@ -1143,7 +1166,7 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
     @objc override func selectAll(_ sender: Any?) {
         guard attributedText.length > 0 else { return }
         window?.makeFirstResponder(self)
-        blockView.selectedRange = NSRange(location: 0, length: attributedText.length)
+        setSelectedRange(NSRange(location: 0, length: attributedText.length))
     }
 
     @objc private func openContextLink(_ sender: Any?) {
