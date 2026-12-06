@@ -1132,6 +1132,8 @@ class SessionController:
         commands = []
         arguments = {}
         for command in self.registry.commands:
+            if self.conductor_mode and command.name == "/btw":
+                continue
             commands.append(
                 {
                     "name": command.name,
@@ -5932,6 +5934,8 @@ class SessionController:
         """
         from time import monotonic
 
+        if self.conductor_mode:
+            return
         tree = getattr(self.runtime, "tree", None)
         if tree is None:
             return
@@ -5999,6 +6003,8 @@ class SessionController:
 
         Bare `/btw` reads the answers.
         """
+        if self.conductor_mode:
+            raise ValueError("/btw is not supported in Conductor.")
         models, question = parse_models(argument)
         if not question:
             if not self.asides.items:

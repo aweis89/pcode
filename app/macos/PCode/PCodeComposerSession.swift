@@ -406,7 +406,8 @@ final class PCodeComposerSession: ObservableObject {
             )
             : PCodeDraftStore()
         self.history = history ?? PCodePromptHistory(drafts: defaultDraftStore)
-        let initialCatalog = catalogStore.catalog(workspace: directory)
+        let excludedCommands = isConductor ? PCodeCommandCatalog.conductorExcludedCommands : []
+        let initialCatalog = catalogStore.catalog(workspace: directory, excludedCommands: excludedCommands)
         let files = PCodeFileIndex.shared(for: directory)
         completion = PCodeComposerCompletion(catalog: initialCatalog, files: files)
         btwCompletion = PCodeComposerCompletion(
@@ -1234,6 +1235,10 @@ final class PCodeComposerSession: ObservableObject {
                 showToast("Fix the startup error before starting a new conversation.")
                 return false
             }
+        }
+        if isConductor, Self.isBtwCommand(text) {
+            showToast("/btw is not supported in Conductor.")
+            return false
         }
         if pendingPromptAfterReset != nil {
             showToast("Starting a new conversation — wait a moment or press Ctrl+C.")

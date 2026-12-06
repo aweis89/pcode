@@ -1320,7 +1320,8 @@ private struct PCodeNativeActivityStrip: View {
     }
 
     private var showsBtwPill: Bool {
-        status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen
+        !session.isConductor
+            && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen)
     }
 
     private var showsJobsPill: Bool {

@@ -1586,3 +1586,34 @@ async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cle
             await runner
         assert terminated == [True]
         assert not (store.claims_dir / f"{cancel_task.id}.json").exists()
+
+
+@pytest.mark.anyio
+async def test_conductor_omits_and_rejects_btw() -> None:
+    controller = SessionController(_DummyView(), Activity())
+    assert any(cmd["name"] == "/btw" for cmd in controller.session_state()["commands"])
+
+    controller.conductor_mode = True
+    names = {cmd["name"] for cmd in controller.session_state()["commands"]}
+    assert "/btw" not in names
+
+    with pytest.raises(ValueError, match="not supported in Conductor"):
+        await controller.aside("")
+    with pytest.raises(ValueError, match="not supported in Conductor"):
+        await controller.aside("why did this fail?")
+
+    # Saved side nodes from an earlier session are not restored into Conductor's asides.
+    side_node = SimpleNamespace(
+        id="side-1",
+        prompt="old question",
+        response="old answer",
+        status="completed",
+        parent=None,
+        side={"thread": "side-1", "status": "answered"},
+    )
+    controller.runtime = SimpleNamespace(
+        tree=SimpleNamespace(nodes={"side-1": side_node}),
+        conversation_id="conv-1",
+    )
+    controller.restore_side_threads()
+    assert controller.asides.items == []

@@ -185,6 +185,44 @@ struct PCodeCommandCatalogTests {
         #expect(texts(newThread.completions(before: "why $gpt")) == ["$openai:gpt-5"])
     }
 
+    @Test func conductorCatalogExcludesBtwWhileKeepingPromptTargetCompletions() throws {
+        let snapshot = try PCodeCommandCatalog.Snapshot(sessionStateJSON: Data(Self.sessionState.utf8))
+        let catalog = PCodeCommandCatalog(
+            snapshot: snapshot,
+            excludedCommands: PCodeCommandCatalog.conductorExcludedCommands)
+        #expect(catalog.find("/btw") == nil)
+        #expect(catalog.find("/aside") == nil)
+        #expect(catalog.completions(before: "/b").isEmpty)
+        #expect(catalog.completions(before: "/btw").isEmpty)
+        #expect(catalog.completions(before: "/btw $gpt").isEmpty)
+        #expect(catalog.completions(before: "/side +hi").isEmpty)
+        // Regular prompt `$model` and `+effort` targets still complete.
+        #expect(texts(catalog.completions(before: "explain this $gpt")) == ["$openai:gpt-5"])
+        #expect(texts(catalog.completions(before: "why +hi")) == ["high"])
+        #expect(catalog.completions(before: "!echo $gpt").isEmpty)
+        #expect(catalog.completions(before: "/compact $gpt").isEmpty)
+    }
+
+    @Test func saveWithUpdateLastFalsePreservesGlobalLastSnapshot() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-catalog-last-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PCodeCatalogStore(directory: directory)
+        let regular = try PCodeCommandCatalog.Snapshot(sessionStateJSON: Data(Self.sessionState.utf8))
+        #expect(store.save(regular, workspace: "/tmp/regular"))
+
+        var conductorSnapshot = regular
+        conductorSnapshot.commands.removeAll { $0.name == "/btw" }
+        #expect(store.save(conductorSnapshot, workspace: "/tmp/conductor", updateLast: false))
+
+        // New regular workspaces still inherit `last.json` with `/btw`.
+        #expect(store.load(workspace: "/tmp/brand-new")?.commands.contains(where: { $0.name == "/btw" }) == true)
+        // Conductor workspace gets its own snapshot and filters out `/btw` even if loaded from `last.json`.
+        let preloadedConductor = store.catalog(
+            workspace: "/tmp/fresh-conductor",
+            excludedCommands: PCodeCommandCatalog.conductorExcludedCommands)
+        #expect(preloadedConductor.find("/btw") == nil)
+    }
+
     // MARK: Handling
 
     @Test func handlingMirrorsRunsInTerminal() throws {

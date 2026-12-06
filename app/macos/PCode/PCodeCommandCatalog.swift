@@ -164,10 +164,21 @@ struct PCodeCommandCatalog: Equatable, Sendable {
     /// When set, replaces `builtInCommands` + `snapshot.commands` (used by the `/btw`
     /// side-chat editor, which runs only its own side commands).
     var overrideCommands: [PCodeCommand]?
+    /// Session commands hidden from this catalog (for example `/btw` in Conductor,
+    /// where the side-chat drawer is not mounted).
+    var excludedCommands: Set<String>
 
-    init(snapshot: Snapshot = Snapshot(), overrideCommands: [PCodeCommand]? = nil) {
+    /// Commands omitted from Conductor's slash menu and help sheet.
+    static let conductorExcludedCommands: Set<String> = ["/btw", "/side"]
+
+    init(
+        snapshot: Snapshot = Snapshot(),
+        overrideCommands: [PCodeCommand]? = nil,
+        excludedCommands: Set<String> = []
+    ) {
         self.snapshot = snapshot
         self.overrideCommands = overrideCommands
+        self.excludedCommands = excludedCommands
     }
 
     /// Every command the composer offers: the app's, then the session's.
@@ -175,7 +186,11 @@ struct PCodeCommandCatalog: Equatable, Sendable {
     var commands: [PCodeCommand] {
         if let overrideCommands { return overrideCommands }
         let builtIn = Set(Self.builtInCommands.flatMap { [$0.name] + $0.aliases }).union(Self.hiddenCommands)
-        return Self.builtInCommands + snapshot.commands.filter { !builtIn.contains($0.name) }
+        return Self.builtInCommands + snapshot.commands.filter { command in
+            !builtIn.contains(command.name)
+                && !excludedCommands.contains(command.name)
+                && !command.aliases.contains(where: excludedCommands.contains)
+        }
     }
 
     /// The command for a name or alias.
@@ -204,7 +219,7 @@ struct PCodeCommandCatalog: Equatable, Sendable {
     /// the caret completes: its name (or an alias) until the first space, then
     /// its argument from the dynamic list or the fixed one.
     func completions(before: String, after: String = "") -> [Completion] {
-        if let btw = find("/btw"), btw.models || btw.completer != nil, namesTargets(btw, before) {
+        if namesTargets(before) {
             if after.first.map({ $0.isWhitespace }) ?? true {
                 return modelCompletions(before)
             }
@@ -242,11 +257,15 @@ struct PCodeCommandCatalog: Equatable, Sendable {
 
     /// `_names_targets`: the text ends in a `$`/`+` word in a prompt or `/btw`,
     /// not in a `!command` (whose `$` is the shell's) or another slash command.
-    private func namesTargets(_ btw: PCodeCommand, _ text: String) -> Bool {
+    private func namesTargets(_ text: String) -> Bool {
         guard Self.typedWord(text) != nil, !text.drop(while: \.isWhitespace).hasPrefix("!") else { return false }
-        guard text.hasPrefix("/") else { return true }
-        let first = text.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
-        return ([btw.name] + btw.aliases).contains(first)
+        let btw = find("/btw").flatMap { ($0.models || $0.completer != nil) ? $0 : nil }
+        if text.hasPrefix("/") {
+            guard let btw else { return false }
+            let first = text.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+            return ([btw.name] + btw.aliases).contains(first)
+        }
+        return btw != nil || !snapshot.models.isEmpty
     }
 
     /// `pcode.preferences.EFFORTS`, which `+effort` words complete from.
@@ -396,9 +415,9 @@ struct PCodeCatalogStore: Sendable {
         return digest.map { String(format: "%02x", $0) }.joined() + ".json"
     }
 
-    /// Write `snapshot` for `workspace` and as the global last one. Best effort.
+    /// Write `snapshot` for `workspace` and (unless `updateLast` is false) as the global last one. Best effort.
     @discardableResult
-    func save(_ snapshot: PCodeCommandCatalog.Snapshot, workspace: String) -> Bool {
+    func save(_ snapshot: PCodeCommandCatalog.Snapshot, workspace: String, updateLast: Bool = true) -> Bool {
         let kept = PCodeCommandCatalog.Snapshot(commands: snapshot.commands, arguments: snapshot.arguments, models: snapshot.models)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -406,7 +425,9 @@ struct PCodeCatalogStore: Sendable {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: directory.appendingPathComponent(Self.fileName(for: workspace)), options: .atomic)
-            try data.write(to: directory.appendingPathComponent(Self.lastName), options: .atomic)
+            if updateLast {
+                try data.write(to: directory.appendingPathComponent(Self.lastName), options: .atomic)
+            }
             return true
         } catch {
             return false
@@ -425,7 +446,7 @@ struct PCodeCatalogStore: Sendable {
     }
 
     /// The catalog to show before the host connects: saved, or built-ins only.
-    func catalog(workspace: String) -> PCodeCommandCatalog {
-        PCodeCommandCatalog(snapshot: load(workspace: workspace) ?? .init())
+    func catalog(workspace: String, excludedCommands: Set<String> = []) -> PCodeCommandCatalog {
+        PCodeCommandCatalog(snapshot: load(workspace: workspace) ?? .init(), excludedCommands: excludedCommands)
     }
 }
