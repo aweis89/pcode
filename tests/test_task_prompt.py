@@ -1,4 +1,4 @@
-"""Submitted prompts are colored quotes, not interpreted Markdown."""
+"""Submitted prompts: literal with inline backticks for users, compact Markdown for agents."""
 
 from io import StringIO
 
@@ -32,7 +32,73 @@ def test_prompt_preserves_literal_text_and_blank_lines():
     stream = StringIO()
     transcript = Transcript(Console(file=stream, width=80, color_system=None))
     transcript.user("[red] **bold** `code`\n\n> quote")
-    assert stream.getvalue() == "\n▌ [red] **bold** `code`\n▌ \n▌ > quote\n\n"
+    assert stream.getvalue() == "\n▌ [red] **bold** code\n▌ \n▌ > quote\n\n"
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+@pytest.mark.parametrize("mode", ["palette", "terminal"])
+def test_human_prompt_highlights_only_balanced_inline_backticks(theme, mode):
+    console = Console(file=StringIO(), width=80)
+    transcript = Transcript(console, theme=theme, preferences=syntax_preferences(mode))
+    with console.use_theme(transcript.rich_theme):
+        segments = list(
+            console.render(
+                TaskPrompt("Check `src/a.py` and ``x`y``; keep **bold** `unclosed and ```fence```")
+            )
+        )
+        accent = console.get_style("pcode.accent")
+        code = console.get_style("markdown.code")
+
+    by_text = [(s.text, s.style) for s in segments if s.text.strip()]
+    assert any(text == "src/a.py" and style == code for text, style in by_text)
+    assert any(text == "x`y" and style == code for text, style in by_text)
+    rendered = "".join(s.text for s in segments)
+    assert "**bold**" in rendered
+    assert "`unclosed" in rendered
+    assert "```fence```" in rendered
+    for text, style in by_text:
+        if "**bold**" in text or "`unclosed" in text or "```fence```" in text:
+            assert style == accent
+
+
+def test_human_prompt_backticks_do_not_span_newlines_or_empty_spans():
+    stream = StringIO()
+    transcript = Transcript(Console(file=stream, width=80, color_system=None))
+    transcript.user("open `here\nclose` there\nempty `   ` and ` spaced `")
+    assert stream.getvalue() == "\n▌ open `here\n▌ close` there\n▌ empty `   ` and spaced\n\n"
+
+
+def test_conductor_and_side_prompts_render_compact_markdown():
+    buf = StringIO()
+    console = Console(file=buf, width=80, color_system=None)
+    console.print(
+        TaskPrompt(
+            "# Context\n- Check `src/pcode/ui.py`\n- **Bold** item\n\n"
+            "> Quoted rule\n\nLine 1\nLine 2",
+            source="conductor",
+        )
+    )
+    rendered = buf.getvalue()
+    assert "▌ From Conductor\n" in rendered
+    # Left-aligned heading (not centered with leading spaces).
+    assert "▌ Context" in rendered
+    assert "▌           Context" not in rendered
+    assert "• Check src/pcode/ui.py" in rendered
+    assert "• Bold item" in rendered
+    assert "**Bold**" not in rendered
+    assert "Quoted rule" in rendered
+    # Single newline preserved rather than collapsed into "Line 1 Line 2".
+    assert "▌ Line 1" in rendered
+    assert "▌ Line 2" in rendered
+
+    side_buf = StringIO()
+    Console(file=side_buf, width=80, color_system=None).print(
+        TaskPrompt("**Decision:** use `TaskPrompt`.", source="side")
+    )
+    side_rendered = side_buf.getvalue()
+    assert "▌ From side thread\n" in side_rendered
+    assert "Decision: use TaskPrompt." in side_rendered
+    assert "**Decision:**" not in side_rendered
 
 
 def test_prompt_rail_repeats_on_wrapped_lines():

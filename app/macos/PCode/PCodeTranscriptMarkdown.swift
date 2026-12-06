@@ -281,6 +281,159 @@ enum PCodeTranscriptMarkdown {
         return result
     }
 
+    /// Render an agent-authored prompt (`/btw` handoff or Conductor brief) as compact Markdown
+    /// inside a single prompt row. Headings scale gently and single newlines stay visible so
+    /// multi-line instructions keep their structure without competing with assistant replies.
+    static func attributedString(
+        forPromptMarkdown markdown: String,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme,
+        baseWeight: NSFont.Weight? = nil,
+        inlineCodeFill: NSColor? = nil
+    ) -> NSAttributedString {
+        let document = Document(parsing: markdown, options: [])
+        var renderer = ProseAttributedRenderer(
+            typography: typography,
+            theme: theme,
+            baseScale: 1.0,
+            baseWeightOverride: baseWeight,
+            compactHeadings: true,
+            preserveSoftBreaks: true,
+            inlineCodeFillOverride: inlineCodeFill)
+        renderer.visit(document)
+        let result = renderer.result
+        while result.length > 0 && (result.string as NSString).character(at: result.length - 1) == 0x0A {
+            result.deleteCharacters(in: NSRange(location: result.length - 1, length: 1))
+        }
+        return result
+    }
+
+    /// Render a human-typed prompt literally, highlighting only balanced single-line
+    /// inline `` `code` `` spans (1 or 2 backticks; triple-backtick fences stay literal).
+    /// Path-like spans become clickable `PCodePathLink` pills just like in prose.
+    static func attributedString(
+        forHumanPrompt text: String,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme,
+        baseWeight: NSFont.Weight? = nil,
+        inlineCodeFill: NSColor? = nil
+    ) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        let lineHeight = typography.lineHeight()
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+
+        var proseFont = typography.proseNSFont(weight: baseWeight)
+        if typography.style == .mono {
+            proseFont = PCodeTypographySnapshot.withoutLigatures(proseFont)
+        }
+        let bodyAttrs: [NSAttributedString.Key: Any] = [
+            .font: proseFont,
+            .foregroundColor: theme.foreground,
+            .paragraphStyle: paragraph,
+        ]
+        let codeFont = PCodeTypographySnapshot.withoutLigatures(
+            typography.codeNSFont(scale: typography.inlineCodeScale, weight: baseWeight))
+        let pillFill = inlineCodeFill ?? theme.inlineCodeFill
+        let outset = PCodeTextLayoutFragment.inlineCodePillOutset
+
+        let result = NSMutableAttributedString()
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        for (lineIdx, rawLine) in lines.enumerated() {
+            if lineIdx > 0 {
+                result.append(NSAttributedString(string: "\n", attributes: bodyAttrs))
+            }
+            let chars = Array(rawLine)
+            let count = chars.count
+            var i = 0
+            var literalStart = 0
+
+            func flushLiteral(upTo end: Int) {
+                guard end > literalStart else { return }
+                let segment = String(chars[literalStart..<end])
+                result.append(NSAttributedString(string: segment, attributes: bodyAttrs))
+            }
+
+            while i < count {
+                if chars[i] != "`" {
+                    i += 1
+                    continue
+                }
+                var runEnd = i
+                while runEnd < count && chars[runEnd] == "`" {
+                    runEnd += 1
+                }
+                let tickCount = runEnd - i
+                if tickCount >= 3 {
+                    i = runEnd
+                    continue
+                }
+                // Find the next run of exactly `tickCount` backticks on this same line.
+                var closeIdx: Int? = nil
+                var scan = runEnd
+                while scan < count {
+                    if chars[scan] != "`" {
+                        scan += 1
+                        continue
+                    }
+                    var closeEnd = scan
+                    while closeEnd < count && chars[closeEnd] == "`" {
+                        closeEnd += 1
+                    }
+                    if closeEnd - scan == tickCount {
+                        closeIdx = scan
+                        break
+                    }
+                    scan = closeEnd
+                }
+                guard let close = closeIdx else {
+                    i = runEnd
+                    continue
+                }
+                var inner = String(chars[runEnd..<close])
+                if inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    i = close + tickCount
+                    continue
+                }
+                flushLiteral(upTo: i)
+                if inner.count >= 2, inner.first == " ", inner.last == " ",
+                   inner.contains(where: { $0 != " " })
+                {
+                    inner = String(inner.dropFirst().dropLast())
+                }
+                if result.length > 0 {
+                    let before = (result.string as NSString).rangeOfComposedCharacterSequence(at: result.length - 1)
+                    let prev = (result.string as NSString).character(at: before.location)
+                    if ![0x0A, 0x09, 0x2028].contains(prev),
+                       result.attribute(.pcodeInlineCodeFill, at: before.location, effectiveRange: nil) == nil
+                    {
+                        let kern = (result.attribute(.kern, at: before.location, effectiveRange: nil) as? CGFloat) ?? 0
+                        result.addAttribute(.kern, value: kern + outset, range: before)
+                    }
+                }
+                var codeAttrs: [NSAttributedString.Key: Any] = [
+                    .font: codeFont,
+                    .foregroundColor: theme.foreground,
+                    .pcodeInlineCodeFill: pillFill,
+                    .paragraphStyle: paragraph,
+                ]
+                if let marker = PCodePathLink.markerURL(forPathText: inner) {
+                    codeAttrs[.link] = marker
+                }
+                let codeStart = result.length
+                result.append(NSAttributedString(string: inner, attributes: codeAttrs))
+                if result.length > codeStart {
+                    let last = (result.string as NSString).rangeOfComposedCharacterSequence(at: result.length - 1)
+                    result.addAttribute(.kern, value: outset, range: last)
+                }
+                i = close + tickCount
+                literalStart = i
+            }
+            flushLiteral(upTo: count)
+        }
+        return result
+    }
+
     /// Render inline-only Markdown (used for table cells so `- foo`, `# title`, `---` never
     /// become block-level lists, headings, or rules inside a table cell).
     static func attributedString(
@@ -1043,6 +1196,9 @@ private struct ProseAttributedRenderer: MarkupWalker {
     /// H5/H6 stay at body size (weight and secondary colour set them apart) so they never
     /// read smaller than the text they introduce.
     static let headingScales: [CGFloat] = [1.42, 1.26, 1.14, 1.04, 1.0, 1.0]
+    /// Compact heading scales for agent-authored prompts so brief section titles don't overpower
+    /// assistant headings below them.
+    static let compactHeadingScales: [CGFloat] = [1.12, 1.08, 1.04, 1.0, 1.0, 1.0]
     static let listMarkerGap = PCodeMarkdownIndent.listMarkerGap
     /// Space between columns of a table nested in a list or quote.
     static let nestedTableColumnGap: CGFloat = 18
@@ -1054,6 +1210,9 @@ private struct ProseAttributedRenderer: MarkupWalker {
     let theme: PCodeTranscriptTheme
     let baseScale: CGFloat
     let baseWeightOverride: NSFont.Weight?
+    let compactHeadings: Bool
+    let preserveSoftBreaks: Bool
+    let inlineCodeFillOverride: NSColor?
 
     let result = NSMutableAttributedString()
 
@@ -1108,12 +1267,18 @@ private struct ProseAttributedRenderer: MarkupWalker {
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme,
         baseScale: CGFloat = 1.0,
-        baseWeightOverride: NSFont.Weight? = nil
+        baseWeightOverride: NSFont.Weight? = nil,
+        compactHeadings: Bool = false,
+        preserveSoftBreaks: Bool = false,
+        inlineCodeFillOverride: NSColor? = nil
     ) {
         self.typography = typography
         self.theme = theme
         self.baseScale = baseScale
         self.baseWeightOverride = baseWeightOverride
+        self.compactHeadings = compactHeadings
+        self.preserveSoftBreaks = preserveSoftBreaks
+        self.inlineCodeFillOverride = inlineCodeFillOverride
         self.currentScale = baseScale
     }
 
@@ -1256,7 +1421,8 @@ private struct ProseAttributedRenderer: MarkupWalker {
         let savedScale = currentScale
         inHeading = true
         headingLevel = level
-        currentScale = Self.headingScales[level - 1] * baseScale
+        let scales = compactHeadings ? Self.compactHeadingScales : Self.headingScales
+        currentScale = scales[level - 1] * baseScale
 
         let start = result.length
         let hasPrefix = consumePendingListPrefixIfPresent()
@@ -1264,7 +1430,9 @@ private struct ProseAttributedRenderer: MarkupWalker {
         result.append(NSAttributedString(string: "\n"))
         let range = NSRange(location: start, length: result.length - start)
         // More space above than below so a heading binds to the section it introduces.
-        let spacing = Self.headingSpacing(level: level, fontSize: CGFloat(typography.size) * baseScale)
+        let spacing = compactHeadings
+            ? (before: CGFloat(8), after: CGFloat(3))
+            : Self.headingSpacing(level: level, fontSize: CGFloat(typography.size) * baseScale)
         applyBlockAttributes(
             to: range,
             style: paragraphStyle(
@@ -1603,7 +1771,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
     }
 
     mutating func visitSoftBreak(_ softBreak: SoftBreak) {
-        appendInlineText(" ")
+        appendInlineText(preserveSoftBreaks ? "\u{2028}" : " ")
     }
 
     mutating func visitLineBreak(_ lineBreak: LineBreak) {
@@ -1639,7 +1807,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
         var attrs: [NSAttributedString.Key: Any] = [
             .font: codeFont,
             .foregroundColor: effectiveForeground,
-            .pcodeInlineCodeFill: theme.inlineCodeFill,
+            .pcodeInlineCodeFill: inlineCodeFillOverride ?? theme.inlineCodeFill,
         ]
         if strikethroughDepth > 0 {
             attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue

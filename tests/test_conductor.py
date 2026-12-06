@@ -1277,3 +1277,74 @@ def test_interactive_side_thread_self_catchup_and_capped_two_way_round_trips(tmp
                 assert guard2.self_round_trips == 0
 
     asyncio.run(run())
+
+
+def test_send_to_host_propagates_conductor_source_and_falls_back(tmp_path):
+    """Non-self send_to_host passes source='conductor' on both wait=False and wait=True."""
+    from pcode.gateway import send_nowait
+
+    async def run():
+        async with _short_host_dir() as directory:
+            entry = HostEntry(
+                id="h-cond-src",
+                pid=os.getpid(),
+                model="test:fake",
+                workspace=str(tmp_path),
+                session_id="sess-condsrc1",
+                state="idle",
+            )
+            write_entry(entry, directory)
+            loaded, tools = _load_conductor(tmp_path)
+            mod = _conductor_mod(loaded)
+            calls: list[tuple] = []
+
+            async def fake_request(target_entry, method, *args, **kwargs):
+                calls.append((method, args))
+                return None
+
+            with (
+                patch.object(mod, "_current_pid", return_value=-1),
+                patch("pcode.remote.request_host", side_effect=fake_request),
+            ):
+                res = await tools["send_to_host"](
+                    _ctx("parent-00000000"), "h-cond-src", "### Plan\n- Step 1", wait=False
+                )
+                assert res["status"] == "sent"
+            assert calls == [("send", ("### Plan\n- Step 1", "steering", "conductor"))]
+
+            # wait=True passes source="conductor" to gateway.send.
+            sent_sources: list[str] = []
+
+            async def fake_gateway_send(
+                target_entry, text, *, on_queued=None, mode="queue", source=""
+            ):
+                sent_sources.append(source)
+                if on_queued:
+                    on_queued()
+                return SimpleNamespace(outcome="completed", reply="ok", notes=())
+
+            with (
+                patch.object(mod, "_current_pid", return_value=-1),
+                patch("pcode.gateway.send", side_effect=fake_gateway_send),
+            ):
+                res = await tools["send_to_host"](
+                    _ctx("parent-00000000"), "h-cond-src", "Run check", wait=True
+                )
+                assert res["status"] == "completed"
+            assert sent_sources == ["conductor"]
+
+            # send_nowait falls back cleanly on hosts older than the source argument.
+            fallback_calls: list[tuple] = []
+
+            async def older_host(target_entry, method, *args, **kwargs):
+                fallback_calls.append(args)
+                if len(args) == 3:
+                    raise RemoteError("TypeError", "send() takes from 2 to 3 positional arguments")
+                return None
+
+            with patch("pcode.remote.request_host", side_effect=older_host):
+                status = await send_nowait(entry, "hi", mode="steering", source="conductor")
+            assert status == "sent"
+            assert fallback_calls == [("hi", "steering", "conductor"), ("hi", "steering")]
+
+    asyncio.run(run())
