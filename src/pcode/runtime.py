@@ -126,6 +126,9 @@ class EditPreview:
     # "edit" carries +/- lines for a file; "code" carries a sandboxed snippet
     # that has not run yet. Both are pending tool arguments, never results.
     kind: str = "edit"
+    # On a clear (no `path`): the call that now runs these arguments, so a
+    # view can turn the preview into that call's row instead of dropping it.
+    successor: str = ""
 
 
 @dataclass(frozen=True)

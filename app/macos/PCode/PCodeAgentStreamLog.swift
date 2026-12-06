@@ -107,7 +107,7 @@ struct PCodeAgentStreamLog: Equatable {
     private static func updateKey(_ event: PCodeHostEvent) -> String? {
         switch event {
         case .commandOutput(let callID, _, _): return callID.isEmpty ? nil : "out:\(callID)"
-        case .editPreview(let callID, _, _, _): return callID.isEmpty ? nil : "edit:\(callID)"
+        case .editPreview(let callID, _, _, _, _): return callID.isEmpty ? nil : "edit:\(callID)"
         default: return nil
         }
     }

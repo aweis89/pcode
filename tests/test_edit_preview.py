@@ -5,11 +5,13 @@ from unittest.mock import Mock
 import pytest
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
+    FunctionToolResultEvent,
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
     ToolCallPart,
     ToolCallPartDelta,
+    ToolReturnPart,
 )
 
 from pcode.edit_preview import StreamingEditPreview
@@ -43,7 +45,10 @@ def test_partial_arguments_only_show_complete_lines_and_complete_paths(monkeypat
         tool_call_id="a",
     )
     assert "+partial" in preview.update(PartEndEvent(index=0, part=end))[-1].text
-    assert preview.update(FunctionToolCallEvent(end)) == [EditPreview("edit-preview:0")]
+    # The clear names the call taking over, so a view can keep the row for it.
+    assert preview.update(FunctionToolCallEvent(end)) == [
+        EditPreview("edit-preview:0", successor="a")
+    ]
     assert not preview.parts
 
 
@@ -54,9 +59,21 @@ def test_parallel_previews_clear_only_the_settled_call():
     second = start(args, index=1, call_id="b", name="write_file")
     assert preview.update(first)
     assert preview.update(second)
-    assert preview.update(FunctionToolCallEvent(first.part)) == [EditPreview("edit-preview:0")]
+    assert preview.update(FunctionToolCallEvent(first.part)) == [
+        EditPreview("edit-preview:0", successor="a")
+    ]
     assert 1 in preview.shown
-    assert preview.update(FunctionToolCallEvent(second.part)) == [EditPreview("edit-preview:1")]
+    assert preview.update(FunctionToolCallEvent(second.part)) == [
+        EditPreview("edit-preview:1", successor="b")
+    ]
+
+
+def test_a_result_for_a_shown_preview_clears_it_without_a_successor():
+    preview = StreamingEditPreview()
+    call = start({"path": "example.py", "content": "new\n"}, name="write_file")
+    assert preview.update(call)
+    result = FunctionToolResultEvent(ToolReturnPart("write_file", "ok", tool_call_id="a"))
+    assert preview.update(result) == [EditPreview("edit-preview:0")]
 
 
 def test_preview_bounds():

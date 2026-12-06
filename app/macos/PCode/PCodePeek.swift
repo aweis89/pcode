@@ -60,6 +60,14 @@ struct PCodeDelegateNestedSummary: Equatable {
     /// Single-line ticker for the active (or latest) nested tool while the sub-agent runs,
     /// e.g. `"read PCodeNarration.swift"` or `"$ pytest"`. Nil once settled.
     let activeTicker: String?
+
+    func withActiveTicker(_ ticker: String?) -> PCodeDelegateNestedSummary {
+        PCodeDelegateNestedSummary(
+            totalCount: totalCount,
+            failedCount: failedCount,
+            runningCount: runningCount,
+            activeTicker: ticker)
+    }
 }
 
 /// One tool call (running or settled) summarized in a session transcript.
@@ -133,6 +141,46 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             exitCode: exitCode,
             purpose: purpose,
             nestedSummary: summary)
+    }
+
+    /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
+    /// already settled is drawn while its running look is held (`isClockFrozen`).
+    func withFrozenClock(elapsedSeconds: Double) -> PCodePeekToolCall {
+        PCodePeekToolCall(
+            id: id,
+            name: name,
+            detail: detail,
+            failed: failed,
+            elapsedSeconds: elapsedSeconds,
+            command: command,
+            output: output,
+            isRunning: isRunning,
+            startedAt: startedAt,
+            isBackgroundJob: isBackgroundJob,
+            isJobFinished: isJobFinished,
+            exitCode: exitCode,
+            purpose: purpose,
+            nestedSummary: nestedSummary)
+    }
+
+    /// A running call that already has its final duration: it finished, and is only still
+    /// drawn as running so its running look lasts long enough to register
+    /// (`PCodeTranscriptDocumentView.minimumRunningLookSeconds`). Its clock shows that
+    /// duration rather than counting on past it.
+    var isClockFrozen: Bool { isRunning && elapsedSeconds != nil }
+
+    /// How long a shell-like call must have been running before its row grows a second line
+    /// for its newest output. Most commands (`git status`, `grep`, `ls`) finish well inside
+    /// this, and a row that grew for their output only to shrink again when they settled
+    /// read as a flash. The output is on the settled row either way.
+    static let liveOutputDelaySeconds: TimeInterval = 1.0
+
+    /// Whether this running call has been going long enough to show its newest output line.
+    /// A call with no clock (replayed, not live) has no start to measure from and shows it.
+    func showsLiveOutput(now: Date = Date()) -> Bool {
+        guard isRunning, !isClockFrozen else { return false }
+        guard let startedAt else { return true }
+        return now.timeIntervalSince(startedAt) >= Self.liveOutputDelaySeconds
     }
 
     /// Ran and exited non-zero in the ordinary way (grep found nothing, tests failed):
@@ -305,6 +353,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
 
     func liveElapsedText(now: Date = Date()) -> String? {
         if isRunning {
+            if isClockFrozen { return formattedElapsed }
             guard let startedAt else { return nil }
             let elapsed = max(0, now.timeIntervalSince(startedAt))
             guard elapsed >= 0.2 else { return nil }

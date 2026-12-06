@@ -269,12 +269,32 @@ struct PCodeToolGroupPayload: Equatable {
     /// single steady line below the summary without bouncing rows underneath; `0` once settled
     /// so it collapses cleanly to a single-line group pill in scrollback.
     let windowRows: Int?
+    /// The entry a one-row window keeps showing although a newer call has started: set by
+    /// the document while that entry's line has not been up long enough to read
+    /// (`PCodeTranscriptDocumentView.minimumRunningLookSeconds`).
+    let pinnedWindowEntryID: String?
 
-    init(entries: [PCodeToolGroupEntry], isExpanded: Bool, absorbPulse: UInt64 = 0, windowRows: Int? = nil) {
+    init(
+        entries: [PCodeToolGroupEntry],
+        isExpanded: Bool,
+        absorbPulse: UInt64 = 0,
+        windowRows: Int? = nil,
+        pinnedWindowEntryID: String? = nil
+    ) {
         self.entries = entries
         self.isExpanded = isExpanded
         self.absorbPulse = absorbPulse
         self.windowRows = windowRows
+        self.pinnedWindowEntryID = pinnedWindowEntryID
+    }
+
+    func pinningWindowEntry(_ id: String?) -> PCodeToolGroupPayload {
+        PCodeToolGroupPayload(
+            entries: entries,
+            isExpanded: isExpanded,
+            absorbPulse: absorbPulse,
+            windowRows: windowRows,
+            pinnedWindowEntryID: id)
     }
 
     var isNestedGroup: Bool { windowRows != nil }
@@ -290,6 +310,9 @@ struct PCodeToolGroupPayload: Equatable {
     /// never hide active work, falling back to the latest entry while the parent is running.
     var windowEntries: [PCodeToolGroupEntry] {
         guard let rows = windowRows, rows > 0, !isExpanded else { return [] }
+        if rows == 1, let pinned = pinnedWindowEntryID, let held = entries.first(where: { $0.id == pinned }) {
+            return [held]
+        }
         if rows == 1, let active = entries.last(where: \.isRunning) {
             return [active]
         }

@@ -166,7 +166,7 @@ final class PCodeSessionChangesStore: ObservableObject {
                 )
             }
 
-        case .editPreview(let callID, let path, let text, let kind):
+        case .editPreview(let callID, let path, let text, let kind, _):
             handleEditPreview(callID: callID, path: path, text: text, kind: kind, now: now)
             if !replayingHistory {
                 rebuildSessionFiles()
