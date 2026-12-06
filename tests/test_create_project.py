@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -155,15 +156,70 @@ def test_auth_failure_is_reported_redacted_and_cleaned_up(
         )
 
     monkeypatch.setattr(project_create, "_run", fake_run)
-    url = "https://bob:s3cret@github.com/o/private.git"
+    url = "https://github.com/o/private.git"
     with pytest.raises(CloneAuthError) as excinfo:
-        create_project(git_url=url, projects_dir=str(tmp_path / "p"))
+        create_project(git_url=url, projects_dir=str(tmp_path / "p" / "deep"))
     message = str(excinfo.value)
     assert "authentication failed" in message and "gh auth login" in message
     assert "s3cret" not in message
     assert seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
     assert seen["argv"][:2] == ["git", "clone"]
-    assert not (tmp_path / "p").exists()
+    assert not (tmp_path / "p").exists()  # every parent the clone created is gone
+
+
+def test_timeout_empties_but_keeps_a_preexisting_empty_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "empty"
+    target.mkdir()
+
+    def slow(argv, *, cwd=None, timeout):
+        (target / "partial").mkdir()
+        (target / "partial" / "pack").write_text("x")
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(project_create, "_run", slow)
+    with pytest.raises(project_create.CloneError, match="timed out"):
+        create_project(git_url="https://example.com/o/r.git", path=str(target))
+    assert target.is_dir() and not any(target.iterdir())
+
+
+def test_run_kills_the_whole_process_group_on_timeout(tmp_path: Path) -> None:
+    marker = tmp_path / "survived"
+    script = f"(sleep 2; touch {marker}) & wait"
+    with pytest.raises(subprocess.TimeoutExpired):
+        project_create._run(["sh", "-c", script], timeout=0.5)
+    time.sleep(2.5)
+    assert not marker.exists()
+
+
+def test_password_in_url_and_unknown_user_paths_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(ProjectError, match="must not embed a password"):
+        create_project(git_url="https://bob:s3cret@github.com/o/r.git", projects_dir=str(tmp_path))
+    with pytest.raises(ProjectError, match="Cannot expand"):
+        create_project(path="~nosuchuser-pcode-test/x")
+    with pytest.raises(ProjectError, match="under ~/.ssh"):
+        create_project(path="~/.ssh/proj")
+    with pytest.raises(ProjectError, match="Cannot create a project inside"):
+        create_project(path="/etc/proj")
+
+
+def test_reused_clone_reports_branch_not_checked_out(tmp_path: Path, remote: str) -> None:
+    projects = str(tmp_path / "p")
+    create_project(git_url=remote, projects_dir=projects)
+    again = create_project(git_url=remote, branch="feature", projects_dir=projects)
+    assert again.already_existed and "was not checked out" in again.note
+
+
+def test_gh_shorthand_reuse_requires_github_host(tmp_path: Path) -> None:
+    clone = tmp_path / "tool"
+    clone.mkdir()
+    git("init", "-q", cwd=clone)
+    git("remote", "add", "origin", "https://gitlab.com/owner/tool.git", cwd=clone)
+    with pytest.raises(ProjectError, match="already exists as a clone"):
+        create_project(git_url="owner/tool", path=str(clone))
+    git("remote", "set-url", "origin", "git@github.com:owner/tool.git", cwd=clone)
+    assert create_project(git_url="owner/tool", path=str(clone)).already_existed
 
 
 def test_gh_shorthand_uses_gh_repo_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -218,6 +274,16 @@ async def test_tool_without_app_still_creates_and_explains(isolated: Path) -> No
     assert result["ok"] and not result["registered"]
     assert "No Pcode.app window" in result["note"]
     assert (isolated / "solo" / ".git").is_dir()
+
+
+@pytest.mark.anyio
+async def test_tool_reports_app_registration_failure(isolated: Path) -> None:
+    async def refuse(action: str, params: dict | None = None) -> dict:
+        return {"ok": False, "error": "Not a directory"}
+
+    result = await _tool(WorkspaceControlCapability(workspace_action=refuse))(PARENT, name="x")
+    assert result["ok"] and not result["registered"]
+    assert "could not register it: Not a directory" in result["note"]
 
 
 @pytest.mark.anyio

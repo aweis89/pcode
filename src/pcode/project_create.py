@@ -12,16 +12,19 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 DEFAULT_PROJECTS_DIR = "~/Projects"
-CLONE_TIMEOUT_SECONDS = 600.0
+CLONE_TIMEOUT_SECONDS = 300.0
 
 # `owner/repo`: no scheme, host, or `user@host:` prefix, so it is a GitHub shorthand.
 _GH_SHORTHAND = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-_CREDENTIALS_IN_URL = re.compile(r"(://)[^/@\s]+@")
+# Up to the last `@` before the path, so `u:p@ss@host` hides all of `u:p@ss`.
+_CREDENTIALS_IN_URL = re.compile(r"(://)[^/\s]*@")
+_PASSWORD_IN_URL = re.compile(r"^[a-z][a-z0-9+.-]*://[^/@]*:[^/]*@", re.IGNORECASE)
 _AUTH_MARKERS = (
     "authentication failed",
     "could not read username",
@@ -37,6 +40,8 @@ _AUTH_MARKERS = (
     "http 401",
     "http 403",
 )
+# Never a project: system roots, plus (below) `~/Library` and dot-directories in home.
+_SYSTEM_DIRS = tuple(Path(p) for p in ("/bin", "/etc", "/sbin", "/System", "/usr", "/Library"))
 
 
 class ProjectError(Exception):
@@ -59,9 +64,13 @@ class ProjectResult:
     git_initialized: bool = False
     already_existed: bool = False
     branch: str = ""
+    note: str = ""
 
     def as_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        if not self.note:
+            del data["note"]
+        return data
 
 
 def redact(text: str) -> str:
@@ -87,8 +96,15 @@ def _check_name(name: str) -> str:
     return cleaned
 
 
+def _expand(raw: str) -> Path:
+    try:
+        return Path(raw).expanduser()
+    except RuntimeError:  # `~someone` for a user that does not exist
+        raise ProjectError(f"Cannot expand {raw!r}; pass an absolute path.") from None
+
+
 def resolve_target(path: str, name: str, git_url: str, projects_dir: str) -> tuple[Path, str]:
-    """Return `(target_directory, display_name)` for the request.
+    """Return `(target_directory, name)` for the request.
 
     `path` is the exact project directory; without it the project lands in
     `projects_dir/<name>`, where `name` defaults to the repository's name.
@@ -99,7 +115,7 @@ def resolve_target(path: str, name: str, git_url: str, projects_dir: str) -> tup
             raise ProjectError(
                 f"Relative project path {raw_path!r} is not supported; pass an absolute path."
             )
-        target = Path(raw_path).expanduser()
+        target = _expand(raw_path)
         display = _check_name(name) if name.strip() else target.name
         return Path(os.path.abspath(target)), display
     if name.strip():
@@ -108,32 +124,65 @@ def resolve_target(path: str, name: str, git_url: str, projects_dir: str) -> tup
         display = _check_name(repo_name(git_url))
     else:
         raise ProjectError("Provide a git_url, a name, or a path for the new project.")
-    base = Path(projects_dir or DEFAULT_PROJECTS_DIR).expanduser()
+    base = _expand(projects_dir or DEFAULT_PROJECTS_DIR)
     if not base.is_absolute():
         raise ProjectError(f"default_projects_dir must be an absolute path, not {projects_dir!r}.")
     return Path(os.path.abspath(base / display)), display
 
 
+def _check_location(target: Path, forbidden: tuple[Path, ...]) -> None:
+    resolved = target.resolve()
+    home = Path.home().resolve()
+    if resolved in (Path("/"), home) or resolved in home.parents:
+        raise ProjectError(f"Refusing to use {target} itself as a project directory.")
+    if home in resolved.parents:
+        top = resolved.relative_to(home).parts[0]
+        if top.startswith(".") or top == "Library":
+            raise ProjectError(f"Refusing to create a project under ~/{top}.")
+    for root in (*_SYSTEM_DIRS, *forbidden):
+        root = root.resolve()
+        if resolved == root or root in resolved.parents:
+            raise ProjectError(f"Cannot create a project inside {root}.")
+
+
 def _git_env() -> dict[str, str]:
     # Never block on a credential prompt: fail and report instead.
-    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    env = {
+        **os.environ,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GCM_INTERACTIVE": "never",
+        "GH_PROMPT_DISABLED": "1",
+    }
+    env.setdefault("SSH_ASKPASS_REQUIRE", "never")
+    return env
 
 
 def _run(
     argv: list[str], *, cwd: Path | None = None, timeout: float
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
+    # A new session has no controlling terminal, so ssh cannot open /dev/tty to ask
+    # for a passphrase, and on timeout the whole group (git-remote-https, ssh,
+    # index-pack, gh's git) can be killed rather than just the top process.
+    process = subprocess.Popen(
         argv,
         cwd=cwd,
         env=_git_env(),
         stdin=subprocess.DEVNULL,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
-        # No controlling terminal, so ssh cannot open /dev/tty to ask for a passphrase.
         start_new_session=True,
-        check=False,
     )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
 def _is_git_repo(path: Path) -> bool:
@@ -163,7 +212,7 @@ def _remote_key(url: str) -> str:
 
 def _same_remote(existing: str, requested: str) -> bool:
     if is_gh_shorthand(requested):
-        return _remote_key(existing).endswith("/" + requested.lower().removesuffix(".git"))
+        requested = f"github.com/{requested}"
     return _remote_key(existing) == _remote_key(requested)
 
 
@@ -180,21 +229,32 @@ def _clone_argv(git_url: str, target: Path, branch: str) -> list[str]:
     return ["git", "clone", *branch_args, "--", git_url, str(target)]
 
 
+def _topmost_missing(path: Path) -> Path | None:
+    """The highest ancestor of `path` (or `path` itself) that does not exist yet."""
+    missing = None
+    for candidate in (path, *path.parents):
+        if candidate.exists():
+            break
+        missing = candidate
+    return missing
+
+
 def _clone(git_url: str, target: Path, branch: str, timeout: float) -> None:
     argv = _clone_argv(git_url, target, branch)
-    created_parent = not target.parent.exists()
+    created_root = _topmost_missing(target.parent)
     target.parent.mkdir(parents=True, exist_ok=True)
     existed = target.exists()
     try:
         result = _run(argv, timeout=timeout)
     except FileNotFoundError:
+        _cleanup(target, existed, created_root)
         raise CloneError(f"`{argv[0]}` is not installed or not on PATH.") from None
     except subprocess.TimeoutExpired:
-        _cleanup(target, existed, created_parent)
+        _cleanup(target, existed, created_root)
         raise CloneError(f"Cloning {redact(git_url)} timed out after {timeout:g}s.") from None
     if result.returncode == 0:
         return
-    _cleanup(target, existed, created_parent)
+    _cleanup(target, existed, created_root)
     output = redact((result.stderr or result.stdout or "").strip())
     detail = "\n".join(output.splitlines()[-6:]) or f"exit status {result.returncode}"
     if any(marker in output.lower() for marker in _AUTH_MARKERS):
@@ -208,7 +268,7 @@ def _clone(git_url: str, target: Path, branch: str, timeout: float) -> None:
     raise CloneError(f"Could not clone {redact(git_url)}:\n{detail}")
 
 
-def _cleanup(target: Path, existed: bool, created_parent: bool) -> None:
+def _cleanup(target: Path, existed: bool, created_root: Path | None) -> None:
     """Remove what a failed clone left behind, but never a directory that was already there."""
     if existed:
         # An empty directory we cloned into: empty it again rather than delete it.
@@ -220,11 +280,16 @@ def _cleanup(target: Path, existed: bool, created_parent: bool) -> None:
                     child.unlink(missing_ok=True)
         return
     shutil.rmtree(target, ignore_errors=True)
-    if created_parent:
+    if created_root is None:
+        return
+    # Remove the now-empty parents this clone created, deepest first.
+    for parent in target.parents:
         try:
-            target.parent.rmdir()
+            parent.rmdir()
         except OSError:
-            pass
+            return
+        if parent == created_root:
+            return
 
 
 def create_project(
@@ -242,7 +307,7 @@ def create_project(
 
     An existing target is reused, never overwritten: a non-empty directory must
     already be a clone of `git_url` when one is given. Targets equal to or under
-    any `forbidden` directory are refused.
+    any `forbidden` directory (or system and home dot-directories) are refused.
     """
     git_url = git_url.strip()
     branch = branch.strip()
@@ -252,22 +317,20 @@ def create_project(
         raise ProjectError(f"Invalid branch {branch!r}.")
     if git_url.startswith("-"):
         raise ProjectError(f"Invalid git_url {git_url!r}.")
+    if _PASSWORD_IN_URL.match(git_url):
+        raise ProjectError(
+            "git_url must not embed a password or token (it would be saved in .git/config); "
+            "pass the plain URL and rely on a credential helper, SSH key, or `gh auth login`."
+        )
     target, display = resolve_target(path, name, git_url, projects_dir)
-
-    home = Path.home().resolve()
-    resolved = target.resolve()
-    if resolved in (Path("/"), home) or resolved in home.parents:
-        raise ProjectError(f"Refusing to use {target} itself as a project directory.")
-    for root in forbidden:
-        root = root.resolve()
-        if resolved == root or root in resolved.parents:
-            raise ProjectError(f"Cannot create a project inside {root}.")
+    _check_location(target, forbidden)
 
     if target.exists() and not target.is_dir():
         raise ProjectError(f"{target} exists and is not a directory.")
     nonempty = target.is_dir() and any(target.iterdir())
 
     if nonempty:
+        note = ""
         if git_url:
             existing = _origin(target) if _is_git_repo(target) else ""
             if not existing:
@@ -280,7 +343,9 @@ def create_project(
                     f"{target} already exists as a clone of {redact(existing)}, "
                     f"not {redact(git_url)}; pass a different path or name."
                 )
-        return ProjectResult(display, str(target), already_existed=True)
+            if branch:
+                note = f"Reused the existing clone; branch {branch!r} was not checked out."
+        return ProjectResult(display, str(target), already_existed=True, note=note)
 
     if git_url:
         _clone(git_url, target, branch, timeout)

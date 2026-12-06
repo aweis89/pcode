@@ -153,8 +153,9 @@ class Setting:
             if value and any(not entry.strip() for entry in value.split(os.pathsep)):
                 raise ValueError(f"{key} must be directories separated by '{os.pathsep}'.")
         elif self.directory:
-            if not value.strip().startswith(("/", "~")):
-                raise ValueError(f"{key} must be an absolute directory path (or start with ~).")
+            stripped = value.strip()
+            if not (stripped.startswith(("/", "~/")) or stripped == "~"):
+                raise ValueError(f"{key} must be an absolute directory path (or start with ~/).")
         elif self.name_list:
             if value and any(
                 not entry.strip() or any(char.isspace() for char in entry.strip())

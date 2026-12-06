@@ -1233,8 +1233,9 @@ class WorkspaceControlCapability(Capability):
                 branch: Branch or tag to check out when cloning.
                 path: Exact absolute (or `~/`) project directory. Defaults to the
                     `default_projects_dir` setting plus `name`.
-                name: Project directory and display name. Defaults to the repository name
-                    (when cloning) or the last component of `path`.
+                name: Project directory name under `default_projects_dir`. Defaults to the
+                    repository name (when cloning). Ignored for the directory when `path`
+                    is given.
                 init_git: Run `git init` in a brand-new local project (default True).
                 register: Add the project to Pcode.app's sidebar so it shows up as a known
                     project (default True).
@@ -1265,21 +1266,24 @@ class WorkspaceControlCapability(Capability):
                 raise ToolFailed(str(error)) from None
 
             payload: dict[str, Any] = {"ok": True, **result.as_dict(), "registered": False}
+            notes = [result.note] if result.note else []
             if register:
                 reply = await _call_app("add_project", {"path": result.path})
                 if reply.get("detached"):
-                    payload["note"] = (
+                    notes.append(
                         "No Pcode.app window is attached, so the project was not added to the "
                         "sidebar; start_session still accepts its absolute path."
                     )
                 elif reply.get("ok") is False:
-                    payload["note"] = (
-                        f"Created, but Pcode.app could not register it: {reply.get('error')}; "
+                    notes.append(
+                        f"Pcode.app could not register it: {reply.get('error')}; "
                         "start_session still accepts its absolute path."
                     )
                 else:
                     payload["registered"] = True
                     payload["name"] = str(reply.get("name") or result.name)
+            if notes:
+                payload["note"] = " ".join(notes)
             payload["next"] = f"start_session(project={result.path!r}, prompt=...)"
             return payload
 

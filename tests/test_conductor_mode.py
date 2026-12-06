@@ -111,6 +111,7 @@ def test_conductor_agent_excludes_coding_tools_and_includes_control_tools(tmp_pa
         "open_session",
         "update_task",
         "start_session",
+        "create_project",
         "delegate_task",
     ):
         assert required in names
