@@ -3446,7 +3446,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner],
             animated: animated)
 
-        let effectiveStack: PCodeToolStackPosition = (lastIsExpanded || isDelegate || isQuietRow) ? .standalone : lastStackPosition
+        let isBackgroundJob = currentCall?.isBackgroundJob == true
+        let effectiveStack: PCodeToolStackPosition = (lastIsExpanded || isDelegate || isBackgroundJob || isQuietRow) ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
                 layer?.backgroundColor = bgColor?.cgColor

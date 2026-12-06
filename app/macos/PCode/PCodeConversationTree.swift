@@ -1107,7 +1107,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                         if let currentID {
                             fallback.updateLiveTurn(id: currentID, response: markdown)
                         }
-                    case .toolStarted(_, let parentCallID, _, _, _, _, _, _, _, _):
+                    case .toolStarted(_, let parentCallID, _, _, _, _, _, _, _, _, _):
                         if parentCallID.isEmpty, let currentID {
                             fallback.updateLiveTurn(id: currentID, incrementTools: true)
                         }
@@ -1163,7 +1163,7 @@ final class PCodeConversationTreeStore: ObservableObject {
             next.updateLiveTurn(id: id, response: markdown)
             tree = next
 
-        case .toolStarted(_, let parentCallID, _, _, _, _, _, _, _, _):
+        case .toolStarted(_, let parentCallID, _, _, _, _, _, _, _, _, _):
             guard parentCallID.isEmpty, let id = activeLiveTurnID ?? tree.activeID else { return }
             var next = tree
             next.updateLiveTurn(id: id, incrementTools: true)

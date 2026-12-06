@@ -553,6 +553,11 @@ enum PCodeToolGrouper {
             return end
         }
 
+        func setLastSpacing(_ spacing: CGFloat) {
+            guard let last = out.last else { return }
+            out[out.count - 1] = last.withSpacingAfter(spacing)
+        }
+
         /// Emit a sub-agent as a single fixed-height row carrying its nested call count and
         /// live ticker inline (no separate nested group row). Expanding the sub-agent mounts
         /// its nested calls directly underneath at `depth + 1`.
@@ -567,20 +572,27 @@ enum PCodeToolGrouper {
             var others: [PCodeTranscriptItem] = []
             var failedCount = 0
             var runningCount = 0
-            for child in children {
+            var scan = range.lowerBound + 1
+            while scan < range.upperBound {
+                let child = rawItems[scan]
                 switch child.payload {
                 case .tool(let childCall, _):
                     toolChildren.append(child)
                     if childCall.failed { failedCount += 1 }
                     if childCall.isRunning { runningCount += 1 }
                     groupMap[child.id] = parent.id
+                    scan += 1
                 case .diff(let diff, _):
                     toolChildren.append(child)
                     if diff.failed { failedCount += 1 }
                     if diff.isPreview { runningCount += 1 }
                     groupMap[child.id] = parent.id
+                    scan += 1
                 default:
-                    others.append(child)
+                    if child.depth == parent.depth + 1 || !isExpanded {
+                        others.append(child)
+                    }
+                    scan += 1
                 }
             }
 
@@ -608,9 +620,30 @@ enum PCodeToolGrouper {
                 depth: parent.depth))
 
             if isExpanded {
-                for (idx, child) in toolChildren.enumerated() {
-                    let isLast = (idx == toolChildren.count - 1) && others.isEmpty
-                    out.append(child.withSpacingAfter(isLast ? trailingSpacing : 4))
+                var childIdx = range.lowerBound + 1
+                while childIdx < range.upperBound {
+                    let child = rawItems[childIdx]
+                    let childEnd = min(blockEnd(childIdx), range.upperBound)
+                    if case .tool(let childCall, _) = child.payload, childCall.isDelegate, childEnd > childIdx + 1 {
+                        appendDelegateBlock(childIdx..<childEnd)
+                        let isLast = (childEnd == range.upperBound) && others.isEmpty
+                        setLastSpacing(isLast ? trailingSpacing : 4)
+                        childIdx = childEnd
+                    } else if case .tool = child.payload {
+                        let hasMoreTools = rawItems[(childIdx + 1)..<range.upperBound].contains {
+                            $0.kind == .tool || $0.kind == .diff
+                        }
+                        out.append(child.withSpacingAfter((!hasMoreTools && others.isEmpty) ? trailingSpacing : 4))
+                        childIdx += 1
+                    } else if case .diff = child.payload {
+                        let hasMoreTools = rawItems[(childIdx + 1)..<range.upperBound].contains {
+                            $0.kind == .tool || $0.kind == .diff
+                        }
+                        out.append(child.withSpacingAfter((!hasMoreTools && others.isEmpty) ? trailingSpacing : 4))
+                        childIdx += 1
+                    } else {
+                        childIdx += 1
+                    }
                 }
             }
             out.append(contentsOf: others)
@@ -646,11 +679,6 @@ enum PCodeToolGrouper {
             } else {
                 appendParentBlock(range, depthShift: depthShift)
             }
-        }
-
-        func setLastSpacing(_ spacing: CGFloat) {
-            guard let last = out.last else { return }
-            out[out.count - 1] = last.withSpacingAfter(spacing)
         }
 
         var i = 0

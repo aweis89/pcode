@@ -74,7 +74,7 @@ When the model actually invokes `shell(..., background=true)`, `start_command`, 
 - `PCodeToolGroupCardView.isQuiet(payload)` is true when `!isExpanded && runningCount == 0 && windowEntries.isEmpty`. That covers both settled top-level pills and settled nested tool groups under non-delegate parents (e.g. `run_workflow`).
 - Quiet pills draw with no card fill at rest (hover still lights them up), a muted outline icon (`checkmark.circle`, or `xmark.circle` when every entry failed), and lighter regular text. `N failed` always keeps `toolFailureForeground`.
 - `PCodeToolGroupCardView.usesQuietHeight(payload)` is `isQuiet(payload) && !payload.isNestedGroup`. Top-level quiet pills use `quietRowHeight` (22pt); settled nested groups keep `rowHeight` (28pt) so card-to-quiet restyling never changes their single-line height.
-- Quiet pills, delegates, and quiet settled background jobs return `false` from `isStackableTool`, keeping normal gaps instead of fusing flush against adjacent cards.
+- Quiet pills, delegates, and background jobs return `false` from `isStackableTool`, keeping normal gaps instead of fusing flush against adjacent cards (so settling a background job in place never shifts spacing).
 
 ## Invariants
 
@@ -104,4 +104,4 @@ Known minor remaining cases to keep in mind:
 - **Unread "New" divider:** Resolves raw row IDs through `narrationIDByRawItemID` and `groupIDByRawItemID` (which maps nested sub-agent calls to their parent sub-agent ID) so the divider stays anchored.
 - **Scroll anchoring on toggle:** `syncProjectedItems` maps between raw row IDs and collapsed narration IDs (`narrationIDByRawItemID` and `oldNarrationMap`) so toggling `demoteNotes` or expanding/collapsing a note keeps the viewport anchored.
 - **Accessibility and links:** Single-line notes that are neither clamped nor `hasMore` are non-expandable; toggling updates accessibility proxy labels/roles; hovering links inside a collapsed note shows the pointing-hand cursor.
-- **`/btw` isolation:** `PCodeBtwTranscriptHostView` sets `demoteNotes = false` so side-question threads never dim or collapse their answers.
+- **`/btw` isolation:** `PCodeBtwTranscriptHostView` passes `allowsNoteDemotion: false` to `PCodeTranscriptScrollView`, which sets `demoteNotes = false` and skips the live preference subscription so side-question threads never dim or collapse their answers.

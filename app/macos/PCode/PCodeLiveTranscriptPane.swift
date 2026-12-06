@@ -673,7 +673,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             switch event {
             case .editCompleted(let callID, _, _, _, _, _, _, _):
                 if !callID.isEmpty { completedIDs.insert(callID) }
-            case .toolStarted(let callID, _, let name, _, _, _, let arguments, _, _, _):
+            case .toolStarted(let callID, _, let name, _, _, _, let arguments, _, _, _, _):
                 if !callID.isEmpty,
                    PCodeSessionChangesStore.isSynthesizableEditTool(name),
                    arguments.isEmpty {

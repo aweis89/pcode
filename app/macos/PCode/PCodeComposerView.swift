@@ -619,7 +619,7 @@ struct PCodeNativeSessionPaneContent: View {
                         showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
                         onOpenPlan: (interactive && canOpenPlan) ? { session.onShowPlan?() } : nil,
-                        onOpenCommand: interactive ? { commandID in
+                        onOpenCommand: (interactive && canOpenPlan) ? { commandID in
                             workspace?.dismissDockedConductorIfNeeded()
                             pane.inspectorState.openCommand(callID: commandID)
                         } : nil)

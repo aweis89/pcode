@@ -3401,9 +3401,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         {
             if let rawOwnerIdx = rawItemIndexByID[ownerID],
                rawItems.indices.contains(rawOwnerIdx),
-               case .tool(let ownerCall, let ownerExpanded) = rawItems[rawOwnerIdx].payload,
-               !ownerExpanded
+               case .tool(let ownerCall, let ownerExpanded) = rawItems[rawOwnerIdx].payload
             {
+                guard !ownerExpanded else { break }
                 rawItems[rawOwnerIdx] = PCodeTranscriptItem(
                     id: ownerID,
                     payload: .tool(ownerCall, isExpanded: true),
@@ -4212,9 +4212,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(let call, let isExpanded):
-            // Sub-agent cards and quiet settled background jobs keep their own standalone
-            // silhouette instead of fusing flush against neighboring regular tool pills.
-            return !isExpanded && !call.isDelegate && !PCodeToolCardView.isQuiet(call, isExpanded: false)
+            // Sub-agent cards and background jobs keep their own standalone silhouette instead
+            // of fusing flush against neighboring regular tool pills (so settling a background
+            // job in place never restores spacing and shifts later scrollback).
+            return !isExpanded && !call.isDelegate && !call.isBackgroundJob
         case .diff(_, let isExpanded):
             return !isExpanded
         case .toolGroup(let payload):
@@ -4645,23 +4646,30 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 revision: rawItems[rawIdx].revision &+ 1,
                 depth: parentDepth)
         }
+        let updatedIndex: Int
         if groupTools && call.isDelegate && rawHasNestedChildren {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+            updatedIndex = itemIndexByID[id] ?? index
             NSAccessibility.post(element: self, notification: .layoutChanged)
-            return
+        } else {
+            items[index] = PCodeTranscriptItem(
+                id: id,
+                payload: .tool(call, isExpanded: !isExpanded),
+                spacingAfter: items[index].spacingAfter,
+                revision: items[index].revision &+ 1,
+                depth: items[index].depth)
+            syncStackedToolSpacing(around: index)
+            invalidateSearchIndex()
+            mountViews(in: pcodeClipViewportRect)
+            updatedIndex = index
         }
-        items[index] = PCodeTranscriptItem(
-            id: id,
-            payload: .tool(call, isExpanded: !isExpanded),
-            spacingAfter: items[index].spacingAfter,
-            revision: items[index].revision &+ 1,
-            depth: items[index].depth)
-        syncStackedToolSpacing(around: index)
-        invalidateSearchIndex()
-        mountViews(in: pcodeClipViewportRect)
+        if let proxy = accessibilityRowProxies[id], items.indices.contains(updatedIndex) {
+            let meta = accessibilityMetadata(for: items[updatedIndex])
+            proxy.setAccessibilityLabel(meta.label)
+        }
         // If collapsing a long tool card from its bottom button, unpin and keep its top visible.
-        if isExpanded, let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(index) {
-            let entry = layoutEngine.entries[index]
+        if isExpanded, let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(updatedIndex) {
+            let entry = layoutEngine.entries[updatedIndex]
             let vis = scrollView.documentVisibleRect
             if entry.yOffset < vis.minY {
                 unpinFromBottom()

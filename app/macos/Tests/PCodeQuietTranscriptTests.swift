@@ -505,4 +505,106 @@ extension PCodeTranscriptTests {
         #expect(card.layer?.backgroundColor == nil)
         #expect(abs(height - PCodeToolGroupCardView.rowHeight) < 1)
     }
+
+    @Test @MainActor func backgroundJobEdgeCasesPreserveHeightAndIsolation() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        let commandsStore = PCodeInspectorCommandsStore()
+
+        func applyBoth(_ event: PCodeHostEvent) {
+            reducer.apply(event, reveal: false)
+            commandsStore.apply(event)
+        }
+
+        // 1. Background job adjacent to a lone settled tool never stacks, so settling in place
+        // keeps spacing (and later row yOffsets) 100% constant.
+        applyBoth(.turnStarted(prompt: "Build", isSide: false, runID: "r1"))
+        applyBoth(.toolSummary(callID: "r0", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false))
+        applyBoth(.toolStarted(callID: "bg1", parentCallID: "", name: "shell", detail: "make build", command: "make build", purpose: "build", isBackgroundJob: true))
+        applyBoth(.toolSummary(callID: "bg1", parentCallID: "", name: "shell", detail: "make build → j1 · still running", command: "make build", failed: false, elapsedSeconds: 0.01, error: "", result: "[j1 · running · pid 10 · 1ms]", isBackgroundJob: true))
+
+        // 2. A sub-agent's nested background shell also numbered `j1` must NOT hijack main-session
+        // `j1` and must NOT leave the finished sub-agent spinning after `turnEnded`.
+        applyBoth(.toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", purpose: ""))
+        applyBoth(.toolStarted(callID: "w1", parentCallID: "d1", name: "shell", detail: "nested bg", command: "nested bg", purpose: "", isBackgroundJob: true))
+        applyBoth(.toolSummary(callID: "w1", parentCallID: "d1", name: "shell", detail: "nested bg → j1 · still running", command: "nested bg", failed: false, elapsedSeconds: 0.01, error: "", result: "[j1 · running · pid 20 · 1ms]", isBackgroundJob: true))
+        // Expanding the sub-agent while running keeps it expanded even when ToolSummary has empty output.
+        doc.toggleExpansionForAccessibility(id: "call-d1")
+        #expect(doc.indexOfItem(id: "call-w1") != nil)
+        applyBoth(.toolSummary(callID: "d1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", failed: false, elapsedSeconds: 2.0, error: "", result: nil, isBackgroundJob: false))
+        #expect(doc.indexOfItem(id: "call-w1") != nil)
+        // Collapsing back still works (no polluted expandedGroupIDs after revealItem).
+        #expect(doc.revealItem(callID: "w1"))
+        doc.toggleExpansionForAccessibility(id: "call-d1")
+        #expect(doc.indexOfItem(id: "call-w1") == nil)
+
+        applyBoth(.message(markdown: "Final answer."))
+        applyBoth(.turnEnded(status: .complete))
+        doc.layoutSubtreeIfNeeded()
+
+        // Sub-agent settled cleanly (not stuck spinning on nested w1).
+        if let dIdx = doc.indexOfItem(id: "call-d1"), case .tool(let dCall, _) = doc.items[dIdx].payload {
+            #expect(!PCodeToolCardView.isEffectivelyRunning(dCall))
+        } else {
+            Issue.record("Expected delegate item")
+        }
+
+        let r0SpacingBefore = doc.items[1].spacingAfter
+        let bgSpacingBefore = doc.items[2].spacingAfter
+        let answerIdx = doc.items.count - 1
+        let answerYBefore = doc.layoutEngine.entries[answerIdx].yOffset
+        #expect(r0SpacingBefore > 0)
+        #expect(bgSpacingBefore > 0)
+
+        // 3. Watched-job CommandOutput (`job:j1`) updates `call-bg1` in place and dropOutput
+        // does not prematurely settle it; unknown `job:j99` never appends a row.
+        applyBoth(.commandOutput(callID: "job:j1", command: "make build", output: "compiling..."))
+        applyBoth(.commandOutput(callID: "job:j99", command: "other", output: "noise"))
+        applyBoth(.dropOutput(callID: "job:j1"))
+        applyBoth(.dropOutput(callID: "bg1"))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.last?.plainText == "Final answer.")
+        if case .tool(let stillRunning, _) = doc.items[2].payload {
+            #expect(stillRunning.isRunning)
+            #expect(stillRunning.output == "compiling...")
+        }
+        #expect(abs(doc.layoutEngine.entries[answerIdx].yOffset - answerYBefore) < 0.5)
+
+        // 4. Main-session `JobFinished` for `j1` settles `call-bg1` (not nested `w1`), with 0pt shift,
+        // and clears `j1` so a later orphan `JobFinished` for `j1` cannot overwrite `call-bg1`.
+        applyBoth(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "build → j1 · exit 0", command: "make build", failed: false, elapsedSeconds: 10, error: "", result: "ok\n[j1 · exit 0 · 10s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items[1].spacingAfter == r0SpacingBefore)
+        #expect(doc.items[2].spacingAfter == bgSpacingBefore)
+        #expect(abs(doc.layoutEngine.entries[answerIdx].yOffset - answerYBefore) < 0.5)
+        if case .tool(let settledBg, _) = doc.items[2].payload {
+            #expect(!settledBg.isRunning)
+            #expect(settledBg.exitCode == 0)
+        }
+        applyBoth(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "restarted j1 → j1 · exit 2", command: "other", failed: true, elapsedSeconds: 1, error: "boom", result: "[j1 · exit 2 · 1s]", isBackgroundJob: true, exitCode: 2, isJobFinished: true))
+        if case .tool(let unchangedBg, _) = doc.items[2].payload {
+            #expect(!unchangedBg.failed)
+            #expect(unchangedBg.exitCode == 0)
+        }
+
+        // 5. Replaying an incomplete history resets `turnActive` to false and does not pre-light
+        // historical failures, while subsequent live post-turn failures DO surface.
+        let store2 = PCodeInspectorCommandsStore()
+        store2.apply(.history([
+            .turnStarted(prompt: "Old", isSide: false, runID: "old"),
+            .turnEnded(status: .complete),
+            .toolSummary(callID: "", parentCallID: "", name: "shell", detail: "old fail → j1 · exit 1", command: "old", failed: false, elapsedSeconds: 1, error: "", result: "[j1 · exit 1 · 1s]", isBackgroundJob: true, exitCode: 1, isJobFinished: true),
+            .turnStarted(prompt: "Interrupted", isSide: false, runID: "crashed"),
+        ]))
+        #expect(store2.postTurnFailedJobIDs.isEmpty)
+        store2.apply(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "live fail → j2 · exit 1", command: "live", failed: false, elapsedSeconds: 2, error: "", result: "[j2 · exit 1 · 2s]", isBackgroundJob: true, exitCode: 1, isJobFinished: true))
+        #expect(store2.postTurnFailedJobIDs.count == 1)
+    }
 }

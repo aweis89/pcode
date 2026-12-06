@@ -363,7 +363,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
 
     private func apply(_ event: PCodeHostEvent, isHistoryReplay: Bool) {
         switch event {
-        case .toolStarted(_, _, let name, let detail, _, _, _, _, _, _):
+        case .toolStarted(_, _, let name, let detail, _, _, _, _, _, _, _):
             handlePossibleReadFileTool(name: name, detail: detail, allowAutoFollow: !isHistoryReplay)
         case .toolSummary(_, _, let name, let detail, _, _, _, _, _, _, _, _):
             handlePossibleReadFileTool(name: name, detail: detail, allowAutoFollow: false)

@@ -115,7 +115,8 @@ enum PCodeHostEvent: Equatable {
         arguments: String = "",
         agent: String = "",
         task: String = "",
-        activity: String = "")
+        activity: String = "",
+        isBackgroundJob: Bool = false)
     case toolSummary(
         callID: String,
         parentCallID: String,
@@ -574,7 +575,8 @@ enum PCodeHostEventDecoder {
                 arguments: arguments,
                 agent: (fields["agent"] as? String) ?? "",
                 task: (fields["task"] as? String) ?? "",
-                activity: (fields["activity"] as? String) ?? "")
+                activity: (fields["activity"] as? String) ?? "",
+                isBackgroundJob: (fields["execution"] as? String) == "background")
         case "ToolSummary", "JobFinished":
             let callID = (fields["call_id"] as? String) ?? ""
             return .toolSummary(
@@ -822,7 +824,7 @@ final class PCodeTranscriptEventReducer {
                 in: doc,
                 reveal: reveal)
 
-        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _, _, _, _):
+        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _, _, _, _, let isBackgroundJob):
             if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 // A retried request can skip the `Thinking` marker; never leave a block pulsing.
                 settleActiveThinking(in: doc, reveal: reveal)
@@ -832,6 +834,9 @@ final class PCodeTranscriptEventReducer {
             if existing == nil {
                 toolCounter += 1
             }
+            let resolvedBackground = isBackgroundJob
+                || (existing?.isBackgroundJob ?? false)
+                || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
             let call = PCodePeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
@@ -842,7 +847,7 @@ final class PCodeTranscriptEventReducer {
                 output: existing?.output ?? "",
                 isRunning: true,
                 startedAt: existing?.startedAt ?? (liveClock ? Date() : nil),
-                isBackgroundJob: existing?.isBackgroundJob ?? false,
+                isBackgroundJob: resolvedBackground,
                 purpose: purpose.isEmpty ? (existing?.purpose ?? "") : purpose)
             toolCallsByID[callID] = call
             let depth = parentCallID.isEmpty ? 0 : 1
@@ -864,6 +869,9 @@ final class PCodeTranscriptEventReducer {
                    let existing = toolCallsByID[matchedCallID]
                 {
                     activeBackgroundJobCallIDs.remove(matchedCallID)
+                    // Clear the job ID mapping once settled so a future host restart reusing
+                    // `j1` cannot overwrite this historical row via an orphan `JobFinished`.
+                    jobCallIDByJobID = jobCallIDByJobID.filter { $0.value != matchedCallID }
                     let resolvedOutput = result ?? existing.output
                     let resolvedExitCode = exitCode
                         ?? existing.exitCode
@@ -952,10 +960,12 @@ final class PCodeTranscriptEventReducer {
             let resolvedExitCode = exitCode
                 ?? existing?.exitCode
                 ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
-            // A shell launch that returned a still-running background job stays running in place
-            // until its `JobFinished` notice updates it with the final exit status and output.
+            // A main-session shell launch that returned a still-running background job stays
+            // running in place until its `JobFinished` notice updates it. Sub-agents have their
+            // own `j1..` job registry and do not emit parent-level `JobFinished`, so nested calls
+            // must never enter the main-session job maps or block parent settlement.
             let launchesJob = ["shell", "start_command", "run_command"].contains(name.lowercased())
-            let leftRunningJobID = callID.isEmpty || failed || !launchesJob
+            let leftRunningJobID = (callID.isEmpty || !parentCallID.isEmpty || failed || !launchesJob)
                 ? nil
                 : PCodeInspectorCommandsStore.runningJobID(in: result)
             if let jobID = leftRunningJobID {
@@ -975,7 +985,7 @@ final class PCodeTranscriptEventReducer {
                 output: resolvedOutput,
                 isRunning: stillRunningBackgroundJob,
                 startedAt: stillRunningBackgroundJob ? (existing?.startedAt ?? (liveClock ? Date() : nil)) : nil,
-                isBackgroundJob: isBackgroundJob || stillRunningBackgroundJob,
+                isBackgroundJob: isBackgroundJob || stillRunningBackgroundJob || (existing?.isBackgroundJob ?? false),
                 isJobFinished: false,
                 exitCode: stillRunningBackgroundJob ? nil : resolvedExitCode,
                 purpose: existing?.purpose ?? "")
@@ -983,7 +993,7 @@ final class PCodeTranscriptEventReducer {
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .tool(call, isExpanded: call.canExpand && doc.isItemExpanded(id: itemID)),
+                payload: .tool(call, isExpanded: (call.canExpand || call.isDelegate) && doc.isItemExpanded(id: itemID)),
                 spacingAfter: 5,
                 depth: depth)
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
@@ -991,7 +1001,19 @@ final class PCodeTranscriptEventReducer {
                 flushOrphans(forParentCallID: callID, reveal: reveal, in: doc)
             }
 
-        case .commandOutput(let callID, let command, let output):
+        case .commandOutput(let rawCallID, let command, let output):
+            // Watched background-job streams (`job:jN`) update the launching shell row in
+            // place and never append a synthetic row beneath later transcript content.
+            let callID: String
+            if rawCallID.hasPrefix(PCodeInspectorCommandsStore.watchedJobPrefix) {
+                let jobID = PCodeInspectorCommandsStore.registryJobID(for: rawCallID)
+                guard let mapped = jobCallIDByJobID[jobID], toolCallsByID[mapped] != nil else {
+                    return
+                }
+                callID = mapped
+            } else {
+                callID = rawCallID
+            }
             // Cap live command output snapshots to the last N lines so they never pump the conveyor.
             let capped = Self.capTailLines(output, maxLines: Self.maxCommandOutputLines)
             let existing = toolCallsByID[callID]
@@ -1177,6 +1199,14 @@ final class PCodeTranscriptEventReducer {
             doc.finishStreamingTurn(status: failed ? .failed : .complete, reveal: reveal)
 
         case .dropOutput(let callID):
+            // Unwatching a running background job also emits `drop_output`; keep its row
+            // running in place until `JobFinished` settles it.
+            if callID.hasPrefix(PCodeInspectorCommandsStore.watchedJobPrefix)
+                || activeBackgroundJobCallIDs.contains(callID)
+                || toolCallsByID[callID]?.isBackgroundJob == true
+            {
+                return
+            }
             // `drop_output` always fires in `run_shell`'s finally block before `shell_result`;
             // stop the spinner without prematurely flashing red (a real failure sets `failed`
             // in `shell_result` or `turnEnded`).
@@ -1199,7 +1229,7 @@ final class PCodeTranscriptEventReducer {
             let itemID = "call-\(callID)"
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .tool(settled, isExpanded: settled.canExpand && doc.isItemExpanded(id: itemID)),
+                payload: .tool(settled, isExpanded: (settled.canExpand || settled.isDelegate) && doc.isItemExpanded(id: itemID)),
                 spacingAfter: 5,
                 depth: toolDepthByID[callID] ?? 0)
             doc.upsertItem(item, reveal: false)
@@ -1298,7 +1328,7 @@ final class PCodeTranscriptEventReducer {
             let itemID = "call-\(callID)"
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .tool(settled, isExpanded: settled.canExpand && doc.isItemExpanded(id: itemID)),
+                payload: .tool(settled, isExpanded: (settled.canExpand || settled.isDelegate) && doc.isItemExpanded(id: itemID)),
                 spacingAfter: 5,
                 depth: toolDepthByID[callID] ?? 0)
             doc.upsertItem(item, reveal: false)

@@ -369,7 +369,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let arguments,
             let agent,
             let task,
-            let activity
+            let activity,
+            _
         ):
             guard !callID.isEmpty else { return }
             var changed = false
