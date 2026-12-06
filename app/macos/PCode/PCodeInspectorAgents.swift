@@ -507,7 +507,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             // Only the detail's transcript draws output, so the list needn't redraw for it.
             _ = updateChildOutput(callID: callID, parentID: parentID, command: command, output: output)
 
-        case .editPreview(let callID, _, _, _):
+        case .editPreview(let callID, _, _, _, _):
             guard !callID.isEmpty, let parentID = childParentByCallID[callID] else { return }
             appendStream(parentID, replayingHistory: replayingHistory) { $0.update(event) }
 
