@@ -1000,6 +1000,55 @@ struct PCodeHostStateTests {
         #expect(reloaded.totalUsage == decoded)
     }
 
+    @Test @MainActor func usageTotalBucketsPerProfileAndHandlesInFlightSwitch() {
+        let scratch = PCodeScratchDefaults("usageTotalProfiles")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
+        let workID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let defaultTotal = PCodeUsageTotal(apiEquivalentUSD: 250.0, byProvider: ["claude": 250.0])
+        let workTotal = PCodeUsageTotal(apiEquivalentUSD: 40.0, byProvider: ["claude": 40.0])
+
+        var pending: [UUID: @Sendable (PCodeUsageTotal?) -> Void] = [:]
+        let store = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-profiles",
+            profileResolver: { dir in dir.contains("work") ? workID : PCodeProfile.defaultID },
+            totalFetcher: { _, profileID, done in
+                pending[profileID] = done
+            },
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Start fetching Default total, then switch to Work before it finishes.
+        store.refreshAll(directory: "/tmp/personal", force: false, now: t0)
+        #expect(store.isLoadingTotal)
+        store.refreshAll(directory: "/tmp/work", force: false, now: t0)
+        #expect(store.activeProfileID == workID)
+        #expect(store.isLoadingTotal)
+        #expect(store.totalUsage == nil)
+
+        // Default completes while Work is active: must populate Default bucket & persist, not overwrite Work.
+        pending[PCodeProfile.defaultID]?(defaultTotal)
+        #expect(store.totalUsage == nil)
+        #expect(store.isLoadingTotal)
+
+        // Work completes.
+        pending[workID]?(workTotal)
+        #expect(store.totalUsage == workTotal)
+        #expect(!store.isLoadingTotal)
+
+        // Switching back to Default shows Default's total, and reloading cache restores Default (never Work).
+        store.switchProfileIfNeeded(forDirectory: "/tmp/personal")
+        #expect(store.totalUsage == defaultTotal)
+        let reloaded = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-profiles",
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        #expect(reloaded.totalUsage == defaultTotal)
+    }
+
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
         let json = """
         {"busy":true,"phase":"Thinking","send_mode":"steering","send_mode_once":true,"starting":false,"steering_pending":1,"queued":2,"jobs":0,"btw_running":0,"btw_ready":1,"cache_note":""}

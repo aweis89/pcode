@@ -590,7 +590,7 @@ def attach_api_equivalents(
     from pcode.usage_ledger import WINDOW_LENGTHS, ensure_backfilled, query_window_cost
 
     if backfill:
-        ensure_backfilled(path=ledger_path)
+        ensure_backfilled(path=ledger_path, require_full=False)
 
     now_ts = time.time() if now is None else now
 

@@ -837,40 +837,109 @@ def test_full_history_backfill_reads_legacy_pcode_messages_and_deduplicates(tmp_
             },
         }
 
-    # Legacy compressed `pcode_messages` session with an old response AND a response
-    # that was also migrated into a modern `snapshot_messages` session.
+    # Legacy compressed `pcode_messages` session with:
+    # - an old response (120d ago),
+    # - a response also migrated into `snapshot_messages` (30d ago),
+    # - a recent response (1h ago) that `backfill_v1` will already insert via `s-modern`.
     _make_legacy_pcode_messages_session(
         sessions_dir,
         "s-legacy",
         ws,
-        [("pm-old", _resp(ts_old)), ("pm-dup", _resp(ts_dup))],
+        [
+            ("pm-old", _resp(ts_old)),
+            ("pm-dup", _resp(ts_dup)),
+            ("pm-recent-dup", _resp(ts_recent)),
+        ],
         mtime=ts_old,
     )
+    # Modern `snapshot_messages` session with a re-serialized duplicate of `ts_dup`
+    # under a second sha256 (matching resumed migrated sessions in `sessions._store_once`).
     _make_session_with_responses(
         sessions_dir,
         "s-modern",
         ws,
-        [("sha-dup", _resp(ts_dup)), ("sha-recent", _resp(ts_recent))],
+        [
+            ("sha-dup-1", _resp(ts_dup)),
+            ("sha-dup-2", _resp(ts_dup)),
+            ("sha-recent", _resp(ts_recent)),
+        ],
         mtime=ts_recent,
     )
+    # Interrupted migration session: both an empty `snapshot_messages` table and
+    # a populated legacy `pcode_messages` table coexist in the same DB.
+    ts_interrupted = now - 95 * 86400
+    _make_legacy_pcode_messages_session(
+        sessions_dir,
+        "s-interrupted",
+        ws,
+        [("pm-interrupted", _resp(ts_interrupted))],
+        mtime=ts_interrupted,
+    )
+    interrupted_conn = sqlite3.connect(sessions_dir / "s-interrupted" / "steps.sqlite3")
+    interrupted_conn.execute(
+        "CREATE TABLE snapshot_messages ("
+        "sha256 TEXT PRIMARY KEY, message TEXT NOT NULL) WITHOUT ROWID"
+    )
+    interrupted_conn.commit()
+    interrupted_conn.close()
 
-    # Simulate an existing `backfill_v1` ledger that only had the recent row.
+    # Bounded `max_age_days=8` backfill stamps `backfill_v1` (NOT `backfill_v2_all`).
     inserted_v1 = usage_ledger.backfill_from_sessions(
         sessions_dir=sessions_dir, path=db, max_age_days=8, now=now
     )
     assert inserted_v1 == 1
-    conn = sqlite3.connect(db)
-    conn.execute("DELETE FROM meta")
-    conn.execute("INSERT INTO meta (key, value) VALUES ('backfill_v1', '1')")
-    conn.commit()
-    conn.close()
 
-    # Running ensure_backfilled upgrades to backfill_v2_all without duplicating sha-recent
-    # or the migrated pm-dup/sha-dup pair.
-    usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir)
+    # Window-only `ensure_backfilled(require_full=False)` sees `backfill_v1` and returns
+    # without scanning full history.
+    usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir, require_full=False)
+    pre_upgrade = usage_ledger.query_total_cost(path=db, backfill=False)
+    assert pre_upgrade is not None
+    assert pre_upgrade.priced_requests == 1
+
+    # Full `ensure_backfilled(require_full=True)` upgrades to `backfill_v2_all` without
+    # duplicating `sha-recent`/`pm-recent-dup` or `sha-dup-1`/`sha-dup-2`/`pm-dup`,
+    # while still picking up `pm-old` and `pm-interrupted`.
+    usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir, require_full=True)
     total = usage_ledger.query_total_cost(path=db, backfill=False)
     assert total is not None
-    # Exactly 3 distinct responses: ts_old + ts_dup + ts_recent (each $3.06).
-    assert total.priced_requests == 3
-    assert total.usd == pytest.approx(9.18, rel=1e-6)
+    # Exactly 4 distinct responses: ts_old + ts_interrupted + ts_dup + ts_recent (each $3.06).
+    assert total.priced_requests == 4
+    assert total.usd == pytest.approx(12.24, rel=1e-6)
     assert total.since_ts == pytest.approx(ts_old, abs=1e-3)
+
+
+def test_ledger_handles_relative_paths(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    rel_db = Path("rel_ledger.sqlite3")
+    rel_sessions = Path("rel_sessions")
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    now = 1_800_000_000.0
+    _make_session_with_responses(
+        rel_sessions,
+        "s1",
+        ws,
+        [
+            (
+                "sha-rel",
+                {
+                    "kind": "response",
+                    "provider_name": "claude",
+                    "model_name": "claude-opus-5-5",
+                    "timestamp": datetime.fromtimestamp(now - 600, tz=UTC).isoformat(),
+                    "usage": {
+                        "input_tokens": 1_000_000,
+                        "output_tokens": 100_000,
+                        "cache_read_tokens": 800_000,
+                        "cache_write_tokens": 100_000,
+                    },
+                },
+            )
+        ],
+        mtime=now,
+    )
+    usage_ledger.ensure_backfilled(path=rel_db, sessions_dir=rel_sessions)
+    total = usage_ledger.query_total_cost(path=rel_db, backfill=False)
+    assert total is not None
+    assert total.priced_requests == 1
+    assert total.usd == pytest.approx(3.06, rel=1e-6)

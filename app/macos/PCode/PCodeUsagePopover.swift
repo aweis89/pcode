@@ -266,7 +266,7 @@ struct PCodeUsagePopoverView: View {
                 totalFooter(total, amount: amount)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-            } else if usageStore.isLoadingTotal {
+            } else if usageStore.totalUsage == nil, usageStore.isLoadingTotal {
                 Divider()
                 HStack(spacing: 8) {
                     Text("All-time API value")

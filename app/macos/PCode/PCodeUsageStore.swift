@@ -599,6 +599,7 @@ final class PCodeUsageStore: ObservableObject {
     private let recentWindowSeconds: TimeInterval
     private let cacheDefaults: UserDefaults?
     private let cacheKey: String
+    private let profileResolver: @MainActor (String) -> UUID
     private let fetcher: (String, String, UUID, @escaping @Sendable (FetchResult) -> Void) -> Void
     private let totalFetcher: ((String, UUID, @escaping @Sendable (PCodeUsageTotal?) -> Void) -> Void)?
 
@@ -609,6 +610,7 @@ final class PCodeUsageStore: ObservableObject {
         recentWindowDays: Int = PCodeUsageStore.defaultRecentWindowDays,
         cacheDefaults: UserDefaults? = .standard,
         cacheKey: String = PCodeUsageStore.defaultCacheKey,
+        profileResolver: (@MainActor (String) -> UUID)? = nil,
         totalFetcher: ((String, UUID, @escaping @Sendable (PCodeUsageTotal?) -> Void) -> Void)? = nil,
         fetcher: ((String, String, @escaping @Sendable (FetchResult) -> Void) -> Void)? = nil
     ) {
@@ -618,6 +620,7 @@ final class PCodeUsageStore: ObservableObject {
         self.recentWindowSeconds = TimeInterval(max(1, recentWindowDays)) * 86_400
         self.cacheDefaults = cacheDefaults
         self.cacheKey = cacheKey
+        self.profileResolver = profileResolver ?? { PCodeProfileStore.shared.profile(forProject: $0).id }
         if let fetcher {
             self.fetcher = { provider, directory, _, completion in
                 fetcher(provider, directory, completion)
@@ -780,7 +783,7 @@ final class PCodeUsageStore: ObservableObject {
 
     /// Switch the displayed usage state to the profile for `directory` if it changed.
     func switchProfileIfNeeded(forDirectory directory: String) {
-        let targetID = PCodeProfileStore.shared.profile(forProject: directory).id
+        let targetID = profileResolver(directory)
         guard targetID != activeProfileID else { return }
         bucketsByProfile[activeProfileID] = ProfileBucket(
             usageByProvider: usageByProvider,
@@ -1229,7 +1232,7 @@ final class PCodeUsageStore: ObservableObject {
         runUsageJSONProcess(
             args: ["--usage-json", "total", "--profile", profileID.uuidString],
             directory: directory,
-            timeoutSeconds: 45.0
+            timeoutSeconds: 60.0
         ) { result in
             guard !result.timedOut,
                   !result.spawnFailed,

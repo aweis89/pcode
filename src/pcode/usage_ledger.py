@@ -41,9 +41,12 @@ WINDOW_LENGTHS: dict[str, float] = {
     "5h": 5.0 * 3600.0,
     "weekly": 7.0 * 86400.0,
 }
+_RECENT_BACKFILL_META_KEY = "backfill_v1"
 _BACKFILL_META_KEY = "backfill_v2_all"
+_RECENT_BACKFILL_DAYS = 8
 _SQLITE_TIMEOUT = 5.0
 _BACKFILL_LOCK_TIMEOUT = 30.0
+_WINDOW_BACKFILL_LOCK_TIMEOUT = 2.0
 _BACKFILL_WORKERS = 8
 
 _MODEL_SUFFIX_RE = re.compile(r"(?:\[[^\]]*\]|\+[^\s]+)+$")
@@ -138,7 +141,7 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 
 def _connect_readonly(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=_SQLITE_TIMEOUT)
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_SQLITE_TIMEOUT)
     try:
         conn.execute(f"PRAGMA busy_timeout={int(_SQLITE_TIMEOUT * 1000)}")
     except Exception:
@@ -480,17 +483,22 @@ def _scan_session_steps(
     cutoff: float | None,
     upper_ts: float | None,
     existing_hashes: frozenset[str],
-) -> tuple[bool, list[tuple[float, str, str, str, int, int, int, int, int, str]]]:
+) -> tuple[
+    list[tuple[float, str, str, str, int, int, int, int, int, str]],
+    list[tuple[float, str, str, str, int, int, int, int, int, str]],
+]:
     """Read subscription responses from one session's `steps.sqlite3`.
 
-    Supports both modern `snapshot_messages` and legacy compressed `pcode_messages`.
-    Returns `(is_legacy, parsed_tuples)`.
+    Supports both modern `snapshot_messages` and legacy compressed `pcode_messages`,
+    scanning both if an interrupted migration left both tables present.
+    Returns `(modern_tuples, legacy_tuples)`.
     """
-    parsed: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
+    modern: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
+    legacy: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
     try:
-        sconn = sqlite3.connect(f"{steps_db.as_uri()}?mode=ro", uri=True, timeout=0.5)
-    except sqlite3.Error:
-        return False, parsed
+        sconn = sqlite3.connect(f"{steps_db.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5)
+    except OSError, ValueError, sqlite3.Error:
+        return modern, legacy
     try:
         tables = {
             row[0]
@@ -517,8 +525,7 @@ def _scan_session_steps(
                     upper_ts=upper_ts,
                 )
                 if item is not None:
-                    parsed.append(item)
-            return False, parsed
+                    modern.append(item)
 
         if "pcode_messages" in tables:
             for msg_hash, body in sconn.execute("SELECT hash, body FROM pcode_messages"):
@@ -536,13 +543,12 @@ def _scan_session_steps(
                     upper_ts=upper_ts,
                 )
                 if item is not None:
-                    parsed.append(item)
-            return True, parsed
+                    legacy.append(item)
     except sqlite3.Error:
-        return False, parsed
+        return modern, legacy
     finally:
         sconn.close()
-    return False, parsed
+    return modern, legacy
 
 
 def backfill_from_sessions(
@@ -556,8 +562,8 @@ def backfill_from_sessions(
 
     When `max_age_days` is `None` (the default), scans all saved history across
     both modern `snapshot_messages` and legacy `pcode_messages` tables.
-    Deduplicates on `source_hash` so forked sessions sharing history are never
-    double-counted. Returns the number of inserted rows.
+    Deduplicates on both `source_hash` and response content signature so forked
+    and migrated sessions are never double-counted. Returns the number of inserted rows.
     """
     from pcode.profiles import DEFAULT_PROFILE_ID, load_profiles, resolve_profile
     from pcode.sessions import read_info, session_root
@@ -567,11 +573,13 @@ def backfill_from_sessions(
     cutoff = None if max_age_days is None else now_ts - max_age_days * 86400.0
     db_path = path or ledger_path()
 
-    # Fast pre-scan bounds: skip responses newer than live recording and hashes
-    # already backfilled. The authoritative live cutoff also runs inside
-    # BEGIN IMMEDIATE right before inserting so concurrent live turns cannot race.
+    # Fast pre-scan bounds: skip responses newer than live recording, hashes
+    # already backfilled, and content signatures already in `usage_events`
+    # (preventing duplicates when a legacy `pcode_messages` row or re-serialized
+    # migrated `snapshot_messages` row carries a different hash).
     upper_ts: float | None = None
     existing_hashes: set[str] = set()
+    seen_dedupe_keys: set[tuple[float, str, str, int, int, int, int, int]] = set()
     if db_path.exists():
         try:
             probe = _connect_readonly(db_path)
@@ -581,13 +589,41 @@ def backfill_from_sessions(
                 ).fetchone()
                 if row and row[0] is not None:
                     upper_ts = float(row[0]) - 2.0
-                for (existing_hash,) in probe.execute(
-                    "SELECT source_hash FROM usage_events WHERE source_hash IS NOT NULL"
+                for (
+                    ts,
+                    prov,
+                    model,
+                    in_t,
+                    out_t,
+                    read_t,
+                    write_t,
+                    write_1h_t,
+                    src_hash,
+                ) in probe.execute(
+                    """
+                    SELECT ts, provider, model, input_tokens, output_tokens,
+                           cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+                           source_hash
+                    FROM usage_events
+                    """
                 ):
-                    existing_hashes.add(str(existing_hash))
+                    if src_hash is not None:
+                        existing_hashes.add(str(src_hash))
+                    seen_dedupe_keys.add(
+                        (
+                            float(ts),
+                            str(prov),
+                            str(model),
+                            int(in_t),
+                            int(out_t),
+                            int(read_t),
+                            int(write_t),
+                            int(write_1h_t),
+                        )
+                    )
             finally:
                 probe.close()
-        except OSError, sqlite3.Error:
+        except OSError, ValueError, sqlite3.Error:
             pass
 
     work_items: list[tuple[Path, str]] = []
@@ -631,27 +667,28 @@ def backfill_from_sessions(
     modern_items: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
     legacy_items: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
     if len(work_items) == 1:
-        is_legacy, batch = _scan_session_steps(
+        modern_batch, legacy_batch = _scan_session_steps(
             work_items[0][0], work_items[0][1], cutoff, upper_ts, frozen_existing
         )
-        (legacy_items if is_legacy else modern_items).extend(batch)
+        modern_items.extend(modern_batch)
+        legacy_items.extend(legacy_batch)
     elif len(work_items) > 1:
         workers = min(_BACKFILL_WORKERS, len(work_items))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for is_legacy, batch in pool.map(
+            for modern_batch, legacy_batch in pool.map(
                 lambda item: _scan_session_steps(
                     item[0], item[1], cutoff, upper_ts, frozen_existing
                 ),
                 work_items,
             ):
-                (legacy_items if is_legacy else modern_items).extend(batch)
+                modern_items.extend(modern_batch)
+                legacy_items.extend(legacy_batch)
 
     seen_hashes = set(existing_hashes)
-    seen_modern_keys: set[tuple[float, str, str, int, int, int, int]] = set()
     rows_to_insert: list[tuple[Any, ...]] = []
 
     def append_unique(
-        items: list[tuple[float, str, str, str, int, int, int, int, int, str]], *, legacy: bool
+        items: list[tuple[float, str, str, str, int, int, int, int, int, str]],
     ) -> None:
         for item in items:
             (
@@ -668,12 +705,20 @@ def backfill_from_sessions(
             ) = item
             if source_hash in seen_hashes:
                 continue
-            dedupe_key = (ts, provider, norm_model, in_tok, out_tok, read_tok, write_tok)
-            if legacy and dedupe_key in seen_modern_keys:
+            dedupe_key = (
+                ts,
+                provider,
+                norm_model,
+                in_tok,
+                out_tok,
+                read_tok,
+                write_tok,
+                write_1h_tok,
+            )
+            if dedupe_key in seen_dedupe_keys:
                 continue
             seen_hashes.add(source_hash)
-            if not legacy:
-                seen_modern_keys.add(dedupe_key)
+            seen_dedupe_keys.add(dedupe_key)
             cost_usd = estimate_api_cost_usd(
                 provider=provider,
                 model=norm_model,
@@ -702,9 +747,9 @@ def backfill_from_sessions(
             )
 
     # Process modern `snapshot_messages` first so migrated forks keep their sha256
-    # hash and legacy copies of the same response are skipped.
-    append_unique(modern_items, legacy=False)
-    append_unique(legacy_items, legacy=True)
+    # hash and duplicate re-serialized or legacy copies are skipped by content key.
+    append_unique(modern_items)
+    append_unique(legacy_items)
 
     inserted = 0
     try:
@@ -735,10 +780,16 @@ def backfill_from_sessions(
                         rows_to_insert,
                     )
                     inserted = conn.total_changes - before
-                conn.execute(
-                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-                    (_BACKFILL_META_KEY, str(int(now_ts))),
-                )
+                if max_age_days is None:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        (_BACKFILL_META_KEY, str(int(now_ts))),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)",
+                        (_RECENT_BACKFILL_META_KEY, str(int(now_ts))),
+                    )
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
@@ -751,16 +802,24 @@ def backfill_from_sessions(
     return inserted
 
 
-def _is_backfilled(db_path: Path) -> bool:
+def _has_backfill_marker(db_path: Path, *, require_full: bool) -> bool:
     if not db_path.exists():
         return False
     try:
         conn = _connect_readonly(db_path)
-    except sqlite3.Error:
+    except OSError, ValueError, sqlite3.Error:
         return False
     try:
+        if require_full:
+            return (
+                conn.execute("SELECT 1 FROM meta WHERE key = ?", (_BACKFILL_META_KEY,)).fetchone()
+                is not None
+            )
         return (
-            conn.execute("SELECT 1 FROM meta WHERE key = ?", (_BACKFILL_META_KEY,)).fetchone()
+            conn.execute(
+                "SELECT 1 FROM meta WHERE key IN (?, ?)",
+                (_BACKFILL_META_KEY, _RECENT_BACKFILL_META_KEY),
+            ).fetchone()
             is not None
         )
     except sqlite3.Error:
@@ -769,18 +828,40 @@ def _is_backfilled(db_path: Path) -> bool:
         conn.close()
 
 
-def ensure_backfilled(*, path: Path | None = None, sessions_dir: Path | None = None) -> None:
-    """Run the one-time full-history session backfill if this ledger hasn't run it yet."""
+def ensure_backfilled(
+    *,
+    path: Path | None = None,
+    sessions_dir: Path | None = None,
+    require_full: bool = True,
+    timeout: float | None = None,
+) -> None:
+    """Run the one-time session backfill if this ledger hasn't run it yet.
+
+    With `require_full=True` (used for all-time totals), backfills full history
+    (`backfill_v2_all`). With `require_full=False` (used for 5h/weekly windows),
+    returns immediately if recent (`backfill_v1`) or full backfill already ran,
+    and otherwise runs a fast 8-day backfill with a short lock timeout so
+    provider quota fetches never time out waiting behind a full-history scan.
+    """
     db_path = path or ledger_path()
+    lock_timeout = (
+        timeout
+        if timeout is not None
+        else (_BACKFILL_LOCK_TIMEOUT if require_full else _WINDOW_BACKFILL_LOCK_TIMEOUT)
+    )
     try:
-        if _is_backfilled(db_path):
+        if _has_backfill_marker(db_path, require_full=require_full):
             return
         db_path.parent.mkdir(parents=True, exist_ok=True)
         lock = FileLock(db_path.with_suffix(".lock"), mode=0o600)
-        with lock.acquire(timeout=_BACKFILL_LOCK_TIMEOUT):
-            if _is_backfilled(db_path):
+        with lock.acquire(timeout=lock_timeout):
+            if _has_backfill_marker(db_path, require_full=require_full):
                 return
-            backfill_from_sessions(sessions_dir=sessions_dir, path=db_path)
+            backfill_from_sessions(
+                sessions_dir=sessions_dir,
+                path=db_path,
+                max_age_days=None if require_full else _RECENT_BACKFILL_DAYS,
+            )
     except OSError, sqlite3.Error, Timeout:
         return
 
@@ -830,7 +911,7 @@ def query_window_cost(
 
     db_path = path or ledger_path()
     if backfill:
-        ensure_backfilled(path=db_path)
+        ensure_backfilled(path=db_path, require_full=False)
     if not db_path.exists():
         return None
 
@@ -879,7 +960,7 @@ def query_total_cost(
     """Sum all-time estimated API cost (USD) across subscription providers for one profile."""
     db_path = path or ledger_path()
     if backfill:
-        ensure_backfilled(path=db_path)
+        ensure_backfilled(path=db_path, require_full=True)
     if not db_path.exists():
         return None
 
