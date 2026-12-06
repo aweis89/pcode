@@ -331,7 +331,7 @@ class _Client:
 
     # Host calls for a caller with no editor to watch
 
-    def send(self, text: str, mode: str = "queue") -> None:
+    def send(self, text: str, mode: str = "queue", source: str = "") -> None:
         """Send `text`; the caller hears when its turn starts (see `_Owner`).
 
         `queue` waits for the running turn to end; `steering` joins it at its
@@ -342,7 +342,7 @@ class _Client:
             raise ValueError(f"mode must be 'queue' or 'steering', not {mode!r}")
         self.become_headless()
         self.host.active_at = time.monotonic()
-        self.host.controller.submit(text, mode, owner=_Owner(self))
+        self.host.controller.submit(text, mode, owner=_Owner(self), source=source)
 
     async def run(self, text: str) -> bool:
         """`command`, returning once it has run, and whether it did.
@@ -584,6 +584,7 @@ class HostView:
         echo: bool,
         continuation: bool = False,
         continue_kind: str = "",
+        source: str = "",
     ) -> None:
         self._host.turn_began("" if continuation else text)
         kwargs: dict = {"echo": echo}
@@ -591,6 +592,8 @@ class HostView:
             kwargs["continuation"] = True
         if continue_kind:
             kwargs["continue_kind"] = continue_kind
+        if source:
+            kwargs["source"] = source
         self._host.emit("turn_started", (text,), kwargs)
 
     async def after_turn(self) -> None:

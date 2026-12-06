@@ -108,7 +108,9 @@ A few things worth knowing on day one:
 - **`/tools`** shows every call the agent made, with its full output.
 - **`/diffs`** reviews the session's git diff and lets you leave inline notes
   that go straight back into your prompt.
-- **`/btw QUESTION`** asks about the running turn without interrupting it.
+- **`/side MESSAGE`** (or `/btw MESSAGE`) opens a side thread beside the
+  running turn without interrupting it, for quick questions, second-opinion
+  discussions with main, or managing other sessions.
 - **`pcode --theme-preview`** renders an offline sample transcript and style
   gallery so you can pick a theme or check colors without calling a model.
 - **`/help`** lists every command.

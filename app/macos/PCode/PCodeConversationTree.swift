@@ -1093,7 +1093,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                 var seq = 0
                 for item in events {
                     switch item {
-                    case .turnStarted(let prompt, let isSide, let runID, let continuation):
+                    case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
                         seq += 1
                         let id = runID.isEmpty ? "history-turn-\(seq)" : runID
                         fallback.upsertLiveTurn(
@@ -1138,7 +1138,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                 notifyTreeStateChanged()
             }
 
-        case .turnStarted(let prompt, let isSide, let runID, let continuation):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
             let id: String
             if !runID.isEmpty {
                 id = runID

@@ -630,8 +630,8 @@ struct PCodeBtwSideChatCard: View {
 
     private func header(fonts: PCodePickFonts) -> some View {
         HStack(spacing: 6) {
-            // Subtle warm /btw badge
-            Text("btw")
+            // Subtle warm side badge
+            Text("side")
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(Color.orange)
                 .padding(.horizontal, 6)
@@ -797,8 +797,8 @@ struct PCodeBtwSideChatCard: View {
                     height: $inputHeight,
                     isFocused: $inputFocused,
                     placeholder: isNewThread
-                        ? "Ask a side question…"
-                        : (isThreadRunning ? "Draft a follow-up…" : "Ask a follow-up…"),
+                        ? "Start a side thread…"
+                        : (isThreadRunning ? "Draft a reply…" : "Reply in side thread…"),
                     foreground: NSColor(foreground),
                     accent: theme.accent,
                     consumeFocusOnMount: { drawer.consumePendingInputFocus() },
@@ -1395,9 +1395,9 @@ struct PCodeBtwStripPill: View {
     @State private var hovered = false
 
     private var label: String {
-        if running > 0 { return "\(running) btw running" }
-        if ready > 0 { return "\(ready) btw ready" }
-        return threadCount > 1 ? "btw · \(threadCount)" : "btw"
+        if running > 0 { return "\(running) side running" }
+        if ready > 0 { return "\(ready) side ready" }
+        return threadCount > 1 ? "side · \(threadCount)" : "side"
     }
 
     private var highlightAccent: Bool {
@@ -1430,7 +1430,7 @@ struct PCodeBtwStripPill: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(isOpen ? "Hide /btw side chat (⌃Q)" : "Open /btw side chat (⌃Q)")
+        .help(isOpen ? "Hide side thread (⌃Q)" : "Open side thread (⌃Q)")
         .accessibilityLabel(label)
     }
 }

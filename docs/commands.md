@@ -198,16 +198,17 @@ since the editor keeps the keyboard, and clicking a row accepts it.
 - `/tree`: [browse and fork the conversation](conversation-tree.md); select a user prompt
   to edit it, or an assistant response to continue from there. Existing branches are kept.
   Browsable at any time; forking waits for the running turn.
-- `/btw QUESTION` (alias `/side`): [ask a side question](side-questions.md) against the context the model
-  is working with right now, without interrupting or queueing it. Answers open in a
+- `/btw MESSAGE` (alias `/side`): [open a side thread](side-questions.md) against the context the model
+  is working with right now, without interrupting or queueing the main turn. Replies open in a
   [viewer](side-questions.md#the-popup) by default (auto-opened when ready via
-  `btw_auto_open`), or with bare `/btw` or **Ctrl+Q** at any time; in Pcode.app, a hosted session [opens threads in a drawer](side-questions.md#threads-in-a-drawer)
-  instead. You can send a [follow-up](side-questions.md#following-up) to
-  the thread, or [keep it](side-questions.md#keeping-a-thread) in the conversation.
-  `$PROVIDER:MODEL` words anywhere in the question (`/btw $openai:gpt-5 QUESTION`) ask
-  other models instead, one side question each ([choosing the model](side-questions.md#choosing-the-model)).
+  `btw_auto_open`), or with bare `/side`, `/btw`, or **Ctrl+Q** at any time; in Pcode.app, a hosted session [opens threads in a drawer](side-questions.md#threads-in-a-drawer)
+  instead. You can send [follow-ups](side-questions.md#following-up), let the side thread
+  check live main-thread updates or go back and forth with main, control other sessions,
+  or [keep the thread](side-questions.md#keeping-a-thread) in the conversation.
+  `$PROVIDER:MODEL` words anywhere in the line (`/side $openai:gpt-5 QUESTION`) ask
+  other models instead, one side thread each ([choosing the model](side-questions.md#choosing-the-model)).
   A `+EFFORT` suffix (`$openai:gpt-5+high`), or a bare `+EFFORT` word for the
-  conversation's model, sets that question's reasoning effort from the `/effort` levels.
+  conversation's model, sets that thread's reasoning effort from the `/effort` levels.
 - `/agents`: follow delegated sub-agents live in a popup: each agent's worker id, plan
   step, state, tokens, assignment, plan, prose, and tool calls, which the transcript
   only summarizes. Works while the turn runs. **Ctrl+T** shows or hides reasoning;

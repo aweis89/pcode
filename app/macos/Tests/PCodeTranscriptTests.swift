@@ -6679,6 +6679,64 @@ struct PCodeTranscriptTests {
         scrollView.layoutSubtreeIfNeeded()
         #expect(doc.subviews.count == items.count)
     }
+
+    @Test @MainActor func sideOriginMainPromptsShowFromSideThreadHeaderAndSideTint() {
+        let rpcTurn = PCodeHostEventDecoder.decodeRPCCall(
+            method: "turn_started",
+            args: ["Summary from side"],
+            kwargs: ["echo": true, "source": "side"])
+        #expect(rpcTurn == .turnStarted(prompt: "Summary from side", isSide: false, runID: "", continuation: nil, source: "side"))
+
+        let rpcSteer = PCodeHostEventDecoder.decodeRPCCall(
+            method: "user",
+            args: ["Steer from side"],
+            kwargs: ["source": "side"])
+        #expect(rpcSteer == .user(text: "Steer from side", source: "side"))
+
+        let journalTurn = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "turn_started",
+            "prompt": "Summary from side",
+            "run_id": "t-side-1",
+            "source": "side",
+        ])
+        #expect(journalTurn == .turnStarted(prompt: "Summary from side", isSide: false, runID: "t-side-1", continuation: nil, source: "side"))
+
+        let journalSteer = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "steering",
+            "prompt": "Steer from side",
+            "source": "side",
+        ])
+        #expect(journalSteer == .user(text: "Steer from side", source: "side"))
+
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(journalTurn!, reveal: false)
+        reducer.apply(journalSteer!, reveal: false)
+
+        #expect(doc.items.count == 2)
+        if case .prompt(let label, let text, let isSide) = doc.items[0].payload {
+            #expect(label == "From side thread")
+            #expect(text == "Summary from side")
+            #expect(isSide == false)
+            #expect(doc.items[0].fromSide == true)
+            #expect(doc.items[0].isMainTurnPrompt == true)
+        } else {
+            Issue.record("Expected prompt item for side-origin turn")
+        }
+        if case .prompt(let label, let text, let isSide) = doc.items[1].payload {
+            #expect(label == "From side thread")
+            #expect(text == "Steer from side")
+            #expect(isSide == false)
+            #expect(doc.items[1].fromSide == true)
+            #expect(doc.items[1].isMainTurnPrompt == false)
+        } else {
+            Issue.record("Expected prompt item for side-origin steering")
+        }
+    }
 }
 
 // MARK: - Nested fenced code splitting helpers

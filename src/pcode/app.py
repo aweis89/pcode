@@ -678,8 +678,8 @@ class PreviewApp:
 
     # SessionView: what the controller shows. See pcode.controller.SessionView.
 
-    def user(self, text: str) -> None:
-        self.transcript.user(text)
+    def user(self, text: str, *, source: str = "") -> None:
+        self.transcript.user(text, source=source)
 
     def note(self, text: str) -> None:
         self.transcript.note(text)
@@ -796,12 +796,13 @@ class PreviewApp:
         echo: bool,
         continuation: bool = False,
         continue_kind: str = "",
+        source: str = "",
     ) -> None:
         self.activity.tools.clear()
         self.activity.forget_calls()
         self.activity.cache_note = ""
         if echo:
-            self.output.begin_turn(text)
+            self.output.begin_turn(text, source=source)
         if self._progress is not None:
             self._progress.turn_started()
 

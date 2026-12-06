@@ -352,7 +352,7 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         PCodeCommand("/stop", "Stop running side answers", handling: .native),
         PCodeCommand("/close", "Back to the conversation", handling: .native),
         PCodeCommand(
-            "/btw", "Start a new side question", aliases: ["/side"],
+            "/btw", "Start a new side thread", aliases: ["/side"],
             freeArguments: true, models: true, handling: .native),
     ]
 

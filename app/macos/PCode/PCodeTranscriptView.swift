@@ -205,6 +205,9 @@ struct PCodeTranscriptItem: Identifiable {
     /// True for main conversation turn prompts (eligible for `reconcilePromptTurnIDs`);
     /// false for side prompts, steering/`!command` prompts, and local pre-attach stand-ins.
     let isMainTurnPrompt: Bool
+    /// True when this main-thread prompt or steering message originated from a side thread
+    /// (tinted like a side thread with a "From side thread" header while keeping main-turn actions).
+    let fromSide: Bool
 
     var kind: Kind {
         switch payload {
@@ -300,7 +303,8 @@ struct PCodeTranscriptItem: Identifiable {
         revision: UInt64 = 0,
         depth: Int = 0,
         turnID: String? = nil,
-        isMainTurnPrompt: Bool = true
+        isMainTurnPrompt: Bool = true,
+        fromSide: Bool = false
     ) {
         self.id = id
         self.payload = payload
@@ -310,8 +314,10 @@ struct PCodeTranscriptItem: Identifiable {
         self.turnID = turnID
         if case .prompt(_, _, let isSide) = payload {
             self.isMainTurnPrompt = isMainTurnPrompt && !isSide
+            self.fromSide = fromSide && !isSide
         } else {
             self.isMainTurnPrompt = false
+            self.fromSide = false
         }
     }
 
@@ -402,6 +408,7 @@ struct PCodeTranscriptItem: Identifiable {
         self.depth = 0
         self.turnID = nil
         self.isMainTurnPrompt = (kind == .prompt && !isSidePrompt)
+        self.fromSide = false
     }
 
     func withSpacingAfter(_ spacing: CGFloat) -> PCodeTranscriptItem {
@@ -412,7 +419,8 @@ struct PCodeTranscriptItem: Identifiable {
             revision: revision,
             depth: depth,
             turnID: turnID,
-            isMainTurnPrompt: isMainTurnPrompt)
+            isMainTurnPrompt: isMainTurnPrompt,
+            fromSide: fromSide)
     }
 
     func withDepth(_ newDepth: Int) -> PCodeTranscriptItem {
@@ -424,7 +432,8 @@ struct PCodeTranscriptItem: Identifiable {
             revision: revision,
             depth: newDepth,
             turnID: turnID,
-            isMainTurnPrompt: isMainTurnPrompt)
+            isMainTurnPrompt: isMainTurnPrompt,
+            fromSide: fromSide)
     }
 
     /// Flatten `PCodePeekTurn`s into virtualized transcript items, parsing Markdown messages
@@ -2648,17 +2657,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         turnID: String? = nil,
         forcePin: Bool = true,
         reveal: Bool = true,
-        isMainTurn: Bool = true
+        isMainTurn: Bool = true,
+        label: String = "",
+        fromSide: Bool = false
     ) {
         finishStreamingMessage(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
+        let resolvedLabel = !label.isEmpty ? label : (isSide ? "/btw" : "")
         let item = PCodeTranscriptItem(
             id: "stream-turn-\(streamingTurnCounter)-prompt",
-            payload: .prompt(label: isSide ? "/btw" : "", text: prompt, isSide: isSide),
+            payload: .prompt(label: resolvedLabel, text: prompt, isSide: isSide),
             spacingAfter: 12,
             turnID: turnID,
-            isMainTurnPrompt: isMainTurn && !isSide)
+            isMainTurnPrompt: isMainTurn && !isSide,
+            fromSide: fromSide)
         if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
             cancelResumingDwellTimer()
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
@@ -4301,13 +4314,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         switch (rowView, item.payload) {
         case (let view as PCodePromptRowView, .prompt(let label, let text, let isSide)):
             view.pasteboard = pasteboard
-            let attr = cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: isSide)
+            let sideTint = isSide || item.fromSide
+            let attr = cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: sideTint)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
             let actions = isSide ? nil : buildTurnRowActions(forItemAt: index)
             let siblings = isSide ? nil : buildPromptSiblingActions(for: item.turnID)
             return view.configure(
                 attributedText: attr,
-                isSidePrompt: isSide,
+                isSidePrompt: sideTint,
                 style: promptStyle,
                 width: width,
                 theme: theme,
@@ -5722,7 +5736,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 referenceDefinitions: refDefs,
                 indent: indent).string
         case .prompt(let label, let text, let isSide):
-            return cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: isSide).string
+            return cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: isSide || item.fromSide).string
         case .codeBlock(_, let code, _, _, _, _):
             return code
         case .table(let table):

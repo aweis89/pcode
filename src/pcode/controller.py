@@ -281,11 +281,11 @@ class MessageOwner(Protocol):
 # One queued message: the queue generation it was sent in, its text, how it is
 # sent ("steering", "queue", "interrupt", "shell", "continue", "wake"), and its
 # owner, if anyone waits on it, and when it was sent (ISO 8601, UTC).
-Item = tuple[int, str, str, MessageOwner | None, str]
+Item = tuple[int, str, str, MessageOwner | None, str, str]
 
 
 class Steer(str):
-    """A steering message's text, carrying when the user sent it.
+    """A steering message's text, carrying when the user sent it and its origin.
 
     The journal's `steering` record is written when the message is delivered,
     after the tools ahead of it finish; `sent_at` lets it say how long that
@@ -293,16 +293,18 @@ class Steer(str):
     """
 
     sent_at: str
+    source: str
 
-    def __new__(cls, text: str, sent_at: str) -> "Steer":
+    def __new__(cls, text: str, sent_at: str, source: str = "") -> "Steer":
         steer = super().__new__(cls, text)
         steer.sent_at = sent_at
+        steer.source = source
         return steer
 
-    def __getnewargs__(self) -> tuple[str, str]:
+    def __getnewargs__(self) -> tuple[str, str, str]:
         # A guard: `copy` and `pickle` rebuild through `__new__`, which needs
-        # both. The view is handed plain text, so nothing copies one today.
-        return str(self), self.sent_at
+        # all fields. The view is handed plain text, so nothing copies one today.
+        return str(self), self.sent_at, self.source
 
 
 _last_sent = datetime.min.replace(tzinfo=timezone.utc)
@@ -341,18 +343,24 @@ class PromptQueue:
         return len(self.activity.queued_prompts)
 
     def put(
-        self, text: str, mode: str, *, first: bool = False, owner: MessageOwner | None = None
+        self,
+        text: str,
+        mode: str,
+        *,
+        first: bool = False,
+        owner: MessageOwner | None = None,
+        source: str = "",
     ) -> None:
         """Queue `text`; `first` puts it ahead of everything already waiting."""
         if first:
             waiting = self._drain()
-            self._items.put_nowait((self.generation, text, mode, owner, _now()))
+            self._items.put_nowait((self.generation, text, mode, owner, _now(), source))
             for item in waiting:
                 self._items.put_nowait(item)
             self.activity.queued_prompts.insert(0, text)
             self.activity.queued_modes.insert(0, mode)
         else:
-            self._items.put_nowait((self.generation, text, mode, owner, _now()))
+            self._items.put_nowait((self.generation, text, mode, owner, _now(), source))
             self.activity.queued_prompts.append(text)
             self.activity.queued_modes.append(mode)
         self._sync()
@@ -377,7 +385,7 @@ class PromptQueue:
         self.generation += 1
         # Only count unconsumed waiting items; deferred steers were already sent.
         count = max(0, len(self.activity.queued_prompts) - len(self._deferred_steering))
-        for _generation, _text, _mode, owner, _sent_at in self._drain():
+        for _generation, _text, _mode, owner, _sent_at, _source in self._drain():
             if owner is not None:
                 owner.dropped()
         self._deferred_steering.clear()
@@ -393,7 +401,7 @@ class PromptQueue:
             self._items.put_nowait(item)
         return sum(
             1
-            for generation, _text, mode, _owner, _sent_at in items
+            for generation, _text, mode, _owner, _sent_at, _source in items
             if generation == self.generation and mode == "steering"
         )
 
@@ -409,13 +417,13 @@ class PromptQueue:
         """
         messages = []
         for item in self._drain():
-            generation, text, mode, owner, sent_at = item
+            generation, text, mode, owner, sent_at, source = item
             if (
                 generation == self.generation
                 and mode == "steering"
                 and (limit is None or len(messages) < limit)
             ):
-                messages.append(Steer(text, sent_at))
+                messages.append(Steer(text, sent_at, source))
                 if owner is not None:
                     owner.started()
                 if keep_visible:
@@ -462,7 +470,7 @@ class PromptQueue:
         self.generation += 1
         return [
             (text, mode, sent_at)
-            for generation, text, mode, _owner, sent_at in items
+            for generation, text, mode, _owner, sent_at, _source in items
             if generation == self.generation - 1
         ]
 
@@ -485,7 +493,7 @@ class SessionView(Protocol):
     """
 
     # Scrollback
-    def user(self, text: str) -> None: ...
+    def user(self, text: str, *, source: str = "") -> None: ...
     def note(self, text: str) -> None: ...
     def retained_note(self, text: str) -> None: ...
     def flash(self, text: str) -> None: ...
@@ -509,6 +517,7 @@ class SessionView(Protocol):
         echo: bool,
         continuation: bool = False,
         continue_kind: str = "",
+        source: str = "",
     ) -> None: ...
     def turn_event(self, event) -> None: ...
     def turn_retry(self, text: str) -> None: ...
@@ -837,14 +846,13 @@ class SessionController:
             self.registry.register(command)
 
     def _aside_commands(self) -> tuple[Command, ...]:
-        """The side question command."""
+        """The side thread command (`/btw`, alias `/side`)."""
         return (
             Command(
                 "/btw",
-                "Ask a side question beside the running turn ($MODEL ... picks models, "
-                "+EFFORT the effort); "
-                "bare opens the answers, where /merge or /summarize brings a thread "
-                "into the conversation",
+                "Open or start a side thread beside the conversation (alias /side; "
+                "$MODEL ... picks models, +EFFORT the effort); "
+                "bare opens your side threads, where /merge or /summarize brings one into main",
                 self.aside,
                 aliases=("/side",),
                 free_arguments=True,
@@ -1729,7 +1737,14 @@ class SessionController:
 
     # --- Sending ---
 
-    def submit(self, text: str, mode: str, *, owner: MessageOwner | None = None) -> None:
+    def submit(
+        self,
+        text: str,
+        mode: str,
+        *,
+        owner: MessageOwner | None = None,
+        source: str = "",
+    ) -> None:
         """Queue a message for the model, sent the way `mode` says.
 
         `steering` joins the running turn at its next request, `queue` waits
@@ -1751,7 +1766,7 @@ class SessionController:
             self.set_cancel_policy("detach")
             if not self.live_task.cancelling():
                 self.live_task.cancel()
-        self.prompts.put(text, mode, owner=owner)
+        self.prompts.put(text, mode, owner=owner, source=source)
         # Set immediately so Enter + Ctrl+C in one input batch cancels the
         # pending request rather than clearing the user's draft.
         self.activity.busy = True
@@ -2010,7 +2025,11 @@ class SessionController:
             if clear_visible:
                 self.prompts.finish_visible_steering(text)
             self.activity.start_prompt(text)
-            self.view.user(text)
+            source = getattr(steer, "source", "")
+            if source:
+                self.view.user(text, source=source)
+            else:
+                self.view.user(text)
         if messages:
             self.view.redraw()
 
@@ -2235,7 +2254,7 @@ class SessionController:
         while self.running:
             await self.idle()
             item = await self.prompts.get()
-            _generation, text, mode, owner, _sent_at = item
+            _generation, text, mode, owner, _sent_at, source = item
             if self.startup_error is not None:
                 self.clear_queue()
                 if owner is not None:
@@ -2255,17 +2274,19 @@ class SessionController:
             self.prompts.taken()
             self.turn_idle.clear()
             try:
-                if not await self._run_message(text, mode, owner):
+                if not await self._run_message(text, mode, owner, source=source):
                     return
             finally:
                 self.turn_idle.set()
 
-    async def _run_message(self, text: str, mode: str, owner: MessageOwner | None) -> bool:
+    async def _run_message(
+        self, text: str, mode: str, owner: MessageOwner | None, *, source: str = ""
+    ) -> bool:
         """Run one message `consume` took off the queue; False once the owner is closing."""
         await self.apply_pending_reload()
         if not self.handoff_idle.is_set():
             # A move began while the reload ran: the message is the move's to carry.
-            self.prompts.put(text, mode, first=True, owner=owner)
+            self.prompts.put(text, mode, first=True, owner=owner, source=source)
             return True
         self.live_message = (text, mode, owner, self._active_node())
         if owner is not None:
@@ -2313,6 +2334,7 @@ class SessionController:
                         continuing=continuing,
                         wake=wake,
                         provider_wake=provider_wake,
+                        source=source,
                     )
                 )
                 try:
@@ -2343,7 +2365,7 @@ class SessionController:
         await self.view.after_turn()
         return True
 
-    async def stream_on(self, target: SideTarget, prompt: str):
+    async def stream_on(self, target: SideTarget, prompt: str, *, source: str = ""):
         """Stream a turn of `prompt` on `target` alone, from `$MODEL` or `+EFFORT`.
 
         The conversation keeps its own model: only this turn's requests go to
@@ -2355,6 +2377,8 @@ class SessionController:
             raise ValueError("Nothing to send after the model; add the prompt after it.")
         self.check_effort(target)
         options = await self.target_options(target)
+        if source:
+            options["source"] = source
         if "model" in options:
             self.view.note(
                 f"This prompt runs on {target.model}"
@@ -2375,6 +2399,7 @@ class SessionController:
         continuing: bool = False,
         wake: bool = False,
         provider_wake: bool = False,
+        source: str = "",
     ) -> bool:
         """Run a turn: `continuing` asks again from the last checkpoint, `wake` is one
         a finished job started, and `provider_wake` drains unsolicited post-turn
@@ -2386,15 +2411,17 @@ class SessionController:
         elif continuing:
             kind_fn = getattr(runtime, "continue_kind", None)
             continue_kind = kind_fn() if callable(kind_fn) else "checkpoint"
+        source_kw = {"source": source} if source else {}
         if continue_kind:
             self.view.turn_started(
                 "" if provider_wake else text,
                 echo=not (wake or provider_wake),
                 continuation=True,
                 continue_kind=continue_kind,
+                **source_kw,
             )
         else:
-            self.view.turn_started(text, echo=not wake)
+            self.view.turn_started(text, echo=not wake, **source_kw)
         if provider_wake:
             self.activity.start_prompt(
                 "Antigravity", kind="system", detail="Continuing from background work"
@@ -2470,12 +2497,12 @@ class SessionController:
         )
         # A `/model` during this turn says which model the rest of it is on.
         self.borrowed_turn = chosen
-        source = (
+        stream_source = (
             runtime.stream("", provider_continuation=True)
             if provider_wake
-            else self.stream_on(chosen, prompt)
+            else self.stream_on(chosen, prompt, source=source)
             if chosen is not None
-            else runtime.stream(None if continuing else text)
+            else runtime.stream(None if continuing else text, **source_kw)
         )
         # A turn creates the session's journal on first use. Attached terminals
         # read it from disk (/tools, /diffs), so they need its path mid-turn,
@@ -2495,7 +2522,7 @@ class SessionController:
         try:
             # Inside the try: an Esc during a slow setup script still ends the turn.
             await self.restore_workspace()
-            async with aclosing(source) as stream:
+            async with aclosing(stream_source) as stream:
                 async for event in stream:
                     if not journaled and getattr(runtime, "session", None) is not None:
                         journaled = True
@@ -5969,7 +5996,7 @@ class SessionController:
         if not question:
             if not self.asides.items:
                 raise ValueError(
-                    "No side questions yet. Ask one with /btw QUESTION; "
+                    "No side threads yet. Start one with /side or /btw QUESTION; "
                     "it runs beside the conversation without interrupting it."
                 )
             await self._apply_aside_request(await self.view.read_asides())
@@ -6255,10 +6282,9 @@ class SessionController:
         except ValueError as error:
             self.view.warning(f"Side thread summary not sent: {error}.")
             return
-        # The model reads it as a plain message; only the transcript says where
-        # it came from (and the journal, through `mark_side` below).
-        self.view.note("Sent the side thread's summary to the model.")
-        self.submit(summary_message(summary), "steering")
+        # The model reads it as a plain message; the transcript marks it with
+        # `source="side"` so it renders with the side-thread header and tint.
+        self.submit(summary_message(summary), "steering", source="side")
         follows.bridged = "summarized"
         if follows.recorded:
             self.runtime.mark_side(follows.id, "summarized")

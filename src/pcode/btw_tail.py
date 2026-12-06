@@ -269,7 +269,7 @@ class Tail:
         question = excerpt(literal(first.question))[:80]
         label = plain(first.label, limit=60)
         title = Text.assemble(
-            (" btw ", "pcode.btw.badge"),
+            (" side ", "pcode.btw.badge"),
             (f" {question}", "pcode.btw"),
             (f" · {label}" if label else "", "pcode.muted"),
         )
