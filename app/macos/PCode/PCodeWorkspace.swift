@@ -1958,7 +1958,9 @@ final class PCodeWorkspace: ObservableObject {
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
-    @Published private(set) var conductorPane: PCodeSessionPane?
+    @Published private(set) var conductorPane: PCodeSessionPane? {
+        didSet { syncKeepAwake() }
+    }
     /// When true (and not popped out), shows the Conductor side card in `detailPane`.
     @Published var showingConductor = false
     /// When true, Conductor is hosted in its own detached macOS window.
@@ -2470,8 +2472,10 @@ final class PCodeWorkspace: ObservableObject {
         dead.forEach(close)
         hibernateIdlePanes(now: now)
         // Nobody sees the sidebar while the window is hidden; `syncOcclusion`
-        // reloads when it shows again.
-        if windowVisibility.onScreen, now.timeIntervalSince(lastHistoryReload) >= Self.historyReconcileInterval {
+        // reloads when it shows again. Keep polling while unhosted CLI locks are
+        // held so Keep Awake releases promptly once they finish with the display off.
+        if (windowVisibility.onScreen || !lockedRunningIDs.isEmpty),
+           now.timeIntervalSince(lastHistoryReload) >= Self.historyReconcileInterval {
             reloadHistory()
         }
     }
@@ -3147,6 +3151,9 @@ final class PCodeWorkspace: ObservableObject {
                 )
                 completion(result)
             }
+        }
+        pane.onActivityChange = { [weak self] in
+            self?.syncKeepAwake()
         }
         conductorCancellable = Publishers.Merge(
             pane.objectWillChange,
@@ -4034,6 +4041,30 @@ final class PCodeWorkspace: ObservableObject {
             statusGroupSticky = nil
         }
         pruneExpandedActiveForkParents()
+        syncKeepAwake()
+    }
+
+    /// True when any pane, Conductor, detached host, or CLI session currently has active work.
+    var hasActiveRunningSession: Bool {
+        if let conductorPane, conductorPane.activity == .running { return true }
+        if panes.contains(where: { activity(for: .pane($0)) == .running }) { return true }
+        if dormant.contains(where: { activity(for: .dormant($0)) == .running }) { return true }
+        if detachedHostStatuses.values.contains(where: { $0.isWorking && !$0.waitingForUser }) { return true }
+        if !lockedRunningIDs.isEmpty { return true }
+        return false
+    }
+
+    private func syncKeepAwake() {
+        let working = hasActiveRunningSession
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                PCodeKeepAwake.shared.setWorkspaceWorking(working)
+            }
+        } else {
+            DispatchQueue.main.async {
+                PCodeKeepAwake.shared.setWorkspaceWorking(working)
+            }
+        }
     }
 
     /// Of `all` (newest first), every session in `keep` plus each project's
@@ -6383,6 +6414,7 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
             // Folder headers always surface live running/waiting/failed dots (collapsed or expanded).
+            self.syncKeepAwake()
             self.objectWillChange.send()
         }
         // Sending a prompt in a session is as deliberate as reading gets, and resolves prior errors.
