@@ -1709,7 +1709,9 @@ struct PCodeTranscriptTests {
         reducer.apply(.toolStarted(callID: "t3", parentCallID: "", name: "read_file", detail: "b.py", command: "", purpose: ""), reveal: false)
         reducer.apply(.textDelta("After."), reveal: false)
         reducer.apply(.message(markdown: "After."), reveal: false)
-        #expect(doc.items.filter { $0.kind == .prose }.count == 3)
+        #expect(doc.rawItems.filter { $0.kind == .prose }.count == 3)
+        #expect(doc.items.filter { $0.kind == .prose }.count == 1)
+        #expect(doc.items.filter { $0.kind == .narration }.count == 2)
     }
 
     @Test @MainActor func eventReducerHandlesUpsertsParentNestingDiffsAndThinking() {
@@ -2447,6 +2449,8 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        // Keep intermediary narration as a full prose row to verify it still gets no copy icon.
+        doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         doc.pasteboard = pasteboard
@@ -2483,6 +2487,8 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        // Keep intermediary narration as a full prose row to verify it still gets no copy icon.
+        doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         doc.pasteboard = pasteboard
@@ -2695,6 +2701,8 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 600)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        // Keep intermediary narration as a full prose row to verify it still gets no copy icon.
+        doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         doc.pasteboard = pasteboard
@@ -2796,6 +2804,8 @@ struct PCodeTranscriptTests {
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
+        // Keep intermediary narration as a full prose row to verify it still gets no copy icon.
+        doc.demoteNotes = false
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         doc.pasteboard = pasteboard
@@ -3049,6 +3059,7 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.updateAppearance(typography: typography, theme: theme)
         doc.groupTools = false
+        doc.demoteNotes = false
         scrollView.layoutSubtreeIfNeeded()
 
         let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
@@ -3499,9 +3510,10 @@ struct PCodeTranscriptTests {
         reducer.apply(.toolStarted(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
         reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, truncated: false), reveal: true)
 
-        // e1 just settled, so while collapsed it is held open below the 2-tool group and stacks flush.
+        // e1 just settled, so while collapsed it is held open below the quiet 2-tool pill
+        // (quiet pills have no fill to fuse with, so they keep their normal spacing).
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .diff])
-        #expect(doc.items[1].spacingAfter == 0)
+        #expect(doc.items[1].spacingAfter > 0)
 
         // Expanding the group immediately absorbs the held-open settled diff into payload.entries.
         let groupID = doc.items[1].id
@@ -3781,13 +3793,13 @@ struct PCodeTranscriptTests {
         #expect(doc.items[2].spacingAfter > 0)
         #expect(doc.items[3].spacingAfter == 0)
 
-        // Grouped mode: toolGroup -> delegate -> toolGroup also stays unstacked around the delegate.
+        // Grouped mode: the finished sub-agent no longer stands between its neighbors; it
+        // folds into the run's pill with them (quiet pills don't stack against anything).
         doc.groupTools = true
         reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "z.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
-        // prompt, t1, d1, toolGroup([t2, t3, t0]) -> d1 still keeps spacing before the group.
-        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .toolGroup])
-        #expect(doc.items[1].spacingAfter > 0)
-        #expect(doc.items[2].spacingAfter > 0)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
+        guard case .toolGroup(let folded) = doc.items[1].payload else { return }
+        #expect(folded.entries.map(\.id) == ["call-t1", "call-d1", "call-t2", "call-t3", "call-t0"])
     }
 
     @Test @MainActor func expandedWindowSummaryTracksNonGroupableChildren() {
@@ -5975,10 +5987,15 @@ struct PCodeTranscriptTests {
         #expect(mixedCard.layer?.maskedCorners == PCodeToolStackPosition.top.maskedCorners)
         #expect(mixedAttr.string == "2 tools · 1 read · 1 shell · 1 failed")
         #expect(!mixedAttr.string.contains("ok"))
-        // Mixed group (e.g. a retried tool) stays calm with a neutral check rather than a red alert icon.
+        // Mixed quiet group (e.g. a retried tool) stays calm with a neutral outline check;
+        // expanded mixed groups keep the filled neutral check.
         let mixedIcon = PCodeToolGroupCardView.iconSpec(for: mixedPayload, theme: theme)
-        #expect(mixedIcon.symbol == "checkmark.circle.fill")
-        #expect(mixedIcon.tint == theme.secondaryForeground.withAlphaComponent(0.72))
+        #expect(mixedIcon.symbol == "checkmark.circle")
+        #expect(mixedIcon.tint == theme.secondaryForeground.withAlphaComponent(0.65))
+        let expandedMixed = PCodeToolGroupPayload(entries: mixedPayload.entries, isExpanded: true)
+        let expandedIcon = PCodeToolGroupCardView.iconSpec(for: expandedMixed, theme: theme)
+        #expect(expandedIcon.symbol == "checkmark.circle.fill")
+        #expect(expandedIcon.tint == theme.secondaryForeground.withAlphaComponent(0.72))
 
         // Trailing failure count uses the desaturated tool-failure tint, never raw systemRed.
         let failedRange = (mixedAttr.string as NSString).range(of: "1 failed")

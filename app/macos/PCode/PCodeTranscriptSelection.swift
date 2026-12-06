@@ -40,10 +40,13 @@ struct PCodeTranscriptSelection: Equatable {
     }
 
     /// Extract plain text across all selected items, joining with `separatorBetween` (default `"\n\n"`).
+    /// `wholeItemText` can stand in for an item the selection covers end to end (a
+    /// collapsed note copies its whole message, not just the lines it shows).
     func extractText(
         itemCount: Int,
         separatorBetween: (Int, Int) -> String = { _, _ in "\n\n" },
-        textForItem: (Int) -> String
+        textForItem: (Int) -> String,
+        wholeItemText: (Int) -> String? = { _ in nil }
     ) -> String {
         guard !isEmpty, itemCount > 0 else { return "" }
         let startIdx = max(0, lower.itemIndex)
@@ -58,7 +61,11 @@ struct PCodeTranscriptSelection: Equatable {
             if let prev = prevIncluded {
                 out.append(separatorBetween(prev, i))
             }
-            out.append(full.substring(with: range))
+            if range.location == 0, range.length == full.length, let whole = wholeItemText(i) {
+                out.append(whole)
+            } else {
+                out.append(full.substring(with: range))
+            }
             prevIncluded = i
         }
         return out

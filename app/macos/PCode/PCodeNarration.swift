@@ -1,0 +1,219 @@
+import Foundation
+
+/// An assistant message shown demoted because a tool call or edit followed it in the same
+/// turn: one dimmed row clamped to two lines, which expands back into the message's own rows.
+struct PCodeNarrationPayload: Equatable {
+    /// Stable key of the message (the id prefix its rows share); expand state is keyed by it.
+    let messageID: String
+    /// The whole message's Markdown, for copy.
+    let markdown: String
+    /// Markdown the collapsed row draws: the first prose row, or a one-line stand-in when the
+    /// message opens with a code block or table.
+    let excerpt: String
+    let referenceDefinitions: String
+    /// True when the message has rows beyond the excerpt (more prose, a code block, a table),
+    /// so it can expand even when the excerpt itself fits in two lines.
+    let hasMore: Bool
+    /// True for the small "Show less" header above an expanded message's own rows.
+    let isExpanded: Bool
+}
+
+/// Pure projection that demotes intermediary assistant messages.
+///
+/// Whether a message is intermediary is purely structural, never a judgement on its text:
+/// it is when at least one tool call or edit row follows it before the turn ends. The turn's
+/// last message (nothing tool-like after it) is the answer and passes through untouched, as
+/// does every message until a tool row shows up after it.
+enum PCodeNarration {
+    struct Projection {
+        let items: [PCodeTranscriptItem]
+        /// Maps each folded message row ID to the narration row that stands in for it.
+        let narrationIDByRawItemID: [String: String]
+    }
+
+    static let itemIDPrefix = "narration-"
+
+    static func itemID(forMessageID messageID: String) -> String {
+        itemIDPrefix + messageID
+    }
+
+    /// The message a row belongs to, or nil for rows that are not assistant Markdown.
+    ///
+    /// A message's rows share an id prefix and differ in the last component:
+    /// `turn-<t>-md-<block>-<n>` / `-actions` when replayed, `<message>-b<n>` / `-actions`
+    /// while streaming. Only top-level rows count; a sub-agent's text is never demoted here.
+    static func messageID(for item: PCodeTranscriptItem) -> String? {
+        guard item.depth == 0 else { return nil }
+        switch item.kind {
+        case .prose, .codeBlock, .table, .answerActions:
+            break
+        default:
+            return nil
+        }
+        guard let dash = item.id.lastIndex(of: "-") else { return item.id }
+        return String(item.id[..<dash])
+    }
+
+    /// Rows that start a new turn (a prompt, steering included, or a continuation).
+    static func isTurnBoundary(_ item: PCodeTranscriptItem) -> Bool {
+        switch item.kind {
+        case .prompt, .continuation: return true
+        default: return false
+        }
+    }
+
+    static func isToolLike(_ item: PCodeTranscriptItem) -> Bool {
+        switch item.kind {
+        case .tool, .diff, .toolGroup: return true
+        default: return false
+        }
+    }
+
+    static func project(rawItems: [PCodeTranscriptItem], expandedIDs: Set<String>) -> Projection {
+        let count = rawItems.count
+        guard count > 1 else { return Projection(items: rawItems, narrationIDByRawItemID: [:]) }
+
+        // toolAfter[i]: a tool-like row follows row i before its turn ends.
+        var toolAfter = [Bool](repeating: false, count: count)
+        var seenTool = false
+        for index in stride(from: count - 1, through: 0, by: -1) {
+            toolAfter[index] = seenTool
+            let item = rawItems[index]
+            if isTurnBoundary(item) {
+                seenTool = false
+            } else if isToolLike(item) {
+                seenTool = true
+            }
+        }
+        guard toolAfter.contains(true) else { return Projection(items: rawItems, narrationIDByRawItemID: [:]) }
+
+        var out: [PCodeTranscriptItem] = []
+        out.reserveCapacity(count)
+        var map: [String: String] = [:]
+        var chunkCountByID: [String: Int] = [:]
+        var index = 0
+        while index < count {
+            guard let key = messageID(for: rawItems[index]) else {
+                out.append(rawItems[index])
+                index += 1
+                continue
+            }
+            var end = index + 1
+            while end < count, messageID(for: rawItems[end]) == key {
+                end += 1
+            }
+            let rows = rawItems[index..<end]
+            index = end
+            guard toolAfter[end - 1] else {
+                out.append(contentsOf: rows)
+                continue
+            }
+            // A message split by a tool row (a late delta after the call started) shows as
+            // two chunks; keep their stand-in IDs unique.
+            var narrationID = itemID(forMessageID: key)
+            if let seen = chunkCountByID[narrationID] {
+                chunkCountByID[narrationID] = seen + 1
+                narrationID += "#\(seen + 1)"
+            } else {
+                chunkCountByID[narrationID] = 1
+            }
+            let isExpanded = expandedIDs.contains(narrationID)
+            guard let payload = payload(for: rows, messageID: key, isExpanded: isExpanded) else {
+                out.append(contentsOf: rows)
+                continue
+            }
+            for row in rows {
+                map[row.id] = narrationID
+            }
+            if isExpanded {
+                out.append(PCodeTranscriptItem(id: narrationID, payload: .narration(payload), spacingAfter: 2))
+                out.append(contentsOf: rows)
+            } else {
+                out.append(PCodeTranscriptItem(id: narrationID, payload: .narration(payload), spacingAfter: collapsedSpacingAfter))
+            }
+        }
+        return Projection(items: out, narrationIDByRawItemID: map)
+    }
+
+    /// Gap below a collapsed note, tighter than prose so a busy stretch of a turn reads compact.
+    static let collapsedSpacingAfter: CGFloat = 6
+
+    /// Build the stand-in for one message's rows, or nil when it has nothing to show.
+    static func payload(
+        for rows: ArraySlice<PCodeTranscriptItem>,
+        messageID: String,
+        isExpanded: Bool
+    ) -> PCodeNarrationPayload? {
+        let content = rows.filter { $0.kind != .answerActions }
+        guard let first = content.first else { return nil }
+
+        var excerpt = ""
+        var referenceDefinitions = ""
+        switch first.payload {
+        case .prose(let markdown, let refDefs, _, _, _, _):
+            excerpt = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+            referenceDefinitions = refDefs
+        case .codeBlock(let language, let code, _, _, _, _):
+            excerpt = codeExcerpt(language: language, code: code)
+        case .table(let table):
+            excerpt = table.headers
+                .map { $0.plainText.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+        default:
+            break
+        }
+        guard !excerpt.isEmpty else { return nil }
+
+        return PCodeNarrationPayload(
+            messageID: messageID,
+            markdown: fullMarkdown(of: rows),
+            excerpt: excerpt,
+            referenceDefinitions: referenceDefinitions,
+            hasMore: content.count > 1,
+            isExpanded: isExpanded)
+    }
+
+    /// One line standing in for a message that opens with code: its first non-empty line as a
+    /// code span (plain text when the line itself has backticks).
+    static func codeExcerpt(language: String?, code: String) -> String {
+        let line = code
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        let clipped = line.count > 160 ? String(line.prefix(160)) + "…" : line
+        let label = (language?.isEmpty == false) ? "\(language!): " : ""
+        if clipped.isEmpty { return label.isEmpty ? "" : String(label.dropLast(2)) }
+        return clipped.contains("`") ? label + clipped : "\(label)`\(clipped)`"
+    }
+
+    /// The message's own Markdown: what its prose rows carry for copy, else rebuilt from rows.
+    static func fullMarkdown(of rows: ArraySlice<PCodeTranscriptItem>) -> String {
+        for row in rows {
+            switch row.payload {
+            case .prose(_, _, let copyMarkdown, _, _, _):
+                if let copyMarkdown, !copyMarkdown.isEmpty { return copyMarkdown }
+            case .answerActions(let copyMarkdown):
+                if !copyMarkdown.isEmpty { return copyMarkdown }
+            default:
+                continue
+            }
+        }
+        var parts: [String] = []
+        for row in rows {
+            switch row.payload {
+            case .prose(let markdown, _, _, _, _, _):
+                parts.append(markdown)
+            case .codeBlock(let language, _, let fullCopyCode, let showHeader, _, _):
+                // Every chunk of a split block carries the whole block; keep it once.
+                guard showHeader else { continue }
+                parts.append("```\(language ?? "")\n\(fullCopyCode)\n```")
+            case .table(let table):
+                parts.append(table.plainText)
+            default:
+                continue
+            }
+        }
+        return parts.joined(separator: "\n\n")
+    }
+}
