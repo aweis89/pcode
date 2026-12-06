@@ -442,14 +442,16 @@ struct PCodeTranscriptItem: Identifiable {
         var result: [PCodeTranscriptItem] = []
         result.reserveCapacity(turns.count * 4)
         for turn in turns {
+            let promptLabel = turn.side ? "/btw" : (turn.fromSide ? "From side thread" : "")
             result.append(PCodeTranscriptItem(
                 id: "turn-\(turn.id)-prompt",
                 payload: .prompt(
-                    label: turn.side ? "/btw" : "",
+                    label: promptLabel,
                     text: turn.prompt,
                     isSide: turn.side),
                 spacingAfter: 12,
-                turnID: turn.turnID))
+                turnID: turn.turnID,
+                fromSide: turn.fromSide))
 
             let lastBlockIndex = turn.blocks.indices.last
             for (blockIdx, block) in turn.blocks.enumerated() {
@@ -533,12 +535,16 @@ struct PCodeTranscriptItem: Identifiable {
                         }
                     }
 
-                case .steering(let blockID, let text):
+                case .steering(let blockID, let text, let fromSide):
                     result.append(PCodeTranscriptItem(
                         id: "turn-\(turn.id)-steer-\(blockID)",
-                        payload: .prompt(label: "", text: text, isSide: false),
+                        payload: .prompt(
+                            label: fromSide ? "From side thread" : "",
+                            text: text,
+                            isSide: false),
                         spacingAfter: 12,
-                        isMainTurnPrompt: false))
+                        isMainTurnPrompt: false,
+                        fromSide: fromSide))
 
                 case .tool(let call):
                     result.append(PCodeTranscriptItem(
@@ -1370,7 +1376,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     revision: it.revision,
                     depth: it.depth,
                     turnID: activePromptTurnIDs[promptOrder],
-                    isMainTurnPrompt: true)
+                    isMainTurnPrompt: true,
+                    fromSide: it.fromSide)
                 changed = true
             }
         }

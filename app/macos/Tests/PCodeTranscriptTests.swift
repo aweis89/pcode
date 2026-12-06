@@ -6736,6 +6736,43 @@ struct PCodeTranscriptTests {
         } else {
             Issue.record("Expected prompt item for side-origin steering")
         }
+
+        // Live RPC turn_started(source: "side") preserves `fromSide` across tree reconciliation.
+        let liveScroll = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        liveScroll.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        liveScroll.layoutSubtreeIfNeeded()
+        let liveDoc = liveScroll.transcriptDocumentView
+        let liveReducer = PCodeTranscriptEventReducer(documentView: liveDoc)
+        liveReducer.apply(rpcTurn!, reveal: false)
+        liveDoc.reconcilePromptTurnIDs(activePromptTurnIDs: ["t-live-1"])
+        #expect(liveDoc.items.count == 1)
+        #expect(liveDoc.items[0].turnID == "t-live-1")
+        #expect(liveDoc.items[0].fromSide == true)
+        #expect(liveDoc.items[0].isMainTurnPrompt == true)
+        if case .prompt(let label, _, let isSide) = liveDoc.items[0].payload {
+            #expect(label == "From side thread")
+            #expect(isSide == false)
+        }
+
+        // Peek parser + flatten preserve `fromSide` on both turn_started and steering.
+        let peekJSONL = """
+        {"kind": "turn_started", "prompt": "Summary from side", "run_id": "p1", "source": "side"}
+        {"kind": "steering", "run_id": "p1", "prompt": "Steer from side", "source": "side"}
+        {"kind": "Message", "run_id": "p1", "markdown": "Done."}
+        {"kind": "turn_completed", "run_id": "p1"}
+        """
+        let peekTurns = PCodeTranscriptLoader.parseTranscript(Data(peekJSONL.utf8))
+        let flattened = PCodeTranscriptItem.flatten(turns: peekTurns)
+        let peekPrompts = flattened.filter { $0.kind == .prompt }
+        #expect(peekPrompts.count == 2)
+        #expect(peekPrompts[0].fromSide == true)
+        #expect(peekPrompts[1].fromSide == true)
+        if case .prompt(let label, _, _) = peekPrompts[0].payload { #expect(label == "From side thread") }
+        if case .prompt(let label, _, _) = peekPrompts[1].payload { #expect(label == "From side thread") }
+
+        // Side-origin prompts never consume the user's own un-echoed local pending stand-in.
+        #expect(PCodeLiveTranscriptController.echoedPrompt(rpcTurn!) == nil)
+        #expect(PCodeLiveTranscriptController.echoedPrompt(rpcSteer!) == nil)
     }
 }
 

@@ -458,3 +458,150 @@ def test_read_session_self_resolves_current_session(tmp_path):
     unsaved = History(ws, sessions_dir, None)
     with pytest.raises(ValueError, match="no saved history"):
         unsaved.read("self")
+
+
+def test_tui_replay_and_protocol2_client_kwargs_for_side_source(tmp_path):
+    from pcode.host import _client_kwargs
+    from pcode.sessions import SavedSession
+
+    # Older PROTOCOL=2 terminals (prompt_source=False) must not receive `source`.
+    assert _client_kwargs("turn_started", {"echo": True, "source": "side"}) == {"echo": True}
+    assert _client_kwargs("user", {"source": "side"}) == {}
+    # Newer terminals advertising prompt_source=True keep `source`.
+    assert _client_kwargs(
+        "turn_started", {"echo": True, "source": "side", "continuation": True}, prompt_source=True
+    ) == {"echo": True, "source": "side"}
+    assert _client_kwargs("user", {"source": "side"}, prompt_source=True) == {"source": "side"}
+
+    # PreviewApp.replay() preserves the "From side thread" header on side-origin turns & steering.
+    sessions_dir = tmp_path / "sessions"
+    ws = tmp_path / "proj"
+    ws.mkdir()
+    saved = SavedSession.create("test:model", ws, root=sessions_dir)
+    saved.append(
+        "turn_started", prompt="From side turn", run_id="r1", parent_id=None, source="side"
+    )
+    saved.append("steering", run_id="r1", prompt="From side steer", source="side")
+    saved.append("Message", run_id="r1", markdown="Main reply.")
+    saved.append("turn_completed", run_id="r1")
+
+    buf = StringIO()
+    app = PreviewApp(model="test:local", console=Console(file=buf, width=120, force_terminal=False))
+    app.replay(saved=saved)
+    rendered = buf.getvalue()
+    assert rendered.count("From side thread") == 2
+    assert "From side turn" in rendered
+    assert "From side steer" in rendered
+
+
+def test_gateway_submit_with_source_falls_back_on_older_hosts():
+    from pcode.gateway import HeadlessView
+    from pcode.gateway import submit as gateway_submit
+    from pcode.rpc import RemoteError
+
+    async def run_case(max_args: int):
+        calls: list[tuple] = []
+
+        class FakePeer:
+            async def request(self, method, *args):
+                calls.append((method, args))
+                if len(args) > max_args:
+                    raise RemoteError(
+                        "TypeError",
+                        f"send() takes from 2 to {max_args + 1} positional arguments",
+                    )
+                view.finished.set()
+                return None
+
+        view = HeadlessView()
+        ctrl = SimpleNamespace(peer=FakePeer(), host_stopped=False)
+        await gateway_submit(ctrl, "hello", view, mode="steering", source="side")
+        return calls
+
+    calls_2 = asyncio.run(run_case(2))
+    assert calls_2 == [
+        ("send", ("hello", "steering", "side")),
+        ("send", ("hello", "steering")),
+    ]
+    calls_1 = asyncio.run(run_case(1))
+    assert calls_1 == [
+        ("send", ("hello", "steering", "side")),
+        ("send", ("hello", "steering")),
+        ("send", ("hello",)),
+    ]
+
+
+def test_end_to_end_aside_two_way_send_to_host_wait_true_journals_side_source(
+    tmp_path, monkeypatch
+):
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from pcode.ext import BUNDLED_DIR, Extension, ExtensionUI, load_extension
+    from pcode.host import SessionHost
+    from pcode.host_protocol import HostEntry
+    from pcode.sessions import SavedSession
+
+    ext = Extension("conductor", BUNDLED_DIR / "conductor.py", "bundled")
+    load_extension(ext, tmp_path, ExtensionUI(), off=set(), on={"conductor"})
+
+    async def run():
+        sessions_dir = tmp_path / "sessions"
+        saved = SavedSession.create("test:local", tmp_path, root=sessions_dir)
+        with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw:
+            hosts_dir = Path(raw)
+            monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+
+            side_returns: list[str] = []
+
+            async def model(messages, info):
+                last = messages[-1].parts
+                returns = [str(p.content) for p in last if isinstance(p, ToolReturnPart)]
+                asked = " ".join(str(p.content) for p in last if isinstance(p, UserPromptPart))
+                if returns:
+                    side_returns.extend(returns)
+                    yield "Got main's reply."
+                    return
+                if "[Side question]" in asked:
+                    yield {
+                        0: DeltaToolCall(
+                            name=SEND_TO_HOST_TOOL,
+                            json_args=json.dumps(
+                                {"target": "self", "prompt": "Debate round 1", "wait": True}
+                            ),
+                        )
+                    }
+                    return
+                yield "Main agrees on option B."
+
+            agent = Agent(FunctionModel(stream_function=model), capabilities=ext.capabilities)
+            runtime = AgentRuntime(agent, saved)
+            entry = HostEntry(
+                id="e2ehost",
+                pid=os.getpid(),
+                model="test:local",
+                workspace=str(tmp_path),
+                session_id=saved.info.id,
+                state="idle",
+            )
+            host = SessionHost(entry, directory=hosts_dir)
+            host.controller.model = "test:local"
+            host.controller.runtime = runtime
+            await host.serve()
+            host.start()
+            try:
+                reply = await runtime.aside("Go back and forth with main")
+                assert reply.answer == "Got main's reply."
+                assert any("Main agrees on option B." in r for r in side_returns)
+                assert any(
+                    "'self_round_trip': 1" in r or '"self_round_trip": 1' in r for r in side_returns
+                )
+                turns = [r for r in saved.transcript_records() if r.get("kind") == "turn_started"]
+                assert any(
+                    r.get("prompt") == "Debate round 1" and r.get("source") == "side" for r in turns
+                )
+            finally:
+                await host.close()
+
+    asyncio.run(run())

@@ -502,7 +502,7 @@ struct PCodeBtwDrawerContent: View {
     private func heading(_ first: PCodeAsideState?, fonts: PCodePickFonts) -> some View {
         HStack(spacing: 6) {
             if let first {
-                Text("btw")
+                Text("side")
                     .font(PCodePickFonts.small(fonts, fallbackSize: 11, weight: .semibold))
                     .foregroundStyle(Color.black.opacity(0.85))
                     .padding(.horizontal, 5)
@@ -571,7 +571,7 @@ struct PCodeBtwCloseButton: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help("Close drawer (Esc)")
-        .accessibilityLabel("Close /btw drawer")
+        .accessibilityLabel("Close side thread drawer")
     }
 }
 

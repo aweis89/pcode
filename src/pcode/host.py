@@ -150,10 +150,15 @@ OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
 }
 
 
-def _client_kwargs(method: str, kwargs: dict) -> dict:
-    """Strip observer-only kwargs from `turn_started` so older PROTOCOL=2 terminals keep working."""
-    if method == "turn_started" and ("continuation" in kwargs or "continue_kind" in kwargs):
-        return {k: v for k, v in kwargs.items() if k not in ("continuation", "continue_kind")}
+def _client_kwargs(method: str, kwargs: dict, *, prompt_source: bool = False) -> dict:
+    """Strip observer-only kwargs so older PROTOCOL=2 terminals keep working."""
+    drop: set[str] = set()
+    if method == "turn_started":
+        drop.update(("continuation", "continue_kind"))
+    if not prompt_source and method in ("turn_started", "user"):
+        drop.add("source")
+    if drop and any(key in kwargs for key in drop):
+        return {k: v for k, v in kwargs.items() if k not in drop}
     return kwargs
 
 
@@ -314,6 +319,8 @@ class _Client:
         # What attaching took from the terminals, given back if it turns out headless.
         self.displaced: _Client | None = None
         self.unseen_before = False
+        # Advertised in `hello` once the terminal's `user`/`turn_started` accept `source`.
+        self.prompt_source = False
 
     # Intents: the controller's, with commands tagged by who sent them.
 
@@ -1068,6 +1075,7 @@ class SessionHost:
             return
         writer.write(dumps({"type": "ready", "protocol": PROTOCOL}))
         client = _Client(self, next(self._numbers))
+        client.prompt_source = bool(hello.get("prompt_source"))
         client.peer = Peer(reader, writer, client, allowed=INTENTS | HOST_CALLS)
         try:
             await client.peer.serve()
@@ -1267,7 +1275,11 @@ class SessionHost:
             "plan": self.plan,
             # Already encoded: a buffered call's arguments are whatever the view got.
             "calls": [
-                [name, encode(list(args)), encode(_client_kwargs(name, kwargs))]
+                [
+                    name,
+                    encode(list(args)),
+                    encode(_client_kwargs(name, kwargs, prompt_source=client.prompt_source)),
+                ]
                 for name, args, kwargs in self.buffer
             ],
         }
@@ -1431,8 +1443,8 @@ class SessionHost:
             self._observer_metadata = {}
             self.update(session_id="", forked_from="", title="", last_prompt="", outcome="")
             self.own_jobs()
-        client_kwargs = _client_kwargs(method, kwargs)
         for client in list(self.clients.values()):
+            client_kwargs = _client_kwargs(method, kwargs, prompt_source=client.prompt_source)
             client.peer.notify(method, *args, **client_kwargs)
         if method in REPLAYS:
             # After `reset_buffer`, so this is everything shown until now.

@@ -1951,13 +1951,13 @@ class SessionController:
         if live is not None and self._never_recorded(live):
             # Cancelled before its turn was journaled: nothing to `/continue`,
             # so the prompt itself goes back to the front of the queue.
-            text, mode, _owner, _active = live
+            text, mode, _owner, _active, source = live
             if mode in RESENT_MODES:
                 # Without its owner: a headless sender was told this turn
                 # started and then (`after_turn`) that it was cancelled, which
                 # is its result. Telling it again would break "exactly once",
                 # and where the message runs next nobody answers it.
-                self.prompts.put(text, mode, first=True)
+                self.prompts.put(text, mode, first=True, source=source)
                 self.activity.busy = True
                 interrupted = False
         self.cancel_asides()  # Summaries too.
@@ -2288,7 +2288,7 @@ class SessionController:
             # A move began while the reload ran: the message is the move's to carry.
             self.prompts.put(text, mode, first=True, owner=owner, source=source)
             return True
-        self.live_message = (text, mode, owner, self._active_node())
+        self.live_message = (text, mode, owner, self._active_node(), source)
         if owner is not None:
             # Everything shown from here to `after_turn` is this message's.
             owner.started()

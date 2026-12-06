@@ -2914,7 +2914,7 @@ class PreviewApp:
         output, session = self.output, self.prompt_session
         self.aside_view_open = True
         try:
-            async with self.popup(output, session, title="Side questions") as surface:
+            async with self.popup(output, session, title="Side threads") as surface:
                 browser = AsideBrowser(
                     self.asides,
                     stop=self.controller.cancel_asides,
@@ -3273,7 +3273,10 @@ class PreviewApp:
                 kind = record["kind"]
                 if kind in ("turn_started", "steering"):
                     if record["prompt"]:
-                        self.transcript.user(strip_controls(record["prompt"]))
+                        self.transcript.user(
+                            strip_controls(record["prompt"]),
+                            source=record.get("source") or "",
+                        )
                 elif kind in ("Thinking", "thinking_partial"):
                     self.transcript.thinking(strip_controls(record["text"]).rstrip("\n") + "\n\n")
                 elif kind == "CacheBust":

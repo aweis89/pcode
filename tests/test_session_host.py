@@ -2140,7 +2140,9 @@ def test_a_move_puts_back_a_prompt_cancelled_before_its_turn_was_journaled(tmp_p
             # Its sender had its result (started, then cancelled): put back without it.
             assert controller.prompts._fetched is None
             queued = list(controller.prompts._items._queue)
-            assert [(text, who) for _g, text, _m, who, _s in queued] == [("first prompt", None)]
+            assert [(text, who) for _g, text, _m, who, _s, _src in queued] == [
+                ("first prompt", None)
+            ]
             assert owner.told == ["started"]
             assert controller.take_typed() == [("first prompt", "queue")]
             assert script.requests == []

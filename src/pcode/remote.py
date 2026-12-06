@@ -303,7 +303,7 @@ class RemoteController:
         except OSError as error:
             raise HostError(f"Cannot reach the session host at {path}: {error}") from error
         try:
-            writer.write(dumps({"type": "hello", "protocol": PROTOCOL}))
+            writer.write(dumps({"type": "hello", "protocol": PROTOCOL, "prompt_source": True}))
             await writer.drain()
             reply = await read_message(reader)
         except (OSError, ValueError) as error:
@@ -1026,7 +1026,7 @@ async def _host_peer(entry: HostEntry, timeout: float = 5.0):
     async def hello():
         reader, writer = await asyncio.open_unix_connection(str(entry.socket), limit=LINE_LIMIT)
         try:
-            writer.write(dumps({"type": "hello", "protocol": PROTOCOL}))
+            writer.write(dumps({"type": "hello", "protocol": PROTOCOL, "prompt_source": True}))
             await writer.drain()
             reply = await read_message(reader)
             if reply is None or reply.get("type") != "ready":

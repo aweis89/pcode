@@ -290,13 +290,13 @@ enum PCodePeekBlock: Identifiable {
     case markdown(id: Int, text: String)
     case tool(PCodePeekToolCall)
     /// A mid-turn steering message delivered during the turn.
-    case steering(id: Int, text: String)
+    case steering(id: Int, text: String, fromSide: Bool = false)
 
     var id: String {
         switch self {
         case .markdown(let id, _): return "m:\(id)"
         case .tool(let call): return "t:\(call.id)"
-        case .steering(let id, _): return "s:\(id)"
+        case .steering(let id, _, _): return "s:\(id)"
         }
     }
 }
@@ -319,6 +319,8 @@ struct PCodePeekTurn: Identifiable {
     /// The `/tree` node to fork from to keep this whole turn: its `run_id`, or the last
     /// continuation's. Nil for `/btw` side turns and transcripts without run IDs.
     var turnID: String? = nil
+    /// True when this main turn originated from a side thread (`source == "side"`).
+    var fromSide: Bool = false
 }
 
 /// Lock-free, cached reader for `~/.local/state/pcode/sessions/<id>/transcript.jsonl`.
@@ -475,13 +477,15 @@ final class PCodeTranscriptLoader {
                 }
 
                 let idx = turns.count
+                let fromSide = !isSide && ((record["source"] as? String) == "side")
                 turns.append(PCodePeekTurn(
                     id: idx,
                     prompt: prompt,
                     blocks: [],
                     status: .running,
                     side: isSide,
-                    turnID: isSide ? nil : treeID))
+                    turnID: isSide ? nil : treeID,
+                    fromSide: fromSide))
                 if let runID { byRun[runID] = idx }
                 if !isSide { currentIndex = idx }
                 continue
@@ -493,7 +497,8 @@ final class PCodeTranscriptLoader {
             switch kind {
             case "steering":
                 if let prompt = record["prompt"] as? String, !prompt.isEmpty {
-                    turns[idx].blocks.append(.steering(id: nextBlockID, text: prompt))
+                    let fromSide = (record["source"] as? String) == "side"
+                    turns[idx].blocks.append(.steering(id: nextBlockID, text: prompt, fromSide: fromSide))
                     nextBlockID += 1
                 }
             case "Message":

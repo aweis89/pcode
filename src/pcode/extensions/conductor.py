@@ -520,6 +520,8 @@ def setup(pcode) -> None:
             if error.type_name == "PermissionError":
                 raise ToolFailed(_older_host_message(entry, "ask_aside")) from None
             if error.type_name == "ValueError":
+                if round_trip is not None and guard is not None:
+                    guard.self_round_trips = max(0, guard.self_round_trips - 1)
                 raise ModelRetry(f"Host {entry.id} rejected request: {error}") from None
             raise ToolFailed(f"Host {entry.id} failed to answer: {error}") from None
         except (HostError, OSError) as error:
