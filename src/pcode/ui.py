@@ -2503,7 +2503,7 @@ class TerminalOutput:
 
     def user(self, prompt: str, *, source: str = "") -> None:
         self.print()
-        self.print(TaskPrompt(prompt, source=source))
+        self.print(TaskPrompt(prompt, source=source, code_theme=self.code_theme()))
         self.print()
 
     def message(self, source: str) -> None:
@@ -5600,7 +5600,7 @@ class Transcript:
     def user(self, text: str, *, source: str = "") -> None:
         self.settle_orphans()
         self.print()
-        self.print(TaskPrompt(text, source=source))
+        self.print(TaskPrompt(text, source=source, code_theme=self.code_theme))
         self.print()
 
     def summary_lines(self, event: ToolSummary, *, indent: int = 0) -> list[Text]:

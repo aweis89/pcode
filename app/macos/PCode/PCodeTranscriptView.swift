@@ -205,9 +205,23 @@ struct PCodeTranscriptItem: Identifiable {
     /// True for main conversation turn prompts (eligible for `reconcilePromptTurnIDs`);
     /// false for side prompts, steering/`!command` prompts, and local pre-attach stand-ins.
     let isMainTurnPrompt: Bool
+    /// Origin of this prompt (`""` for user, `"side"` for `/btw`, `"conductor"` for Conductor).
+    let promptSource: String
     /// True when this main-thread prompt or steering message originated from a side thread
     /// (tinted like a side thread with a "From side thread" header while keeping main-turn actions).
-    let fromSide: Bool
+    var fromSide: Bool { promptSource == "side" }
+
+    static func promptLabel(forSource source: String) -> String {
+        switch source {
+        case "side": return "From side thread"
+        case "conductor": return "From Conductor"
+        default: return ""
+        }
+    }
+
+    static func usesMarkdown(forSource source: String) -> Bool {
+        source == "side" || source == "conductor"
+    }
 
     var kind: Kind {
         switch payload {
@@ -304,7 +318,8 @@ struct PCodeTranscriptItem: Identifiable {
         depth: Int = 0,
         turnID: String? = nil,
         isMainTurnPrompt: Bool = true,
-        fromSide: Bool = false
+        fromSide: Bool = false,
+        promptSource: String = ""
     ) {
         self.id = id
         self.payload = payload
@@ -312,12 +327,13 @@ struct PCodeTranscriptItem: Identifiable {
         self.revision = revision
         self.depth = max(0, depth)
         self.turnID = turnID
+        let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
         if case .prompt(_, _, let isSide) = payload {
             self.isMainTurnPrompt = isMainTurnPrompt && !isSide
-            self.fromSide = fromSide && !isSide
+            self.promptSource = isSide ? "" : resolvedSource
         } else {
             self.isMainTurnPrompt = false
-            self.fromSide = false
+            self.promptSource = ""
         }
     }
 
@@ -408,7 +424,7 @@ struct PCodeTranscriptItem: Identifiable {
         self.depth = 0
         self.turnID = nil
         self.isMainTurnPrompt = (kind == .prompt && !isSidePrompt)
-        self.fromSide = false
+        self.promptSource = ""
     }
 
     func withSpacingAfter(_ spacing: CGFloat) -> PCodeTranscriptItem {
@@ -420,7 +436,7 @@ struct PCodeTranscriptItem: Identifiable {
             depth: depth,
             turnID: turnID,
             isMainTurnPrompt: isMainTurnPrompt,
-            fromSide: fromSide)
+            promptSource: promptSource)
     }
 
     func withPayload(_ newPayload: Payload) -> PCodeTranscriptItem {
@@ -445,7 +461,7 @@ struct PCodeTranscriptItem: Identifiable {
             depth: newDepth,
             turnID: turnID,
             isMainTurnPrompt: isMainTurnPrompt,
-            fromSide: fromSide)
+            promptSource: promptSource)
     }
 
     /// Flatten `PCodePeekTurn`s into virtualized transcript items, parsing Markdown messages
@@ -454,7 +470,7 @@ struct PCodeTranscriptItem: Identifiable {
         var result: [PCodeTranscriptItem] = []
         result.reserveCapacity(turns.count * 4)
         for turn in turns {
-            let promptLabel = turn.side ? "/btw" : (turn.fromSide ? "From side thread" : "")
+            let promptLabel = turn.side ? "/btw" : Self.promptLabel(forSource: turn.promptSource)
             result.append(PCodeTranscriptItem(
                 id: "turn-\(turn.id)-prompt",
                 payload: .prompt(
@@ -463,7 +479,7 @@ struct PCodeTranscriptItem: Identifiable {
                     isSide: turn.side),
                 spacingAfter: 12,
                 turnID: turn.turnID,
-                fromSide: turn.fromSide))
+                promptSource: turn.promptSource))
 
             let lastBlockIndex = turn.blocks.indices.last
             for (blockIdx, block) in turn.blocks.enumerated() {
@@ -547,16 +563,16 @@ struct PCodeTranscriptItem: Identifiable {
                         }
                     }
 
-                case .steering(let blockID, let text, let fromSide):
+                case .steering(let blockID, let text, let source):
                     result.append(PCodeTranscriptItem(
                         id: "turn-\(turn.id)-steer-\(blockID)",
                         payload: .prompt(
-                            label: fromSide ? "From side thread" : "",
+                            label: Self.promptLabel(forSource: source),
                             text: text,
                             isSide: false),
                         spacingAfter: 12,
                         isMainTurnPrompt: false,
-                        fromSide: fromSide))
+                        promptSource: source))
 
                 case .tool(let call):
                     result.append(PCodeTranscriptItem(
@@ -1465,7 +1481,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     depth: it.depth,
                     turnID: activePromptTurnIDs[promptOrder],
                     isMainTurnPrompt: true,
-                    fromSide: it.fromSide)
+                    promptSource: it.promptSource)
                 changed = true
             }
         }
@@ -3094,19 +3110,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         reveal: Bool = true,
         isMainTurn: Bool = true,
         label: String = "",
-        fromSide: Bool = false
+        fromSide: Bool = false,
+        promptSource: String = ""
     ) {
         finishStreamingMessage(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
-        let resolvedLabel = !label.isEmpty ? label : (isSide ? "/btw" : "")
+        let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
+        let resolvedLabel = !label.isEmpty
+            ? label
+            : (isSide ? "/btw" : PCodeTranscriptItem.promptLabel(forSource: resolvedSource))
         let item = PCodeTranscriptItem(
             id: "stream-turn-\(streamingTurnCounter)-prompt",
             payload: .prompt(label: resolvedLabel, text: prompt, isSide: isSide),
             spacingAfter: 12,
             turnID: turnID,
             isMainTurnPrompt: isMainTurn && !isSide,
-            fromSide: fromSide)
+            promptSource: resolvedSource)
         if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
             cancelResumingDwellTimer()
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
@@ -4771,7 +4791,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case (let view as PCodePromptRowView, .prompt(let label, let text, let isSide)):
             view.pasteboard = pasteboard
             let sideTint = isSide || item.fromSide
-            let attr = cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: sideTint)
+            let attr = cachedPromptAttributedString(
+                for: item.id,
+                label: label,
+                text: text,
+                isSide: sideTint,
+                promptSource: item.promptSource)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
             let actions = isSide ? nil : buildTurnRowActions(forItemAt: index)
             let siblings = isSide ? nil : buildPromptSiblingActions(for: item.turnID)
@@ -6211,7 +6236,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 referenceDefinitions: refDefs,
                 indent: indent).string
         case .prompt(let label, let text, let isSide):
-            return cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: isSide || item.fromSide).string
+            return cachedPromptAttributedString(
+                for: item.id,
+                label: label,
+                text: text,
+                isSide: isSide || item.fromSide,
+                promptSource: item.promptSource).string
         case .codeBlock(_, let code, _, _, _, _):
             return code
         case .table(let table):
@@ -6338,7 +6368,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .answerActions: return PCodeAnswerActionsRowView.rowHeight
         case .narration(let note): return PCodeNarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
-            let lines = max(1, min(12, text.count / 68 + 1))
+            let newlineLines = text.reduce(1) { $0 + ($1.isNewline ? 1 : 0) }
+            let wrappedLines = text.count / 68 + 1
+            let lines = max(1, min(28, max(newlineLines, wrappedLines)))
             let siblingExtra: CGFloat = (!isSide && item.turnID.flatMap({ treeSnapshot.siblingInfoByTurnID[$0] }) != nil)
                 ? (PCodePromptRowView.siblingBarGap + PCodePromptRowView.siblingBarHeight)
                 : 0
@@ -6387,21 +6419,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         label: String,
         text: String,
-        isSide: Bool
+        isSide: Bool,
+        promptSource: String = ""
     ) -> NSAttributedString {
         if let cached = attributedCache[id] {
             return cached
         }
+        let usesMarkdown = PCodeTranscriptItem.usesMarkdown(forSource: promptSource)
         let labelStyle = NSMutableParagraphStyle()
         let labelLineHeight = typography.lineHeight(scale: 0.82)
         labelStyle.minimumLineHeight = labelLineHeight
         labelStyle.maximumLineHeight = labelLineHeight
-        labelStyle.paragraphSpacing = 2
-
-        let paragraph = NSMutableParagraphStyle()
-        let lineHeight = typography.lineHeight()
-        paragraph.minimumLineHeight = lineHeight
-        paragraph.maximumLineHeight = lineHeight
+        labelStyle.paragraphSpacing = usesMarkdown ? 4 : 2
 
         var trimmedText = text
         while trimmedText.last?.isNewline == true {
@@ -6415,7 +6444,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             .paragraphStyle: labelStyle,
         ]
         // Main prompts carry no label: the card and accent bar already say
-        // whose turn it is. A `/btw` inline in the main transcript keeps one
+        // whose turn it is. A `/btw` inline or agent-authored handoff keeps one
         // to set it apart; the /btw drawer's own prompts drop it.
         if trimmedText.isEmpty {
             out.append(NSAttributedString(string: label, attributes: labelAttrs))
@@ -6423,12 +6452,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if !label.isEmpty {
                 out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
             }
-            let bodyAttrs: [NSAttributedString.Key: Any] = [
-                .font: typography.proseNSFont(weight: promptStyle.bodyWeight(base: typography.weight)),
-                .foregroundColor: theme.foreground,
-                .paragraphStyle: paragraph,
-            ]
-            out.append(NSAttributedString(string: trimmedText, attributes: bodyAttrs))
+            let baseWeight = promptStyle.bodyWeight(base: typography.weight)
+            // Slightly stronger pill fill on tinted prompt bands/washes so inline code stays crisp.
+            let codePillFill: NSColor = promptStyle == .bar
+                ? theme.inlineCodeFill
+                : (theme.isDark
+                    ? NSColor.white.withAlphaComponent(0.085)
+                    : NSColor.black.withAlphaComponent(0.075))
+            if usesMarkdown {
+                out.append(PCodeTranscriptMarkdown.attributedString(
+                    forPromptMarkdown: trimmedText,
+                    typography: typography,
+                    theme: theme,
+                    baseWeight: baseWeight,
+                    inlineCodeFill: codePillFill))
+            } else {
+                out.append(PCodeTranscriptMarkdown.attributedString(
+                    forHumanPrompt: trimmedText,
+                    typography: typography,
+                    theme: theme,
+                    baseWeight: baseWeight,
+                    inlineCodeFill: codePillFill))
+            }
         }
         storeAttributedCache(out, for: id)
         return out

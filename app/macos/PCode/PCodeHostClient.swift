@@ -765,15 +765,15 @@ final class PCodeTranscriptEventReducer {
                     forcePin: false,
                     reveal: reveal)
             } else {
-                let fromSide = !isSide && source == "side"
+                let promptSource = isSide ? "" : source
                 doc.beginStreamingTurn(
                     prompt: prompt,
                     isSide: isSide,
                     turnID: runID.isEmpty ? nil : runID,
                     forcePin: false,
                     reveal: reveal,
-                    label: fromSide ? "From side thread" : "",
-                    fromSide: fromSide)
+                    label: PCodeTranscriptItem.promptLabel(forSource: promptSource),
+                    promptSource: promptSource)
             }
 
         case .textDelta(let delta):
@@ -1210,15 +1210,14 @@ final class PCodeTranscriptEventReducer {
             activeShellModeCallID = nil
             settleActiveThinking(in: doc, reveal: reveal)
             streamedTextInCurrentMessage = false
-            let fromSide = source == "side"
             doc.beginStreamingTurn(
                 prompt: text,
                 isSide: false,
                 forcePin: false,
                 reveal: reveal,
                 isMainTurn: false,
-                label: fromSide ? "From side thread" : "",
-                fromSide: fromSide)
+                label: PCodeTranscriptItem.promptLabel(forSource: source),
+                promptSource: source)
 
         case .shellResult(let command, let output, let failed, let elapsedSeconds):
             let key: String

@@ -639,8 +639,8 @@ def build_start_session_tool(
 
         from pcode import remote
         from pcode import worktree as worktree_mod
-        from pcode.gateway import older_send
         from pcode.gateway import send as gateway_send
+        from pcode.gateway import send_nowait
         from pcode.host_protocol import find_host, host_dir, socket_path
         from pcode.models import has_provider, qualify_model
         from pcode.preferences import effort_setting, effort_unavailable, load_preferences
@@ -940,17 +940,10 @@ def build_start_session_tool(
             return _build_result("started", sid)
 
         if not wait:
-            status = "sent"
             try:
-                try:
-                    await remote.request_host(
-                        entry, "send", initial_prompt, "steering", timeout=15.0
-                    )
-                except RemoteError as error:
-                    if not older_send(error):
-                        raise
-                    await remote.request_host(entry, "send", initial_prompt, timeout=15.0)
-                    status = "queued"
+                status = await send_nowait(
+                    entry, initial_prompt, mode="steering", source="conductor", timeout=15.0
+                )
             except RemoteError as error:
                 await _abort_spawned_host()
                 raise ToolFailed(f"Host {entry.id} rejected prompt: {error}") from None
@@ -971,7 +964,13 @@ def build_start_session_tool(
 
         try:
             turn = await asyncio.wait_for(
-                gateway_send(entry, initial_prompt, on_queued=mark_queued, mode="steering"),
+                gateway_send(
+                    entry,
+                    initial_prompt,
+                    on_queued=mark_queued,
+                    mode="steering",
+                    source="conductor",
+                ),
                 timeout=timeout,
             )
         except TimeoutError:

@@ -7072,6 +7072,182 @@ struct PCodeTranscriptTests {
         #expect(PCodeLiveTranscriptController.echoedPrompt(rpcSteer!) == nil)
     }
 
+    @Test @MainActor func conductorPromptSourcePropagatesAndRendersCompactMarkdown() {
+        let rpcTurn = PCodeHostEventDecoder.decodeRPCCall(
+            method: "turn_started",
+            args: ["### Context\n- Check `src/pcode/task_prompt.py`\n- **Bold** item\n\n> Rule\n\nLine 1\nLine 2"],
+            kwargs: ["echo": true, "source": "conductor"])
+        #expect(rpcTurn == .turnStarted(
+            prompt: "### Context\n- Check `src/pcode/task_prompt.py`\n- **Bold** item\n\n> Rule\n\nLine 1\nLine 2",
+            isSide: false,
+            runID: "",
+            continuation: nil,
+            source: "conductor"))
+
+        let rpcSteer = PCodeHostEventDecoder.decodeRPCCall(
+            method: "user",
+            args: ["Follow up with `PCodeNarration`"],
+            kwargs: ["source": "conductor"])
+        #expect(rpcSteer == .user(text: "Follow up with `PCodeNarration`", source: "conductor"))
+
+        // Conductor-origin prompts never consume a local composer stand-in.
+        #expect(PCodeLiveTranscriptController.echoedPrompt(rpcTurn!) == nil)
+        #expect(PCodeLiveTranscriptController.echoedPrompt(rpcSteer!) == nil)
+
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(rpcTurn!, reveal: false)
+        reducer.apply(rpcSteer!, reveal: false)
+        doc.reconcilePromptTurnIDs(["t-cond-1"])
+
+        #expect(doc.items.count == 2)
+        #expect(doc.items[0].promptSource == "conductor")
+        #expect(doc.items[0].fromSide == false)
+        #expect(doc.items[0].turnID == "t-cond-1")
+        if case .prompt(let label, _, _) = doc.items[0].payload {
+            #expect(label == "From Conductor")
+        } else {
+            Issue.record("Expected conductor prompt item")
+        }
+        #expect(doc.items[1].promptSource == "conductor")
+        if case .prompt(let label, _, _) = doc.items[1].payload {
+            #expect(label == "From Conductor")
+        } else {
+            Issue.record("Expected conductor steering prompt item")
+        }
+
+        // Peek parser + flatten preserve `promptSource == "conductor"`.
+        let peekJSONL = """
+        {"kind": "turn_started", "prompt": "### Goal\\nDo `work`.", "run_id": "c1", "source": "conductor"}
+        {"kind": "steering", "run_id": "c1", "prompt": "Also **verify**.", "source": "conductor"}
+        {"kind": "Message", "run_id": "c1", "markdown": "Done."}
+        {"kind": "turn_completed", "run_id": "c1"}
+        """
+        let peekTurns = PCodeTranscriptLoader.parseTranscript(Data(peekJSONL.utf8))
+        let flattened = PCodeTranscriptItem.flatten(turns: peekTurns)
+        let peekPrompts = flattened.filter { $0.kind == .prompt }
+        #expect(peekPrompts.count == 2)
+        #expect(peekPrompts[0].promptSource == "conductor")
+        #expect(peekPrompts[1].promptSource == "conductor")
+        if case .prompt(let label, _, _) = peekPrompts[0].payload { #expect(label == "From Conductor") }
+        if case .prompt(let label, _, _) = peekPrompts[1].payload { #expect(label == "From Conductor") }
+
+        // Compact Markdown rendering for agent prompts: headings scaled down, bold + inline code + softbreaks preserved.
+        let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false)
+        let promptAttr = PCodeTranscriptMarkdown.attributedString(
+            forPromptMarkdown: "# Title\n- Check `src/pcode/task_prompt.py`\n- **Bold** item\n\nLine 1\nLine 2",
+            typography: typography,
+            theme: theme)
+        let proseH1Attr = PCodeTranscriptMarkdown.attributedString(
+            forProse: "# Title",
+            typography: typography,
+            theme: theme)
+        let promptH1Font = promptAttr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let proseH1Font = proseH1Attr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        #expect((promptH1Font?.pointSize ?? 0) < (proseH1Font?.pointSize ?? 0))
+        #expect(!promptAttr.string.contains("**Bold**"))
+        #expect(promptAttr.string.contains("Bold item"))
+        #expect(promptAttr.string.contains("Line 1\u{2028}Line 2"))
+
+        let pathRange = (promptAttr.string as NSString).range(of: "src/pcode/task_prompt.py")
+        #expect(pathRange.location != NSNotFound)
+        #expect(promptAttr.attribute(.pcodeInlineCodeFill, at: pathRange.location, effectiveRange: nil) != nil)
+        #expect(promptAttr.attribute(.link, at: pathRange.location, effectiveRange: nil) != nil)
+    }
+
+    @Test @MainActor func humanPromptHighlightsOnlyBalancedSingleLineBackticks() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false)
+        let input = "Look at `src/pcode/ui.py` and ``a`b`` — keep **bold**, ```fence```, and `   ` literal.\nunclosed `tick on its own line\nopen `line1\nline2` close"
+        let attr = PCodeTranscriptMarkdown.attributedString(
+            forHumanPrompt: input,
+            typography: typography,
+            theme: theme,
+            baseWeight: .regular)
+
+        #expect(attr.string.contains("**bold**"))
+        #expect(attr.string.contains("unclosed `tick on its own line"))
+        #expect(attr.string.contains("```fence```"))
+        #expect(attr.string.contains("`   `"))
+        #expect(attr.string.contains("open `line1\nline2` close"))
+
+        let pathRange = (attr.string as NSString).range(of: "src/pcode/ui.py")
+        #expect(pathRange.location != NSNotFound)
+        #expect(attr.attribute(.pcodeInlineCodeFill, at: pathRange.location, effectiveRange: nil) != nil)
+        #expect(attr.attribute(.link, at: pathRange.location, effectiveRange: nil) != nil)
+
+        let doubleRange = (attr.string as NSString).range(of: "a`b")
+        #expect(doubleRange.location != NSNotFound)
+        #expect(attr.attribute(.pcodeInlineCodeFill, at: doubleRange.location, effectiveRange: nil) != nil)
+
+        let boldRange = (attr.string as NSString).range(of: "**bold**")
+        #expect(boldRange.location != NSNotFound)
+        #expect(attr.attribute(.pcodeInlineCodeFill, at: boldRange.location, effectiveRange: nil) == nil)
+
+        // CRLF lines never bridge backticks across lines, nor kern onto `\r\n`.
+        let crlfInput = "open `here\r\nclose` there\r\n`code` after crlf"
+        let crlfAttr = PCodeTranscriptMarkdown.attributedString(
+            forHumanPrompt: crlfInput,
+            typography: typography,
+            theme: theme,
+            baseWeight: .regular)
+        #expect(crlfAttr.string.contains("open `here\r\nclose` there"))
+        let crlfCodeRange = (crlfAttr.string as NSString).range(of: "code")
+        #expect(crlfCodeRange.location != NSNotFound)
+        #expect(crlfAttr.attribute(.pcodeInlineCodeFill, at: crlfCodeRange.location, effectiveRange: nil) != nil)
+        #expect(crlfAttr.attribute(.kern, at: crlfCodeRange.location - 1, effectiveRange: nil) == nil)
+
+        // Surrogate-pair emoji kerning and CommonMark single-space trimming.
+        let emojiAttr = PCodeTranscriptMarkdown.attributedString(
+            forHumanPrompt: "🚀`code`🎉 and `🚀` and ` spaced ` and `` ` ``",
+            typography: typography,
+            theme: theme,
+            baseWeight: .regular)
+        #expect(emojiAttr.string == "🚀code🎉 and 🚀 and spaced and `")
+
+        // Bold contrast stays stronger than prose even when `.band`/`.bar` bumps weight at `.semibold`.
+        let semiboldTypo = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .semibold, codeFamilyAvailable: false)
+        let bumpedWeight = PCodePromptStyle.band.bodyWeight(base: semiboldTypo.weight)
+        let contrastAttr = PCodeTranscriptMarkdown.attributedString(
+            forPromptMarkdown: "plain **bold**",
+            typography: semiboldTypo,
+            theme: theme,
+            baseWeight: bumpedWeight)
+        let plainFont = contrastAttr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let boldWordRange = (contrastAttr.string as NSString).range(of: "bold")
+        let boldFont = contrastAttr.attribute(.font, at: boldWordRange.location, effectiveRange: nil) as? NSFont
+        let plainWeight = NSFontManager.shared.weight(of: plainFont!)
+        let boldWeight = NSFontManager.shared.weight(of: boldFont!)
+        #expect(boldWeight > plainWeight)
+
+        // `.rightPill` accounts for fenced code block negative tailIndent so short lines don't char-wrap.
+        let codePromptAttr = PCodeTranscriptMarkdown.attributedString(
+            forPromptMarkdown: "```\nabcdefghijklmnopqrstuvwx\n```",
+            typography: typography,
+            theme: theme)
+        let pillRow = PCodePromptRowView()
+        _ = pillRow.configure(
+            attributedText: codePromptAttr,
+            isSidePrompt: false,
+            style: .rightPill,
+            width: 720,
+            theme: theme,
+            selectedRange: nil)
+        let wideRow = PCodePromptRowView()
+        _ = wideRow.configure(
+            attributedText: codePromptAttr,
+            isSidePrompt: false,
+            style: .band,
+            width: 720,
+            theme: theme,
+            selectedRange: nil)
+        #expect(abs(pillRow.textView.frame.height - wideRow.textView.frame.height) < 1.0)
+    }
+
     @MainActor
     private func waitForMainCondition(
         maxAttempts: Int = 60,
