@@ -3,11 +3,12 @@
 The Conductor runs without coding/filesystem/shell tools. Its job is triaging,
 summarizing, and managing other pcode sessions and tasks across projects:
 - Read-only workspace inspection (`list_workspace_sessions`,
-  `get_workspace_context`, `list_tasks`) is available to both Conductor and its
-  read-only fan-out workers.
+  `get_workspace_context`, `list_tasks`) and the bundled, version-matched Pcode
+  docs (`search_pcode_docs`, `read_pcode_docs`) are available to both Conductor
+  and its read-only fan-out workers.
 - Mutating workspace actions (`mark_sessions_read`, `mark_sessions_done`,
   `star_sessions`, `close_workspace_panes`, `open_session`, `update_task`,
-  `start_session`) are parent-only and route over the host RPC channel
+  `create_project`, `start_session`) are parent-only and route over the host RPC channel
   (`workspace_action`) straight to Pcode.app's `PCodeWorkspace` (with
   `start_session` spawning project hosts directly and optionally opening them
   in Pcode.app).
@@ -21,6 +22,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import shutil
 import subprocess
 import threading
 import time
@@ -55,6 +58,25 @@ project needs code changes, git operations, or tests, steer or message an \
 existing project session with `send_to_host` (or ask it a read-only side \
 question with `ask_host`), or spin up a new project session with `start_session`.
 
+Questions about Pcode itself (features, configuration, CLI flags, slash commands, \
+keybindings, Pcode.app, providers, troubleshooting):
+- First check the bundled docs: `search_pcode_docs`, then `read_pcode_docs` on the \
+best `doc_path#anchor` hits (`read_pcode_docs("")` lists every doc with the \
+installed version; `reference/cli.md` holds the CLI help). These match the \
+installed version and need no git checkout. Answer from them, citing the doc path, \
+and do not guess at settings or flags they don't mention.
+- Only if the docs don't cover it, or the question needs code inspection (exact \
+behavior, a bug, an undocumented default), delegate to a full-capability project \
+session: reuse a pcode checkout the user already has (look for a `pcode` project in \
+`get_workspace_context` or `list_workspace_sessions`); otherwise call \
+`create_project` with a new directory such as `~/pcode-source`, `git_url` \
+`https://github.com/aweis89/pcode`, and `ref` `v<installed version>` when that \
+version is a release (omit `ref` for dev versions). Then `start_session` there \
+with a read-only prompt asking it to inspect the code and report back (use \
+`wait=True`, or `wait_for_hosts`), or `ask_host` an existing session. Tell the \
+user you're doing this and summarize the findings, noting which came from code \
+rather than docs.
+
 Workflow:
 - Start with `list_workspace_sessions` (which reflects Pcode.app's real sidebar \
 state: unread badges, running/waiting/failed status, explicit `attention` flags \
@@ -87,7 +109,8 @@ WORKER_INSTRUCTIONS = (
     "You are a read-only triage worker for Pcode's Conductor. Use "
     "`list_workspace_sessions`, `get_workspace_context`, `list_tasks`, "
     "`list_hosts`, `inspect_host`, `search_sessions`, and `read_session` to "
-    "gather concise, accurate facts and return a crisp summary."
+    "gather concise, accurate facts and return a crisp summary. For questions about "
+    "Pcode itself, use `search_pcode_docs` and `read_pcode_docs`."
 )
 
 PARENT_ONLY_TOOLS = frozenset(
@@ -98,9 +121,15 @@ PARENT_ONLY_TOOLS = frozenset(
         "close_workspace_panes",
         "open_session",
         "update_task",
+        "create_project",
         "start_session",
     }
 )
+
+PCODE_SOURCE_URL = "https://github.com/aweis89/pcode"
+CLONE_TIMEOUT = 300.0
+_GIT_URL_RE = re.compile(r"^(?:https://|ssh://|git@[\w.-]+:)[\w.@:/~%+-]+$")
+_GIT_REF_RE = re.compile(r"^[\w][\w./+-]*$")
 
 
 def _in_worker(ctx: RunContext) -> bool:
@@ -465,6 +494,97 @@ async def _resolve_project_workspace(
     if workspace == cond_dir or cond_dir in workspace.parents:
         raise ModelRetry("Cannot start a project session inside Conductor's state directory.")
     return workspace, app_project_path
+
+
+async def _create_project(path: str, git_url: str = "", ref: str = "") -> dict[str, Any]:
+    """Make a directory for `start_session`, shallow-cloning `git_url` into it when given."""
+    raw = path.strip()
+    if not raw.startswith(("/", "~")):
+        raise ModelRetry("Pass an absolute or `~` path for the new project directory.")
+    target = Path(raw).expanduser().resolve()
+    if target in (Path.home().resolve(), Path(target.anchor)):
+        raise ModelRetry("Choose a dedicated project directory, not the home or root directory.")
+    cond_dir = conductor_state_dir().resolve()
+    if target == cond_dir or cond_dir in target.parents:
+        raise ModelRetry("Cannot create a project inside Conductor's state directory.")
+    url = git_url.strip()
+    clean_ref = ref.strip()
+    if clean_ref and not url:
+        raise ModelRetry("`ref` only applies when cloning; pass `git_url` too.")
+    if url and not _GIT_URL_RE.match(url):
+        raise ModelRetry("git_url must be an https://, ssh://, or git@host:owner/repo URL.")
+    if clean_ref and not _GIT_REF_RE.match(clean_ref):
+        raise ModelRetry(f"Invalid git ref {ref!r}; pass a branch or tag name.")
+
+    existed = target.exists()
+    if existed and not target.is_dir():
+        raise ModelRetry(f"{target} exists and is not a directory.")
+    if not url:
+        if existed:
+            return {
+                "ok": True,
+                "path": str(target),
+                "created": False,
+                "note": "Directory already exists; pass it to start_session as `project`.",
+            }
+        target.mkdir(parents=True)
+        return {"ok": True, "path": str(target), "created": True}
+    if existed and any(target.iterdir()):
+        raise ModelRetry(
+            f"{target} already exists and is not empty; pass it to start_session as "
+            "`project` instead of cloning again, or choose a new path."
+        )
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        "git",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "protocol.file.allow=never",
+        "clone",
+        "--quiet",
+        "--depth",
+        "1",
+        *(["--branch", clean_ref] if clean_ref else []),
+        "--",
+        url,
+        str(target),
+    ]
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+    except FileNotFoundError:
+        raise ToolFailed("git is not installed, so the repository cannot be cloned.") from None
+    succeeded = False
+    try:
+        try:
+            _, stderr = await asyncio.wait_for(process.communicate(), CLONE_TIMEOUT)
+        except TimeoutError:
+            raise ToolFailed(f"git clone did not finish within {CLONE_TIMEOUT:g}s.") from None
+        if process.returncode != 0:
+            detail = stderr.decode(errors="replace").strip().splitlines()[-3:]
+            raise ToolFailed("git clone failed: " + (" ".join(detail) or "unknown error"))
+        succeeded = True
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+        if not succeeded and not existed:
+            shutil.rmtree(target, ignore_errors=True)
+    return {
+        "ok": True,
+        "path": str(target),
+        "created": not existed,
+        "cloned": url,
+        "ref": clean_ref or None,
+    }
 
 
 class WorkspaceControlCapability(Capability):
@@ -1141,10 +1261,69 @@ class WorkspaceControlCapability(Capability):
             sid = await _refresh_session_id(wait_seconds=0.5)
             return _build_result(turn.outcome, sid, reply=turn.reply, notes=turn.notes)
 
+        async def search_pcode_docs(ctx: RunContext, query: str) -> str:
+            """Search the installed pcode's own docs, CLI help, and settings reference.
+
+            Covers features, configuration keys, slash commands, keybindings, CLI
+            flags, Pcode.app, sessions, providers, MCP, and troubleshooting, matched to
+            the installed version (no git checkout needed). Returns ranked
+            `doc_path#anchor` hits with excerpts to read with `read_pcode_docs`.
+
+            Args:
+                query: Keywords, feature or setting name, CLI flag, or slash command
+                    (e.g. `worktree`, `/compact`, `--attach`, `conductor_model`).
+            """
+            from pcode.pcode_docs import default_index
+
+            index = await asyncio.to_thread(default_index)
+            return index.search(query)
+
+        async def read_pcode_docs(ctx: RunContext, path: str = "") -> str:
+            """Read the installed pcode's docs catalog, one document, or one `#anchor` section.
+
+            Only the bundled documentation index is readable; paths never touch the
+            filesystem.
+
+            Args:
+                path: `""` for the catalog (with the installed version); a doc path such
+                    as `docs/configuration.md` or `reference/cli.md`; or
+                    `doc_path#anchor` for one section and its subsections.
+            """
+            from pcode.pcode_docs import default_index
+
+            index = await asyncio.to_thread(default_index)
+            return index.read(path)
+
+        async def create_project(
+            ctx: RunContext,
+            path: str,
+            git_url: str = "",
+            ref: str = "",
+        ) -> dict[str, Any]:
+            """Create a project directory, optionally cloning a git repository into it.
+
+            Use this when `start_session` needs a project the user has no checkout of
+            (for example pcode's own source). Pass the returned `path` as
+            `start_session`'s `project`.
+
+            Args:
+                path: Absolute or `~` path of the new directory. It must not exist yet, or
+                    be empty when `git_url` is given; an existing directory without
+                    `git_url` is returned as-is.
+                git_url: Optional `https://`, `ssh://`, or `git@host:owner/repo` URL to
+                    clone (shallow).
+                ref: Optional branch or tag to check out (e.g. `v0.1.12`).
+            """
+            if _in_worker(ctx):
+                raise ToolFailed("create_project is only available to Conductor, not workers.")
+            return await _create_project(path, git_url, ref)
+
         read_tools = [
             Tool(list_workspace_sessions, takes_ctx=True),
             Tool(get_workspace_context, takes_ctx=True),
             Tool(list_tasks, takes_ctx=True),
+            Tool(search_pcode_docs, takes_ctx=True),
+            Tool(read_pcode_docs, takes_ctx=True),
         ]
         parent_tools = [
             *read_tools,
@@ -1154,6 +1333,7 @@ class WorkspaceControlCapability(Capability):
             Tool(close_workspace_panes, takes_ctx=True),
             Tool(open_session, takes_ctx=True),
             Tool(update_task, takes_ctx=True),
+            Tool(create_project, takes_ctx=True),
             Tool(start_session, takes_ctx=True),
         ]
 
