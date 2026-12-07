@@ -13101,11 +13101,14 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             controller.workspace.reloadHistory()
             controller.workspace.launcherFocusTrigger += 1
         }
-        controller.showWindow(nil)
-        controller.window?.makeKeyAndOrderFront(nil)
         // A harness launch (scripts/gdbg.py) is driven over the debug socket and
-        // must never pull focus from the app the user is working in.
-        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] == nil {
+        // must never pull focus from, or cover, the app the user is working in.
+        // If the user activates the app themselves later, show it normally.
+        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
+            controller.window?.orderBack(nil)
+        } else {
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
         PCodeStartupTrace.mark("window shown", once: true)

@@ -54,8 +54,9 @@ terminal for the session any more: they use the native composer
 (`PCodeComposer*.swift`), which spawns the host headless with
 `pcode --host --spawn-only` and talks to its socket. `PCODE_NATIVE_COMPOSER=0`
 (or `native_composer off`) brings back the terminal editor card in new panes.
-Launching stays in the background (`PCODE_BACKGROUND_LAUNCH=1`), so the app
-never takes focus from the user; `snap` and `record` still show its window.
+Launching stays in the background (`PCODE_BACKGROUND_LAUNCH=1`): the window
+opens behind the user's windows and never takes focus (Restart Pcode keeps
+it there too); `snap` and `record` still show it.
 Pass `launch --foreground`, or run `activate`, only when a test needs the app
 frontmost.
 

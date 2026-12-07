@@ -347,7 +347,7 @@ enum PCodeRelaunch {
     /// starts it with launchd's, not ours. Unset ones stay unset.
     private static let forwarded = [
         "GHOSTTY_DEBUG_SOCKET", "PCODE_COMMAND", "PCODE_WORKSPACE", "PCODE_SESSION_DIR",
-        "PCODE_HOST_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME",
+        "PCODE_HOST_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "PCODE_BACKGROUND_LAUNCH",
     ]
 
     /// Start a detached helper that waits for this process to exit, then
@@ -369,6 +369,8 @@ enum PCodeRelaunch {
         for key in forwarded {
             if let value = environment[key], !value.isEmpty { args += ["--env", "\(key)=\(value)"] }
         }
+        // A harness-launched test app restarts behind the user's apps too.
+        if let value = environment["PCODE_BACKGROUND_LAUNCH"], !value.isEmpty { args.append("-g") }
 
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
