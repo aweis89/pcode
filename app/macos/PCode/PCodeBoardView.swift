@@ -191,7 +191,7 @@ struct PCodeBoardView: View {
             Button {
                 workspace.summarizeInbox(projectName: projectDisplayName(activeProjectPath))
             } label: {
-                Label("Summarize Inbox", systemImage: "sparkles")
+                Label("Summarize Inbox", systemImage: PCodeConductor.summarizeInboxSystemImage)
                     .font(.caption.weight(.medium))
             }
             .controlSize(.small)
@@ -263,7 +263,7 @@ struct PCodeBoardView: View {
                     Button {
                         workspace.summarizeInbox(projectName: projectDisplayName(activeProjectPath))
                     } label: {
-                        Image(systemName: "sparkles")
+                        Image(systemName: PCodeConductor.summarizeInboxSystemImage)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }

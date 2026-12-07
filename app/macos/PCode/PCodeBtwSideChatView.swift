@@ -1384,8 +1384,9 @@ private struct PCodeBtwThreadPickerPopover: View {
 
 // MARK: - Activity strip clickable /btw pill
 
-/// Clickable `/btw` toggle pill in the composer's status strip: shows running/ready
-/// counts or past thread count, and opens or closes the native side chat on click.
+/// Clickable `/btw` toggle pill in the composer's status strip, always beside the
+/// Thinking toggle in interactive panes so the side chat is discoverable: quiet like
+/// Thinking when idle, orange while open or a thread is running or ready.
 struct PCodeBtwStripPill: View {
     let running: Int
     let ready: Int
@@ -1395,44 +1396,52 @@ struct PCodeBtwStripPill: View {
 
     @State private var hovered = false
 
-    private var label: String {
-        if running > 0 { return "\(running) side running" }
-        if ready > 0 { return "\(ready) side ready" }
-        return threadCount > 1 ? "side · \(threadCount)" : "side"
+    static func label(running: Int, ready: Int, threadCount: Int) -> String {
+        if running > 0 { return "Side · \(running) running" }
+        if ready > 0 { return "Side · \(ready) ready" }
+        return threadCount > 1 ? "Side · \(threadCount)" : "Side"
     }
 
-    private var highlightAccent: Bool {
-        isOpen || running > 0 || ready > 0
+    private var label: String {
+        Self.label(running: running, ready: ready, threadCount: threadCount)
+    }
+
+    private var active: Bool { running > 0 || ready > 0 }
+
+    private var foreground: Color {
+        if isOpen { return .orange }
+        if active { return Color.primary.opacity(0.85) }
+        return Color.secondary.opacity(threadCount > 0 ? 1 : 0.7)
+    }
+
+    private var fill: Color {
+        if isOpen { return Color.orange.opacity(hovered ? 0.22 : 0.16) }
+        if hovered { return Color.primary.opacity(0.10) }
+        return Color.primary.opacity(active || threadCount > 0 ? 0.06 : 0.03)
     }
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(highlightAccent ? Color.orange : Color.secondary.opacity(0.55))
-                    .frame(width: 5, height: 5)
+            HStack(spacing: 3.5) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(active ? Color.orange : foreground)
                 Text(label)
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(isOpen ? Color.orange : (ready > 0 || running > 0 ? Color.primary.opacity(0.85) : Color.secondary))
+                    .foregroundStyle(foreground)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.horizontal, 6.5)
-            .padding(.vertical, 2)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(
-                        isOpen
-                            ? Color.orange.opacity(0.16)
-                            : (hovered ? Color.primary.opacity(0.11) : Color.primary.opacity(0.06))
-                    )
-            )
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule(style: .continuous).fill(fill))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(isOpen ? "Hide side thread (⌃Q)" : "Open side thread (⌃Q)")
-        .accessibilityLabel(label)
+        .accessibilityLabel(isOpen ? "Hide side thread" : "Open side thread")
+        .accessibilityValue(label)
     }
 }
 

@@ -706,30 +706,52 @@ struct PCodeComposerTests {
         #expect(PCodeTaskStripSummary.tooltip(running) == "1/3 · Doing b · Show plan (⇧⌘K)")
         #expect(PCodeTaskStripSummary.tooltip(waiting) == "Plan 1/2 · Show plan (⇧⌘K)")
         #expect(PCodeTaskStripSummary.tooltip(done) == "2/3 · Plan complete · Show plan (⇧⌘K)")
+        // The same click hides the checklist once it is showing.
+        #expect(PCodeTaskStripSummary.tooltip(waiting, isOpen: true) == "Plan 1/2 · Hide plan (⇧⌘K)")
     }
 
-    @Test @MainActor func taskStripSummaryHugsShortTextAndCapsLongText() {
-        let shortItems = [step("a", "completed"), step("b", "in_progress", active: "Build")]
-        let longText = String(repeating: "very long active step description ", count: 6)
-        let longItems = [step("a", "completed"), step("b", "in_progress", active: longText)]
-
-        let shortController = NSHostingController(rootView: PCodeTaskStripSummary(items: shortItems))
-        let longController = NSHostingController(rootView: PCodeTaskStripSummary(items: longItems))
-
-        let shortSize = shortController.sizeThatFits(in: CGSize(width: 600, height: 24))
-        let longSize = longController.sizeThatFits(in: CGSize(width: 600, height: 24))
-        let narrowSize = longController.sizeThatFits(in: CGSize(width: 140, height: 24))
-
-        // Short active text hugs tightly instead of stretching to the cap.
-        #expect(shortSize.width > 0 && shortSize.width < 160)
-        // Long active text fills up to the cap + pill chrome, and shrinks when narrow.
-        #expect(longSize.width > PCodeTaskStripSummary.activeTextMaxWidth)
-        #expect(longSize.width <= PCodeTaskStripSummary.activeTextMaxWidth + 100)
-        #expect(narrowSize.width > 0 && narrowSize.width < longSize.width)
-        #expect(narrowSize.width <= 140.5)
-        for size in [shortSize, longSize, narrowSize] {
-            #expect(size.height > 0 && size.height <= 24)
+    @Test @MainActor func taskStripSummaryKeepsItsWidthWhateverTheStep() {
+        // The meter is `Plan 1/2` over its bar: the step in flight never widens it, so the
+        // strip's pills don't shift as the plan advances.
+        func size(_ items: [PCodePlanItem]) -> CGSize {
+            NSHostingController(rootView: PCodeTaskStripSummary(items: items))
+                .sizeThatFits(in: CGSize(width: 600, height: 24))
         }
+        let longText = String(repeating: "very long active step description ", count: 6)
+        let short = size([step("a", "completed"), step("b", "in_progress", active: "Build")])
+        let long = size([step("a", "completed"), step("b", "in_progress", active: longText)])
+        let waiting = size([step("a", "completed"), step("b", "pending")])
+
+        #expect(short.width > 0 && short.width < 90)
+        #expect(long == short)
+        #expect(waiting == short)
+        #expect(short.height > 0 && short.height <= 24)
+    }
+
+    @Test func planCardNeedsAGutterBesideTheReadingColumn() {
+        typealias Layout = PCodePlanCardLayout
+        let margins = Layout.columnGap + Layout.trailingMargin
+        // A 560pt column centred in the pane leaves (pane - 560) / 2 on each side.
+        func width(pane: CGFloat) -> CGFloat? {
+            Layout.cardWidth(paneWidth: pane, proseMaxX: (pane + 560) / 2)
+        }
+        // Too narrow for a card worth reading: the popover takes over.
+        #expect(width(pane: 700) == nil)
+        #expect(width(pane: 560 + 2 * (margins + Layout.minWidth) - 2) == nil)
+        // From the minimum it takes the gutter it has...
+        #expect(width(pane: 560 + 2 * (margins + Layout.minWidth)) == Layout.minWidth)
+        #expect(width(pane: 1200) == 1200 / 2 - 280 - margins)
+        // ...and stops growing at its reading width.
+        #expect(width(pane: 2400) == Layout.maxWidth)
+    }
+
+    @Test func planCardSitsBesideTheTranscriptColumn() {
+        // The same column the transcript lays prose in: a pane the column fills has no gutter.
+        let typography = PCodeTypography.shared.snapshot
+        let prose = PCodeTranscriptDocumentView.readingMeasures(for: typography).prose
+        #expect(PCodePlanCardLayout.cardWidth(paneWidth: prose + 100, typography: typography) == nil)
+        #expect(PCodePlanCardLayout.cardWidth(paneWidth: prose + 2000, typography: typography)
+            == PCodePlanCardLayout.maxWidth)
     }
 
     @Test func planKeepsTheCurrentStepInView() {
@@ -761,34 +783,115 @@ struct PCodeComposerTests {
 
     @Test func planListIsCappedSoALongPlanScrollsInside() {
         let row = PCodePlanProgress.sectionRowHeight
-        // A short plan is as tall as its rows.
-        #expect(PCodePlanProgress.listHeight(rowCount: 3, tabHeight: 800) == 3 * row)
-        #expect(PCodePlanProgress.listHeight(rowCount: 0, tabHeight: 800) == 0)
-        // A long one gets about a third of the tab...
-        #expect(PCodePlanProgress.listHeight(rowCount: 40, tabHeight: 600) == 216)
-        // ...never less than five rows, however short the tab, nor more than eleven, however tall.
-        #expect(PCodePlanProgress.listHeight(rowCount: 40, tabHeight: 200) == 5 * row)
-        #expect(PCodePlanProgress.listHeight(rowCount: 40, tabHeight: 3000) == 11 * row)
-        // The activity list always keeps most of the tab.
+        // A long plan gets about a third of what it sits beside...
+        #expect(PCodePlanProgress.listCap(besideHeight: 600) == 216)
+        // ...never less than five rows, however short that is, nor more than eleven, however tall.
+        #expect(PCodePlanProgress.listCap(besideHeight: 200) == 5 * row)
+        #expect(PCodePlanProgress.listCap(besideHeight: 3000) == 11 * row)
+        // The activity list (or the transcript) always keeps most of the height.
         for height in stride(from: CGFloat(400), through: 1400, by: 100) {
-            #expect(PCodePlanProgress.listHeight(rowCount: 60, tabHeight: height) <= height * 0.4)
+            #expect(PCodePlanProgress.listCap(besideHeight: height) <= height * 0.4)
         }
     }
 
-    @Test @MainActor func openingThePlanExpandsItOnTheActivityTab() {
-        let state = PCodeInspectorState()
-        state.close()
-        state.isPlanExpanded = false
-        state.activityFilter = .commands
-        let token = state.planRevealToken
+    @Test @MainActor func planKeyTogglesTheChecklistOnlyWithAPlan() {
+        // Cmd+Shift+K asks the pane to show or hide the checklist; with no plan there is
+        // nothing to show, so the key is swallowed.
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        #expect(session.editor.textView.onAction?(.showPlan) == true)
+        #expect(session.planToggleToken == 0)
 
-        state.openPlan()
-        #expect(state.isOpen)
-        #expect(state.activeTab == .activity)
-        #expect(state.isPlanExpanded)
-        #expect(state.planRevealToken != token)
-        // The plan sits above the list whatever it is filtered to.
-        #expect(state.activityFilter == .commands)
+        session.receive("plan_changed", [[["id": "a", "content": "A", "status": "pending"]]], [:])
+        #expect(session.editor.textView.onAction?(.showPlan) == true)
+        #expect(session.planToggleToken == 1)
+
+        // Direct togglePlan() (used by workspace/Conductor shortcuts when focus leaves the composer)
+        // behaves the same way, and conversation_reset clears any pinned card.
+        session.planCardPinned = true
+        session.togglePlan()
+        #expect(session.planToggleToken == 2)
+
+        session.receive("conversation_reset", [], [:])
+        #expect(session.state.plan.isEmpty)
+        #expect(session.planCardPinned == false)
+        session.togglePlan()
+        #expect(session.planToggleToken == 2)
+    }
+
+    @Test func planCardToggleAndResizeStateMachine() {
+        typealias Layout = PCodePlanCardLayout
+        var pinned = false
+        var popover = false
+
+        // Wide toggle pins/unpins the gutter card.
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == true && popover == false)
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == false && popover == false)
+
+        // Narrow toggle opens/closes the popover without touching `pinned`.
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
+        #expect(pinned == false && popover == true)
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
+        #expect(pinned == false && popover == false)
+
+        // Pinned card survives a narrow spell, and widening while the narrow popover is open
+        // dismisses the popover and docks the card (never showing both at once).
+        pinned = true
+        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: false)
+        #expect(pinned == true && popover == false)
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
+        #expect(pinned == true && popover == true)
+        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == true && popover == false)
+
+        // Widening from an unpinned narrow popover promotes it to the docked card cleanly.
+        pinned = false
+        popover = true
+        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == true && popover == false)
+
+        // Even if a click arrives while a popover is still open on a wide pane, clicking
+        // closes the popover instead of flipping `pinned` on.
+        pinned = false
+        popover = true
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == false && popover == false)
+    }
+
+    @Test func planCardListMaxHeightClampsToShortTranscripts() {
+        typealias Layout = PCodePlanCardLayout
+        let chrome = Layout.panelChromeHeight + Layout.bottomMargin + Layout.topMargin
+        // Too short for even chrome: returns 0 so the card hides rather than overflowing.
+        #expect(Layout.cardListMaxHeight(transcriptHeight: chrome) == 0)
+        #expect(Layout.cardListMaxHeight(transcriptHeight: 20) == 0)
+        // Short transcript: clamps below listCap's 5-row floor so it never pushes the tray.
+        #expect(Layout.cardListMaxHeight(transcriptHeight: chrome + 60) == 60)
+        // Tall transcript: matches PCodePlanProgress.listCap.
+        #expect(Layout.cardListMaxHeight(transcriptHeight: 700) == PCodePlanProgress.listCap(besideHeight: 700))
+    }
+
+    @Test @MainActor func sessionPaneEffectiveCanOpenInspectorHonorsHoistedInspector() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(
+            directory: dir,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+        // Default follows showInspector (embedded inspector = true; Peek/Conductor = false).
+        #expect(PCodeSessionPaneView(pane: pane, showInspector: true).effectiveCanOpenInspector == true)
+        #expect(PCodeSessionPaneView(pane: pane, showInspector: false).effectiveCanOpenInspector == false)
+        // Main workspace hoists PCodeInspectorSplit outside PCodeSessionPaneView with showInspector: false.
+        #expect(
+            PCodeSessionPaneView(pane: pane, showInspector: false, canOpenInspector: true)
+                .effectiveCanOpenInspector == true)
     }
 
     @Test func activityRunningCountLeavesThePlanOut() {

@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// The model's plan, in two places that share this file's logic:
-/// - the native composer's status strip shows a compact progress pill (mini bar + `2/7`,
-///   or a green checkmark + `7/7` when complete), there whether or not the Session
+/// The model's plan, in three places that share this file's logic:
+/// - the native composer's status strip shows a compact progress meter (`Plan 2/7` over a
+///   thin bar, like the toolbar's context meter), there whether or not the Session
 ///   Inspector is open;
-/// - the Session Inspector's Activity tab shows the whole checklist, pinned above the
-///   agents and commands (`PCodeInspectorPlanSection`). Clicking the strip opens it.
-/// Fed by the host's `plan_changed` (`PCodeHostClientState.plan`); both hide with no plan.
+/// - clicking it shows the checklist beside the composer (`PCodePlanCard.swift`): a card
+///   in the gutter right of the transcript when there is room, else a popover;
+/// - the Session Inspector's Activity tab shows the checklist pinned above the agents
+///   and commands (`PCodeInspectorPlanSection`).
+/// Fed by the host's `plan_changed` (`PCodeHostClientState.plan`); all hide with no plan.
 ///
 /// Counts, weights and glyphs follow the terminal's task list: `panel_title` (completed
 /// over every step), `plan_sizes.plan_progress`, and `tool_panel.PLAN_ICONS`.
@@ -108,13 +110,11 @@ enum PCodePlanProgress {
     }
 
     static let sectionRowHeight: CGFloat = 24
-    /// How tall the section's step list may get in a tab `tabHeight` tall: its rows when
-    /// they fit, else about a third of the tab (never under five rows' worth, never over
-    /// eleven), so a long plan scrolls inside instead of pushing the activity list away.
-    static func listHeight(rowCount: Int, tabHeight: CGFloat) -> CGFloat {
-        let natural = CGFloat(max(0, rowCount)) * sectionRowHeight
-        let cap = min(11 * sectionRowHeight, max(5 * sectionRowHeight, (tabHeight * 0.36).rounded()))
-        return min(natural, cap)
+    /// How tall a step list may get beside content `height` tall: about a third of it
+    /// (never under five rows' worth, never over eleven), so a long plan scrolls inside
+    /// instead of pushing the activity list away or covering the transcript.
+    static func listCap(besideHeight height: CGFloat) -> CGFloat {
+        min(11 * sectionRowHeight, max(5 * sectionRowHeight, (height * 0.36).rounded()))
     }
 
     /// `tool_panel.PLAN_ICONS`, with `ACTIVE_TASK_ICON` for the running step.
@@ -156,66 +156,73 @@ enum PCodePlanProgress {
     }
 }
 
-/// The strip's compact plan pill: progress bar (or checkmark when complete) and count,
-/// with the active step in the hover tooltip. Clicking opens the plan in the Session Inspector.
+/// The strip's plan meter: `Plan 2/7` with the progress bar hanging under it, the twin of
+/// the toolbar's context meter below. Its width only changes with the count's digits; the
+/// step in flight is in the tooltip and the checklist, which a click shows or hides.
 struct PCodeTaskStripSummary: View {
-    /// Generous: the strip's other items outrank the pill, so it only reaches this when the
-    /// row has room to spare, and shrinks (truncating the step) when it doesn't.
-    static let activeTextMaxWidth: CGFloat = 440
+    private static let barHeight: CGFloat = 2.5
 
     let items: [PCodePlanItem]
-    /// Nil in a pane that isn't interactive (a peek): the pill is then just a label.
-    var onOpen: (() -> Void)?
+    /// The checklist is showing (card or popover), so the meter stays lit.
+    var isOpen = false
+    /// Nil where the meter is only a picture (a snapshot pane).
+    var onToggle: (() -> Void)?
 
     @State private var hovered = false
 
     var body: some View {
         let complete = PCodePlanProgress.isComplete(items)
-        Button { onOpen?() } label: {
-            HStack(spacing: 5) {
-                if complete {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(Color.green.opacity(0.9))
-                        .accessibilityHidden(true)
-                } else {
-                    PCodePlanProgressBar(fraction: PCodePlanProgress.fraction(items) ?? 0)
-                        .frame(width: 28, height: 3)
-                        .accessibilityHidden(true)
-                }
-                Text(PCodePlanProgress.countLabel(items))
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                if !complete, let activeText = PCodePlanProgress.current(items) {
-                    PCodeCappedWidthLayout(maxWidth: Self.activeTextMaxWidth) {
-                        Text("· \(activeText)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
+        let done = Color.green.opacity(0.9)
+        let meter = HStack(spacing: 4) {
+            if complete {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(done)
+                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 1.5)
-            .background(Capsule(style: .continuous).fill(Color.primary.opacity(hovered ? 0.10 : 0.06)))
-            .contentShape(Capsule())
+            Text("Plan \(PCodePlanProgress.countLabel(items))")
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(isOpen || hovered ? .primary : .secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 && onOpen != nil }
-        .help(Self.tooltip(items))
-        .accessibilityLabel(Self.accessibilityLabel(items))
-        .accessibilityHint("Opens the plan in the Session Inspector")
+        // An overlay, as in the context meter, so the text stays on the strip's
+        // centre line with the pills beside it.
+        .overlay(alignment: .bottom) {
+            PCodePlanProgressBar(
+                fraction: PCodePlanProgress.fraction(items) ?? 0,
+                tint: complete ? done : .accentColor)
+                .frame(height: Self.barHeight)
+                .offset(y: Self.barHeight + 2)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 4)
+        // The whole height of the strip takes the click, not just the glyphs.
+        .frame(height: PCodeDock.statusStripHeight)
+        .contentShape(Rectangle())
+
+        if let onToggle {
+            Button(action: onToggle) { meter }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 }
+                .help(Self.tooltip(items, isOpen: isOpen))
+                .accessibilityLabel(Self.accessibilityLabel(items))
+                .accessibilityValue(isOpen ? "expanded" : "collapsed")
+                .accessibilityHint(isOpen ? "Hides the steps" : "Shows the steps")
+        } else {
+            meter
+                .help(Self.tooltip(items, isOpen: isOpen))
+                .accessibilityLabel(Self.accessibilityLabel(items))
+        }
     }
 
-    static func tooltip(_ items: [PCodePlanItem]) -> String {
+    static func tooltip(_ items: [PCodePlanItem], isOpen: Bool = false) -> String {
+        let action = "\(isOpen ? "Hide" : "Show") plan (⇧⌘K)"
         let count = PCodePlanProgress.countLabel(items)
         if let headline = PCodePlanProgress.headline(items) {
-            return "\(count) · \(headline) · Show plan (⇧⌘K)"
+            return "\(count) · \(headline) · \(action)"
         }
-        return "Plan \(count) · Show plan (⇧⌘K)"
+        return "Plan \(count) · \(action)"
     }
 
     static func accessibilityLabel(_ items: [PCodePlanItem]) -> String {
@@ -225,39 +232,16 @@ struct PCodeTaskStripSummary: View {
     }
 }
 
-/// Caps a single child's width at `maxWidth` without stretching shorter content to fill it.
-/// Plain `.frame(maxWidth:)` expands up to `maxWidth` when given extra room in a priority
-/// `HStack`, which leaves empty trailing padding inside a right-anchored pill.
-private struct PCodeCappedWidthLayout: Layout {
-    let maxWidth: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let cap = max(0, maxWidth)
-        let clampedWidth = proposal.width.map { min($0, cap) } ?? cap
-        return child.sizeThatFits(ProposedViewSize(width: clampedWidth, height: proposal.height))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard let child = subviews.first else { return }
-        let width = min(bounds.width, max(0, maxWidth))
-        child.place(
-            at: CGPoint(x: bounds.minX, y: bounds.midY),
-            anchor: .leading,
-            proposal: ProposedViewSize(width: width, height: bounds.height)
-        )
-    }
-}
-
 struct PCodePlanProgressBar: View {
     let fraction: Double
+    var tint: Color = .accentColor
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.12))
-                Capsule().fill(Color.accentColor)
+                Capsule().fill(tint)
                     .frame(width: max(0, min(1, fraction)) * geometry.size.width)
             }
         }
