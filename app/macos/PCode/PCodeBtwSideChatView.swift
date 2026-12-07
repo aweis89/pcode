@@ -734,10 +734,9 @@ struct PCodeBtwSideChatCard: View {
 
     /// One click to a fresh side thread; the existing ones stay in the switcher.
     private var newThreadButton: some View {
+        // `startNewBtwThread` closes completions and focuses the input itself.
         PCodeBtwNewThreadButton(color: foreground, isDark: isDark) {
-            session.btwCompletion.close()
             session.startNewBtwThread()
-            focusInput()
         }
         .disabled(isNewThread)
         .opacity(isNewThread ? 0.4 : 1)
@@ -1457,17 +1456,20 @@ private struct PCodeBtwNewThreadButton: View {
     let isDark: Bool
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @State private var hovered = false
 
     var body: some View {
+        // Clicking disables it under the pointer, so hover alone would leave it lit.
+        let lit = hovered && isEnabled
         Button(action: action) {
             Image(systemName: "plus.bubble")
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(color.opacity(hovered ? 0.85 : 0.5))
+                .foregroundStyle(color.opacity(lit ? 0.85 : 0.5))
                 .frame(width: 22, height: 20)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(color.opacity(hovered ? (isDark ? 0.10 : 0.07) : 0))
+                        .fill(color.opacity(lit ? (isDark ? 0.10 : 0.07) : 0))
                 )
                 .contentShape(Rectangle())
         }
