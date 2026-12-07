@@ -4345,8 +4345,9 @@ def test_prune_host_logs_moves_legacy_logs_and_drops_old_dead_ones(tmp_path):
 
     prune_host_logs(tmp_path, now=now)
 
-    assert not list(tmp_path.glob("????????.log"))
-    assert sorted(p.name for p in logs.glob("*.log")) == ["aaaa0002.log", "aaaa0003.log"]
+    # A live host's log stays where its entry says it is.
+    assert [p.name for p in tmp_path.glob("????????.log")] == ["aaaa0003.log"]
+    assert sorted(p.name for p in logs.glob("*.log")) == ["aaaa0002.log"]
     assert (tmp_path / "notes.log").exists()
     assert host_log_path("aaaa0002", tmp_path) == logs / "aaaa0002.log"
 

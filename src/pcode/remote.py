@@ -997,9 +997,10 @@ async def restart_entry(
     directory = directory or host_dir()
     # Spawning creates the log, before the old host exits; a host still running
     # older code writes its successor's log beside the status files.
-    log = host_log_path(successor, directory)
-    if not log.exists() and (legacy := legacy_host_log_path(successor, directory)).exists():
-        log = legacy
+    # Legacy first: a prune elsewhere only ever moves a log from there into `logs/`.
+    log = legacy_host_log_path(successor, directory)
+    if not log.exists():
+        log = host_log_path(successor, directory)
     if not log.exists():
         raise HostError(
             f"it stopped but could not start its successor; see {entry.log}."

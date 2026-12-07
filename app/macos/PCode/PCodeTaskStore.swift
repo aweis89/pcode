@@ -964,6 +964,9 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
 
     private func openRootSourceIfNeeded() {
         guard rootSource == nil else { return }
+        // The stores create it on first write anyway; creating it now means that
+        // first write is seen at once instead of on the next poll.
+        try? FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         let fd = Darwin.open(rootDirectory.path, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(

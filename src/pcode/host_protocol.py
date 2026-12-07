@@ -162,9 +162,13 @@ def prune_host_logs(directory: Path | None = None, *, now: float | None = None) 
         return
     with contextlib.suppress(OSError):
         for entry in os.scandir(directory):
-            if _HOST_LOG_NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
-                with contextlib.suppress(OSError):
-                    os.replace(entry.path, logs / entry.name)
+            if not _HOST_LOG_NAME.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False):
+                continue
+            # A running host's entry names this path; it moves once the host is gone.
+            if (directory / f"{entry.name[:-4]}.json").exists():
+                continue
+            with contextlib.suppress(OSError):
+                os.replace(entry.path, logs / entry.name)
     with contextlib.suppress(OSError):
         for entry in os.scandir(logs):
             if not _HOST_LOG_NAME.fullmatch(entry.name):
