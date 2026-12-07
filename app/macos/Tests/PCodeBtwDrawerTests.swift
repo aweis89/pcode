@@ -17,6 +17,15 @@ struct PCodeBtwDrawerTests {
         return state
     }
 
+    @Test func stripPillLabelReflectsSideActivity() {
+        typealias Pill = PCodeBtwStripPill
+        #expect(Pill.label(running: 0, ready: 0, threadCount: 0) == "Side")
+        #expect(Pill.label(running: 0, ready: 0, threadCount: 1) == "Side")
+        #expect(Pill.label(running: 0, ready: 0, threadCount: 3) == "Side · 3")
+        #expect(Pill.label(running: 0, ready: 2, threadCount: 3) == "2 side ready")
+        #expect(Pill.label(running: 1, ready: 2, threadCount: 3) == "1 side running")
+    }
+
     @Test func decodesAsideStateFields() throws {
         let state = try #require(PCodeAsideState(json: Self.stateJSON()))
         #expect(state.id == "a1")

@@ -1403,9 +1403,12 @@ private struct PCodeNativeActivityStrip: View {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
+    /// Always offered in interactive panes so `/btw` is discoverable; a static picture
+    /// shows it only when there is side activity to report.
     private var showsBtwPill: Bool {
         !session.isConductor
-            && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen)
+            && (interactive || status.btwRunning > 0 || status.btwReady > 0
+                || session.btwThreadCount > 0 || btwDrawer.isOpen)
     }
 
     private var showsJobsPill: Bool {
@@ -1463,7 +1466,7 @@ private struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty || showsJobsPill || showsBtwPill || !tasks.isEmpty || mcp.shouldShowIndicator {
+            if !activityBadges.isEmpty || showsJobsPill || !tasks.isEmpty || mcp.shouldShowIndicator {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -1489,18 +1492,6 @@ private struct PCodeNativeActivityStrip: View {
                         .allowsHitTesting(interactive && onOpenCommand != nil)
                     }
 
-                    if showsBtwPill {
-                        PCodeBtwStripPill(
-                            running: status.btwRunning,
-                            ready: status.btwReady,
-                            threadCount: session.btwThreadCount,
-                            isOpen: btwDrawer.isOpen
-                        ) {
-                            session.toggleBtw()
-                        }
-                        .allowsHitTesting(interactive)
-                    }
-
                     if !tasks.isEmpty {
                         PCodeTaskStripSummary(items: tasks, isOpen: planShown, onToggle: onTogglePlan)
                             .allowsHitTesting(onTogglePlan != nil)
@@ -1523,6 +1514,21 @@ private struct PCodeNativeActivityStrip: View {
                     }
                 }
                 .layoutPriority(0.5)
+            }
+
+            // Left of Thinking so its changing width grows into free space instead of
+            // shifting the Thinking toggle pinned at the trailing edge.
+            if showsBtwPill {
+                PCodeBtwStripPill(
+                    running: status.btwRunning,
+                    ready: status.btwReady,
+                    threadCount: session.btwThreadCount,
+                    isOpen: btwDrawer.isOpen
+                ) {
+                    session.toggleBtw()
+                }
+                .allowsHitTesting(interactive)
+                .layoutPriority(0.85)
             }
 
             if interactive {
