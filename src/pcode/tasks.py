@@ -669,7 +669,9 @@ def board_status(task: Task, host, blocked: bool = False) -> str:
     Mirrors `PCodeTaskBoard.buildColumns` (PCodeTaskStore.swift): a claimed task
     is "running" while its session works and otherwise one of `NEEDS_YOU`.
     `host` is the `HostEntry` running (or remembered as stopped with) the task's
-    session, or None when no host has it.
+    session, or None when no host has it. Unlike the app, a session with no
+    host is not read from disk, so one whose host crashed shows "review"
+    where the board says "failed".
     """
     if task.done:
         return "done"
@@ -680,7 +682,7 @@ def board_status(task: Task, host, blocked: bool = False) -> str:
             return "waiting"
         if host.state in ("starting", "working"):
             return "running"
-        if host.outcome == "failed":
+        if host.outcome in ("failed", "interrupted"):  # `isFailedOutcome` in the app
             return "failed"
         return "unread" if host.unseen else "review"
     if blocked:

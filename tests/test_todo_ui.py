@@ -25,6 +25,7 @@ def host(**fields) -> HostEntry:
         # Parked on the user beats working, as in the app.
         (host(state="working", waiting_for_user=True), "waiting"),
         (host(state="idle", outcome="failed"), "failed"),
+        (host(state="idle", outcome="interrupted", unseen=True), "failed"),
         (host(state="idle", outcome="done", unseen=True), "unread"),
         (host(state="stopped", outcome="done", unseen=True), "unread"),
         (host(state="idle", outcome="done"), "review"),
@@ -145,3 +146,43 @@ def test_open_action_shows_the_task_session(app, monkeypatch):
 
     assert forgotten == ["sess-1"]
     app.open_saved_session.assert_awaited_once_with("sess-1", app.active_session_id())
+
+
+class _Popup:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def test_edit_action_runs_the_editor_on_the_task_file(app, monkeypatch):
+    store = TaskStore(app.workspace)
+    task = store.create("Ship it")
+    ran = []
+
+    def fake_run(command, **kwargs):
+        ran.append(command)
+        path = store.task_path(task.id)
+        path.write_text(path.read_text().replace("Ship it", "Ship it today"))
+
+    monkeypatch.setenv("VISUAL", "myeditor --wait")
+    monkeypatch.setattr("pcode.app.subprocess.run", fake_run)
+    monkeypatch.setattr(app, "popup", lambda *args, **kwargs: _Popup())
+
+    asyncio.run(app._todo_action("edit", task, "backlog", store, None, None))
+
+    assert ran == [["myeditor", "--wait", str(store.task_path(task.id))]]
+    assert store.get(task.id).title == "Ship it today"
+
+
+def test_open_action_on_this_session_skips_the_leaving_check(app, monkeypatch):
+    store = TaskStore(app.workspace)
+    task = store.bind_session(store.create("Ship it").id, "sess-1")
+    monkeypatch.setattr(app, "active_session_id", lambda: "sess-1")
+    monkeypatch.setattr(app, "check_leaving", lambda command: pytest.fail("checked leaving"))
+    app.open_saved_session = AsyncMock()
+
+    asyncio.run(app._todo_action("open", task, "running", store, None, None))
+
+    app.open_saved_session.assert_awaited_once_with("sess-1", "sess-1")

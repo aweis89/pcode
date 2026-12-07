@@ -1692,9 +1692,9 @@ class PreviewApp:
                     # on the full screen, while this popup still holds the lock.
                     surface.leave_native()
                     async with surface.full_screen():
-                        editor_error = await self._run_editor(command, stack)
+                        editor_error = await self._run_popup_editor(command, stack)
                 elif command is not None:
-                    editor_error = await self._run_editor(command, stack)
+                    editor_error = await self._run_popup_editor(command, stack)
         if url is None:
             return
         if editor_error is not None:
@@ -1710,7 +1710,7 @@ class PreviewApp:
             return
         self.transcript.flash(f"Opened {url}")
 
-    async def _run_editor(self, command: list[str], stack: ExitStack) -> str | None:
+    async def _run_popup_editor(self, command: list[str], stack: ExitStack) -> str | None:
         """Open a file in $EDITOR in the popup's terminal; an error, or None."""
         from pcode.popup_surface import terminal_fds
 
@@ -3349,7 +3349,9 @@ class PreviewApp:
 
         self.todo_requested = False
         store = TaskStore(self.workspace)
-        all_tasks = store.list(include_done=True)
+        # Archived tasks still block (`active_blockers`), but are not listed.
+        known = store.list(include_done=True, include_archived=True)
+        all_tasks = [task for task in known if not task.archived]
         if not all_tasks:
             self.transcript.note("No tasks yet. Add one with `/todo <title>`.")
             return
@@ -3360,7 +3362,7 @@ class PreviewApp:
                 lambda: list_stopped(session_dir=self.session_dir) + list_hosts()
             )
             hosts = {entry.session_id: entry for entry in entries if entry.session_id}
-        blockers = {task.id: store.active_blockers(task, all_tasks) for task in all_tasks}
+        blockers = {task.id: store.active_blockers(task, known) for task in all_tasks}
         statuses = {
             task.id: board_status(task, hosts.get(task.session_id), bool(blockers[task.id]))
             for task in all_tasks
@@ -3390,7 +3392,7 @@ class PreviewApp:
             return
 
         status = statuses.get(task.id, "")
-        actions = todo_ui.actions(task, blocked=bool(store.active_blockers(task)))
+        actions = todo_ui.actions(task, blocked=bool(store.active_blockers(task, known)))
         try:
             async with self.popup(output, session, title=task.title) as surface:
                 chosen = await surface.pick(
@@ -3419,9 +3421,10 @@ class PreviewApp:
         elif action == "edit":
             await self._edit_task(task, store, output, session)
         elif action == "open":
-            self.check_leaving("/todo")
-            # A host that stopped before anyone saw its result is listed until opened.
-            forget_stopped(task.session_id)
+            if task.session_id != self.active_session_id():
+                self.check_leaving("/todo")
+                # A host that stopped before anyone saw its result is listed until opened.
+                forget_stopped(task.session_id)
             await self.open_saved_session(task.session_id, self.active_session_id())
         elif action == "toggle_ready":
             updated = store.update(task.id, ready=not task.ready)
@@ -3458,18 +3461,29 @@ class PreviewApp:
     async def _edit_task(self, task, store, output, session) -> None:
         """Open the task's Markdown file in $EDITOR, then check it still parses."""
         from pcode.links import editor_command
+        from pcode.tasks import TaskError
 
-        command = editor_command(store.task_path(task.id), None)
+        path = store.task_path(task.id)
+        try:
+            command = editor_command(path, None)
+        except RuntimeError as error:
+            self.transcript.error(f"Could not edit {task.id}: {error}")
+            return
         with ExitStack() as stack:
             try:
                 async with self.popup(output, session, title=task.title):
-                    error = await self._run_editor(command, stack)
+                    error = await self._run_popup_editor(command, stack)
             except _PopupSuperseded:
                 return
         if error is not None:
             self.transcript.error(f"Could not edit {task.id}: {error}")
             return
-        edited = store.get(task.id)
+        try:
+            edited = store.get(task.id)
+        except TaskError as error:
+            # `TaskStore.list` skips a file that does not parse: say where it is.
+            self.transcript.error(f"{error} Fix it in {path} or `/todo` will not list it.")
+            return
         self.transcript.note(f"Saved {edited.id}: {edited.title}")
 
     def quit(self, argument: str) -> None:
