@@ -3049,12 +3049,22 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// Normalized path of the project currently displayed in the main window (the open Board's
+    /// project when visible, otherwise the selected session pane's project).
+    var activeWindowProjectPath: String? {
+        PCodeConductor.resolveActiveWindowProject(
+            showingBoard: showingBoard,
+            boardPath: showingBoard ? effectiveBoardProjectPath : nil,
+            selectedPanePath: selectedPane.map { projectPath(for: $0) }
+        )
+    }
+
     /// Open Conductor pre-scoped to `projectPath` and its resolved account profile.
     @MainActor
     func openConductor(forProject projectPath: String) {
         let normalized = Self.normalizePath(projectPath)
         guard !normalized.isEmpty else {
-            showConductor()
+            showConductor(followActiveProject: true)
             return
         }
         PCodeProfileStore.shared.reload()
@@ -3075,17 +3085,7 @@ final class PCodeWorkspace: ObservableObject {
         conductorSelectedProjectPath = nil
         if conductorScope == .currentProject {
             // Keep `.currentProject` only if the main window's active pane/board belongs to the new profile.
-            let windowProject: String? = {
-                if let pane = selectedPane {
-                    let path = projectPath(for: pane)
-                    if !path.isEmpty { return path }
-                }
-                if showingBoard, !effectiveBoardProjectPath.isEmpty {
-                    return effectiveBoardProjectPath
-                }
-                return nil
-            }()
-            let matchesNewProfile = windowProject.map {
+            let matchesNewProfile = activeWindowProjectPath.map {
                 PCodeProfileStore.shared.profile(forProject: $0).id == resolved
             } ?? false
             if !matchesNewProfile {
@@ -3291,12 +3291,12 @@ final class PCodeWorkspace: ObservableObject {
         if showingConductor {
             dismissConductor()
         } else {
-            showConductor()
+            showConductor(followActiveProject: true)
         }
     }
 
     @MainActor
-    func showConductor() {
+    func showConductor(followActiveProject: Bool = false) {
         if isConductorPoppedOut, let controller = conductorWindowController {
             controller.present()
             return
@@ -3305,7 +3305,20 @@ final class PCodeWorkspace: ObservableObject {
             conductorPreviousResponder = window?.firstResponder
         }
         PCodeProfileStore.shared.reload()
-        if PCodeProfileStore.shared.profile(id: conductorProfileID) == nil {
+        if followActiveProject {
+            let target = PCodeConductor.resolveGlobalOpenTarget(
+                currentProfileID: conductorProfileID,
+                activeWindowProjectPath: activeWindowProjectPath,
+                isConductorRunning: isConductorRunning,
+                config: PCodeProfileStore.shared.config
+            )
+            if target.profileID != conductorProfileID {
+                setConductorProfile(target.profileID)
+            }
+            if target.clearExplicitProject {
+                conductorSelectedProjectPath = nil
+            }
+        } else if PCodeProfileStore.shared.profile(id: conductorProfileID) == nil {
             setConductorProfile(PCodeProfile.defaultID)
         }
         peek.dismiss(restoreFocus: false)

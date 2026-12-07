@@ -304,8 +304,54 @@ enum PCodeConductor {
         return groups.filter { profileStore.profile(forProject: $0.path).id == targetID }
     }
 
+    /// Choose the project currently displayed in the main window:
+    /// open Board's project when the Board is visible, otherwise the selected session pane's project.
+    static func resolveActiveWindowProject(
+        showingBoard: Bool,
+        boardPath: String?,
+        selectedPanePath: String?
+    ) -> String? {
+        if showingBoard, let boardPath, !boardPath.isEmpty {
+            return PCodeWorkspace.normalizePath(boardPath)
+        }
+        if let selectedPanePath, !selectedPanePath.isEmpty {
+            return PCodeWorkspace.normalizePath(selectedPanePath)
+        }
+        return nil
+    }
+
+    struct GlobalOpenTarget: Equatable {
+        /// Profile ID Conductor should use when opened globally.
+        let profileID: UUID
+        /// Whether any explicit folder/dropdown project pin (`conductorSelectedProjectPath`)
+        /// should be cleared so `.currentProject` tracks the active project instead of a stale pin.
+        let clearExplicitProject: Bool
+    }
+
+    /// Decide which profile Conductor should open with from the global toggle/button (`⌥⌘K` / titlebar).
+    ///
+    /// When Conductor is idle and the main window has an active project (open Board or selected pane),
+    /// follow that project's profile and clear any stale explicit folder pin. While a turn is running
+    /// in Conductor, keep the current profile and pin intact instead of interrupting an in-flight turn.
+    static func resolveGlobalOpenTarget(
+        currentProfileID: UUID,
+        activeWindowProjectPath: String?,
+        isConductorRunning: Bool,
+        config: PCodeProfilesConfig
+    ) -> GlobalOpenTarget {
+        let fallbackProfileID = config.profile(id: currentProfileID)?.id ?? PCodeProfile.defaultID
+        guard !isConductorRunning,
+              let activePath = activeWindowProjectPath,
+              !activePath.isEmpty
+        else {
+            return GlobalOpenTarget(profileID: fallbackProfileID, clearExplicitProject: false)
+        }
+        let targetProfileID = config.resolve(forPath: activePath).profile.id
+        return GlobalOpenTarget(profileID: targetProfileID, clearExplicitProject: true)
+    }
+
     /// Choose the active project path within a profile's eligible projects:
-    /// explicit dropdown choice > selected pane > open board > first eligible project.
+    /// explicit dropdown choice > open board > selected pane > first eligible project.
     static func resolveFocusedProject(
         eligible: [PCodeProjectGroup],
         explicitPath: String?,
@@ -317,12 +363,12 @@ enum PCodeConductor {
             let norm = PCodeWorkspace.normalizePath(explicitPath)
             if eligiblePaths.contains(norm) { return norm }
         }
-        if let selectedPanePath, !selectedPanePath.isEmpty {
-            let norm = PCodeWorkspace.normalizePath(selectedPanePath)
-            if eligiblePaths.contains(norm) { return norm }
-        }
         if let boardPath, !boardPath.isEmpty {
             let norm = PCodeWorkspace.normalizePath(boardPath)
+            if eligiblePaths.contains(norm) { return norm }
+        }
+        if let selectedPanePath, !selectedPanePath.isEmpty {
+            let norm = PCodeWorkspace.normalizePath(selectedPanePath)
             if eligiblePaths.contains(norm) { return norm }
         }
         return eligible.first?.path
