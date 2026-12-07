@@ -5439,7 +5439,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         switch state {
         case .active: return CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         case .inactiveVisible: return CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-        case .hidden: return CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
+        // Not below 20 Hz: a tick's `dt` is capped at 0.05 s, so slower ticks would
+        // slow the reveal down instead of stepping it further.
+        case .hidden: return CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         }
     }
 
