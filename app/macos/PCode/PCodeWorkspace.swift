@@ -10579,6 +10579,7 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     /// opening the menu never tears down its own SwiftUI `Menu` anchor.
     @State private var hoverControlsMounted = false
     @State private var hoverControlsWidth: CGFloat = 0
+    @State private var trailingSlotWidth: CGFloat = 18
     /// The SF Symbol of the hover button under the pointer.
     @State private var hoveredButton: String?
 
@@ -10609,9 +10610,12 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     }
 
     @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat) -> some View {
+        // The trailing status/unread slots sit outside the masked label; only fade the
+        // portion of the hover overlay that actually reaches over `labelContent`.
+        let overlapWidth = max(0, effectiveHoverControlsWidth - trailingSlotWidth - 5)
         if let stops = PCodeSidebarRowLayout.hoverFadeStops(
             contentWidth: contentWidth,
-            overlayWidth: effectiveHoverControlsWidth,
+            overlayWidth: overlapWidth,
             fadeWidth: PCodeSidebarRowLayout.rootHoverFadeWidth
         ) {
             LinearGradient(
@@ -10630,38 +10634,52 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     }
 
     var body: some View {
-        let headerRow = HStack(spacing: 5) {
+        let labelContent = HStack(spacing: 5) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                .frame(width: 10)
+            Image(systemName: isCollapsed ? "folder" : "folder.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text(group.name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let profileName = nonDefaultProfileName {
+                Text(profileName)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(0.08))
+                    )
+                    .help("Profile: \(profileName)")
+            }
+            Spacer(minLength: 4)
+        }
+
+        HStack(spacing: 5) {
             // Use `onTapGesture` rather than a plain `Button` so dragging anywhere on the
             // folder header immediately begins `.onDrag` instead of being swallowed by a
-            // button press-tracking gesture.
-            HStack(spacing: 5) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                    .frame(width: 10)
-                Image(systemName: isCollapsed ? "folder" : "folder.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text(group.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let profileName = nonDefaultProfileName {
-                    Text(profileName)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color.primary.opacity(0.08))
-                        )
-                        .help("Profile: \(profileName)")
+            // button press-tracking gesture. Keep the tap/accessibility wrapper and the
+            // trailing `PCodeRunningDot` outside the hover `.mask` branch so hovering never
+            // recreates `NSViewRepresentable` or masks a 30fps `CABasicAnimation`.
+            Group {
+                if hovering {
+                    labelContent.mask {
+                        GeometryReader { proxy in
+                            hoverFadeGradient(contentWidth: proxy.size.width)
+                        }
+                    }
+                } else {
+                    labelContent
                 }
-                Spacer(minLength: 4)
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: onToggle)
@@ -10676,45 +10694,39 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
             .accessibilityAction(named: Text("New session in \(group.name)"), onNewSession)
             .accessibilityAction(named: Text("New schedule in \(group.name)"), onNewSchedule)
 
-            if group.hasRunning || group.hasWaiting || group.hasFailed {
-                HStack(spacing: 4) {
-                    if group.hasRunning {
-                        PCodeRunningDot().frame(width: 12, height: 12)
-                    }
-                    if group.hasWaiting {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                            .help("Waiting for your input")
-                            .accessibilityLabel("Waiting for input")
-                    }
-                    if group.hasFailed {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 6, height: 6)
-                            .help("Failed or incomplete turn")
-                            .accessibilityLabel("Failed or incomplete turn")
+            HStack(spacing: 5) {
+                if group.hasRunning || group.hasWaiting || group.hasFailed {
+                    HStack(spacing: 4) {
+                        if group.hasRunning {
+                            PCodeRunningDot().frame(width: 12, height: 12)
+                        }
+                        if group.hasWaiting {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 6, height: 6)
+                                .help("Waiting for your input")
+                                .accessibilityLabel("Waiting for input")
+                        }
+                        if group.hasFailed {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 6, height: 6)
+                                .help("Failed or incomplete turn")
+                                .accessibilityLabel("Failed or incomplete turn")
+                        }
                     }
                 }
-                .opacity(hovering ? 0 : 1)
+
+                // Unread pill stays in flow so the folder name keeps full width when unhovered.
+                PCodeUnreadCountPill(count: unreadCount)
+                    .help(PCodeUnread.countDescription(unreadCount))
+                    .frame(minWidth: 18, alignment: .trailing)
             }
-
-            // Unread pill stays in flow so the folder name keeps full width when unhovered.
-            PCodeUnreadCountPill(count: unreadCount)
-                .help(PCodeUnread.countDescription(unreadCount))
-                .opacity(hovering ? 0 : 1)
-                .frame(minWidth: 18, alignment: .trailing)
-        }
-
-        Group {
-            if hovering {
-                headerRow.mask {
-                    GeometryReader { proxy in
-                        hoverFadeGradient(contentWidth: proxy.size.width)
-                    }
+            .opacity(hovering ? 0 : 1)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if abs(width - trailingSlotWidth) > 0.5 {
+                    trailingSlotWidth = width
                 }
-            } else {
-                headerRow
             }
         }
         // Mount hover controls only while hovered (and while their … menu is open) so each

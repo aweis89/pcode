@@ -650,6 +650,27 @@ struct PCodeScheduleStoreTests {
         #expect(draft.problem(requiresTitle: false) == nil)
     }
 
+    @Test func effortPillStaysVisibleWhenEffortSetAndClearsOnlyForUnsupportedModels() {
+        // Supported model shows the pill even when effort is inherited (empty).
+        #expect(PCodeTaskEffortPill.showsPill(effectiveModel: "anthropic:claude-opus-5-5", effort: ""))
+        // Unsupported or unknown/unqualified model hides the pill when no effort is set...
+        #expect(!PCodeTaskEffortPill.showsPill(effectiveModel: "", effort: ""))
+        #expect(!PCodeTaskEffortPill.showsPill(effectiveModel: "anthropic:claude-haiku-4-5", effort: ""))
+        // ...but keeps an explicitly set effort visible so the user can see or clear it.
+        #expect(PCodeTaskEffortPill.showsPill(effectiveModel: "", effort: "high"))
+        #expect(PCodeTaskEffortPill.showsPill(effectiveModel: "claude-opus-5-5", effort: "high"))
+        #expect(PCodeTaskEffortPill.showsPill(effectiveModel: "anthropic:claude-haiku-4-5", effort: "high"))
+
+        // Switching to a known unsupported model clears effort; switching to a supported
+        // model or clearing to an unknown project default preserves it.
+        #expect(PCodeTaskEffortPill.effortAfterModelChange(
+            currentEffort: "high", resolvedModel: "anthropic:claude-haiku-4-5") == "")
+        #expect(PCodeTaskEffortPill.effortAfterModelChange(
+            currentEffort: "high", resolvedModel: "anthropic:claude-opus-5-5") == "high")
+        #expect(PCodeTaskEffortPill.effortAfterModelChange(
+            currentEffort: "high", resolvedModel: "") == "high")
+    }
+
     @MainActor
     @Test func synchronousRunnerCallbackDoesNotDoubleStartLaterProjects() {
         let now = Self.date("2026-12-06T21:00:00Z")
