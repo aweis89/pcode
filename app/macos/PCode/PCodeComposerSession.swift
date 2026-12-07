@@ -1782,8 +1782,14 @@ final class PCodeComposerSession: ObservableObject {
         wantsFocus = false
     }
 
+    /// Whether the composer may take the keyboard now; a refusal keeps the request pending
+    /// until the next `focus()` or window change. Conductor uses it while its card is parked.
+    var canTakeFocus: (() -> Bool)?
+
     private func focusIfWanted() {
-        guard wantsFocus, editorMade, let window = editor.textView.window else { return }
+        guard wantsFocus, editorMade, let window = editor.textView.window,
+              canTakeFocus?() ?? true
+        else { return }
         wantsFocus = false
         window.makeFirstResponder(editor.textView)
     }
