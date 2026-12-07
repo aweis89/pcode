@@ -160,7 +160,8 @@ struct PCodeInspectorModelsTests {
 
         let anchor = try #require(before.contentAnchor(atY: viewportTop))
         #expect(anchor.offset == 40)
-        // The preview becoming its finished edit is the same section, five rows taller.
+        // The preview, once handed off to its call, and its finished edit are the same section.
+        // Here the finished one is five rows taller.
         #expect(PCodeDiffLayoutSnapshot.anchorKey(for: preview) == PCodeDiffLayoutSnapshot.anchorKey(for: finished))
         #expect(before.contentAnchor(atY: 30)?.key == PCodeDiffLayoutSnapshot.anchorKey(for: preview))
         #expect(after.y(of: anchor) == viewportTop + 5 * 16)
@@ -168,8 +169,24 @@ struct PCodeInspectorModelsTests {
         // An offset past a section that shrank is clamped to it, and a vanished section has no anchor.
         let deep = try #require(after.contentAnchor(atY: 100))
         let shrunkY = try #require(before.y(of: deep))
-        #expect(shrunkY <= belowTop)
+        #expect(shrunkY == belowTop)
         #expect(snapshot([below]).y(of: deep) == nil)
+
+        // Through `apply`: following the bottom, the section above growing leaves the viewport
+        // on the same content instead of pushing it down and gliding back over it.
+        let theme = PCodeDiffTheme.make(isDark: true, surfaceBackground: .black, foreground: .white, codeFont: .monospacedSystemFont(ofSize: 11, weight: .regular))
+        let scrollView = PCodeDiffScrollView(theme: theme, syntaxStore: PCodeDiffSyntaxStore())
+        scrollView.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.diffDocumentView
+        doc.apply(snapshot: before, layout: .unified, selection: nil, theme: theme, followBottom: true, allowSmoothGlide: false)
+        let clipBefore = scrollView.contentView.bounds.origin.y
+        #expect(clipBefore > belowTop)
+        doc.apply(snapshot: after, layout: .unified, selection: nil, theme: theme, followBottom: true, allowSmoothGlide: true)
+        let afterBelowTop = try #require(after.anchorYByID[below.id])
+        #expect(scrollView.contentView.bounds.origin.y - afterBelowTop == clipBefore - belowTop)
     }
 
     @Test @MainActor func diffLayoutSnapshotWrapsLongLinesAndMatchesCTLineCache() {
