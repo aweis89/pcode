@@ -2,8 +2,10 @@
 
 import asyncio
 import re
+from contextvars import copy_context
 from io import StringIO
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from prompt_toolkit.application.current import set_app
 from prompt_toolkit.data_structures import Size
@@ -153,17 +155,29 @@ def test_a_tip_alone_wakes_the_prompt_only_when_it_changes(monkeypatch):
     async def run():
         with create_pipe_input() as pipe:
             activity = Activity()
+            plans = Mock(wraps=activity.plan_rows)
+            activity.plan_rows = plans
             session = _prompt(
                 60, activity=activity, session_tips=lambda: ["One", "Two"], input=pipe
             )
             prompt_layout = _layout(session)
-            _editor_top(session, 60)
-            now[0] += 4
-            assert prompt_layout.needs_animation() and not prompt_layout.live_animation()
-            assert prompt_layout.refresh_interval() == ui.TIP_SECONDS - 4
-            # Typing stops the timer; no tips, no timer either.
-            session.default_buffer.text = "x"
-            assert not prompt_layout.needs_animation()
+            app = session.app
+            app.context = copy_context()
+            app._is_running = True
+            try:
+                with set_app(app):
+                    # Checking tip animation in after_render reuses this redraw's cache.
+                    app._redraw()
+                    plans.assert_called_once()
+                now[0] += 4
+                assert prompt_layout.needs_animation() and not prompt_layout.live_animation()
+                assert prompt_layout.refresh_interval() == ui.TIP_SECONDS - 4
+                # Typing stops the timer; no tips, no timer either.
+                session.default_buffer.text = "x"
+                assert not prompt_layout.needs_animation()
+            finally:
+                app._is_running = False
+                await app.cancel_and_wait_for_background_tasks()
 
             bare = _prompt(60, activity=Activity(), input=pipe)
             _editor_top(bare, 60)

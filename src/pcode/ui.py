@@ -4054,8 +4054,8 @@ class PromptLayout:
             and not self.session_label()
             # Something else has the top row: nothing to change.
             and not self.btw_active()
-            and not self.plan_attached()
             and bool(self.idle_title())
+            and not self.plan_attached()
         )
 
     def btw_active(self) -> bool:
@@ -4543,15 +4543,17 @@ class PromptLayout:
     def after_render(self, app) -> None:
         if (docked := dock.active()) is not None:
             docked.report_rows(app)
-        self.render_cache = None
-        # A redraw caused by input or application events starts animation again.
-        # Idle prompts have no timer; toolkit owns cancellation at app shutdown.
-        if self.needs_animation() and app.is_running:
-            if self.animation_task is None or self.animation_task.done():
-                self.animation_task = app.create_background_task(self.animate(app))
-        elif self.animation_task is not None:
-            self.animation_task.cancel()
-            self.animation_task = None
+        try:
+            # A redraw caused by input or application events starts animation again.
+            # Idle prompts have no timer; toolkit owns cancellation at app shutdown.
+            if self.needs_animation() and app.is_running:
+                if self.animation_task is None or self.animation_task.done():
+                    self.animation_task = app.create_background_task(self.animate(app))
+            elif self.animation_task is not None:
+                self.animation_task.cancel()
+                self.animation_task = None
+        finally:
+            self.render_cache = None
         self.sync_native_menu(app)
         self.sync_native_toast(app)
         self.sync_native_composer(app)
