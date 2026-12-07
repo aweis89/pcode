@@ -532,7 +532,8 @@ struct PCodeNativeSessionPaneContent: View {
     private var showsActivityStrip: Bool {
         let status = session.composerStatus
         let hasBtw = !session.isConductor
-            && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0)
+            && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0
+                || session.btwDrawer.isOpen)
         return status.busy
             || status.starting
             || !session.state.plan.isEmpty
