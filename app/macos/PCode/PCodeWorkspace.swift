@@ -10058,7 +10058,9 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
             if case .header(.inactive, _, _, true) = $0.item { return true }
             return false
         }
-        VStack(alignment: .leading, spacing: 0) {
+        // Lazy, so a long folder ("Show 50 more…") mounts only the rows near the viewport;
+        // every mounted row's hover tracking is scanned on each sidebar scroll.
+        LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
                 let prevEndsFamily: Bool = {
                     guard index > 0 else { return false }
