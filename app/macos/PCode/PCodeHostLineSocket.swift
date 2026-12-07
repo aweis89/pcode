@@ -76,6 +76,11 @@ struct PCodeLineBuffer {
 
     private var buffer = Data()
     private var scanOffset = 0
+    /// Where the newline search resumes: the bytes of the unfinished line before
+    /// it hold none. Rescanning from `scanOffset` on every read made a line of n
+    /// bytes, arriving in 64 KB reads, cost O(n²): a 28 MB history line pinned a
+    /// core for seconds.
+    private var searchFrom = 0
 
     init() { buffer.reserveCapacity(64 * 1024) }
 
@@ -88,13 +93,31 @@ struct PCodeLineBuffer {
     /// The next complete line without its newline, or nil until more arrives.
     /// Empty lines are skipped.
     mutating func nextLine() -> Data? {
-        while scanOffset < buffer.count, let newline = buffer[scanOffset...].firstIndex(of: 0x0A) {
+        while let newline = nextNewline() {
             let line = buffer[scanOffset..<newline]
             scanOffset = newline + 1
+            searchFrom = scanOffset
             if !line.isEmpty { return Data(line) }
         }
         compact()
         return nil
+    }
+
+    /// The index of the next newline at or after `searchFrom`, found with `memchr`
+    /// (the generic `Data.firstIndex` walks byte by byte).
+    private mutating func nextNewline() -> Int? {
+        // Offsets are absolute indices: an owned `Data` that is only appended to and
+        // trimmed from the front keeps its start index at 0.
+        assert(buffer.startIndex == 0)
+        let start = max(searchFrom, scanOffset)
+        guard start < buffer.count else { return nil }
+        let found: Int? = buffer.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress,
+                  let hit = memchr(base + start, 0x0A, raw.count - start) else { return nil }
+            return UnsafeRawPointer(hit) - base
+        }
+        if found == nil { searchFrom = buffer.count }
+        return found
     }
 
     /// The next complete line parsed as a JSON object; lines that aren't one are skipped.
@@ -109,8 +132,10 @@ struct PCodeLineBuffer {
         if scanOffset >= buffer.count {
             buffer.removeAll(keepingCapacity: true)
             scanOffset = 0
+            searchFrom = 0
         } else if scanOffset >= 64 * 1024 {
             buffer.removeSubrange(0..<scanOffset)
+            searchFrom -= scanOffset
             scanOffset = 0
         }
     }
