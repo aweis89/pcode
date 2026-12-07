@@ -369,3 +369,69 @@ def test_an_untrusted_project_is_never_run(store, monkeypatch):
     schedule = replace(add(store), model="test")
     with pytest.raises(schedule_runner.RunFailed, match="not trusted"):
         asyncio.run(schedule_runner._new_session(store, schedule))
+
+
+# The agent tools
+
+
+def schedule_tools(workspace, monkeypatch, tmp_path, **options):
+    from types import SimpleNamespace
+
+    from pcode.ext import ExtensionAPI
+    from pcode.extensions import schedules as extension
+
+    monkeypatch.setenv("PCODE_SCHEDULE_DIR", str(tmp_path / "schedules"))
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(tmp_path / "events"))
+    notes = []
+    ui = SimpleNamespace(notify=lambda text, level: notes.append(text))
+    api = ExtensionAPI("schedules", workspace, ui, session_dir=tmp_path / "sessions", **options)
+    extension.setup(api)
+    tools = {
+        tool.name: tool.function
+        for capability in api.capabilities()
+        for tool in getattr(capability, "wrapped", capability).tools
+    }
+    return tools, notes
+
+
+def test_agent_tools_create_list_update_delete(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    project = tmp_path / "project"
+    project.mkdir()
+    tools, notes = schedule_tools(project, monkeypatch, tmp_path)
+    ctx = SimpleNamespace(conversation_id="sess1234")
+
+    created = asyncio.run(
+        tools["schedule_create"](
+            ctx, "check CI", "daily at 9", session="self", model="test:model+low", max_runs=3
+        )
+    )
+    assert created["rule"] == "daily 09:00" and created["next_run_local"]
+    assert (created["created_by"], created["session_id"]) == ("sess1234", "sess1234")
+    assert (created["model"], created["effort"], created["max_runs"]) == ("test:model", "low", 3)
+    assert notes and "check CI" in notes[0]
+
+    listed = asyncio.run(tools["schedule_list"](ctx))["schedules"]
+    assert [item["id"] for item in listed] == [created["id"]]
+    paused = asyncio.run(tools["schedule_update"](ctx, created["id"], enabled=False, model=""))
+    assert paused["enabled"] is False and "model" not in paused
+    assert asyncio.run(tools["schedule_delete"](ctx, created["id"]))["deleted"] == created["id"]
+
+    from pydantic_ai import ModelRetry
+
+    with pytest.raises(ModelRetry, match="shortest interval"):
+        asyncio.run(tools["schedule_create"](ctx, "x", "every 1m"))
+    for _ in range(schedules.MAX_AGENT_SCHEDULES):
+        asyncio.run(tools["schedule_create"](ctx, "x", "every 1h"))
+    with pytest.raises(ModelRetry, match="agent-created"):
+        asyncio.run(tools["schedule_create"](ctx, "x", "every 1h"))
+
+
+def test_agent_tools_are_withheld_where_a_schedule_must_not_be_left_behind(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    assert schedule_tools(project, monkeypatch, tmp_path)[0]
+    assert not schedule_tools(project, monkeypatch, tmp_path, is_worker=True)[0]
+    monkeypatch.setenv(schedules.RUN_ENV, "abc")  # A session a schedule started.
+    assert not schedule_tools(project, monkeypatch, tmp_path)[0]

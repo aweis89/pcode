@@ -1501,13 +1501,13 @@ def load_conductor_extensions(
     session_dir: Path | None = None,
     context_provider: ContextProvider | None = None,
 ):
-    """Load Conductor's bundled extensions (`conductor`, `session_history`, and
+    """Load Conductor's bundled extensions (`conductor`, `session_history`, `schedules`, and
     `sandbox`, which applies the usual write policy and `run_unsandboxed` prompt
     to its file and shell tools) + workspace tools."""
     from pcode.ext import BUNDLED_DIR, Extension, LoadedExtensions, load_extension
 
     loaded = LoadedExtensions()
-    for name in ("conductor", "session_history", "sandbox"):
+    for name in ("conductor", "session_history", "sandbox", "schedules"):
         path = BUNDLED_DIR / f"{name}.py"
         if not path.is_file():
             continue
