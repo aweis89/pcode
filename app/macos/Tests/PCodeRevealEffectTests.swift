@@ -1,0 +1,154 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import Testing
+@testable import Ghostty
+
+@Suite
+struct PCodeRevealEffectTests {
+    @Test func settleWidthRespectsMinimumAndExtendsForEdgeTint() {
+        var params = PCodeRevealEffectParams()
+        params.featherWidth = 48
+        #expect(PCodeRevealEffectRenderer.settleWidth(.feather, params) == 48)
+        #expect(PCodeRevealEffectRenderer.settleWidth(.blurRise, params) == 48)
+        #expect(PCodeRevealEffectRenderer.settleWidth(.wordFade, params) == 48)
+        #expect(PCodeRevealEffectRenderer.settleWidth(.edgeTint, params) == 108)
+
+        params.featherWidth = 2
+        #expect(PCodeRevealEffectRenderer.settleWidth(.feather, params) == 8)
+        #expect(PCodeRevealEffectRenderer.settleWidth(.blurRise, params) == 8)
+        #expect(PCodeRevealEffectRenderer.settleWidth(.wordFade, params) == 8)
+        #expect(PCodeRevealEffectRenderer.settleWidth(.edgeTint, params) == 18)
+    }
+
+    @Test func overdrawMarginHandlesPositiveAndNegativeRiseSymmetrically() {
+        var positive = PCodeRevealEffectParams()
+        positive.blurRadius = 3.5
+        positive.rise = 4
+
+        var negative = positive
+        negative.rise = -4
+
+        #expect(positive.overdrawMargin == negative.overdrawMargin)
+        #expect(positive.overdrawMargin == 13)
+    }
+
+    @Test @MainActor
+    func playgroundTokenizerPreservesExactText() {
+        for sample in PCodeRevealPlaygroundSamples.all {
+            let tokens = PCodeRevealPlaygroundModel.tokenize(sample.markdown)
+            #expect(!tokens.isEmpty)
+            #expect(tokens.joined() == sample.markdown)
+        }
+        let longWord = PCodeRevealPlaygroundModel.tokenize("abcdefghijklmnop")
+        #expect(longWord.count > 1)
+        #expect(longWord.joined() == "abcdefghijklmnop")
+    }
+
+    @Test @MainActor
+    func allEffectsRespectFrontierClipAndRenderSettledText() throws {
+        let font = NSFont.systemFont(ofSize: 14)
+        let text = NSAttributedString(
+            string: "Short words on the first line wrap cleanly onto a second line with https://example.com/long/path inside.",
+            attributes: [.font: font, .foregroundColor: NSColor.white])
+
+        let width: CGFloat = 280
+        let view = PCodeTextKit2BlockView(frame: CGRect(x: 0, y: 0, width: width, height: 120))
+        let height = view.configure(attributedText: text, width: width)
+        view.frame = CGRect(x: 0, y: 0, width: width, height: ceil(height) + 16)
+        let (lines, _) = view.lineFrames(limit: 4)
+        #expect(lines.count >= 2)
+        let firstLine = try #require(lines.first)
+
+        for effect in PCodeRevealEffect.allCases {
+            view.revealEffect = effect
+            var params = PCodeRevealEffectParams()
+            params.featherWidth = 48
+            params.blurRadius = 3.5
+            params.rise = 3
+            params.tintColor = .systemBlue
+            params.tintStrength = 0.85
+            view.revealEffectParams = params
+
+            // 1. At frontier = 0, nothing should be painted.
+            view.inkSweepFrontier = 0
+            let zeroPixels = try renderAlphaMap(view: view, scale: 2)
+            #expect(maxAlpha(in: zeroPixels, minX: 0, maxX: zeroPixels.width) == 0,
+                    "Expected no pixels at frontier=0 for \(effect)")
+
+            // 2. Mid first line: nothing may show past revealX, and some ink must appear left of it.
+            let frontier = min(firstLine.width * 0.65, 160)
+            view.inkSweepFrontier = frontier
+            let midPixels = try renderAlphaMap(view: view, scale: 2)
+            let revealPx = Int(ceil((firstLine.minX + frontier) * 2)) + 2
+            #expect(maxAlpha(in: midPixels, minX: 0, maxX: revealPx) > 0,
+                    "Expected visible ink left of frontier for \(effect)")
+            #expect(maxAlpha(in: midPixels, minX: revealPx, maxX: midPixels.width) == 0,
+                    "Effect \(effect) painted past revealX")
+
+            // 3. Negative rise must also stay within the frontier and not crash.
+            params.rise = -4
+            view.revealEffectParams = params
+            let negPixels = try renderAlphaMap(view: view, scale: 2)
+            #expect(maxAlpha(in: negPixels, minX: revealPx, maxX: negPixels.width) == 0,
+                    "Effect \(effect) with negative rise painted past revealX")
+
+            // 4. Across line wrap and at full settle, drawing succeeds cleanly.
+            view.inkSweepFrontier = ceil(firstLine.width) + 20
+            _ = try renderAlphaMap(view: view, scale: 2)
+
+            view.inkSweepFrontier = view.totalInkSweepLength + PCodeRevealEffectRenderer.settleWidth(effect, params)
+            let settledPixels = try renderAlphaMap(view: view, scale: 2)
+            #expect(maxAlpha(in: settledPixels, minX: 0, maxX: settledPixels.width) > 0)
+        }
+    }
+
+    private struct AlphaMap {
+        let width: Int
+        let height: Int
+        let bytesPerRow: Int
+        let data: [UInt8]
+    }
+
+    @MainActor
+    private func renderAlphaMap(view: NSView, scale: Int) throws -> AlphaMap {
+        let w = max(1, Int(ceil(view.bounds.width)) * scale)
+        let h = max(1, Int(ceil(view.bounds.height)) * scale)
+        let bytesPerRow = w * 4
+        var buffer = [UInt8](repeating: 0, count: bytesPerRow * h)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        try buffer.withUnsafeMutableBytes { raw in
+            let ctx = try #require(CGContext(
+                data: raw.baseAddress,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            // Flip to match `isFlipped == true`.
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            view.draw(view.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        return AlphaMap(width: w, height: h, bytesPerRow: bytesPerRow, data: buffer)
+    }
+
+    private func maxAlpha(in map: AlphaMap, minX: Int, maxX: Int) -> UInt8 {
+        let lo = max(0, minX)
+        let hi = min(map.width, maxX)
+        guard lo < hi else { return 0 }
+        var best: UInt8 = 0
+        for y in 0..<map.height {
+            let row = y * map.bytesPerRow
+            for x in lo..<hi {
+                let a = map.data[row + x * 4 + 3]
+                if a > best { best = a }
+            }
+        }
+        return best
+    }
+}

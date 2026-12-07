@@ -386,9 +386,17 @@ final class PCodeRevealPlaygroundWindow: NSObject, NSWindowDelegate {
     let model = PCodeRevealPlaygroundModel()
     private var window: NSWindow?
 
+    private func present(_ window: NSWindow) {
+        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
+            window.orderBack(nil)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
     func show() {
         if let window {
-            window.makeKeyAndOrderFront(nil)
+            present(window)
             return
         }
         let w = NSWindow(
@@ -403,7 +411,7 @@ final class PCodeRevealPlaygroundWindow: NSObject, NSWindowDelegate {
         w.center()
         if let content = w.contentView { model.frameMeter.attach(to: content) }
         window = w
-        w.makeKeyAndOrderFront(nil)
+        present(w)
     }
 
     func windowWillClose(_ notification: Notification) {
