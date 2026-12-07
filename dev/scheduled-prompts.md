@@ -60,7 +60,7 @@ Pcode.app sheet / agent tools / `pcode schedules ...`
 - **Persistence as an injection risk.** A session that read something hostile
   could leave a recurring job behind. Hence: no schedule tools in workers,
   asides, remote-profile hosts, or hosts a schedule started
-  (`PCODE_SCHEDULE_ID`); `created_by` on the file; a notification on creation;
+  (`PCODE_SCHEDULED_RUN`); `created_by` on the file; a notification on creation;
   a cap of ten enabled agent-created schedules per project.
 
 ## Traps

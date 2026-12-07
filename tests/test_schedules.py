@@ -445,3 +445,17 @@ def test_an_unreadable_rule_is_listed_and_stops_ticking(store):
     assert asyncio.run(schedule_runner.run(store, schedule.id, due=True, now=due)) == "failed"
     saved = store.get(schedule.id)
     assert not saved.enabled and "whenever" in saved.last_error
+
+
+def test_the_host_a_run_starts_is_marked_and_this_process_is_not(monkeypatch):
+    seen = []
+
+    def spawn_host(**_spawn):
+        seen.append(os.environ.get(schedules.RUN_ENV))
+        raise OSError("no host in this test")
+
+    monkeypatch.delenv(schedules.RUN_ENV, raising=False)
+    monkeypatch.setattr("pcode.remote.spawn_host", spawn_host)
+    with pytest.raises(OSError):
+        asyncio.run(schedule_runner._boot(model="test"))
+    assert seen == ["1"] and schedules.RUN_ENV not in os.environ

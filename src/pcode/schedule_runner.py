@@ -107,8 +107,6 @@ async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str]
 
     limit = schedule.max_minutes * MINUTE or None
     deadline = time.monotonic() + limit if limit else None
-    # Read by the host this starts: its session cannot create schedules.
-    os.environ[schedules.RUN_ENV] = schedule.id
     if schedule.session_id:
         entry = await _existing_session(schedule.session_id)
         await _wait_idle(entry, deadline)
@@ -220,7 +218,16 @@ async def _boot(**spawn):
     from pcode.remote import HostError
     from pcode.rpc import RemoteError
 
-    identity, process, log = remote.spawn_host(**spawn)
+    # Read by the host this starts: its session gets no schedule tools.
+    before = os.environ.get(schedules.RUN_ENV)
+    os.environ[schedules.RUN_ENV] = "1"
+    try:
+        identity, process, log = remote.spawn_host(**spawn)
+    finally:
+        if before is None:
+            del os.environ[schedules.RUN_ENV]
+        else:
+            os.environ[schedules.RUN_ENV] = before
     socket = socket_path(identity)
     deadline = time.monotonic() + BOOT_SECONDS
 

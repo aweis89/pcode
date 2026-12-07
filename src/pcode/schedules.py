@@ -65,7 +65,7 @@ RUNS_KEPT = 20
 # Enabled schedules agents may have created in one project.
 MAX_AGENT_SCHEDULES = 10
 # Set in the environment of a host a schedule started: it gets no schedule tools.
-RUN_ENV = "PCODE_SCHEDULE_ID"
+RUN_ENV = "PCODE_SCHEDULED_RUN"
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 STATUSES = frozenset(
