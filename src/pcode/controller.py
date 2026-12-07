@@ -6038,7 +6038,7 @@ class SessionController:
         messages = await self.runtime.side_history(follows.id)
         chosen = (
             await self.target_options(SideTarget(follows.model, follows.effort))
-            if follows.model or follows.effort
+            if follows.model or follows.effort or self._pending_failover_model is not None
             else {}
         )
         return SideReply(
@@ -6112,7 +6112,11 @@ class SessionController:
             return
         agent = getattr(self.runtime, "agent", None)
         name = target.model or self.model
-        resolved = getattr(agent, "model", None) if name == self.model else None
+        resolved = (
+            getattr(agent, "model", None)
+            if name == self.model and self._pending_failover_model is None
+            else None
+        )
         if effort_setting(name, resolved) is None:
             raise ValueError(effort_unavailable(name))
 
@@ -6122,12 +6126,24 @@ class SessionController:
         Another model is resolved now, so a bad name fails before anything is
         sent. The conversation's own model needs nothing, or, at another
         effort, its settings with that effort applied, taken now so a later
-        /effort cannot reach a run already asked.
+        /effort cannot reach a run already asked. While a mid-turn rate-limit
+        failover is awaiting adoption (`_pending_failover_model`), `self.model`
+        has already moved on while `self.runtime.agent` still holds the
+        pre-failover model, so resolve `self.model` explicitly instead of
+        reusing that stale agent.
         """
         from pcode.agent import side_model, with_effort
 
         if target.model not in ("", self.model):
             resolved = await asyncio.to_thread(side_model, target.model, target.effort, self.model)
+            return {"model": resolved}
+        if self._pending_failover_model is not None and self.model:
+            resolved = await asyncio.to_thread(
+                side_model,
+                self.model,
+                target.effort or self.effort_for(self.model) or "",
+                self.model,
+            )
             return {"model": resolved}
         if not target.effort:
             return {}
