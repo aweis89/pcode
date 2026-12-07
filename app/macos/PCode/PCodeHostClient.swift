@@ -1726,43 +1726,50 @@ final class PCodeHostSocketClient {
                 return
             }
 
-            while let obj = lines.nextObject() {
-                if !receivedHandshake {
-                    receivedHandshake = true
-                    let type = (obj["type"] as? String) ?? ""
-                    if type == "error" {
-                        let msg = (obj["message"] as? String) ?? "Host rejected transcript observer."
-                        emitError(msg)
-                        return
-                    }
-                    guard type == "ready" else {
-                        emitError("Unexpected host handshake response.")
-                        return
-                    }
-                    let welcome = Self.decodeWelcome(obj)
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.isCurrent(session) else { return }
-                        onReady(welcome)
-                    }
-                    continue
-                }
-
-                let msgType = (obj["type"] as? String) ?? ""
-                if msgType == "notify" {
-                    let method = (obj["method"] as? String) ?? ""
-                    let args = (obj["args"] as? [Any]) ?? []
-                    let kwargs = (obj["kwargs"] as? [String: Any]) ?? [:]
-                    if let event = PCodeHostEventDecoder.decodeRPCCall(method: method, args: args, kwargs: kwargs) {
+            // `JSONSerialization` autoreleases each parsed message, and this thread's own
+            // pool only drains when the connection ends: without a pool per read, every
+            // event of a streaming session stayed in memory until its host went away.
+            let failed: Bool = autoreleasepool {
+                while let obj = lines.nextObject() {
+                    if !receivedHandshake {
+                        receivedHandshake = true
+                        let type = (obj["type"] as? String) ?? ""
+                        if type == "error" {
+                            let msg = (obj["message"] as? String) ?? "Host rejected transcript observer."
+                            emitError(msg)
+                            return true
+                        }
+                        guard type == "ready" else {
+                            emitError("Unexpected host handshake response.")
+                            return true
+                        }
+                        let welcome = Self.decodeWelcome(obj)
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.isCurrent(session) else { return }
-                            onEvent(event)
+                            onReady(welcome)
                         }
+                        continue
                     }
-                } else if msgType == "request", let reqID = obj["id"] as? Int {
-                    let reply = "{\"type\":\"reply\",\"id\":\(reqID),\"error\":{\"type\":\"PermissionError\",\"message\":\"Transcript observer is read-only.\"}}\n"
-                    _ = PCodeHostLineSocket.writeAll(sock, Data(reply.utf8))
+
+                    let msgType = (obj["type"] as? String) ?? ""
+                    if msgType == "notify" {
+                        let method = (obj["method"] as? String) ?? ""
+                        let args = (obj["args"] as? [Any]) ?? []
+                        let kwargs = (obj["kwargs"] as? [String: Any]) ?? [:]
+                        if let event = PCodeHostEventDecoder.decodeRPCCall(method: method, args: args, kwargs: kwargs) {
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self, self.isCurrent(session) else { return }
+                                onEvent(event)
+                            }
+                        }
+                    } else if msgType == "request", let reqID = obj["id"] as? Int {
+                        let reply = "{\"type\":\"reply\",\"id\":\(reqID),\"error\":{\"type\":\"PermissionError\",\"message\":\"Transcript observer is read-only.\"}}\n"
+                        _ = PCodeHostLineSocket.writeAll(sock, Data(reply.utf8))
+                    }
                 }
+                return false
             }
+            if failed { return }
         }
 
         if isCurrent(session) {

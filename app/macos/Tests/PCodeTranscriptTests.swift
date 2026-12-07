@@ -4688,6 +4688,36 @@ struct PCodeTranscriptTests {
         ) == .relaunched(attempt: 1, maxAttempts: 2))
     }
 
+    @Test func journalCacheEvictsOldestPastItsByteBudgetButKeepsTheNewest() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-journal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = PCodeJournalCache(maxBytes: 1000)
+        func transcript(_ id: String, bytes: Int) throws -> String {
+            let sessionDir = dir.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+            let path = sessionDir.appendingPathComponent("transcript.jsonl").path
+            try String(repeating: "\n", count: bytes).write(toFile: path, atomically: true, encoding: .utf8)
+            return path
+        }
+        _ = cache.loadSync(sessionID: "a", path: try transcript("a", bytes: 400))
+        _ = cache.loadSync(sessionID: "b", path: try transcript("b", bytes: 400))
+        #expect(cache.cachedSessionIDsForTesting == ["a", "b"])
+        _ = cache.loadSync(sessionID: "c", path: try transcript("c", bytes: 400))
+        #expect(cache.cachedSessionIDsForTesting == ["b", "c"])
+        // One entry over the whole budget still stays: it is what is about to be shown.
+        _ = cache.loadSync(sessionID: "d", path: try transcript("d", bytes: 5000))
+        #expect(cache.cachedSessionIDsForTesting == ["d"])
+    }
+
+    @Test func displayLinkStepsDownWhenTheWindowIsNotLookedAt() {
+        let active = PCodeTranscriptDocumentView.displayLinkFrameRate(for: .active)
+        let background = PCodeTranscriptDocumentView.displayLinkFrameRate(for: .inactiveVisible)
+        let hidden = PCodeTranscriptDocumentView.displayLinkFrameRate(for: .hidden)
+        #expect(active.preferred == 120)
+        #expect(background.maximum == 60)
+        #expect(hidden.maximum == 30)
+    }
+
     @Test func hostLogTailSkipsServingBannerAndReturnsErrorTail() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-log-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

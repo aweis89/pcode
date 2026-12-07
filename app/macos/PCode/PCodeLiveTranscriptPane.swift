@@ -942,9 +942,15 @@ final class PCodeJournalCache {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var inFlight: [String: [(Result<PCodeSettledJournal, Error>) -> Void]] = [:]
+    private var totalBytes: Int64 = 0
     private static let maxEntries = 32
+    /// Transcript bytes the cache may hold (its parsed events cost about as much again).
+    /// Counting entries alone let a few long sessions with big tool outputs pin ~85 MB.
+    private let maxBytes: Int64
 
-    private init() {}
+    init(maxBytes: Int64 = 48 * 1024 * 1024) {
+        self.maxBytes = maxBytes
+    }
 
     /// Return the cached journal if `path`'s parent dir is safe and file stat matches; nil on miss.
     func cachedIfFresh(sessionID: String, path: String) -> PCodeSettledJournal? {
@@ -954,6 +960,8 @@ final class PCodeJournalCache {
         lock.lock()
         defer { lock.unlock() }
         guard let entry = entries[sessionID], entry.stamp == stamp else { return nil }
+        order.removeAll { $0 == sessionID }
+        order.append(sessionID)
         return entry.journal
     }
 
@@ -1051,13 +1059,23 @@ final class PCodeJournalCache {
     private func store(sessionID: String, stamp: Stamp, journal: PCodeSettledJournal) {
         lock.lock()
         defer { lock.unlock() }
+        if let old = entries[sessionID] { totalBytes -= old.stamp.size }
         entries[sessionID] = Entry(stamp: stamp, journal: journal)
+        totalBytes += stamp.size
         order.removeAll { $0 == sessionID }
         order.append(sessionID)
-        while order.count > Self.maxEntries {
+        // The newest entry always stays, however large: it is the one about to be shown.
+        while order.count > 1, order.count > Self.maxEntries || totalBytes > maxBytes {
             let evicted = order.removeFirst()
-            entries.removeValue(forKey: evicted)
+            if let entry = entries.removeValue(forKey: evicted) { totalBytes -= entry.stamp.size }
         }
+    }
+
+    /// Session IDs held, oldest first (for tests).
+    var cachedSessionIDsForTesting: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return order
     }
 }
 
