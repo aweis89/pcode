@@ -99,6 +99,37 @@ struct PCodeSessionChangesStoreTests {
         #expect(store.sessionFiles[0].editCount == 1)
     }
 
+    /// A preview handed off to its tool call stays put in the edit stream until the finished
+    /// edit replaces it in the same spot, rather than vanishing and reappearing at the end.
+    @Test @MainActor
+    func handedOffPreviewKeepsItsStreamPositionUntilCompleted() {
+        let store = PCodeSessionChangesStore(sessionDirectory: "/tmp/demo-project")
+        func complete(_ callID: String, _ path: String) {
+            store.apply(.editCompleted(
+                callID: callID, parentCallID: "", path: path, operation: "edit",
+                patch: "@@ -1,1 +1,1 @@\n-a\n+b", added: 1, removed: 1, truncated: false))
+        }
+        store.apply(.editPreview(callID: "edit-preview:0", path: "a.swift", text: "+wip", kind: "edit"))
+        store.apply(.editPreview(callID: "edit-preview:1", path: "b.swift", text: "+other", kind: "edit"))
+        store.apply(.editPreview(callID: "edit-preview:0", path: "", text: "", kind: "edit", successor: "c1"))
+
+        #expect(store.sessionStreamEdits.map(\.path) == ["a.swift", "b.swift"])
+        #expect(store.sessionStreamEdits[0].callIDs == ["c1"])
+        #expect(store.sessionStreamEdits[0].isStreaming)
+
+        complete("c1", "a.swift")
+        #expect(store.sessionStreamEdits.map(\.path) == ["a.swift", "b.swift"])
+        #expect(store.sessionStreamEdits[0].callIDs == ["c1"])
+        #expect(!store.sessionStreamEdits[0].isStreaming)
+
+        // A handed-off preview whose call fails goes away.
+        store.apply(.editPreview(callID: "edit-preview:1", path: "", text: "", kind: "edit", successor: "c2"))
+        store.apply(.toolSummary(
+            callID: "c2", parentCallID: "", name: "edit_file", detail: "b.swift", command: "", failed: true,
+            elapsedSeconds: 0.1, error: "target not found", result: nil, isBackgroundJob: false))
+        #expect(store.sessionStreamEdits.map(\.path) == ["a.swift"])
+    }
+
     // MARK: - Aggregation & Single Edit Lookup
 
     @Test @MainActor

@@ -747,7 +747,8 @@ struct PCodeDiffLayoutSnapshot {
 
     /// Where `anchor` sits in this snapshot, clamped to its section, or `nil` if the section is gone.
     func y(of anchor: ContentAnchor) -> CGFloat? {
-        for (pos, rowIndex) in fileHeaderIndices.enumerated() {
+        // Newest first: a followed viewport sits near the end.
+        for (pos, rowIndex) in fileHeaderIndices.enumerated().reversed() {
             guard case .fileHeader(let diff, _, _, _, _) = rows[rowIndex],
                   Self.anchorKey(for: diff) == anchor.key else { continue }
             let top = yOffsets[rowIndex]

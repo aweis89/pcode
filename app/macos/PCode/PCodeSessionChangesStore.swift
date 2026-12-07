@@ -210,8 +210,8 @@ final class PCodeSessionChangesStore: ObservableObject {
                 )
             }
 
-        case .editPreview(let callID, let path, let text, let kind, _):
-            handleEditPreview(callID: callID, path: path, text: text, kind: kind, now: now)
+        case .editPreview(let callID, let path, let text, let kind, let successor):
+            handleEditPreview(callID: callID, path: path, text: text, kind: kind, successor: successor, now: now)
             if !replayingHistory {
                 rebuildSessionFiles()
             }
@@ -281,6 +281,12 @@ final class PCodeSessionChangesStore: ObservableObject {
                     truncated: synth.truncated,
                     now: now
                 )
+                if !replayingHistory {
+                    rebuildSessionFiles()
+                }
+            } else if failed, previewPathByCallID[callID] != nil {
+                // A handed-off preview whose call failed never becomes an edit.
+                removePreview(callID: callID)
                 if !replayingHistory {
                     rebuildSessionFiles()
                 }
@@ -619,13 +625,18 @@ final class PCodeSessionChangesStore: ObservableObject {
         path: String,
         text: String,
         kind: String,
+        successor: String = "",
         now: Date
     ) {
         guard !callID.isEmpty else { return }
 
-        // Empty path clears a streaming preview for this callID.
+        // Empty path clears a streaming preview for this callID, unless its tool call is
+        // starting (`successor`): then the preview waits under that call for its finished
+        // edit to replace it in place, instead of vanishing and reappearing at the end.
         if path.isEmpty {
-            removePreview(callID: callID)
+            if successor.isEmpty || !handOffPreview(callID: callID, to: successor) {
+                removePreview(callID: callID)
+            }
             return
         }
 
@@ -696,6 +707,10 @@ final class PCodeSessionChangesStore: ObservableObject {
             effectiveCallID = callID
         }
 
+        // A preview handed off to this call keeps its place in the stream.
+        let previewSequence = previewPathByCallID[effectiveCallID]
+            .flatMap { bucketsByPath[$0]?.activePreviews[effectiveCallID]?.sequence }
+
         // Clear any matching preview by callID, plus any active preview on the same file
         // (runtime streaming previews use synthetic `edit-preview:<index>` IDs).
         removePreview(callID: effectiveCallID)
@@ -718,7 +733,7 @@ final class PCodeSessionChangesStore: ObservableObject {
             truncated: truncated,
             hunks: parsedHunks,
             completedAt: now,
-            sequence: sequence
+            sequence: previewSequence ?? sequence
         )
 
         let singleDiff = PCodeFileDiff(
@@ -756,6 +771,25 @@ final class PCodeSessionChangesStore: ObservableObject {
         bucket.lastModifiedAt = now
         bucket.lastSequence = sequence
         bucketsByPath[normalized.displayPath] = bucket
+    }
+
+    /// Re-key the preview `callID` under the tool call that now runs it, keeping its place.
+    private func handOffPreview(callID: String, to successor: String) -> Bool {
+        guard let path = previewPathByCallID[callID],
+              var bucket = bucketsByPath[path],
+              let preview = bucket.activePreviews.removeValue(forKey: callID) else { return false }
+        previewPathByCallID.removeValue(forKey: callID)
+        bucket.activePreviews[successor] = PreviewEntry(
+            callID: successor,
+            path: preview.path,
+            absolutePath: preview.absolutePath,
+            text: preview.text,
+            receivedAt: preview.receivedAt,
+            sequence: preview.sequence
+        )
+        bucketsByPath[path] = bucket
+        previewPathByCallID[successor] = path
+        return true
     }
 
     private func removePreview(callID: String) {
