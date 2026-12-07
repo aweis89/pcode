@@ -699,6 +699,23 @@ extension PCodeTranscriptTests {
         #expect(abs(height - PCodeToolGroupCardView.rowHeight) < 1)
     }
 
+    /// The glow a group shows as a row folds in swells from what is already drawn (nothing,
+    /// or a glow still up from the fold before) and ends dark; it never jumps to full.
+    @Test @MainActor func absorbGlowSwellsFromWhatIsDrawnAndEndsDark() throws {
+        for start: Float in [0, 0.6] {
+            let anim = PCodeToolGroupCardView.absorbPulseAnimation(from: start)
+            let values = try #require(anim.values as? [Float])
+            let keyTimes = try #require(anim.keyTimes?.map(\.doubleValue))
+            #expect(values == [start, 1, 0])
+            #expect(keyTimes.first == 0 && keyTimes.last == 1)
+            // Swelling takes real time, and fading takes longer than swelling.
+            let swell = keyTimes[1] * anim.duration
+            #expect(swell >= PCodeMotion.scaled(0.1))
+            #expect(keyTimes[1] < 0.5)
+        }
+        #expect(PCodeToolGroupCardView().absorbGlowOpacity == 0)
+    }
+
     @Test @MainActor func backgroundJobEdgeCasesPreserveHeightAndIsolation() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
