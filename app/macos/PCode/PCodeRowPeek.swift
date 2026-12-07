@@ -394,7 +394,9 @@ extension PCodeTranscriptDocumentView {
         let anchorRect = row.convert(anchor, to: self)
         let margin = Self.peekMargin
         let size = peek.configure(text: text, maxWidth: visible.width - margin * 2, theme: theme)
-        let x = max(visible.minX + margin, min(anchorRect.minX, visible.maxX - size.width - margin))
+        // The peek's text lines up with the row's text (and the prose).
+        let textAlignedX = anchorRect.minX - anchor.minX + PCodeToolRowHeader.textX - PCodeRowPeekView.padX
+        let x = max(visible.minX + margin, min(textAlignedX, visible.maxX - size.width - margin))
         var y = anchorRect.maxY + Self.peekGap
         if y + size.height > visible.maxY - margin, anchorRect.minY - Self.peekGap - size.height >= visible.minY + margin {
             y = anchorRect.minY - Self.peekGap - size.height

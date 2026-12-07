@@ -46,12 +46,12 @@ enum PCodeToolRowHeader {
 
     /// A collapsed row's leading words (the tool name, the count): metadata, so quieter than prose.
     static func primaryColor(_ theme: PCodeTranscriptTheme) -> NSColor {
-        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.74 : 0.80)
+        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.68 : 0.76)
     }
 
     /// The rest of a collapsed row's text (summaries, breakdowns, counts).
     static func secondaryColor(_ theme: PCodeTranscriptTheme) -> NSColor {
-        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.58 : 0.64)
+        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.56 : 0.62)
     }
 
     static func separatorColor(_ theme: PCodeTranscriptTheme) -> NSColor {
