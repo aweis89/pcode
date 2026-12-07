@@ -525,6 +525,13 @@ SETTINGS = {
         positive_integer=True,
         description="claude: models: minutes a finished Claude Code process is kept warm",
     ),
+    # Default mirrors antigravity.MAIN_IDLE_SECONDS.
+    "antigravity_idle_minutes": Setting(
+        "10",
+        positive_integer=True,
+        description="antigravity: models: minutes a session's idle agy process is kept "
+        "(~150 MB); background work keeps it longer",
+    ),
     "claude_rate_limit_notices": Setting(
         "on",
         ("on", "off"),

@@ -28,6 +28,14 @@ from pcode.antigravity import AntigravityError, AntigravityModel, cached_models,
 from pcode.claude_sdk.workspace import CWD_SETTING
 
 
+@pytest.fixture(autouse=True)
+def plenty_of_memory(monkeypatch):
+    """A busy test machine must not stop each conversation's `agy` after every turn."""
+    from pcode import memory_pressure
+
+    monkeypatch.setattr(memory_pressure, "memory_low", lambda: False)
+
+
 @pytest.fixture
 def fake_agy(tmp_path, monkeypatch):
     """Put the fake server on PATH as `agy`; returns a reader for what it received."""
@@ -137,6 +145,92 @@ def test_follow_up_continues_the_session_and_a_new_model_resumes_it(fake_agy, tm
         [{"type": "text", "text": text}] for text in ("one", "two", "three")
     ]
     assert third.all_messages()[-1].provider_response_id == "s-1#3"
+
+
+async def stopped(connection, timeout: float = 5.0) -> bool:
+    for _ in range(int(timeout / 0.05)):
+        if not connection.alive:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+def test_an_idle_conversation_process_stops_and_the_next_turn_resumes(
+    fake_agy, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(antigravity, "_main_idle_seconds", lambda: 0.1)
+
+    async def go():
+        model = AntigravityModel("fake-neon")
+        first = await agent_for(model, tmp_path).run("one")
+        connection = model._session.connection
+        assert await stopped(connection)
+        assert model._session is None
+        return await agent_for(model, tmp_path).run("two", message_history=first.all_messages())
+
+    second = run(go())
+    assert len(fake_agy("session/new")) == 1
+    assert [e["params"]["sessionId"] for e in fake_agy("session/resume")] == ["s-1"]
+    # Resumed, not replayed: only the new message.
+    assert prompts(fake_agy)[-1] == [{"type": "text", "text": "two"}]
+    assert second.all_messages()[-1].provider_response_id == "s-1#2"
+
+
+@pytest.mark.parametrize("work", ["tool", "subagent", "bridged"])
+def test_an_idle_conversation_process_is_kept_while_agy_still_works(
+    fake_agy, tmp_path, monkeypatch, work
+):
+    monkeypatch.setattr(antigravity, "_main_idle_seconds", lambda: 0.1)
+    monkeypatch.setattr("pcode.memory_pressure.CHECK_SECONDS", 0.05)
+
+    async def go():
+        model = AntigravityModel("fake-neon")
+        await agent_for(model, tmp_path).run("one")
+        connection = model._session.connection
+        if work == "tool":  # e.g. a schedule left in_progress past the turn
+            connection._track(
+                {"sessionUpdate": "tool_call", "toolCallId": "t", "status": "in_progress"}
+            )
+        elif work == "subagent":  # marked completed at once; reports much later
+            connection._track(
+                {"sessionUpdate": "tool_call", "toolCallId": "t", "name": "invoke_subagent"}
+            )
+            connection._track(
+                {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}
+            )
+        else:
+            model.tools._calls.add(asyncio.get_running_loop().create_future())
+        kept = not await stopped(connection, timeout=0.5)
+        if work == "tool":
+            connection._track(
+                {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}
+            )
+        elif work == "subagent":
+            connection.subagent_launched = None
+        else:
+            model.tools._calls.clear()
+        return kept, await stopped(connection)
+
+    assert run(go()) == (True, True)
+
+
+def test_an_idle_conversation_process_stops_at_once_when_memory_is_short(
+    fake_agy, tmp_path, monkeypatch
+):
+    from pcode import memory_pressure
+
+    monkeypatch.setattr(memory_pressure, "memory_low", lambda: True)
+
+    async def go():
+        model = AntigravityModel("fake-neon")
+        await agent_for(model, tmp_path).run("one")
+        for _ in range(40):
+            if model._session is None and not antigravity._connections:
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
+    assert run(go()) is True
 
 
 def test_a_rewind_replays_rather_than_resuming_a_session_with_later_turns(fake_agy, tmp_path):

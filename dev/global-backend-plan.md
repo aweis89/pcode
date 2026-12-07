@@ -113,6 +113,16 @@ goes after.
   needs no lock or daemon. A race can leave it over budget, but only until the
   next check. Entries from hosts that have exited are removed when the ledger
   is read. Parked processes (still waiting on tool results) aren't counted.
+- **Idle `agy acp` processes expire.** Measured 2026-12-06: 148 to 163 MB
+  physical footprint each (RSS ~240 MB), idle after one or two turns, about
+  the same as a `claude` child. Each conversation's process had no expiry
+  (only side sessions did, after 120 s), so `antigravity_idle_minutes`
+  (default 10) now stops it after that long with no turn and nothing from
+  `agy`, or within a minute under memory pressure. It's kept while `agy` has
+  a tool call in progress, within 30 minutes of a native `invoke_subagent`
+  launch, or while a bridged call or post-turn wake is pending. The next turn
+  resumes through `session/resume`, or replays if the ledger says the session
+  moved on.
 - **Idle panes hibernate after 5 minutes** (`PCodeHibernateMinutes`, which was
   10), which frees the host and its children. Waking one forks from the spare.
 

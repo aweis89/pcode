@@ -382,7 +382,11 @@ consequences:
   waits for your go-ahead; leaving plan mode in pcode switches it back.
 
 Conversations carry over: each session keeps one `agy` process, a follow-up
-continues it, and `--continue` reopens the same Antigravity session. After a
+continues it, and `--continue` reopens the same Antigravity session. An `agy`
+process left idle for ten minutes (`antigravity_idle_minutes`), or sooner when
+memory runs short, is stopped (it holds about 150 MB). It isn't stopped while
+background work such as a sub-agent is still running. The next turn resumes
+the same session in a new process. After a
 rewind, a branch in `/tree`, or a switch from another model, the conversation
 is replayed to a new Antigravity session once, as text, since the old one
 remembers turns your history no longer has. Interrupting a turn cancels it in

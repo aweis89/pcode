@@ -126,6 +126,10 @@ REPLAY_CONDENSED = "[Earlier tool calls/outputs were condensed to fit the replay
 REPLAY_TOOLS_DROPPED = "[Earlier tool calls/outputs were omitted to fit the replay limit.]"
 # Seconds a side session's process is kept for a follow-up.
 SIDE_IDLE = 120.0
+# Default for `antigravity_idle_minutes`: how long the conversation's own `agy`
+# process (~150 MB) is kept with no turn and nothing from it. The next turn
+# resumes the session in a new process, or replays when it can't.
+MAIN_IDLE_SECONDS = 10 * 60
 # How long a cancelled turn may take to report that it stopped.
 CANCEL_GRACE = 10.0
 # How often a running turn checks for the user's steering messages.
@@ -425,6 +429,14 @@ def child_env() -> dict[str, str]:
     }
 
 
+def _main_idle_seconds() -> float:
+    """`antigravity_idle_minutes`, read on use so `/config set` applies at once."""
+    from pcode.preferences import load_preferences
+
+    value = load_preferences().get("antigravity_idle_minutes", "")
+    return int(value) * 60 if value.isdecimal() and int(value) > 0 else MAIN_IDLE_SECONDS
+
+
 def acp_extra_args() -> list[str]:
     """Extra `agy acp` flags when a profile isolates Antigravity app data."""
     app_data_dir = os.environ.get("PCODE_ANTIGRAVITY_APP_DATA_DIR", "").strip()
@@ -471,6 +483,13 @@ class Connection:
         # after a turn ends (a background sub-agent's report, its follow-up).
         self.idle: Callable[[dict], None] | None = None
         self.supports_system_prompt_append = False
+        # What says `agy` is still working when no turn is: when it last sent
+        # anything, the tool calls it hasn't finished (a schedule stays
+        # in_progress), and when it last launched a native sub-agent, which it
+        # marks completed at once and reports on much later.
+        self.last_update = time.monotonic()
+        self.open_tools: dict[str, str] = {}  # call ID -> name or title
+        self.subagent_launched: float | None = None
 
     @property
     def alive(self) -> bool:
@@ -581,6 +600,7 @@ class Connection:
                     self.updates.put_nowait(future)
         elif method == "session/update":
             update = (message.get("params") or {}).get("update") or {}
+            self._track(update)
             if self.updates is not None:
                 self.updates.put_nowait(update)
             elif self.idle is not None:
@@ -588,6 +608,31 @@ class Connection:
         elif "id" in message:
             with contextlib.suppress(AntigravityError, OSError):
                 await self._answer(message)
+
+    def _track(self, update: dict) -> None:
+        self.last_update = time.monotonic()
+        if update.get("sessionUpdate") not in {"tool_call", "tool_call_update"}:
+            return
+        call_id = str(update.get("toolCallId") or "")
+        if not call_id:
+            return
+        # Updates after the first often carry neither name nor title.
+        name = update.get("name") or update.get("title") or self.open_tools.get(call_id, "")
+        if update.get("status") in {"completed", "failed"}:
+            self.open_tools.pop(call_id, None)
+            if update["status"] == "completed" and (
+                name in SUBAGENT_LAUNCH_NAMES or name in SUBAGENT_LAUNCH_TITLES
+            ):
+                self.subagent_launched = time.monotonic()
+        else:
+            self.open_tools[call_id] = str(name)
+
+    def working(self) -> bool:
+        """Whether `agy` may still be doing something, though no turn is running."""
+        launched = self.subagent_launched
+        return bool(self.open_tools) or (
+            launched is not None and time.monotonic() - launched < SUBAGENT_WAIT_LIMIT
+        )
 
     async def _answer(self, message: dict) -> None:
         if message["method"] == "session/request_permission":
@@ -803,6 +848,7 @@ class AntigravityModel(Model):
         self.compact_at: int | None = None
         self._compacted_at: int | None = None
         self._expiry: asyncio.TimerHandle | None = None
+        self._idle_since = time.monotonic()
         self._waiters = 0
         self.compaction_notice: Callable[[str], None] = lambda text: None
         # Whether pcode's plan mode is on; set per request by the plan-mode extension.
@@ -989,10 +1035,15 @@ class AntigravityModel(Model):
         return SYSTEM
 
     def _arm_expiry(self) -> None:
-        if not (self._side or self._worker) or self._waiters:
+        if self._waiters:
             return
         if self._expiry is not None:
             self._expiry.cancel()
+            self._expiry = None
+        if not (self._side or self._worker):
+            self._idle_since = time.monotonic()
+            self._arm_main_expiry(0.0)
+            return
 
         def expire() -> None:
             self._expiry = None
@@ -1003,6 +1054,50 @@ class AntigravityModel(Model):
         # summary); a follow-up after this replays into a new session.
         with contextlib.suppress(RuntimeError):
             self._expiry = asyncio.get_running_loop().call_later(SIDE_IDLE, expire)
+
+    def _arm_main_expiry(self, delay: float) -> None:
+        with contextlib.suppress(RuntimeError):
+            self._expiry = asyncio.get_running_loop().call_later(delay, self._check_idle)
+
+    def _check_idle(self) -> None:
+        """Stop the conversation's `agy` once idle long enough, or sooner when memory is short.
+
+        Never while `agy` may still be working (a background sub-agent, a
+        schedule) or pcode has its output to show: the next check comes later.
+        """
+        from pcode.memory_pressure import CHECK_SECONDS, memory_low
+
+        self._expiry = None
+        session = self._session
+        if session is None or not session.connection.alive:
+            return
+        if self._lock.locked() or self._waiters:
+            return  # A turn is starting or running; it arms this again when it ends.
+        connection = session.connection
+        delay = CHECK_SECONDS
+        if not (
+            connection.working()
+            or self._wake_pending
+            or self._wake_buffer
+            or self._after_turn
+            or (self.tools is not None and self.tools.busy())
+        ):
+            since = max(self._idle_since, connection.last_update)
+            left = since + _main_idle_seconds() - time.monotonic()
+            if left <= 0 or memory_low():
+                _spawn(self._retire_idle(session))
+                return
+            delay = min(left, CHECK_SECONDS)
+        self._arm_main_expiry(delay)
+
+    async def _retire_idle(self, session: _Session) -> None:
+        if self._lock.locked() or self._waiters:
+            return
+        async with self._lock:
+            # Holding the lock, a turn arriving now waits for `agy` to exit and
+            # save the session before it resumes it.
+            if self._session is session:
+                await self._drop()
 
     def _detach_session(self) -> None:
         """Detach `self._session` synchronously and close its connection in the background.

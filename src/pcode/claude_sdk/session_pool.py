@@ -12,6 +12,7 @@ from pcode.claude_sdk.errors import ClaudeProcessError, ClaudeStartError
 from pcode.claude_sdk.messages import _blocks, _result_ids, _tool_use_ids, replay
 from pcode.claude_sdk.resume import ForkPoint, ResumeIndex
 from pcode.claude_sdk.session import ClaudeSession, SessionConfig, _Diverged
+from pcode.memory_pressure import CHECK_SECONDS, memory_low
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +30,8 @@ MAX_IDLE_SESSIONS = 1
 MAX_IDLE_TOTAL = 3
 IDLE_SECONDS = 10 * 60
 PARKED_SECONDS = 30 * 60
-# How often idle processes are checked against memory pressure, and what counts:
-# less than this share of physical memory available.
-PRESSURE_CHECK_SECONDS = 60.0
-LOW_MEMORY_FRACTION = 0.10
+# How often idle processes are checked against memory pressure.
+PRESSURE_CHECK_SECONDS = CHECK_SECONDS
 
 
 @dataclass
@@ -146,6 +145,8 @@ class SessionPool:
         session.last_used = time.monotonic()
         if not ok:
             session.dead = True
+        # Short of memory, even a parked one goes: the next request forks, and
+        # the tool results then arrive structured at the fork point.
         low = memory_low()
         for stale in [s for s in self.sessions if not s.busy and (s.dead or low)]:
             self._drop(stale)
@@ -219,21 +220,6 @@ def _preference(key: str) -> int | None:
 
     value = load_preferences().get(key, "")
     return int(value) if value.isdecimal() else None
-
-
-def memory_low() -> bool:
-    """Whether the machine is short of memory, so no idle process is worth keeping.
-
-    Dropping one costs the next request a warm fork, even mid-round: the tool
-    results then arrive structured at the fork point.
-    """
-    try:
-        import psutil
-
-        memory = psutil.virtual_memory()
-    except Exception:
-        return False
-    return memory.available < memory.total * LOW_MEMORY_FRACTION
 
 
 def _idle_limit() -> int:
