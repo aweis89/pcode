@@ -567,6 +567,15 @@ struct PCodeConductorTests {
             boardPath: "/tmp/work/web"
         )
         #expect(boardFocused == PCodeWorkspace.normalizePath("/tmp/work/web"))
+
+        // Board belonging to another profile falls back to the selected pane in the active profile.
+        let otherProfileBoard = PCodeConductor.resolveFocusedProject(
+            eligible: workGroups,
+            explicitPath: nil,
+            selectedPanePath: "/tmp/work/api",
+            boardPath: "/tmp/personal/pcode"
+        )
+        #expect(otherProfileBoard == PCodeWorkspace.normalizePath("/tmp/work/api"))
     }
 
     @Test
@@ -650,7 +659,7 @@ struct PCodeConductorTests {
         )
         #expect(sameProfile == .init(profileID: workID, clearExplicitProject: true))
 
-        // No active project keeps the last profile and existing pin.
+        // No active project (nil or empty string) keeps the last profile and existing pin.
         let noActiveProject = PCodeConductor.resolveGlobalOpenTarget(
             currentProfileID: workID,
             activeWindowProjectPath: nil,
@@ -658,6 +667,14 @@ struct PCodeConductorTests {
             config: config
         )
         #expect(noActiveProject == .init(profileID: workID, clearExplicitProject: false))
+
+        let emptyActiveProject = PCodeConductor.resolveGlobalOpenTarget(
+            currentProfileID: workID,
+            activeWindowProjectPath: "",
+            isConductorRunning: false,
+            config: config
+        )
+        #expect(emptyActiveProject == .init(profileID: workID, clearExplicitProject: false))
 
         // Deleted saved profile falls back to Default when no active project is present.
         let deletedFallback = PCodeConductor.resolveGlobalOpenTarget(
@@ -676,6 +693,68 @@ struct PCodeConductorTests {
             config: config
         )
         #expect(runningGuard == .init(profileID: workID, clearExplicitProject: false))
+
+        // Deleted profile still falls back to Default even while running.
+        let runningDeleted = PCodeConductor.resolveGlobalOpenTarget(
+            currentProfileID: deletedID,
+            activeWindowProjectPath: "/tmp/work/api",
+            isConductorRunning: true,
+            config: config
+        )
+        #expect(runningDeleted == .init(profileID: PCodeProfile.defaultID, clearExplicitProject: false))
+    }
+
+    @Test
+    func conductorProfileSwitchKeepsCurrentProjectScopeOnlyWhenActiveWindowMatchesNewProfile() {
+        let workID = UUID()
+        let workProfile = PCodeProfile(id: workID, name: "Work", directories: ["/tmp/work"])
+        let config = PCodeProfilesConfig(profiles: [.defaultProfile, workProfile])
+
+        // Global open on a Work Board (with a hidden Personal pane behind it) preserves `.currentProject`.
+        let workBoardPath = PCodeConductor.resolveActiveWindowProject(
+            showingBoard: true,
+            boardPath: "/tmp/work/web",
+            selectedPanePath: "/tmp/personal/pcode"
+        )
+        #expect(
+            PCodeConductor.resolveScopeAfterProfileSwitch(
+                currentScope: .currentProject,
+                activeWindowProjectPath: workBoardPath,
+                targetProfileID: workID,
+                config: config
+            ) == .currentProject
+        )
+
+        // Switching to Default while the visible Work Board is showing resets `.currentProject` to `.all`
+        // even though the hidden pane behind the Board belongs to Default.
+        #expect(
+            PCodeConductor.resolveScopeAfterProfileSwitch(
+                currentScope: .currentProject,
+                activeWindowProjectPath: workBoardPath,
+                targetProfileID: PCodeProfile.defaultID,
+                config: config
+            ) == .all
+        )
+
+        // `.all` scope is always preserved across profile switches.
+        #expect(
+            PCodeConductor.resolveScopeAfterProfileSwitch(
+                currentScope: .all,
+                activeWindowProjectPath: workBoardPath,
+                targetProfileID: workID,
+                config: config
+            ) == .all
+        )
+
+        // No active window project resets `.currentProject` to `.all`.
+        #expect(
+            PCodeConductor.resolveScopeAfterProfileSwitch(
+                currentScope: .currentProject,
+                activeWindowProjectPath: nil,
+                targetProfileID: workID,
+                config: config
+            ) == .all
+        )
     }
 
     @Test

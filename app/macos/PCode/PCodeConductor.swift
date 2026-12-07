@@ -332,7 +332,8 @@ enum PCodeConductor {
     ///
     /// When Conductor is idle and the main window has an active project (open Board or selected pane),
     /// follow that project's profile and clear any stale explicit folder pin. While a turn is running
-    /// in Conductor, keep the current profile and pin intact instead of interrupting an in-flight turn.
+    /// in Conductor, keep the current profile (falling back to Default only if deleted) and pin intact
+    /// instead of interrupting an in-flight turn.
     static func resolveGlobalOpenTarget(
         currentProfileID: UUID,
         activeWindowProjectPath: String?,
@@ -348,6 +349,21 @@ enum PCodeConductor {
         }
         let targetProfileID = config.resolve(forPath: activePath).profile.id
         return GlobalOpenTarget(profileID: targetProfileID, clearExplicitProject: true)
+    }
+
+    /// Resolve the Conductor scope after switching to `targetProfileID`.
+    /// Keeps `.currentProject` only when the main window's active project belongs to the new profile.
+    static func resolveScopeAfterProfileSwitch(
+        currentScope: PCodeConductorScope,
+        activeWindowProjectPath: String?,
+        targetProfileID: UUID,
+        config: PCodeProfilesConfig
+    ) -> PCodeConductorScope {
+        guard currentScope == .currentProject else { return currentScope }
+        guard let activeWindowProjectPath, !activeWindowProjectPath.isEmpty else { return .all }
+        return config.resolve(forPath: activeWindowProjectPath).profile.id == targetProfileID
+            ? .currentProject
+            : .all
     }
 
     /// Choose the active project path within a profile's eligible projects:

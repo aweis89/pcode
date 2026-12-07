@@ -3083,14 +3083,14 @@ final class PCodeWorkspace: ObservableObject {
         conductorProfileID = resolved
         PCodeConductor.saveProfileID(resolved)
         conductorSelectedProjectPath = nil
-        if conductorScope == .currentProject {
-            // Keep `.currentProject` only if the main window's active pane/board belongs to the new profile.
-            let matchesNewProfile = activeWindowProjectPath.map {
-                PCodeProfileStore.shared.profile(forProject: $0).id == resolved
-            } ?? false
-            if !matchesNewProfile {
-                setConductorScope(.all)
-            }
+        let nextScope = PCodeConductor.resolveScopeAfterProfileSwitch(
+            currentScope: conductorScope,
+            activeWindowProjectPath: activeWindowProjectPath,
+            targetProfileID: resolved,
+            config: PCodeProfileStore.shared.config
+        )
+        if nextScope != conductorScope {
+            setConductorScope(nextScope)
         }
         conductorProfileSwitchGeneration &+= 1
         let generation = conductorProfileSwitchGeneration
@@ -3315,7 +3315,7 @@ final class PCodeWorkspace: ObservableObject {
             if target.profileID != conductorProfileID {
                 setConductorProfile(target.profileID)
             }
-            if target.clearExplicitProject {
+            if target.clearExplicitProject, conductorSelectedProjectPath != nil {
                 conductorSelectedProjectPath = nil
             }
         } else if PCodeProfileStore.shared.profile(id: conductorProfileID) == nil {
@@ -3327,6 +3327,27 @@ final class PCodeWorkspace: ObservableObject {
             composer.closeBtw()
         }
         showingConductor = true
+        // Never attach to or race a Conductor host for this profile that is still stopping in the background
+        // (e.g. when `setConductorProfile` returned early because `conductorPane` was nil while hidden).
+        if conductorPendingStopSessionID == nil,
+           conductorPane == nil,
+           let nextSaved = PCodeConductor.loadSessionID(forProfile: effectiveConductorProfileID()),
+           conductorStoppingSessionIDs.contains(nextSaved)
+        {
+            conductorProfileSwitchGeneration &+= 1
+            let generation = conductorProfileSwitchGeneration
+            conductorPendingStopSessionID = nextSaved
+            conductorStopWaiters[nextSaved, default: []].append { [weak self] in
+                guard let self, self.conductorProfileSwitchGeneration == generation else { return }
+                self.conductorPendingStopSessionID = nil
+                guard self.showingConductor || self.isConductorPoppedOut else { return }
+                let fresh = self.ensureConductorPane(attachExistingHost: false)
+                DispatchQueue.main.async { [weak fresh] in
+                    fresh?.composer?.focus()
+                }
+            }
+            return
+        }
         guard conductorPendingStopSessionID == nil else { return }
         let pane = ensureConductorPane()
         DispatchQueue.main.async { [weak pane] in
@@ -3574,19 +3595,35 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func submitConductorPrompt(_ prompt: String) {
-        let pane = ensureConductorPane()
-        if !showingConductor && !isConductorPoppedOut {
+    func submitConductorPrompt(_ prompt: String, forProject projectPath: String? = nil) {
+        if let projectPath, !projectPath.isEmpty {
+            openConductor(forProject: projectPath)
+        } else if !showingConductor && !isConductorPoppedOut {
             showConductor()
         }
+        if let pendingID = conductorPendingStopSessionID {
+            let generation = conductorProfileSwitchGeneration
+            conductorStopWaiters[pendingID, default: []].append { [weak self] in
+                guard let self, self.conductorProfileSwitchGeneration == generation,
+                      let pane = self.conductorPane
+                else { return }
+                _ = pane.composer?.submitPrompt(prompt)
+                pane.composer?.focus()
+            }
+            return
+        }
+        let pane = ensureConductorPane()
         _ = pane.composer?.submitPrompt(prompt)
         pane.composer?.focus()
     }
 
     /// Ask Conductor to inspect Inbox sessions and report which are actually done vs need attention.
     @MainActor
-    func summarizeInbox(projectName: String? = nil) {
-        submitConductorPrompt(PCodeConductor.summarizeInboxPrompt(projectName: projectName))
+    func summarizeInbox(projectName: String? = nil, projectPath: String? = nil) {
+        submitConductorPrompt(
+            PCodeConductor.summarizeInboxPrompt(projectName: projectName),
+            forProject: projectPath
+        )
     }
 
     // MARK: Session Attention & Notifications (`notify_user`)

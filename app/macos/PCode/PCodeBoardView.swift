@@ -190,13 +190,16 @@ struct PCodeBoardView: View {
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
 
             Button {
-                workspace.summarizeInbox(projectName: projectDisplayName(activeProjectPath))
+                workspace.summarizeInbox(
+                    projectName: projectDisplayName(activeProjectPath),
+                    projectPath: activeProjectPath
+                )
             } label: {
                 Label("Summarize Inbox", systemImage: PCodeConductor.summarizeInboxSystemImage)
                     .font(.caption.weight(.medium))
             }
             .controlSize(.small)
-            .disabled(activeProjectPath.isEmpty)
+            .disabled(activeProjectPath.isEmpty || workspace.isConductorRunning)
             .help("Ask Conductor to inspect Inbox sessions and report what is done vs needs you")
 
             Button {
@@ -262,13 +265,17 @@ struct PCodeBoardView: View {
                     .help("Quick add task to Backlog (⌘⇧T)")
                 } else if column == .needsYou && !cards.isEmpty {
                     Button {
-                        workspace.summarizeInbox(projectName: projectDisplayName(activeProjectPath))
+                        workspace.summarizeInbox(
+                            projectName: projectDisplayName(activeProjectPath),
+                            projectPath: activeProjectPath
+                        )
                     } label: {
                         Image(systemName: PCodeConductor.summarizeInboxSystemImage)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .disabled(workspace.isConductorRunning)
                     .help("Ask Conductor to summarize Inbox and check what is actually done")
                 }
             }
