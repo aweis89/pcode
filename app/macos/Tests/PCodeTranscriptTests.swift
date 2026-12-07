@@ -8026,3 +8026,40 @@ private func nestedSplitSummary(_ blocks: [PCodeMarkdownBlock]) -> [String] {
         }
     }
 }
+
+struct PCodeToolCardLineCountTests {
+    /// The previous `countLines`, kept as the reference the byte scan must match.
+    private static func referenceCountLines(_ raw: String) -> Int {
+        var s = raw[...]
+        if s.last?.isNewline == true { s = s.dropLast() }
+        guard !s.isEmpty else { return 0 }
+        return s.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+
+    @Test func countLinesMatchesCharacterSplit() {
+        let samples = [
+            "", "\n", "a", "a\n", "a\n\n", "\n\na", "a\nb\nc", "a\r\nb\r\nc\r\n", "a\rb\nc",
+            "a\u{2028}b\nc", "é\nñ\n👍🏽\nx", "\r\n", "\r\n\n", "a\n\r\nb", "\u{85}a\nb\u{85}",
+            "x\n\u{301}y",
+        ]
+        for sample in samples {
+            #expect(PCodeToolCardView.countLines(sample) == Self.referenceCountLines(sample), "\(sample.debugDescription)")
+        }
+    }
+
+    @Test @MainActor func expandableLineCountMemoUpdatesWhenOutputChanges() {
+        func call(_ output: String) -> PCodePeekToolCall {
+            PCodePeekToolCall(
+                id: 987_654, name: "shell", detail: "stream", failed: false, elapsedSeconds: 1,
+                command: "make", output: output, isRunning: true)
+        }
+        let first = call("a\nb")
+        #expect(PCodeToolCardView.expandableLineCount(for: first) == 2)
+        #expect(PCodeToolCardView.expandableLineCount(for: first) == 2)
+        #expect(PCodeToolCardView.expandableLineCount(for: call("a\nb\nc")) == 3)
+        // Same length, different content still recounts.
+        #expect(PCodeToolCardView.expandableLineCount(for: call("a\nbcd")) == 2)
+        #expect(PCodeToolCardView.expandableLineCount(for: call("ab\nc\nd")) == 3)
+        #expect(PCodeToolCardView.expandableLineCount(for: call("line\n[j8 · exit 0 · 2.0s]")) == 1)
+    }
+}

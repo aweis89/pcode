@@ -463,3 +463,54 @@ struct PCodeActivitySpinnerTests {
         #expect(empty.displayedPhase == "Thinking")
     }
 }
+
+struct PCodeSpinnerColorCacheTests {
+    private static func components(_ color: CGColor) -> [CGFloat] {
+        color.converted(to: PCodeSpinnerColorCache.srgbSpace, intent: .defaultIntent, options: nil)?
+            .components ?? []
+    }
+
+    @Test func cachedColorMatchesUncachedWithinQuantization() {
+        let samples: [(PCodeGyroSpinner.RGB, Double)] = [
+            (PCodeGyroSpinner.RGB(r: 0.35, g: 0.65, b: 0.95), 1.0),
+            (PCodeGyroSpinner.RGB(r: 0.123, g: 0.456, b: 0.789), 0.3141),
+            (PCodeGyroSpinner.RGB(r: 1, g: 1, b: 1), 0.0),
+            (PCodeGyroSpinner.RGB(r: 0.98, g: 0.67, b: 0.18).lit(0.2, isLight: false), 0.77),
+            (PCodeGyroSpinner.RGB(r: 0.5, g: 0.5, b: 0.5), 1.4),  // alpha clamps like the uncached path
+        ]
+        for (rgb, opacity) in samples {
+            let exact = Self.components(rgb.cgColor(opacity: opacity))
+            let cached = Self.components(rgb.cachedCGColor(opacity: opacity))
+            #expect(exact.count == 4)
+            #expect(cached.count == 4)
+            for (a, b) in zip(exact, cached) {
+                #expect(abs(a - b) <= 0.5 / 255.0 + 1e-9)
+            }
+            #expect(rgb.cachedCGColor(opacity: opacity).colorSpace?.name == CGColorSpace.sRGB)
+        }
+    }
+
+    @Test func cachedColorIsReusedAcrossFrames() {
+        let rgb = PCodeGyroSpinner.RGB(r: 0.2, g: 0.4, b: 0.6)
+        let first = rgb.cachedCGColor(opacity: 0.5)
+        // Within the same 8-bit step: same object, no new CGColor.
+        let again = rgb.cachedCGColor(opacity: 0.5 + 0.1 / 255.0)
+        #expect(first === again)
+        #expect(rgb.cachedCGColor(opacity: 0.6) !== first)
+    }
+
+    @Test func colorCacheStaysBounded() {
+        let cache = PCodeSpinnerColorCache()
+        for i in 0..<(PCodeSpinnerColorCache.colorCapacity + 300) {
+            _ = cache.color(r: Double(i % 256) / 255.0, g: Double(i / 256) / 255.0, b: 0, opacity: 1)
+        }
+        #expect(cache.cachedColorCount <= PCodeSpinnerColorCache.colorCapacity)
+    }
+
+    @Test func fadeGradientIsReused() {
+        let rgb = PCodeGyroSpinner.RGB(r: 0.3, g: 0.6, b: 0.9)
+        let grad = rgb.cachedFadeGradient(opacity: 0.25)
+        #expect(grad != nil)
+        #expect(grad === rgb.cachedFadeGradient(opacity: 0.25))
+    }
+}
