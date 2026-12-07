@@ -657,7 +657,7 @@ final class PCodeMorphSpinnerNSView: NSView {
 
 /// CoreGraphics `CALayer` drawing the 10-particle 3D morphing activity indicator.
 final class PCodeMorphSpinnerLayer: CALayer {
-    private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let white = PCodeGyroSpinner.RGB(r: 1, g: 1, b: 1)
     private static let particleCount = 10
     private static let perspectiveK = 0.16
 
@@ -797,7 +797,7 @@ final class PCodeMorphSpinnerLayer: CALayer {
                         ax: aProj.sx, ay: aProj.sy,
                         bx: bProj.sx, by: bProj.sy,
                         width: width,
-                        color: trackCol.cgColor(opacity: alpha)
+                        color: trackCol.cachedCGColor(opacity: alpha)
                     )
                 ))
                 prev = next
@@ -830,7 +830,7 @@ final class PCodeMorphSpinnerLayer: CALayer {
                             ax: aProj.sx, ay: aProj.sy,
                             bx: bProj.sx, by: bProj.sy,
                             width: width,
-                            color: col.cgColor(opacity: alpha)
+                            color: col.cachedCGColor(opacity: alpha)
                         )
                     ))
                     prev = next
@@ -865,7 +865,7 @@ final class PCodeMorphSpinnerLayer: CALayer {
                         ax: aProj.sx, ay: aProj.sy,
                         bx: bProj.sx, by: bProj.sy,
                         width: width,
-                        color: edgeCol.cgColor(opacity: alpha)
+                        color: edgeCol.cachedCGColor(opacity: alpha)
                     )
                 ))
             }
@@ -889,7 +889,7 @@ final class PCodeMorphSpinnerLayer: CALayer {
                         ax: aProj.sx, ay: aProj.sy,
                         bx: bProj.sx, by: bProj.sy,
                         width: width,
-                        color: rungBase.cgColor(opacity: alpha)
+                        color: rungBase.cachedCGColor(opacity: alpha)
                     )
                 ))
             }
@@ -922,7 +922,6 @@ final class PCodeMorphSpinnerLayer: CALayer {
         ctx.setAllowsAntialiasing(true)
         ctx.setLineCap(.round)
 
-        let whiteSpec = Self.srgbSpace
         for entry in items {
             switch entry.item {
             case let .segment(ax, ay, bx, by, width, color):
@@ -937,12 +936,7 @@ final class PCodeMorphSpinnerLayer: CALayer {
                 if glow > 0 {
                     let glowR = radius * (isLight ? 1.45 : 1.75)
                     let center = CGPoint(x: x, y: y)
-                    let colors = [
-                        rgb.cgColor(opacity: alpha * glow),
-                        rgb.cgColor(opacity: 0),
-                    ] as CFArray
-                    let locations: [CGFloat] = [0, 1]
-                    if let grad = CGGradient(colorsSpace: whiteSpec, colors: colors, locations: locations) {
+                    if let grad = rgb.cachedFadeGradient(opacity: alpha * glow) {
                         ctx.drawRadialGradient(
                             grad,
                             startCenter: center,
@@ -960,7 +954,7 @@ final class PCodeMorphSpinnerLayer: CALayer {
                     width: radius * 2,
                     height: radius * 2
                 )
-                ctx.setFillColor(rgb.cgColor(opacity: alpha))
+                ctx.setFillColor(rgb.cachedCGColor(opacity: alpha))
                 ctx.fillEllipse(in: rect)
 
                 if specular > 0 && !isLight {
@@ -973,13 +967,8 @@ final class PCodeMorphSpinnerLayer: CALayer {
                         width: specR * 2,
                         height: specR * 2
                     )
-                    if let specColor = CGColor(
-                        colorSpace: whiteSpec,
-                        components: [1, 1, 1, CGFloat(alpha * specular)]
-                    ) {
-                        ctx.setFillColor(specColor)
-                        ctx.fillEllipse(in: specRect)
-                    }
+                    ctx.setFillColor(Self.white.cachedCGColor(opacity: alpha * specular))
+                    ctx.fillEllipse(in: specRect)
                 }
             }
         }

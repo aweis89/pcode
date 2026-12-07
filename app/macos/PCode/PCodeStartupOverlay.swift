@@ -215,13 +215,24 @@ struct PCodeGyroSpinner: View {
             Color(.sRGB, red: r, green: g, blue: b, opacity: opacity)
         }
 
-        private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-
+        /// A fresh, exact sRGB `CGColor`. Per-frame drawing should use `cachedCGColor`:
+        /// creating a `CGColor` goes through ColorSync profile lookups every time.
         func cgColor(opacity: Double = 1.0) -> CGColor {
             CGColor(
-                colorSpace: Self.srgbSpace,
+                colorSpace: PCodeSpinnerColorCache.srgbSpace,
                 components: [CGFloat(r), CGFloat(g), CGFloat(b), CGFloat(max(0.0, min(1.0, opacity)))]
             ) ?? CGColor(gray: 0.5, alpha: CGFloat(opacity))
+        }
+
+        /// This color at `opacity`, quantized to 8 bits per channel and shared across frames.
+        func cachedCGColor(opacity: Double = 1.0) -> CGColor {
+            PCodeSpinnerColorCache.shared.color(r: r, g: g, b: b, opacity: opacity)
+        }
+
+        /// A two-stop gradient from this color at `opacity` to fully transparent (a bead's
+        /// glow), quantized like `cachedCGColor` and shared across frames.
+        func cachedFadeGradient(opacity: Double) -> CGGradient? {
+            PCodeSpinnerColorCache.shared.fadeGradient(r: r, g: g, b: b, opacity: opacity)
         }
     }
 
@@ -236,6 +247,76 @@ struct PCodeGyroSpinner: View {
             reduceMotion: reduceMotion
         )
         .accessibilityHidden(true)
+    }
+}
+
+/// Shared sRGB `CGColor`s and glow gradients for the CoreGraphics spinner layers.
+///
+/// The spinners redraw every frame with a fresh color per ring segment and bead, and each
+/// `CGColor(colorSpace:components:)` walks ColorSync profile tags, which made color
+/// creation the spinners' main-thread hot spot. Components are quantized to 8 bits (the
+/// precision the layer's backing store keeps anyway), so a ring cycling through depths
+/// settles on a few hundred reused colors. Each table is cleared when it outgrows its cap,
+/// which bounds memory if colors keep drifting (palette or appearance changes).
+final class PCodeSpinnerColorCache: @unchecked Sendable {
+    static let shared = PCodeSpinnerColorCache()
+    static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    static let colorCapacity = 4096
+    static let gradientCapacity = 512
+
+    private let lock = NSLock()
+    private var colors: [UInt32: CGColor] = [:]
+    private var gradients: [UInt32: CGGradient] = [:]
+
+    /// One channel clamped to [0, 1] and rounded to 8 bits.
+    static func quantize(_ value: Double) -> UInt32 {
+        guard value.isFinite else { return 0 }
+        return UInt32((max(0.0, min(1.0, value)) * 255.0).rounded())
+    }
+
+    static func key(r: Double, g: Double, b: Double, opacity: Double) -> UInt32 {
+        quantize(r) << 24 | quantize(g) << 16 | quantize(b) << 8 | quantize(opacity)
+    }
+
+    private static func makeColor(key: UInt32, alpha: UInt32) -> CGColor {
+        let component = { (shift: UInt32) in CGFloat((key >> shift) & 0xFF) / 255.0 }
+        return CGColor(
+            colorSpace: srgbSpace,
+            components: [component(24), component(16), component(8), CGFloat(alpha) / 255.0]
+        ) ?? CGColor(gray: 0.5, alpha: CGFloat(alpha) / 255.0)
+    }
+
+    var cachedColorCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return colors.count
+    }
+
+    func color(r: Double, g: Double, b: Double, opacity: Double) -> CGColor {
+        let key = Self.key(r: r, g: g, b: b, opacity: opacity)
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = colors[key] { return hit }
+        if colors.count >= Self.colorCapacity { colors.removeAll(keepingCapacity: true) }
+        let made = Self.makeColor(key: key, alpha: key & 0xFF)
+        colors[key] = made
+        return made
+    }
+
+    func fadeGradient(r: Double, g: Double, b: Double, opacity: Double) -> CGGradient? {
+        let key = Self.key(r: r, g: g, b: b, opacity: opacity)
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = gradients[key] { return hit }
+        let stops = [Self.makeColor(key: key, alpha: key & 0xFF), Self.makeColor(key: key, alpha: 0)] as CFArray
+        let locations: [CGFloat] = [0, 1]
+        guard let made = CGGradient(colorsSpace: Self.srgbSpace, colors: stops, locations: locations) else {
+            return nil
+        }
+        if gradients.count >= Self.gradientCapacity { gradients.removeAll(keepingCapacity: true) }
+        gradients[key] = made
+        return made
     }
 }
 
@@ -423,7 +504,7 @@ private final class PCodeGyroSpinnerNSView: NSView {
 
 private final class PCodeGyroSpinnerLayer: CALayer {
     private static let period: Double = 2.8
-    private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let white = PCodeGyroSpinner.RGB(r: 1, g: 1, b: 1)
 
     private enum Primitive {
         case segment(ax: Double, ay: Double, bx: Double, by: Double, width: Double, color: CGColor)
@@ -503,7 +584,7 @@ private final class PCodeGyroSpinnerLayer: CALayer {
                         ax: prev.x, ay: prev.y,
                         bx: next.x, by: next.y,
                         width: width,
-                        color: col.cgColor(opacity: alpha)
+                        color: col.cachedCGColor(opacity: alpha)
                     )
                 ))
                 prev = next
@@ -545,12 +626,7 @@ private final class PCodeGyroSpinnerLayer: CALayer {
                 if glow > 0 {
                     let glowR = radius * glowScale
                     let center = CGPoint(x: x, y: y)
-                    let colors = [
-                        rgb.cgColor(opacity: alpha * glow),
-                        rgb.cgColor(opacity: 0),
-                    ] as CFArray
-                    let locations: [CGFloat] = [0, 1]
-                    if let grad = CGGradient(colorsSpace: Self.srgbSpace, colors: colors, locations: locations) {
+                    if let grad = rgb.cachedFadeGradient(opacity: alpha * glow) {
                         ctx.drawRadialGradient(
                             grad,
                             startCenter: center,
@@ -563,7 +639,7 @@ private final class PCodeGyroSpinnerLayer: CALayer {
                 }
 
                 let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
-                ctx.setFillColor(rgb.cgColor(opacity: alpha))
+                ctx.setFillColor(rgb.cachedCGColor(opacity: alpha))
                 ctx.fillEllipse(in: rect)
 
                 if specular > 0 && !isLight {
@@ -571,13 +647,8 @@ private final class PCodeGyroSpinnerLayer: CALayer {
                     let sx = x - radius * 0.28
                     let sy = y - radius * 0.28
                     let specRect = CGRect(x: sx - specR, y: sy - specR, width: specR * 2, height: specR * 2)
-                    if let specColor = CGColor(
-                        colorSpace: Self.srgbSpace,
-                        components: [1, 1, 1, CGFloat(alpha * specular)]
-                    ) {
-                        ctx.setFillColor(specColor)
-                        ctx.fillEllipse(in: specRect)
-                    }
+                    ctx.setFillColor(Self.white.cachedCGColor(opacity: alpha * specular))
+                    ctx.fillEllipse(in: specRect)
                 }
             }
         }

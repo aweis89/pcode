@@ -72,6 +72,44 @@ struct PCodeNotificationsTests {
         #expect(PCodeSessionAttention.attentionURL(sessionID: "linked-sess", root: root) == nil)
     }
 
+    @Test func loadBatchTrimsAndRejectsTraversalAndSymlinks() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-attn-batch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let payload = #"{"id":"n1","session_id":"sess-ok","kind":"question","message":"Pick one"}"#
+        let okDir = root.appendingPathComponent("sess-ok", isDirectory: true)
+        try FileManager.default.createDirectory(at: okDir, withIntermediateDirectories: true)
+        let okFile = okDir.appendingPathComponent(PCodeSessionAttention.attentionFilename)
+        try Data(payload.utf8).write(to: okFile)
+
+        // Symlinked session directory pointing to valid session
+        let linkedDir = root.appendingPathComponent("linked-dir", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkedDir, withDestinationURL: okDir)
+
+        // Real session directory with symlinked attention.json
+        let symFileDir = root.appendingPathComponent("sym-file", isDirectory: true)
+        try FileManager.default.createDirectory(at: symFileDir, withIntermediateDirectories: true)
+        let symFile = symFileDir.appendingPathComponent(PCodeSessionAttention.attentionFilename)
+        try FileManager.default.createSymbolicLink(at: symFile, withDestinationURL: okFile)
+
+        let batch = PCodeSessionAttention.loadBatch(
+            sessionIDs: [
+                " sess-ok\n",
+                "../escape",
+                "a/b",
+                "bad\0id",
+                "linked-dir",
+                "sym-file",
+                "missing-sess",
+            ],
+            root: root
+        )
+        #expect(batch.keys.sorted() == [" sess-ok\n"])
+        #expect(batch[" sess-ok\n"]?.message == "Pick one")
+    }
+
     @Test func acknowledgedFailureDoesNotMaskAttention() throws {
         let json = #"{"id":"sess-1","workspace":"/tmp/demo","updated":"2026-12-04T22:00:00Z","turns":2,"status":"failed"}"#
         let info = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))

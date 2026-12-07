@@ -3132,8 +3132,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             return counted
         }
         if !call.output.isEmpty {
-            let body = call.isShellLike ? PCodePeekToolCall.stripJobEnvelope(call.output) : call.output
-            return Self.countLines(body)
+            return outputLineCountMemo.count(id: call.id, output: call.output, isShellLike: call.isShellLike) {
+                let body = call.isShellLike ? PCodePeekToolCall.stripJobEnvelope(call.output) : call.output
+                return Self.countLines(body)
+            }
         }
         let summary = call.summaryText
         if summary.contains("\n") {
@@ -3142,13 +3144,58 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return 0
     }
 
+    /// Output line counts by call, so the many re-configures of a card whose output has not
+    /// changed (hover, clock ticks, sibling rows streaming) skip the envelope regex and the
+    /// scan. An entry is reused only while the output is the same string. Entries share the
+    /// transcript's output storage; the small cap limits what a closed transcript leaves alive.
+    static let outputLineCountMemo = OutputLineCountMemo()
+
+    final class OutputLineCountMemo: @unchecked Sendable {
+        static let capacity = 256
+
+        private struct Entry {
+            let output: String
+            let isShellLike: Bool
+            let count: Int
+        }
+
+        private let lock = NSLock()
+        private var entries: [Int: Entry] = [:]
+
+        func count(id: Int, output: String, isShellLike: Bool, compute: () -> Int) -> Int {
+            lock.lock()
+            // Equal strings sharing storage compare in O(1); a changed output costs one
+            // memcmp, far less than the envelope regex and line scan it saves.
+            if let entry = entries[id], entry.isShellLike == isShellLike, entry.output == output {
+                lock.unlock()
+                return entry.count
+            }
+            lock.unlock()
+            let counted = compute()
+            lock.lock()
+            if entries.count >= Self.capacity { entries.removeAll(keepingCapacity: true) }
+            entries[id] = Entry(output: output, isShellLike: isShellLike, count: counted)
+            lock.unlock()
+            return counted
+        }
+    }
+
+    /// Lines in `raw`, ignoring one trailing newline: the number of `"\n"` characters plus one.
+    /// Counts UTF-8 bytes without allocating; a CR LF pair is a single `Character` that is not
+    /// `"\n"`, so an LF right after a CR is not a break (matching `split(separator: "\n")`).
     static func countLines(_ raw: String) -> Int {
         var s = raw[...]
         if s.last?.isNewline == true {
             s = s.dropLast()
         }
         guard !s.isEmpty else { return 0 }
-        return s.split(separator: "\n", omittingEmptySubsequences: false).count
+        var count = 1
+        var previous: UInt8 = 0
+        for byte in s.utf8 {
+            if byte == 0x0A, previous != 0x0D { count += 1 }
+            previous = byte
+        }
+        return count
     }
 
     /// A sub-agent stays visually active while either it or any of its nested calls is running.

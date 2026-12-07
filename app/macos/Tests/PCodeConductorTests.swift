@@ -504,6 +504,20 @@ struct PCodeConductorTests {
         #expect(staleExplicit == PCodeWorkspace.normalizePath("/tmp/work/web"))
     }
 
+    @Test
+    func conductorProjectNamePrefersGroupNameThenHomeThenLastComponent() {
+        let groups = [
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/api"), openPanes: [], recentSessions: []),
+        ]
+        let api = PCodeWorkspace.normalizePath("/tmp/work/api")
+        #expect(PCodeWorkspace.conductorProjectName(path: api, in: groups) == groups[0].name)
+        #expect(PCodeWorkspace.conductorProjectName(path: "/tmp/elsewhere/web", in: groups) == "web")
+        #expect(PCodeWorkspace.conductorProjectName(
+            path: PCodeWorkspace.normalizePath(NSHomeDirectory()), in: []) == "~")
+        #expect(PCodeWorkspace.conductorProjectName(path: nil, in: groups) == nil)
+        #expect(PCodeWorkspace.conductorProjectName(path: "", in: groups) == nil)
+    }
+
     @Test @MainActor
     func conductorConversationResetClearsBlankTrackingAndContext() {
         let workID = UUID()
