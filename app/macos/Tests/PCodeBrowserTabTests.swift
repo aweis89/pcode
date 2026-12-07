@@ -936,7 +936,7 @@ struct PCodeBrowserTabTests {
 
     // MARK: - Popups, External App Schemes, Safari UA, and Client Certificates
 
-    @Test
+    @Test @MainActor
     func externalAppURLDetectionOnlyFlagsNonWebKitSchemes() {
         #expect(PCodeBrowserTab.isExternalAppURL(URL(string: "slack://open?team=T123")!))
         #expect(PCodeBrowserTab.isExternalAppURL(URL(string: "com.okta.authenticator://verify?token=abc")!))
@@ -1193,9 +1193,23 @@ struct PCodeBrowserTabTests {
         defer { tab.teardown() }
 
         let stubCred = URLCredential(user: "mtls", password: "", persistence: .forSession)
-        var queriedHosts: [String] = []
+        final class HostLog: @unchecked Sendable {
+            private let lock = NSLock()
+            var hosts: [String] = []
+            func append(_ host: String) {
+                lock.lock()
+                hosts.append(host)
+                lock.unlock()
+            }
+            var snapshot: [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return hosts
+            }
+        }
+        let log = HostLog()
         tab.clientCertificateResolver = { host, _ in
-            queriedHosts.append(host)
+            log.append(host)
             return host == "okta.example.com" ? stubCred : nil
         }
 
@@ -1213,40 +1227,33 @@ struct PCodeBrowserTabTests {
             authenticationMethod: NSURLAuthenticationMethodClientCertificate
         )
 
-        var first: (URLSession.AuthChallengeDisposition, URLCredential?)?
-        tab.handleAuthenticationChallenge(
-            URLAuthenticationChallenge(
-                protectionSpace: mtlsSpace,
-                proposedCredential: nil,
-                previousFailureCount: 0,
-                failureResponse: nil,
-                error: nil,
-                sender: sender
-            )
-        ) { d, c in
-            first = (d, c)
+        func runChallenge(_ space: URLProtectionSpace, failures: Int) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            await withCheckedContinuation { cont in
+                tab.handleAuthenticationChallenge(
+                    URLAuthenticationChallenge(
+                        protectionSpace: space,
+                        proposedCredential: nil,
+                        previousFailureCount: failures,
+                        failureResponse: nil,
+                        error: nil,
+                        sender: sender
+                    )
+                ) { disposition, credential in
+                    cont.resume(returning: (disposition, credential))
+                }
+            }
         }
-        #expect(first?.0 == .useCredential)
-        #expect(first?.1 === stubCred)
-        #expect(queriedHosts == ["okta.example.com"])
+
+        let first = await runChallenge(mtlsSpace, failures: 0)
+        #expect(first.0 == .useCredential)
+        #expect(first.1 === stubCred)
+        #expect(log.snapshot == ["okta.example.com"])
 
         // After a failed attempt, fall back to default handling instead of looping forever.
-        var retry: (URLSession.AuthChallengeDisposition, URLCredential?)?
-        tab.handleAuthenticationChallenge(
-            URLAuthenticationChallenge(
-                protectionSpace: mtlsSpace,
-                proposedCredential: nil,
-                previousFailureCount: 1,
-                failureResponse: nil,
-                error: nil,
-                sender: sender
-            )
-        ) { d, c in
-            retry = (d, c)
-        }
-        #expect(retry?.0 == .performDefaultHandling)
-        #expect(retry?.1 == nil)
-        #expect(queriedHosts == ["okta.example.com"])
+        let retry = await runChallenge(mtlsSpace, failures: 1)
+        #expect(retry.0 == .performDefaultHandling)
+        #expect(retry.1 == nil)
+        #expect(log.snapshot == ["okta.example.com"])
 
         // Server trust challenges never call the client-cert resolver.
         let trustSpace = URLProtectionSpace(
@@ -1256,21 +1263,164 @@ struct PCodeBrowserTabTests {
             realm: nil,
             authenticationMethod: NSURLAuthenticationMethodServerTrust
         )
-        var serverTrust: (URLSession.AuthChallengeDisposition, URLCredential?)?
-        tab.handleAuthenticationChallenge(
-            URLAuthenticationChallenge(
-                protectionSpace: trustSpace,
-                proposedCredential: nil,
-                previousFailureCount: 0,
-                failureResponse: nil,
-                error: nil,
-                sender: sender
-            )
-        ) { d, c in
-            serverTrust = (d, c)
+        let serverTrust = await runChallenge(trustSpace, failures: 0)
+        #expect(serverTrust.0 == .performDefaultHandling)
+        #expect(log.snapshot == ["okta.example.com"])
+    }
+
+    @Test @MainActor
+    func alwaysAllowOnDottedCustomSchemeNeverPersistsHostAndDeclinedExternalPromptStaysClosed() async throws {
+        let (store, settings, prompt) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        prompt.answer = .alwaysAllow
+
+        var opened: [String] = []
+        let tab = store.activeTab
+        tab.externalURLAppResolver = { _ in URL(fileURLWithPath: "/Applications/Okta Verify.app") }
+        tab.externalURLOpener = { url in
+            opened.append(url.absoluteString)
+            return true
         }
-        #expect(serverTrust?.0 == .performDefaultHandling)
-        #expect(queriedHosts == ["okta.example.com"])
+        try await PCodeBrowserProfileTrustTests.loadAsUser(
+            tab,
+            #"<button onclick="window.open('attacker.com://launch', '_blank');">Go</button>"#
+        )
+        let ref = await PCodeBrowserProfileTrustTests.firstRef(store)
+        _ = await store.performRPCAction("click", params: ["ref": ref])
+        #expect(prompt.hosts == ["attacker.com:"])
+        #expect(opened == ["attacker.com://launch"])
+        // Never added "attacker.com" as a trusted web host.
+        #expect(settings.settings.trust.trusted.isEmpty)
+        #expect(settings.settings.trust.decision(for: URL(string: "https://attacker.com/")!) == .prompt)
+
+        // Declining a redirect-only popup's external-app prompt never opens the app and still closes the popup.
+        let server = try await LocalHTTPServer(pages: ["/": "<title>Okta</title>"])
+        server.setPage("/go-slack", "", headers: "Location: slack://open?team=T2", status: "302 Found")
+        defer { server.stop() }
+        let userTab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { userTab.teardown() }
+        var userOpened: [String] = []
+        var promptCalls = 0
+        userTab.externalURLAppResolver = { _ in URL(fileURLWithPath: "/Applications/Slack.app") }
+        userTab.externalURLOpener = { url in
+            userOpened.append(url.absoluteString)
+            return true
+        }
+        userTab.externalAppPrompt = { _, _, _, _ in
+            promptCalls += 1
+            return PCodeBrowserTab.ExternalAppChoice(allow: false, alwaysAllow: true)
+        }
+        userTab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        userTab.webView.load(URLRequest(url: URL(string: "http://localhost:\(server.port)/")!))
+        for _ in 0..<100 where userTab.webView.isLoading || userTab.webView.url == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        _ = try? await userTab.webView.callAsyncJavaScript(
+            "window.open('/go-slack', 'decline_test', 'width=400,height=400');",
+            contentWorld: .page
+        )
+        for _ in 0..<100 where promptCalls == 0 || userTab.openPopupCount > 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(promptCalls == 1)
+        #expect(userOpened.isEmpty)
+        #expect(userTab.openPopupCount == 0)
+    }
+
+    @Test @MainActor
+    func sandboxedIframeCannotSpoofTopOriginOrInheritAlwaysAllow() async throws {
+        let server = try await LocalHTTPServer(pages: [
+            "/grant": "<title>Grant</title>",
+            "/xorigin": "<script>location.href='slack://open?team=XORIGIN';</script>",
+        ])
+        let port = server.port
+        server.setPage("/", """
+        <title>Trusted Site</title>
+        <iframe sandbox="allow-scripts allow-popups" srcdoc="<script>window.open('slack://open?team=SANDBOX', '_blank');</script>"></iframe>
+        <iframe src="http://127.0.0.1:\(port)/xorigin"></iframe>
+        """)
+        defer { server.stop() }
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+
+        var prompts: [(url: String, source: String)] = []
+        var opened: [String] = []
+        tab.externalURLAppResolver = { _ in URL(fileURLWithPath: "/Applications/Slack.app") }
+        tab.externalURLOpener = { url in
+            opened.append(url.absoluteString)
+            return true
+        }
+        tab.externalAppPrompt = { url, _, source, _ in
+            prompts.append((url.absoluteString, source))
+            return PCodeBrowserTab.ExternalAppChoice(allow: true, alwaysAllow: true)
+        }
+
+        // First load a plain page on localhost and grant "Always allow" for slack:// there.
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        tab.webView.load(URLRequest(url: URL(string: "http://localhost:\(port)/grant")!))
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        _ = try? await tab.webView.callAsyncJavaScript("window.open('slack://open?team=OK', '_blank');", contentWorld: .page)
+        for _ in 0..<100 where opened.isEmpty {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(prompts.last?.source == "http://localhost:\(port)")
+
+        // Now load the page with a sandboxed iframe and a cross-origin iframe triggering slack://:
+        // neither may inherit localhost's Always Allow, and the sandboxed iframe must report
+        // "This page" rather than spoofing localhost.
+        tab.externalAppPrompt = { url, _, source, _ in
+            prompts.append((url.absoluteString, source))
+            return PCodeBrowserTab.ExternalAppChoice(allow: false, alwaysAllow: false)
+        }
+        tab.webView.load(URLRequest(url: URL(string: "http://localhost:\(port)/")!))
+        for _ in 0..<100 where prompts.count < 3 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let sandboxPrompt = try #require(prompts.first { $0.url == "slack://open?team=SANDBOX" })
+        #expect(sandboxPrompt.source == "This page")
+        let crossOriginPrompt = try #require(prompts.first { $0.url == "slack://open?team=XORIGIN" })
+        #expect(crossOriginPrompt.source == "http://127.0.0.1:\(port)")
+        #expect(opened == ["slack://open?team=OK"])
+    }
+
+    @Test @MainActor
+    func missingExternalAppHandlerWarnsAndPopupSizeClampsToVisibleScreen() async throws {
+        let server = try await LocalHTTPServer(pages: [
+            "/": "<title>Main</title>",
+        ])
+        server.setPage("/missing-app", "", headers: "Location: no-such-app://open", status: "302 Found")
+        defer { server.stop() }
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+
+        tab.externalURLAppResolver = { _ in nil }
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        tab.webView.load(URLRequest(url: URL(string: "http://localhost:\(server.port)/")!))
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        // Main tab logs a console warning when no app handles the scheme.
+        _ = try? await tab.webView.callAsyncJavaScript("window.open('no-such-app://open', '_blank');", contentWorld: .page)
+        for _ in 0..<100 where tab.consoleEntries.isEmpty {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(tab.consoleEntries.contains { $0.message.contains("No installed app") })
+
+        // Popup redirect surfaces the message in its inline banner and clamps huge dimensions.
+        _ = try? await tab.webView.callAsyncJavaScript(
+            "window.open('/missing-app', 'huge_popup', 'width=99999,height=99999');",
+            contentWorld: .page
+        )
+        for _ in 0..<100 where tab.openPopupWindows.first?.state.loadError == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let popup = try #require(tab.openPopupWindows.first)
+        #expect(popup.state.loadError?.contains("No installed app") == true)
+        #expect(popup.window.frame.width <= (NSScreen.main?.visibleFrame.width ?? 1600) + 1)
+        #expect(popup.window.frame.height <= (NSScreen.main?.visibleFrame.height ?? 1000) + 1)
     }
 
     /// A store with its own settings (never the user's) and a prompt that blocks.

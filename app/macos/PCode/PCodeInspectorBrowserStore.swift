@@ -914,9 +914,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             // Withdrawn while showing: the sheet ended as Block, and a closed tab's answer
             // never trusts a site.
             if Task.isCancelled { return .block }
-            if choice == .alwaysAllow, !self.settings.alwaysTrust(host: key) {
-                // No storable host (a `file:` or `data:` URL): it only counts for this action.
-                return .allowOnce
+            if choice == .alwaysAllow {
+                if key.hasSuffix(":") || !self.settings.alwaysTrust(host: key) {
+                    // No storable host (a `file:`, `data:`, or app-scheme URL): it only counts for this action.
+                    return .allowOnce
+                }
             }
             return choice
         }

@@ -39,9 +39,11 @@ final class PCodeBrowserPopupState: ObservableObject {
         url?.scheme?.lowercased() == "https"
     }
 
-    /// URL suitable for "Open in Default Browser" (prefers the current web URL, else the failed URL).
+    /// URL suitable for "Open in Default Browser". While showing a load failure, prefers the
+    /// URL that failed so the banner's button opens the page that broke rather than the prior one.
     var externalBrowserURL: URL? {
-        for candidate in [url, failedURL] {
+        let candidates = loadError != nil ? [failedURL, url] : [url, failedURL]
+        for candidate in candidates {
             if let candidate, let scheme = candidate.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                 return candidate
             }
@@ -255,7 +257,8 @@ final class PCodeBrowserPopupWindow {
         onOpenInBrowser: @escaping (URL) -> Void,
         onClose: @escaping (PCodeBrowserPopupWindow) -> Void
     ) {
-        let size = Self.resolvedSize(for: windowFeatures)
+        let screen = openerWindow?.screen ?? NSScreen.main
+        let size = Self.resolvedSize(for: windowFeatures, visibleFrame: screen?.visibleFrame)
         let webView = WKWebView(
             frame: NSRect(x: 0, y: 0, width: size.width, height: size.height),
             configuration: configuration
@@ -302,18 +305,24 @@ final class PCodeBrowserPopupWindow {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 onClose(self)
             }
         }
     }
 
-    static func resolvedSize(for features: WKWindowFeatures) -> NSSize {
+    static func resolvedSize(for features: WKWindowFeatures, visibleFrame: NSRect? = nil) -> NSSize {
+        let maxWidth = visibleFrame.map { max($0.width, minWidth) } ?? 1600
+        let maxHeight = visibleFrame.map { max($0.height, minHeight) } ?? 1000
         let rawWidth = features.width?.doubleValue ?? 0
         let rawHeight = features.height?.doubleValue ?? 0
-        let width = rawWidth > 0 ? max(CGFloat(rawWidth), minWidth) : defaultWidth
-        let height = rawHeight > 0 ? max(CGFloat(rawHeight), minHeight) : defaultHeight
+        let width: CGFloat = (rawWidth.isFinite && rawWidth > 0)
+            ? min(max(CGFloat(rawWidth), minWidth), maxWidth)
+            : min(defaultWidth, maxWidth)
+        let height: CGFloat = (rawHeight.isFinite && rawHeight > 0)
+            ? min(max(CGFloat(rawHeight), minHeight), maxHeight)
+            : min(defaultHeight, maxHeight)
         return NSSize(width: width, height: height)
     }
 

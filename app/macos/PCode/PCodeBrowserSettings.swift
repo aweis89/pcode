@@ -215,6 +215,8 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
             guard let close = text.firstIndex(of: "]") else { return nil }
             text = String(text[text.index(after: text.startIndex)..<close])
         } else if text.filter({ $0 == ":" }).count == 1, let colon = text.firstIndex(of: ":") {
+            let port = text[text.index(after: colon)...]
+            guard !port.isEmpty, port.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
             text = String(text[..<colon])
         }
         var hadWildcard = false
