@@ -587,6 +587,10 @@ struct PCodeSettingsView: View {
                 .controlSize(.small)
                 .disabled(!effectsEnabled || !anyEffect)
 
+            if effectsEnabled && anyEffect {
+                revealSliders
+            }
+
             HStack(spacing: 8) {
                 Text(revealCaption)
                     .font(.caption)
@@ -598,6 +602,61 @@ struct PCodeSettingsView: View {
                 .controlSize(.small)
                 .help(PCodeRevealPlaygroundMenu.title)
             }
+        }
+    }
+
+    /// Tuning for whichever effects are on; changes reach open transcripts immediately.
+    private var revealSliders: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            revealSlider("Edge width", \.featherWidth, PCodeRevealEffectParams.featherWidthRange, step: 4) {
+                "\(Int($0)) pt"
+            }
+            if transcriptPrefs.revealBlurRise {
+                revealSlider("Blur", \.blurRadius, PCodeRevealEffectParams.blurRadiusRange, step: 0.5) {
+                    String(format: "%.1f pt", $0)
+                }
+                revealSlider("Rise", \.rise, PCodeRevealEffectParams.riseRange, step: 0.5) {
+                    String(format: "%+.1f pt", $0)
+                }
+            }
+            if transcriptPrefs.revealEdgeTint {
+                revealSlider("Tint", \.tintStrength, PCodeRevealEffectParams.tintStrengthRange, step: 0.05) {
+                    "\(Int(($0 * 100).rounded()))%"
+                }
+            }
+            Button("Reset Sliders") { transcriptPrefs.revealParams = PCodeRevealEffectParams() }
+                .controlSize(.small)
+                .disabled(transcriptPrefs.revealParams == PCodeRevealEffectParams())
+        }
+        .padding(.leading, 2)
+        .padding(.vertical, 2)
+    }
+
+    private func revealSlider(
+        _ label: String,
+        _ key: WritableKeyPath<PCodeRevealEffectParams, CGFloat>,
+        _ range: ClosedRange<CGFloat>,
+        step: CGFloat,
+        format: @escaping (CGFloat) -> String
+    ) -> some View {
+        let value = transcriptPrefs.revealParams[keyPath: key]
+        return HStack(spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 66, alignment: .leading)
+            Slider(
+                value: Binding(
+                    get: { Double(transcriptPrefs.revealParams[keyPath: key]) },
+                    // Snap here rather than with `step:`, which draws a tick mark per step.
+                    set: { transcriptPrefs.revealParams[keyPath: key] = (CGFloat($0) / step).rounded() * step }),
+                in: Double(range.lowerBound)...Double(range.upperBound))
+                .controlSize(.small)
+                .frame(maxWidth: 160)
+            Text(format(value))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(value == PCodeRevealEffectParams()[keyPath: key] ? .secondary : .primary)
+                .frame(width: 48, alignment: .trailing)
         }
     }
 

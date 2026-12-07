@@ -53,6 +53,18 @@ struct PCodeRevealEffectParams: Equatable {
     var blurRadius: CGFloat = 3.5
     /// Maximum downward draw offset at the leading edge (`.blurRise`, `.wordFade`).
     var rise: CGFloat = 3
+    /// Slider ranges in Settings (the playground goes wider).
+    static let featherWidthRange: ClosedRange<CGFloat> = 16...160
+    static let blurRadiusRange: ClosedRange<CGFloat> = 0...8
+    static let riseRange: ClosedRange<CGFloat> = -6...6
+    static let tintStrengthRange: ClosedRange<CGFloat> = 0...1
+
+    /// The Settings tunables while an effect is on; the built-in defaults for the plain
+    /// feather, so moving a slider never changes the shipped reveal.
+    static func effective(for effect: PCodeRevealEffect, tuned: PCodeRevealEffectParams) -> PCodeRevealEffectParams {
+        effect == .feather ? PCodeRevealEffectParams() : tuned
+    }
+
     /// Accent colour for `.edgeTint`.
     var tintColor: NSColor = .controlAccentColor
     /// Peak tint mix `0...1` at the leading edge (`.edgeTint`).

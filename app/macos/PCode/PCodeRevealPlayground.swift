@@ -18,7 +18,7 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
 
     @Published var layout: Layout = .compare
     @Published var singleEffect: PCodeRevealEffect = .blurRise
-    @Published var params = PCodeRevealEffectParams()
+    @Published var params = PCodeTranscriptPreferences.shared.revealParams
     /// Tokens per second delivered by the fake model.
     @Published var tokensPerSecond: Double = 60
     /// Deliver tokens in irregular clumps, like a bursty network stream.

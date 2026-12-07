@@ -32,6 +32,30 @@ struct PCodeRevealEffectTests {
         #expect(reloaded.revealEffectOnBlocks == false)
     }
 
+    @Test func revealSlidersPersistOnlyChangedValues() {
+        let suite = "pcode-reveal-params-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let prefs = PCodeTranscriptPreferences(defaults: defaults)
+        #expect(prefs.revealParams == PCodeRevealEffectParams())
+        prefs.revealParams.blurRadius = 6
+        prefs.revealParams.tintStrength = 0.4
+        let reloaded = PCodeTranscriptPreferences(defaults: defaults)
+        #expect(reloaded.revealParams.blurRadius == 6)
+        #expect(abs(reloaded.revealParams.tintStrength - 0.4) < 0.0001)
+        #expect(reloaded.revealParams.featherWidth == PCodeRevealEffectParams().featherWidth)
+        // Untouched sliders aren't stored, so a new built-in default still reaches them.
+        #expect(defaults.object(forKey: "PCodeTranscriptRevealBand") == nil)
+        reloaded.revealParams = PCodeRevealEffectParams()
+        #expect(defaults.object(forKey: "PCodeTranscriptRevealBlur") == nil)
+    }
+
+    @Test func plainFeatherIgnoresTunedSliders() {
+        var tuned = PCodeRevealEffectParams()
+        tuned.featherWidth = 120
+        #expect(PCodeRevealEffectParams.effective(for: .feather, tuned: tuned) == PCodeRevealEffectParams())
+        #expect(PCodeRevealEffectParams.effective(for: .blurRise, tuned: tuned) == tuned)
+    }
+
     @Test @MainActor func curtainEdgeAddsDecorationsPerEffectAndClearsThem() {
         let view = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
         view.wantsLayer = true

@@ -91,6 +91,10 @@ final class PCodeTranscriptPreferences: ObservableObject {
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
         static let revealEdgeTint = "PCodeTranscriptRevealEdgeTint"
         static let revealEffectOnBlocks = "PCodeTranscriptRevealEffectOnBlocks"
+        static let revealBand = "PCodeTranscriptRevealBand"
+        static let revealBlur = "PCodeTranscriptRevealBlur"
+        static let revealRise = "PCodeTranscriptRevealRise"
+        static let revealTint = "PCodeTranscriptRevealTint"
     }
 
     private let defaults: UserDefaults
@@ -145,6 +149,23 @@ final class PCodeTranscriptPreferences: ObservableObject {
         }
     }
 
+    /// Tunables for the reveal effects (edge width, blur, rise, tint strength), set from the
+    /// Settings sliders. Only values that differ from the built-in defaults are stored, so
+    /// changing a default in code reaches everyone who never moved that slider.
+    @Published var revealParams: PCodeRevealEffectParams {
+        didSet {
+            guard revealParams != oldValue else { return }
+            let base = PCodeRevealEffectParams()
+            func store(_ value: CGFloat, _ fallback: CGFloat, _ key: String) {
+                if abs(value - fallback) < 0.001 { defaults.removeObject(forKey: key) } else { defaults.set(Double(value), forKey: key) }
+            }
+            store(revealParams.featherWidth, base.featherWidth, Keys.revealBand)
+            store(revealParams.blurRadius, base.blurRadius, Keys.revealBlur)
+            store(revealParams.rise, base.rise, Keys.revealRise)
+            store(revealParams.tintStrength, base.tintStrength, Keys.revealTint)
+        }
+    }
+
     /// The reveal effect the two toggles select (both on combine).
     var revealEffect: PCodeRevealEffect {
         PCodeRevealEffect.from(blurRise: revealBlurRise, edgeTint: revealEdgeTint)
@@ -155,6 +176,15 @@ final class PCodeTranscriptPreferences: ObservableObject {
         self.revealBlurRise = defaults.bool(forKey: Keys.revealBlurRise)
         self.revealEdgeTint = defaults.bool(forKey: Keys.revealEdgeTint)
         self.revealEffectOnBlocks = defaults.bool(forKey: Keys.revealEffectOnBlocks)
+        var params = PCodeRevealEffectParams()
+        func load(_ key: String) -> CGFloat? {
+            (defaults.object(forKey: key) as? NSNumber).map { CGFloat($0.doubleValue) }
+        }
+        params.featherWidth = load(Keys.revealBand) ?? params.featherWidth
+        params.blurRadius = load(Keys.revealBlur) ?? params.blurRadius
+        params.rise = load(Keys.revealRise) ?? params.rise
+        params.tintStrength = load(Keys.revealTint) ?? params.tintStrength
+        self.revealParams = params
         if defaults.object(forKey: Keys.groupTools) == nil {
             self.groupTools = true
         } else {

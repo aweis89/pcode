@@ -7166,6 +7166,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         let revealPrefs = PCodeTranscriptPreferences.shared
         self.transcriptDocumentView.revealEffect = revealPrefs.revealEffect
         self.transcriptDocumentView.revealEffectOnBlocks = revealPrefs.revealEffectOnBlocks
+        self.transcriptDocumentView.revealEffectParams = PCodeRevealEffectParams.effective(
+            for: revealPrefs.revealEffect, tuned: revealPrefs.revealParams)
         super.init(frame: .zero)
 
         hasVerticalScroller = true
@@ -7248,14 +7250,18 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                 self?.transcriptDocumentView.promptStyle = style
             }
         let prefs = PCodeTranscriptPreferences.shared
+        // `@Published` emits before the stored value changes, so use the emitted values.
         revealEffectCancellable = prefs.$revealBlurRise
-            .combineLatest(prefs.$revealEdgeTint, prefs.$revealEffectOnBlocks)
+            .combineLatest(prefs.$revealEdgeTint, prefs.$revealEffectOnBlocks, prefs.$revealParams)
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] blur, tint, onBlocks in
+            .sink { [weak self] blur, tint, onBlocks, params in
                 guard let self, self.followsRevealEffectPreference else { return }
-                self.transcriptDocumentView.revealEffect = PCodeRevealEffect.from(blurRise: blur, edgeTint: tint)
-                self.transcriptDocumentView.revealEffectOnBlocks = onBlocks
+                let effect = PCodeRevealEffect.from(blurRise: blur, edgeTint: tint)
+                let doc = self.transcriptDocumentView
+                doc.revealEffect = effect
+                doc.revealEffectOnBlocks = onBlocks
+                doc.revealEffectParams = PCodeRevealEffectParams.effective(for: effect, tuned: params)
             }
     }
 
