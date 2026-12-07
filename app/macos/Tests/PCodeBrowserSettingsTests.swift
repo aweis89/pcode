@@ -65,6 +65,12 @@ struct PCodeBrowserSettingsTests {
         #expect(Store.trustKey(for: URL(string: "blob:https://Evil.example/1")!) == "evil.example")
         #expect(Store.trustKey(for: URL(string: "about:srcdoc")!, origin: evil) == "evil.example")
         #expect(Store.trustKey(for: URL(string: "about:blank")!) == "about:")
+        #expect(Store.trustKey(for: URL(string: "slack://open?team=T1")!) == "slack:")
+        #expect(Store.trustKey(for: URL(string: "com.okta.authenticator://verify")!) == "com.okta.authenticator:")
+        // Trailing-colon scheme keys (even dotted ones) must never normalize into web host entries.
+        #expect(PCodeBrowserTrust.normalizedEntry("com.okta.authenticator:") == nil)
+        #expect(PCodeBrowserTrust.exactEntry(forHost: "attacker.com:") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("example.com:8443") == "example.com")
     }
 
     @Test func urlDecisionsAllowNonHTTP() {

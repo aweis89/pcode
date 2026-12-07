@@ -1,0 +1,428 @@
+import AppKit
+import SwiftUI
+import WebKit
+
+/// Observable state for a browser popup window's compact toolbar and inline error banner.
+@MainActor
+final class PCodeBrowserPopupState: ObservableObject {
+    @Published var url: URL?
+    @Published var title: String = ""
+    @Published var isLoading: Bool = false
+    @Published var canGoBack: Bool = false
+    @Published var canGoForward: Bool = false
+    @Published var loadError: String?
+    @Published var failedURL: URL?
+
+    var displayAddress: String {
+        guard let url else { return isLoading ? "Loading…" : "" }
+        if url.scheme?.lowercased() == "about" {
+            return isLoading ? "Loading…" : ""
+        }
+        if let host = url.host, !host.isEmpty {
+            let path = url.path
+            if path.isEmpty || path == "/" {
+                return host
+            }
+            return host + path
+        }
+        return url.absoluteString
+    }
+
+    var windowTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let host = url?.host, !host.isEmpty { return host }
+        return "Browser Popup"
+    }
+
+    var isSecure: Bool {
+        url?.scheme?.lowercased() == "https"
+    }
+
+    /// URL suitable for "Open in Default Browser". While showing a load failure, prefers the
+    /// URL that failed so the banner's button opens the page that broke rather than the prior one.
+    var externalBrowserURL: URL? {
+        let candidates = loadError != nil ? [failedURL, url] : [url, failedURL]
+        for candidate in candidates {
+            if let candidate, let scheme = candidate.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                return candidate
+            }
+        }
+        return nil
+    }
+}
+
+/// Compact chrome hosted around a popup `WKWebView`: navigation controls, read-only origin/URL
+/// pill, "Open in Default Browser" escape hatch, and an inline error banner so a failed OAuth/SSO
+/// load never leaves the user staring at a silent blank window.
+private struct PCodeBrowserPopupView: View {
+    @ObservedObject var state: PCodeBrowserPopupState
+    let webView: WKWebView
+    let onOpenInBrowser: (URL) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            Divider()
+            if let message = state.loadError {
+                errorBanner(message)
+                Divider()
+            }
+            PCodePopupWebViewHost(webView: webView)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            Button {
+                webView.goBack()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .disabled(!state.canGoBack)
+            .help("Back")
+
+            Button {
+                webView.goForward()
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .disabled(!state.canGoForward)
+            .help("Forward")
+
+            Button {
+                if state.isLoading {
+                    webView.stopLoading()
+                } else if let failed = state.failedURL, state.url == nil || state.url?.scheme?.lowercased() == "about" {
+                    state.loadError = nil
+                    webView.load(URLRequest(url: failed))
+                } else {
+                    state.loadError = nil
+                    webView.reload()
+                }
+            } label: {
+                Image(systemName: state.isLoading ? "xmark" : "arrow.clockwise")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help(state.isLoading ? "Stop loading" : "Reload")
+
+            HStack(spacing: 5) {
+                if state.isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 11, height: 11)
+                } else if state.isSecure {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+                Text(state.displayAddress)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+            )
+
+            if let externalURL = state.externalBrowserURL {
+                Button {
+                    onOpenInBrowser(externalURL)
+                } label: {
+                    Image(systemName: "safari")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open in default browser")
+                .accessibilityLabel("Open in default browser")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Retry") {
+                state.loadError = nil
+                if let failed = state.failedURL {
+                    webView.load(URLRequest(url: failed))
+                } else {
+                    webView.reload()
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            if let externalURL = state.externalBrowserURL {
+                Button("Open in Browser") {
+                    onOpenInBrowser(externalURL)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.10))
+    }
+}
+
+/// Hosts the popup's `WKWebView` directly inside SwiftUI without recreating it on state updates.
+private struct PCodePopupWebViewHost: NSViewRepresentable {
+    let webView: WKWebView
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView(frame: .zero)
+        attach(webView, to: container)
+        return container
+    }
+
+    func updateNSView(_ container: NSView, context: Context) {
+        if webView.superview !== container, webView.fullscreenState == .notInFullscreen {
+            attach(webView, to: container)
+        }
+    }
+
+    private func attach(_ webView: WKWebView, to container: NSView) {
+        for subview in container.subviews where subview !== webView {
+            subview.removeFromSuperview()
+        }
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: container.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+    }
+}
+
+/// Owns a browser popup's `NSWindow`, `WKWebView`, navigation delegate, KVO state sync, and
+/// close observer so `PCodeBrowserTab` tracks every popup cleanly regardless of its view hierarchy.
+@MainActor
+final class PCodeBrowserPopupWindow {
+    static let defaultWidth: CGFloat = 540
+    static let defaultHeight: CGFloat = 680
+    static let minWidth: CGFloat = 360
+    static let minHeight: CGFloat = 320
+
+    let window: NSWindow
+    let webView: WKWebView
+    let state = PCodeBrowserPopupState()
+    private(set) var gate: NSObject?
+    /// True once an http(s) document has committed in this popup. A pure redirect popup that
+    /// hands off to an external app (`slack://`, `com.okta.authenticator://`) before committing
+    /// any page stays `false` and can close itself automatically once the handoff completes.
+    var hasCommittedWebPage = false
+
+    private var observations: [NSKeyValueObservation] = []
+    private var closeObserver: NSObjectProtocol?
+
+    init(
+        configuration: WKWebViewConfiguration,
+        windowFeatures: WKWindowFeatures,
+        openerWindow: NSWindow?,
+        uiDelegate: WKUIDelegate,
+        makeGate: (PCodeBrowserPopupWindow) -> (NSObject & WKNavigationDelegate),
+        onOpenInBrowser: @escaping (URL) -> Void,
+        onClose: @escaping (PCodeBrowserPopupWindow) -> Void
+    ) {
+        let screen = openerWindow?.screen ?? NSScreen.main
+        let size = Self.resolvedSize(for: windowFeatures, visibleFrame: screen?.visibleFrame)
+        let webView = WKWebView(
+            frame: NSRect(x: 0, y: 0, width: size.width, height: size.height),
+            configuration: configuration
+        )
+        webView.uiDelegate = uiDelegate
+        webView.allowsBackForwardNavigationGestures = true
+        webView.allowsMagnification = true
+        webView.isInspectable = true
+        self.webView = webView
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: size.width, height: size.height),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Browser Popup"
+        window.minSize = NSSize(width: Self.minWidth, height: Self.minHeight)
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        if openerWindow?.styleMask.contains(.fullScreen) == true {
+            window.collectionBehavior.insert(.fullScreenAuxiliary)
+        }
+        self.window = window
+
+        let realGate = makeGate(self)
+        self.gate = realGate
+        webView.navigationDelegate = realGate
+
+        let rootView = PCodeBrowserPopupView(
+            state: state,
+            webView: webView,
+            onOpenInBrowser: onOpenInBrowser
+        )
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.frame = NSRect(origin: .zero, size: size)
+        window.contentView = hostingView
+
+        Self.position(window, relativeTo: openerWindow)
+        startObserving()
+
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                onClose(self)
+            }
+        }
+    }
+
+    static func resolvedSize(for features: WKWindowFeatures, visibleFrame: NSRect? = nil) -> NSSize {
+        let maxWidth = visibleFrame.map { max($0.width, minWidth) } ?? 1600
+        let maxHeight = visibleFrame.map { max($0.height, minHeight) } ?? 1000
+        let rawWidth = features.width?.doubleValue ?? 0
+        let rawHeight = features.height?.doubleValue ?? 0
+        let width: CGFloat = (rawWidth.isFinite && rawWidth > 0)
+            ? min(max(CGFloat(rawWidth), minWidth), maxWidth)
+            : min(defaultWidth, maxWidth)
+        let height: CGFloat = (rawHeight.isFinite && rawHeight > 0)
+            ? min(max(CGFloat(rawHeight), minHeight), maxHeight)
+            : min(defaultHeight, maxHeight)
+        return NSSize(width: width, height: height)
+    }
+
+    private static func position(_ window: NSWindow, relativeTo openerWindow: NSWindow?) {
+        if let screen = openerWindow?.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            let frame = window.frame
+            let x = visible.midX - frame.width / 2
+            let y = visible.midY - frame.height / 2
+            window.setFrameOrigin(NSPoint(x: max(visible.minX, x), y: max(visible.minY, y)))
+        } else {
+            window.center()
+        }
+    }
+
+    func show() {
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func recordCommit(url: URL?) {
+        state.loadError = nil
+        state.failedURL = nil
+        if let scheme = url?.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            hasCommittedWebPage = true
+        }
+        syncState()
+    }
+
+    func recordFailure(_ error: Error, failingURL: URL? = nil) {
+        let nsError = error as NSError
+        // Cancelled loads and policy-interrupted loads (such as external app handoffs) aren't errors.
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
+            return
+        }
+        state.failedURL = failingURL ?? (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url
+        state.loadError = error.localizedDescription
+        syncState()
+    }
+
+    func recordContentProcessTerminated() {
+        state.failedURL = webView.url
+        state.loadError = "The page's web process terminated unexpectedly."
+        syncState()
+    }
+
+    func showMessage(_ message: String) {
+        state.loadError = message
+    }
+
+    func teardown(closeWindow: Bool) {
+        if let observer = closeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            closeObserver = nil
+        }
+        observations.forEach { $0.invalidate() }
+        observations.removeAll()
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        if webView.fullscreenState != .notInFullscreen {
+            webView.closeAllMediaPresentations(completionHandler: nil)
+        }
+        if closeWindow {
+            window.close()
+        }
+    }
+
+    private func startObserving() {
+        observations = [
+            webView.observe(\.title, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.syncState() }
+            },
+            webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.syncState() }
+            },
+            webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.syncState() }
+            },
+            webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.syncState() }
+            },
+            webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.syncState() }
+            },
+        ]
+        syncState()
+    }
+
+    func syncState() {
+        state.url = webView.url
+        state.title = webView.title ?? ""
+        state.isLoading = webView.isLoading
+        state.canGoBack = webView.canGoBack
+        state.canGoForward = webView.canGoForward
+        let nextTitle = state.windowTitle
+        if window.title != nextTitle {
+            window.title = nextTitle
+        }
+    }
+}

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Security
 import WebKit
 
 /// One browser tab in the Inspector's Browser pane: a `WKWebView` plus everything tied to the
@@ -124,10 +125,35 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Subframe documents the bridge registered, keyed by their per-document token.
     private var registeredFrames: [String: RegisteredFrame] = [:]
     private var frameRegistrationCount = 0
-    private var popupWindows: [NSWindow] = []
-    private var popupCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
-    /// Navigation delegates of open popups, by web view (WebKit holds delegates weakly).
-    private var popupGates: [ObjectIdentifier: NSObject] = [:]
+    private var popups: [PCodeBrowserPopupWindow] = []
+    /// `(sourceOrigin|scheme)` keys the user chose "Always allow" for on this tab.
+    private var allowedExternalApps: Set<String> = []
+    /// External app prompts currently queued or showing, so duplicate triggers don't stack sheets.
+    private var pendingExternalAppKeys: Set<String> = []
+    /// Serializes external-app confirmation sheets so different schemes never stack in AppKit.
+    private var lastExternalAppTask: Task<Void, Never>?
+
+    /// Choice returned by an external-app confirmation prompt.
+    struct ExternalAppChoice: Equatable, Sendable {
+        var allow: Bool
+        var alwaysAllow: Bool = false
+    }
+
+    /// Resolves the macOS application that handles an external URL scheme (`slack://`, etc.).
+    var externalURLAppResolver: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
+    /// Opens an external app URL (or "Open in Default Browser" from a popup).
+    var externalURLOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    /// Optional test hook overriding the native external-app confirmation sheet.
+    var externalAppPrompt: (@MainActor (_ url: URL, _ appName: String, _ source: String, _ window: NSWindow?) async -> ExternalAppChoice)?
+    /// Resolves a client certificate credential for mTLS challenges (e.g. Okta Device Trust).
+    /// Runs off the main thread so Keychain IPC never stalls the UI.
+    var clientCertificateResolver: @Sendable (_ host: String, _ distinguishedNames: [Data]?) -> URLCredential? = { host, dns in
+        PCodeBrowserTab.defaultClientCertificateCredential(forHost: host, distinguishedNames: dns)
+    }
+
+    /// Active popup windows owned by this tab (exposed internally for tests).
+    var openPopupWindows: [PCodeBrowserPopupWindow] { popups }
+    var openPopupCount: Int { popups.count }
     private var activeNavigation: WKNavigation?
     private var navigationContinuation: CheckedContinuation<Result<Void, Error>, Never>?
     private var navigationTimeoutTask: Task<Void, Never>?
@@ -187,6 +213,75 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// The profile history is kept under (`nil` is the built-in default).
     var historyProfileID: UUID { profileID ?? PCodeBrowserProfile.defaultID }
 
+    /// Appended by WebKit to its default macOS User-Agent so Okta, Slack, and OAuth providers
+    /// recognize a standard Safari engine instead of an unsupported embedded WebView.
+    nonisolated static let safariUserAgentSuffix: String = {
+        let plistURL = URL(fileURLWithPath: "/Applications/Safari.app/Contents/Info.plist")
+        if let dict = NSDictionary(contentsOf: plistURL),
+           let version = dict["CFBundleShortVersionString"] as? String,
+           !version.isEmpty
+        {
+            return "Version/\(version) Safari/605.1.15"
+        }
+        return "Version/18.0 Safari/605.1.15"
+    }()
+
+    /// True for URLs with a scheme WebKit doesn't render itself (`slack://`, `com.okta.authenticator://`,
+    /// `mailto:`, etc.) that should be handed off to macOS instead of failing with `-1002`.
+    static func isExternalAppURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
+        return !WKWebView.handlesURLScheme(scheme)
+    }
+
+    /// Looks up a matching client certificate identity in the macOS Keychain for an mTLS
+    /// challenge (`NSURLAuthenticationMethodClientCertificate`). Checks macOS identity preferences
+    /// first, then falls back to currently valid issuer-DN matching (preferring the latest
+    /// expiration date) only when the server sent acceptable issuers.
+    nonisolated static func defaultClientCertificateCredential(
+        forHost host: String,
+        distinguishedNames: [Data]?
+    ) -> URLCredential? {
+        let cfDNs = (distinguishedNames?.isEmpty == false) ? (distinguishedNames! as CFArray) : nil
+        if !host.isEmpty {
+            for uri in ["https://\(host)", host] {
+                if let preferred = SecIdentityCopyPreferred(uri as CFString, nil, cfDNs) {
+                    return URLCredential(identity: preferred, certificates: nil, persistence: .forSession)
+                }
+            }
+        }
+        guard let cfDNs else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassIdentity,
+            kSecMatchIssuers as String: cfDNs,
+            kSecMatchValidOnDate as String: kCFNull as Any,
+            kSecReturnRef as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let identities = result as? [SecIdentity],
+              let best = identities.max(by: {
+                  (certificateNotAfter($0) ?? .distantPast) < (certificateNotAfter($1) ?? .distantPast)
+              })
+        else {
+            return nil
+        }
+        return URLCredential(identity: best, certificates: nil, persistence: .forSession)
+    }
+
+    nonisolated private static func certificateNotAfter(_ identity: SecIdentity) -> Date? {
+        var cert: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &cert) == errSecSuccess, let cert else { return nil }
+        let keys = [kSecOIDX509V1ValidityNotAfter] as CFArray
+        guard let values = SecCertificateCopyValues(cert, keys, nil) as? [CFString: Any],
+              let entry = values[kSecOIDX509V1ValidityNotAfter] as? [CFString: Any],
+              let number = entry[kSecPropertyKeyValue] as? NSNumber
+        else {
+            return nil
+        }
+        return Date(timeIntervalSinceReferenceDate: number.doubleValue)
+    }
+
     /// Lazily constructed so sessions that never open the Browser tab pay zero WebKit startup cost.
     /// A closed tab never builds a real one again (its profile's data store may be gone):
     /// a stray caller gets an unattached, non-persistent web view.
@@ -201,6 +296,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
+        config.applicationNameForUserAgent = Self.safariUserAgentSuffix
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         // Video players' fullscreen button and the Fullscreen API (`requestFullscreen`).
         config.preferences.isElementFullscreenEnabled = true
@@ -285,15 +381,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
-        for (_, observer) in popupCloseObservers {
-            NotificationCenter.default.removeObserver(observer)
+        let openPopups = popups
+        popups.removeAll()
+        for popup in openPopups {
+            popup.teardown(closeWindow: true)
         }
-        popupCloseObservers.removeAll()
-        for window in popupWindows {
-            window.close()
-        }
-        popupWindows.removeAll()
-        popupGates.removeAll()
+        lastExternalAppTask?.cancel()
+        lastExternalAppTask = nil
+        allowedExternalApps.removeAll()
+        pendingExternalAppKeys.removeAll()
         titleObservation?.invalidate()
         titleObservation = nil
         if let view = _webView {
@@ -1444,22 +1540,40 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
         MainActor.assumeIsolated {
-            if navigationAction.targetFrame?.isMainFrame ?? true {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            let url = navigationAction.request.url
+            let isExternal = url.map(Self.isExternalAppURL) ?? false
+            if isMainFrame {
                 let byUser = self.takeUserLoad(navigationAction)
                     || (self.userLoadInFlight && navigationAction.navigationType == .other)
                 self.mainFrameNavigationByUser = byUser
                 if byUser {
                     // The user's own load from the chrome (or its server redirect): never gated,
-                    // kept in history.
-                    self.userLoadInFlight = true
+                    // kept in history. External app links (slack://, okta-verify://, etc.) still
+                    // hand off to macOS instead of failing inside WebKit with -1002.
                     self.mainFrameNavigationByAgent = false
+                    if isExternal, let url {
+                        self.userLoadInFlight = false
+                        decisionHandler(.cancel)
+                        if !self.isClosed {
+                            self.handleExternalAppURL(
+                                url,
+                                navigationAction: navigationAction,
+                                in: webView,
+                                popup: nil,
+                                alreadyApprovedByAgentGate: false
+                            )
+                        }
+                        return
+                    }
+                    self.userLoadInFlight = true
                     decisionHandler(self.isClosed ? .cancel : .allow)
                     return
                 }
                 self.userLoadInFlight = false
                 self.mainFrameNavigationByAgent = self.agentIsActing
             }
-            self.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
+            self.decideNavigation(navigationAction, in: webView, popup: nil, decisionHandler: decisionHandler)
         }
     }
 
@@ -1475,37 +1589,118 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     /// Shared by this tab's web view and its popups (which act for the same tab and profile).
-    func decideAgentNavigation(
+    /// Runs the trusted-sites gate when an agent action is active, and hands external app schemes
+    /// (`slack://`, `com.okta.authenticator://`, `mailto:`, etc.) off to macOS even when triggered
+    /// from a redirect or hidden iframe.
+    func decideNavigation(
         _ navigationAction: WKNavigationAction,
+        in webView: WKWebView,
+        popup: PCodeBrowserPopupWindow?,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
-        guard navigationAction.targetFrame?.isMainFrame ?? true,
-              let url = navigationAction.request.url
-        else {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        let isExternal = Self.isExternalAppURL(url)
+        guard isMainFrame || isExternal else {
             decisionHandler(.allow)
             return
         }
         let initiatorOrigin = Self.initiatorOrigin(of: navigationAction)
-        guard let check = agentNavigationGate?(url, initiatorOrigin) else {
-            decisionHandler(.allow)
+        if let check = agentNavigationGate?(url, initiatorOrigin) {
+            pendingNavigationChecks += 1
+            Task { @MainActor [weak self] in
+                let allowed = await check.value
+                guard let self else {
+                    decisionHandler(.cancel)
+                    return
+                }
+                self.pendingNavigationChecks = max(0, self.pendingNavigationChecks - 1)
+                if !allowed {
+                    // An agent `navigate` waiting on this load ends now with the block, rather
+                    // than on a timeout (WebKit doesn't always report a policy cancel).
+                    let effective = PCodeBrowserTrust.trustURL(for: url, origin: initiatorOrigin)
+                    let host = PCodeInspectorBrowserStore.trustKey(for: effective)
+                    self.resolveNavigation(.failure(BrowserError.blockedByUser(host)))
+                    decisionHandler(.cancel)
+                    return
+                }
+                if self.isClosed {
+                    decisionHandler(.cancel)
+                    return
+                }
+                if isExternal {
+                    decisionHandler(.cancel)
+                    self.handleExternalAppURL(
+                        url,
+                        navigationAction: navigationAction,
+                        in: webView,
+                        popup: popup,
+                        alreadyApprovedByAgentGate: true
+                    )
+                } else {
+                    decisionHandler(.allow)
+                }
+            }
             return
         }
-        pendingNavigationChecks += 1
-        Task { @MainActor [weak self] in
-            let allowed = await check.value
-            guard let self else {
-                decisionHandler(.cancel)
-                return
+        if isExternal {
+            decisionHandler(.cancel)
+            if !isClosed {
+                // If an agent action is active and `agentNavigationGate` returned nil above,
+                // the trusted-sites gate already approved this scheme in the current scope.
+                handleExternalAppURL(
+                    url,
+                    navigationAction: navigationAction,
+                    in: webView,
+                    popup: popup,
+                    alreadyApprovedByAgentGate: agentIsActing
+                )
             }
-            self.pendingNavigationChecks = max(0, self.pendingNavigationChecks - 1)
-            if !allowed {
-                // An agent `navigate` waiting on this load ends now with the block, rather
-                // than on a timeout (WebKit doesn't always report a policy cancel).
-                let effective = PCodeBrowserTrust.trustURL(for: url, origin: initiatorOrigin)
-                let host = PCodeInspectorBrowserStore.trustKey(for: effective)
-                self.resolveNavigation(.failure(BrowserError.blockedByUser(host)))
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    nonisolated func webView(
+        _ webView: WKWebView,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            self.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
+        }
+    }
+
+    /// Resolves TLS client certificates (e.g. Okta Device Trust / mTLS) from the macOS Keychain
+    /// off the main thread because WKWebView's `.performDefaultHandling` does not pick client
+    /// identities automatically. Every other challenge (including server trust) stays on
+    /// `.performDefaultHandling`.
+    func handleAuthenticationChallenge(
+        _ challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodClientCertificate,
+              challenge.previousFailureCount == 0
+        else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let host = space.host
+        let distinguishedNames = space.distinguishedNames
+        let resolver = clientCertificateResolver
+        Task.detached(priority: .userInitiated) {
+            let credential = resolver(host, distinguishedNames)
+            await MainActor.run {
+                if let credential {
+                    completionHandler(.useCredential, credential)
+                } else {
+                    completionHandler(.performDefaultHandling, nil)
+                }
             }
-            decisionHandler(allowed && !self.isClosed ? .allow : .cancel)
         }
     }
 
@@ -1596,9 +1791,19 @@ extension PCodeBrowserTab: WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         MainActor.assumeIsolated {
+            guard !self.isClosed else { return nil }
+
+            // External app links (`window.open("slack://...")`, `<a target="_blank" href="com.okta.authenticator://...">`)
+            // hand off directly instead of opening a dead blank popup window. Pass `popup: nil`
+            // because `webView` is the opener, never a redirect-only popup to auto-close.
+            if let url = navigationAction.request.url, Self.isExternalAppURL(url) {
+                self.decideNavigation(navigationAction, in: webView, popup: nil) { _ in }
+                return nil
+            }
+
             // Simple <a target="_blank" href="https://..."> link clicks without window features
-            // stay in-pane; script-opened popups (OAuth / window.open) get a child window sharing
-            // the same WKWebViewConfiguration and WKWebsiteDataStore.
+            // stay in-pane; script-opened popups (OAuth / window.open / form target="_blank")
+            // get a child window sharing the same WKWebViewConfiguration and WKWebsiteDataStore.
             if navigationAction.navigationType == .linkActivated,
                navigationAction.targetFrame == nil,
                windowFeatures.width == nil,
@@ -1607,57 +1812,209 @@ extension PCodeBrowserTab: WKUIDelegate {
                let scheme = url.scheme?.lowercased(),
                (scheme == "http" || scheme == "https")
             {
-                webView.load(URLRequest(url: url))
+                webView.load(navigationAction.request)
                 return nil
             }
-            let width = windowFeatures.width?.doubleValue ?? 540
-            let height = windowFeatures.height?.doubleValue ?? 680
-            let popupWebView = WKWebView(
-                frame: NSRect(x: 0, y: 0, width: width, height: height),
-                configuration: configuration
-            )
-            popupWebView.uiDelegate = self
-            popupWebView.allowsMagnification = true
-            popupWebView.isInspectable = true
-            // Popups (OAuth, window.open) navigate for this tab: a page the agent drives can't
-            // reach an untrusted site by opening one and steering it there.
-            let gate = PopupNavigationGate(tab: self)
-            popupWebView.navigationDelegate = gate
-            self.popupGates[ObjectIdentifier(popupWebView)] = gate
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-                styleMask: [.titled, .closable, .resizable],
-                backing: .buffered,
-                defer: false
-            )
-            window.title = "Browser Popup"
-            window.contentView = popupWebView
-            window.isReleasedWhenClosed = false
-            window.center()
-            window.makeKeyAndOrderFront(nil)
-            self.popupWindows.append(window)
 
-            let key = ObjectIdentifier(window)
-            let observer = NotificationCenter.default.addObserver(
-                forName: NSWindow.willCloseNotification,
-                object: window,
-                queue: .main
-            ) { [weak self, weak window] _ in
-                Task { @MainActor [weak self, weak window] in
-                    guard let self, let window else { return }
-                    self.removePopupWindow(window)
+            let popup = PCodeBrowserPopupWindow(
+                configuration: configuration,
+                windowFeatures: windowFeatures,
+                openerWindow: webView.window ?? self._webView?.window,
+                uiDelegate: self,
+                makeGate: { [weak self] popup in
+                    PopupNavigationGate(tab: self, popup: popup)
+                },
+                onOpenInBrowser: { [weak self] url in
+                    _ = self?.externalURLOpener(url)
+                },
+                onClose: { [weak self] popup in
+                    self?.removePopup(popup, closeWindow: false)
                 }
-            }
-            self.popupCloseObservers[key] = observer
-            return popupWebView
+            )
+            self.popups.append(popup)
+            popup.show()
+            return popup.webView
         }
     }
 
     nonisolated func webViewDidClose(_ webView: WKWebView) {
         Task { @MainActor in
-            if let window = self.popupWindows.first(where: { $0.contentView === webView }) {
-                self.removePopupWindow(window)
-                window.close()
+            if let popup = self.popups.first(where: { $0.webView === webView }) {
+                self.removePopup(popup, closeWindow: true)
+            }
+        }
+    }
+
+    // MARK: External App Handoff (slack://, com.okta.authenticator://, mailto:, ...)
+
+    private func externalAppName(for appURL: URL) -> String {
+        let name = FileManager.default.displayName(atPath: appURL.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+    }
+
+    private func externalAppSource(for navigationAction: WKNavigationAction, in webView: WKWebView) -> (key: String?, display: String) {
+        let sourceFrame = navigationAction.value(forKey: "sourceFrame") as? WKFrameInfo
+        let originURL: URL?
+        if let sourceFrame {
+            // Trust only the initiating frame's security origin: if a sandboxed iframe has an
+            // opaque origin (`host == ""`), never fall back to the top-level `webView.url`,
+            // which would spoof the top site's host and inherit its "Always allow" grant.
+            let origin = sourceFrame.securityOrigin
+            if !origin.host.isEmpty,
+               let string = Self.originString(scheme: origin.protocol, host: origin.host, port: origin.port)
+            {
+                originURL = URL(string: string)
+            } else {
+                originURL = nil
+            }
+        } else {
+            originURL = webView.url
+        }
+        if let originURL,
+           let scheme = originURL.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           let host = originURL.host, !host.isEmpty
+        {
+            let port = originURL.port ?? 0
+            let key = Self.originString(scheme: scheme, host: host, port: port) ?? host.lowercased()
+            let display = key.hasPrefix("https://") ? String(key.dropFirst("https://".count)) : key
+            return (key, display)
+        }
+        return (nil, "This page")
+    }
+
+    /// Hands a non-WebKit URL (`slack://`, `com.okta.authenticator://`, `mailto:`, etc.) to macOS
+    /// after confirming with the user (or immediately if already approved for this site & scheme
+    /// or via the agent's trusted-sites gate). Closes a redirect-only popup that never committed
+    /// an http(s) document once the handoff finishes.
+    func handleExternalAppURL(
+        _ url: URL,
+        navigationAction: WKNavigationAction,
+        in webView: WKWebView,
+        popup: PCodeBrowserPopupWindow?,
+        alreadyApprovedByAgentGate: Bool
+    ) {
+        let scheme = url.scheme?.lowercased() ?? "unknown"
+        guard let appURL = externalURLAppResolver(url) else {
+            let message = "No installed app can open \"\(scheme):\" links."
+            if let popup {
+                popup.showMessage(message)
+            } else {
+                appendConsoleEntry(level: "warn", message: message)
+            }
+            return
+        }
+        let appName = externalAppName(for: appURL)
+        let source = externalAppSource(for: navigationAction, in: webView)
+        let allowKey = source.key.map { "\($0)|\(scheme)" }
+        let dedupeKey = "\(source.key ?? "opaque")|\(scheme)"
+        let isMainTabMainFrame = popup == nil && webView === _webView && (navigationAction.targetFrame?.isMainFrame ?? false)
+
+        if alreadyApprovedByAgentGate || (allowKey.map { allowedExternalApps.contains($0) } ?? false) {
+            _ = externalURLOpener(url)
+            if isMainTabMainFrame, activeNavigation != nil {
+                resolveNavigation(.success(()))
+            }
+            if let popup, !popup.hasCommittedWebPage {
+                removePopup(popup, closeWindow: true)
+            }
+            return
+        }
+
+        guard pendingExternalAppKeys.insert(dedupeKey).inserted else {
+            if let popup, !popup.hasCommittedWebPage {
+                removePopup(popup, closeWindow: true)
+            }
+            return
+        }
+
+        let previous = lastExternalAppTask
+        let task = Task { @MainActor [weak self, weak webView, weak popup] in
+            if let previous {
+                _ = await previous.value
+            }
+            guard let self else { return }
+            defer { self.pendingExternalAppKeys.remove(dedupeKey) }
+            guard !self.isClosed, !Task.isCancelled else { return }
+            if let popup, !self.popups.contains(where: { $0 === popup }) {
+                return
+            }
+
+            // Re-check allowlist in case an earlier queued prompt granted "Always allow".
+            if let allowKey, self.allowedExternalApps.contains(allowKey) {
+                _ = self.externalURLOpener(url)
+                if let popup, !popup.hasCommittedWebPage {
+                    self.removePopup(popup, closeWindow: true)
+                }
+                return
+            }
+
+            let targetWindow: NSWindow? = {
+                if let w = webView?.window, w.isVisible { return w }
+                if let w = self._webView?.window, w.isVisible { return w }
+                return nil
+            }()
+
+            let choice: ExternalAppChoice
+            if let customPrompt = self.externalAppPrompt {
+                choice = await customPrompt(url, appName, source.display, targetWindow)
+            } else if let targetWindow, let webView {
+                choice = await self.presentExternalAppSheet(
+                    appName: appName,
+                    scheme: scheme,
+                    source: source.display,
+                    canAlwaysAllow: allowKey != nil,
+                    on: targetWindow,
+                    for: webView
+                )
+            } else {
+                choice = ExternalAppChoice(allow: false)
+            }
+
+            guard !self.isClosed, !Task.isCancelled else { return }
+            if choice.allow {
+                if choice.alwaysAllow, let allowKey {
+                    self.allowedExternalApps.insert(allowKey)
+                }
+                _ = self.externalURLOpener(url)
+            }
+            if let popup, !popup.hasCommittedWebPage, self.popups.contains(where: { $0 === popup }) {
+                self.removePopup(popup, closeWindow: true)
+            }
+        }
+        lastExternalAppTask = task
+    }
+
+    private func presentExternalAppSheet(
+        appName: String,
+        scheme: String,
+        source: String,
+        canAlwaysAllow: Bool,
+        on window: NSWindow,
+        for webView: WKWebView
+    ) async -> ExternalAppChoice {
+        await withCheckedContinuation { cont in
+            let alert = NSAlert()
+            alert.messageText = "Allow \(source) to open \(appName)?"
+            alert.informativeText = "This will open a \"\(scheme):\" link in \(appName)."
+            // Cancel is the default button (Return) so a stray keypress while typing can never
+            // approve a background iframe or redirect launching an external app.
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Open \(appName)")
+            alert.buttons[0].keyEquivalent = "\r"
+            alert.buttons[1].keyEquivalent = ""
+            if canAlwaysAllow {
+                alert.showsSuppressionButton = true
+                alert.suppressionButton?.title = "Always allow \(source) to open \(appName)"
+            }
+            self.trackDialog(alert.window, on: window, for: webView)
+            alert.beginSheetModal(for: window) { response in
+                MainActor.assumeIsolated {
+                    self.untrackDialog(alert.window)
+                    let allowed = response == .alertSecondButtonReturn
+                    let always = allowed && canAlwaysAllow && (alert.suppressionButton?.state == .on)
+                    cont.resume(returning: ExternalAppChoice(allow: allowed, alwaysAllow: always))
+                }
             }
         }
     }
@@ -1846,27 +2203,28 @@ extension PCodeBrowserTab: WKUIDelegate {
         if let view = _webView { dismissDialogs(from: view) }
     }
 
-    private func removePopupWindow(_ window: NSWindow) {
-        let key = ObjectIdentifier(window)
-        if let observer = popupCloseObservers.removeValue(forKey: key) {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let view = window.contentView {
-            if let webView = view as? WKWebView { dismissDialogs(from: webView) }
-            popupGates[ObjectIdentifier(view)] = nil
-            suppressedDialogViews.remove(ObjectIdentifier(view))
-        }
-        popupWindows.removeAll(where: { $0 === window })
+    func clearSuppressedDialogs(for webView: WKWebView) {
+        suppressedDialogViews.remove(ObjectIdentifier(webView))
+    }
+
+    private func removePopup(_ popup: PCodeBrowserPopupWindow, closeWindow: Bool) {
+        dismissDialogs(from: popup.webView)
+        suppressedDialogViews.remove(ObjectIdentifier(popup.webView))
+        popups.removeAll(where: { $0 === popup })
+        popup.teardown(closeWindow: closeWindow)
     }
 }
 
-/// A popup's navigation delegate: runs the owning tab's trusted-sites gate. Without a tab
-/// (closed), page-started navigations in the popup are cancelled.
+/// A popup's navigation delegate: runs the owning tab's trusted-sites gate, hands off external
+/// app schemes (`slack://`, `com.okta.authenticator://`), resolves mTLS client certs, and
+/// surfaces load failures in the popup's banner instead of leaving a silent blank window.
 private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
     weak var tab: PCodeBrowserTab?
+    weak var popup: PCodeBrowserPopupWindow?
 
-    init(tab: PCodeBrowserTab) {
+    init(tab: PCodeBrowserTab?, popup: PCodeBrowserPopupWindow) {
         self.tab = tab
+        self.popup = popup
     }
 
     func webView(
@@ -1879,7 +2237,52 @@ private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
                 decisionHandler(.cancel)
                 return
             }
-            tab.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
+            tab.decideNavigation(navigationAction, in: webView, popup: self.popup, decisionHandler: decisionHandler)
+        }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            guard let tab, !tab.isClosed else {
+                completionHandler(.performDefaultHandling, nil)
+                return
+            }
+            tab.handleAuthenticationChallenge(challenge, completionHandler: completionHandler)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        MainActor.assumeIsolated {
+            self.tab?.clearSuppressedDialogs(for: webView)
+            self.popup?.recordCommit(url: webView.url)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        MainActor.assumeIsolated {
+            self.popup?.syncState()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        MainActor.assumeIsolated {
+            self.popup?.recordFailure(error)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        MainActor.assumeIsolated {
+            self.popup?.recordFailure(error)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        MainActor.assumeIsolated {
+            self.popup?.recordContentProcessTerminated()
         }
     }
 }
