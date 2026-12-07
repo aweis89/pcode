@@ -4406,10 +4406,14 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             }
             : nil
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        pulseLayer.frame = layout.hugRect
-        CATransaction.commit()
+        // A glow still on screen follows the summary as it grows instead of snapping to it.
+        PCodeMotion.runLayerTransaction(
+            animated: isAbsorbPulseInFlight,
+            duration: PCodeMotion.foldDuration,
+            timing: PCodeMotion.easeOutCubic
+        ) {
+            pulseLayer.frame = layout.hugRect
+        }
 
         tapButton.frame = layout.hugRect
         tapButton.toolTip = nil
@@ -4424,18 +4428,41 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         return totalHeight
     }
 
+    private static let absorbPulseKey = "pcode.group.absorbPulse"
+
+    private var isAbsorbPulseInFlight: Bool {
+        pulseLayer.animation(forKey: Self.absorbPulseKey) != nil
+    }
+
+    /// How lit the glow is drawn right now: 0 unless a pulse is in flight.
+    var absorbGlowOpacity: Float {
+        isAbsorbPulseInFlight ? (pulseLayer.presentation()?.opacity ?? 0) : 0
+    }
+
+    /// A glow behind the summary as a row folds into it: it swells while the row tucks in
+    /// (`foldDuration`) and then eases away. It starts from however lit the glow already is,
+    /// so it never pops on, and a burst of folds keeps one glow up rather than strobing.
+    static func absorbPulseAnimation(from startOpacity: Float) -> CAKeyframeAnimation {
+        let swell = PCodeMotion.foldDuration * 0.7
+        let decay: CFTimeInterval = 0.34
+        let anim = CAKeyframeAnimation(keyPath: "opacity")
+        anim.values = [min(max(startOpacity, 0), 1), Float(1), Float(0)]
+        anim.keyTimes = [0, NSNumber(value: swell / (swell + decay)), 1]
+        anim.timingFunctions = [PCodeMotion.easeOut, PCodeMotion.easeInOut]
+        anim.duration = PCodeMotion.scaled(swell + decay)
+        return anim
+    }
+
     private func runAbsorbPulse(theme: PCodeTranscriptTheme) {
-        pulseLayer.removeAllAnimations()
+        let anim = Self.absorbPulseAnimation(from: absorbGlowOpacity)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            pulseLayer.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.14 : 0.10).cgColor
+            pulseLayer.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.12 : 0.09).cgColor
         }
         pulseLayer.opacity = 0
-        let anim = CABasicAnimation(keyPath: "opacity")
-        anim.fromValue = 1.0
-        anim.toValue = 0.0
-        anim.duration = PCodeMotion.scaled(0.22)
-        anim.timingFunction = PCodeMotion.easeOut
-        pulseLayer.add(anim, forKey: "pcode.group.absorbPulse")
+        CATransaction.commit()
+        pulseLayer.add(anim, forKey: Self.absorbPulseKey)
     }
 
     private func applyLayerColors(animated: Bool) {
