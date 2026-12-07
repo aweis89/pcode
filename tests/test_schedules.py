@@ -435,3 +435,13 @@ def test_agent_tools_are_withheld_where_a_schedule_must_not_be_left_behind(tmp_p
     assert not schedule_tools(project, monkeypatch, tmp_path, is_worker=True)[0]
     monkeypatch.setenv(schedules.RUN_ENV, "abc")  # A session a schedule started.
     assert not schedule_tools(project, monkeypatch, tmp_path)[0]
+
+
+def test_an_unreadable_rule_is_listed_and_stops_ticking(store):
+    schedule = add(store)
+    store.save(replace(schedule, rule="whenever", timezone="Mars/Olympus"))
+    assert store.get(schedule.id).to_dict()["rule_description"] == "whenever"
+    due = NOW + timedelta(hours=1)
+    assert asyncio.run(schedule_runner.run(store, schedule.id, due=True, now=due)) == "failed"
+    saved = store.get(schedule.id)
+    assert not saved.enabled and "whenever" in saved.last_error

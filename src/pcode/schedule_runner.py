@@ -68,7 +68,14 @@ async def run(
         schedule = store.get(schedule.id)  # As it is now that the claim is ours.
         if due and not schedules.is_due(schedule, now):
             return ""
-        started, go = schedules.begin(schedule, now, manual=not due)
+        try:
+            started, go = schedules.begin(schedule, now, manual=not due)
+        except schedules.ScheduleError as error:
+            # A rule or zone nothing can read (a hand-edited file): stop ticking it.
+            store.record(
+                schedule.id, enabled=False, next_run="", last_status="failed", last_error=str(error)
+            )
+            return "failed"
         store.save(started)
         if not go:
             return started.last_status

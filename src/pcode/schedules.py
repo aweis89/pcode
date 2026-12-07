@@ -347,15 +347,13 @@ class Schedule:
         data = {name: getattr(self, name) for name in self.__dataclass_fields__ if name != "extra"}
         data["runs"] = list(self.runs)
         moment = parse_stamp(self.next_run)
-        data["next_run_local"] = (
-            moment.astimezone(zone(self.timezone)).strftime("%a %Y-%m-%d %H:%M %Z")
-            if moment
-            else ""
-        )
         try:
+            local = moment.astimezone(zone(self.timezone)) if moment else None
             data["rule_description"] = self.parsed_rule().describe()
-        except ScheduleError:
+        except ScheduleError:  # A hand-edited file: still listed, as it is written.
+            local = moment
             data["rule_description"] = self.rule
+        data["next_run_local"] = local.strftime("%a %Y-%m-%d %H:%M %Z") if local else ""
         return data
 
 
