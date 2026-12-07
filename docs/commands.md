@@ -520,6 +520,13 @@ Both apply immediately. Running
 guides (`├──`, `└──`, `│`). With tasks but none in progress, they appear
 unparented beneath the tasks; with no plan at all, they still get guides.
 Between turns the plan's heading (`Tasks 2/5`) takes the box's top border.
+With no plan, that border says how the last turn ended and the session's name
+(`✓ Fix the login test`), so the editor alone tells you what the session is
+about. A new session has neither yet, so the border shows what pcode can do
+instead, one tip every ten seconds (`✦ Run /browser attach to let me drive
+your open Chrome`). Tips follow what is on in the session and hold still while
+you type; `pcode config set tips off` turns them off. Pcode.app shows the same
+line in the strip above its composer.
 A finished call gets its line in [scrollback](transcript.md).
 
 ### Showing, hiding and sizing

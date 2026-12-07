@@ -112,6 +112,40 @@ struct PCodeComposerTests {
         #expect(state.pendingCounts == (0, 0))
     }
 
+    @Test func idleStripNamesTheSessionOrTipsANewOne() throws {
+        var state = PCodeHostClientState()
+        #expect(state.stripIdle == .empty)
+
+        // A new session: the tips the host sent, until it has a name or a finished turn.
+        state.applySession(try wire(#"{"session_title":"","tips":["Run `/mcp` to connect","Ask me"]}"#))
+        #expect(state.stripIdle == .tips(["Run `/mcp` to connect", "Ask me"]))
+        // A turn that leaves no outcome (the local preview) ends them too.
+        state.applyActivity(["prompt_state": "done"])
+        #expect(state.stripIdle == .empty)
+        state.applyActivity(["turn_outcome": "failed"])
+        #expect(state.stripIdle == .title(outcome: .failed, name: ""))
+        #expect(PCodeStripIdle.Outcome.failed.label == "Turn failed")
+
+        // The name is one line, and leads with how the last turn ended when that is known.
+        state.applySession(try wire(#"{"session_title":"Fix\n the  login test","tips":[]}"#))
+        state.applyActivity(["turn_outcome": "done"])
+        #expect(state.stripIdle == .title(outcome: .done, name: "Fix the login test"))
+        state.applyActivity(["turn_outcome": ""])
+        #expect(state.stripIdle == .title(outcome: nil, name: "Fix the login test"))
+
+        // A host from before tips sends none.
+        state.applySession(try wire(#"{"session_title":""}"#))
+        #expect(state.stripIdle == .empty)
+    }
+
+    @Test func tipsSetTheirCommandsApart() {
+        let parts = PCodeStripIdle.tipParts("Run `/browser attach` to let me drive `Chrome`")
+        #expect(parts.map(\.text) == ["Run ", "/browser attach", " to let me drive ", "Chrome"])
+        #expect(parts.map(\.isCode) == [false, true, false, true])
+        #expect(PCodeStripIdle.tipParts("`/btw` asks").map(\.isCode) == [true, false])
+        #expect(String(PCodeStripIdleLabel.tipText("Run `/mcp` now").characters) == "Run /mcp now")
+    }
+
     @Test func phaseFollowsTheTerminalWording() {
         var state = PCodeHostClientState()
         state.promptState = "running"

@@ -572,6 +572,9 @@ class RemoteController:
     def session_title(self) -> str:
         return self.state.get("session_title") or ""
 
+    def capability_tips(self) -> list[str]:
+        return self.state.get("tips") or []
+
     def model_suggestions(self) -> list[str]:
         return self.state.get("models") or []
 

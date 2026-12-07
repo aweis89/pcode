@@ -1187,6 +1187,55 @@ class SessionController:
             # For `/btw $MODEL` completion, which cannot wait on a query per key.
             # Not while starting: the first scan imports provider SDKs.
             "models": [] if self.startup_pending else list(self.model_suggestions()),
+            # What a new session's empty status row rotates through.
+            "tips": self.capability_tips(),
+        }
+
+    def capability_tips(self) -> list[str]:
+        """The tips a new session shows above its editor (`pcode.tips`), else none.
+
+        Only a session with no name that has run nothing has them: after that
+        the row holds the session's name, so nothing is worked out or sent.
+        """
+        activity = self.activity
+        # `prompt_state` covers a turn that leaves no outcome (the local preview).
+        started = bool(activity.turn_outcome or activity.prompt_state)
+        if self.conductor_mode or started or self.session_title():
+            return []
+        if load_preferences().get("tips", SETTINGS["tips"].default) != "on":
+            return []
+        from pcode.tips import capability_tips
+
+        try:
+            features = self._tip_features()
+        except Exception:  # noqa: BLE001 - a tip must not break the session's state.
+            features = {}
+        commands = {command.name for command in self.registry.commands}
+        return capability_tips(features, commands)
+
+    def _tip_features(self) -> dict[str, bool | None]:
+        """Whether each feature a tip names is on; None where it cannot be turned on here."""
+        from pcode import sandbox
+        from pcode.browser import STATE
+        from pcode.mcp import configured_servers
+
+        found = {e.name: e.enabled for e in self.extensions.extensions} if self.extensions else {}
+        preferences = load_preferences()
+        mcp = getattr(self.runtime, "mcp", None)
+        try:
+            servers = configured_servers()
+        except ValueError:
+            servers = {}
+        return {
+            "browser": bool(STATE.enabled),
+            "conductor": found.get("conductor"),
+            "manager": found.get("manager"),
+            "advisor": bool(self.advisor.name),
+            "subagents": bool(subagent_models()),
+            "worktree": preferences.get("worktree", SETTINGS["worktree"].default) == "on",
+            "sandbox": sandbox.is_enabled(),
+            # Only servers that exist can be connected; with none, there is no tip.
+            "mcp": bool(getattr(mcp, "enabled", None)) if mcp is not None and servers else None,
         }
 
     def _jobs_home(self):

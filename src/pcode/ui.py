@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import random
 import re
 from asyncio import Future
 from collections import Counter
@@ -397,6 +398,9 @@ class Palette:
                 "session.cancelled": self.muted,
                 "session.unknown": self.muted,
                 "session.failed": "nodim ansired bold",
+                # A new session's capability tip: quiet, its commands a step up.
+                "tip": self.muted,
+                "tip.code": f"nodim {self.task_heading}",
                 # The keybinding overlay: keys in the accent so the eye finds
                 # them first, its way out muted in the bottom border.
                 "hint.key": f"{self.accent} bold",
@@ -910,6 +914,9 @@ TOOL_DONE_MARK = "√"
 EXPAND_MIN_CELLS = 16
 # A named session whose last outcome this process never saw (see `session_label`).
 UNKNOWN_TURN_MARK = "•"
+# What leads a new session's capability tip, and how long each one stays.
+TIP_MARK = "✦"
+TIP_SECONDS = 10.0
 
 
 def fit_fragments(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, str]]:
@@ -2996,12 +3003,18 @@ class PromptLayout:
         session_title: Callable[[], str] = lambda: "",
         kitty_spinners: kitty_spinner.KittySpinners | None = None,
         composer_state: Callable[[], dict] | None = None,
+        session_tips: Callable[[], list[str]] = lambda: [],
     ):
         self.session = session
         self.activity = activity
         self.transcript = transcript
         self.shortcuts = shortcuts
         self.session_title = session_title
+        self.session_tips = session_tips
+        # The tips on hand, which one shows, and when the next is due.
+        self._tips: list[str] = []
+        self._tip_index = random.randrange(1024)
+        self._tip_due = 0.0
         self.kitty_spinners = kitty_spinners
         self.composer_state = composer_state
         self._composer_sent: dict | None = None
@@ -3107,6 +3120,9 @@ class PromptLayout:
 
     def refresh_interval(self) -> float:
         """Seconds until the next frame."""
+        # A tip alone asks for one frame, when it changes.
+        if not self.live_animation() and self.tip_rotating():
+            return max(0.1, self._tip_due - monotonic())
         ks = self.kitty_spinners
         status_iv = (
             0.5 if ks is not None and ks.active_for("status") else self.spinner.interval / 1000
@@ -3990,7 +4006,42 @@ class PromptLayout:
         # Corners, stub, a space either side, and at least one rule cell.
         # Shaded, `heading_border` draws it: the lead, a space, a rule cell, the corner.
         chrome = len(self.heading_lead()) + 3 if self.frame_shaded() else TITLE_CHROME + 1
-        return fit_fragments(self.session_label(leads=True), self.size().columns - chrome)
+        label = self.session_label(leads=True) or self.tip_label()
+        return fit_fragments(label, self.size().columns - chrome)
+
+    def tip_label(self) -> list[tuple[str, str]]:
+        """A new session's capability tip (`pcode.tips`), one at a time.
+
+        The tips are asked for again only when the next one is due, since
+        working them out reads settings. Unsent text holds the tip still, so
+        it never changes under someone typing.
+        """
+        from pcode.tips import tip_fragments
+
+        # A session that has run anything is no longer new, whatever was last read.
+        if self.activity.prompt_state:
+            return []
+        now = monotonic()
+        if now >= self._tip_due and not self.session.default_buffer.text:
+            self._tips = self.session_tips()
+            self._tip_index += 1
+            self._tip_due = now + TIP_SECONDS
+        if not self._tips:
+            return []
+        tip = self._tips[self._tip_index % len(self._tips)]
+        return [
+            ("class:tip", f"{TIP_MARK} "),
+            *tip_fragments(tip, "class:tip", "class:tip.code"),
+        ]
+
+    def tip_rotating(self) -> bool:
+        """Whether a tip is showing that the next frame may have to change."""
+        return (
+            not self.activity.status_shown
+            and not self.session.default_buffer.text
+            and not self.session_label()
+            and bool(self.idle_title())
+        )
 
     def btw_active(self) -> bool:
         """Whether the editor currently sends to an open `/btw` thread."""
@@ -4417,6 +4468,10 @@ class PromptLayout:
     # Redraw hooks: the per-render cache and the spinner's animation timer.
 
     def needs_animation(self) -> bool:
+        return self.live_animation() or self.tip_rotating()
+
+    def live_animation(self) -> bool:
+        """Whether something on screen moves by the frame, unlike a tip."""
         activity = self.activity
         terminal_spinner = (
             activity.busy or activity.status_shown
@@ -4709,6 +4764,7 @@ def create_prompt(
     on_btw_close=None,
     key_prefix: str | None = None,
     session_title: Callable[[], str] = lambda: "",
+    session_tips: Callable[[], list[str]] = lambda: [],
     composer_state: Callable[[], dict] | None = None,
     drafts: Drafts | None = None,
     kitty_spinners: kitty_spinner.KittySpinners | None = None,
@@ -4831,6 +4887,7 @@ def create_prompt(
         session_title,
         kitty_spinners=kitty_spinners,
         composer_state=composer_state,
+        session_tips=session_tips,
     )
     if transcript is not None:
 

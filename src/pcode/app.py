@@ -4003,6 +4003,7 @@ class PreviewApp:
             bottom_toolbar=self.toolbar,
             # Whichever controller is on screen: /attach replaces it.
             session_title=lambda: self.controller.session_title(),
+            session_tips=lambda: self.controller.capability_tips(),
             composer_state=self.composer_state,
             drafts=drafts,
             kitty_spinners=self._kitty_spinners,
