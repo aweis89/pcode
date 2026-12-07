@@ -10,12 +10,10 @@ final class PCodeSessionChangesStore: ObservableObject {
     /// Append-only chronological stream of individual edits (oldest → newest) for live `Stream` mode.
     @Published private(set) var sessionStreamEdits: [PCodeFileDiff] = []
     /// Uncommitted changes (`HEAD` against the working tree), fetched alongside `branchFiles`.
-    @Published private(set) var workingTreeFiles: [PCodeFileDiff] = [] {
-        didSet { uncommittedPaths = Set(workingTreeFiles.map(\.path)) }
-    }
+    @Published private(set) var workingTreeFiles: [PCodeFileDiff] = []
     /// Changes since the merge base with the base branch, including uncommitted ones.
     @Published private(set) var branchFiles: [PCodeFileDiff] = []
-    /// Display paths with uncommitted changes, to mark them in the branch list.
+    /// Display paths with uncommitted changes, updated before `workingTreeFiles` publishes.
     private(set) var uncommittedPaths: Set<String> = []
     @Published private(set) var isLoadingGit: Bool = false
     @Published private(set) var hasLoadedGit: Bool = false
@@ -67,14 +65,41 @@ final class PCodeSessionChangesStore: ObservableObject {
     private final class TaskBox: @unchecked Sendable {
         private let lock = NSLock()
         private var debounceTask: Task<Void, Never>?
+        private var debounceToken: UInt64 = 0
         private var cancelRefresh: (@Sendable () -> Void)?
+
+        var hasPendingDebounce: Bool {
+            lock.lock()
+            let pending = debounceTask != nil
+            lock.unlock()
+            return pending
+        }
+
+        func beginDebounce(_ makeTask: (UInt64) -> Task<Void, Never>) {
+            lock.lock()
+            let old = debounceTask
+            debounceToken &+= 1
+            let token = debounceToken
+            debounceTask = makeTask(token)
+            lock.unlock()
+            old?.cancel()
+        }
 
         func replaceDebounce(_ task: Task<Void, Never>?) {
             lock.lock()
             let old = debounceTask
+            debounceToken &+= 1
             debounceTask = task
             lock.unlock()
             old?.cancel()
+        }
+
+        func clearDebounce(ifMatching token: UInt64) {
+            lock.lock()
+            if debounceToken == token {
+                debounceTask = nil
+            }
+            lock.unlock()
         }
 
         func replaceRefresh(_ cancel: (@Sendable () -> Void)?) {
@@ -89,6 +114,7 @@ final class PCodeSessionChangesStore: ObservableObject {
             lock.lock()
             let oldDebounce = debounceTask
             let oldRefresh = cancelRefresh
+            debounceToken &+= 1
             debounceTask = nil
             cancelRefresh = nil
             lock.unlock()
@@ -132,6 +158,11 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     // MARK: - Configuration
 
+    private func setWorkingTreeFiles(_ files: [PCodeFileDiff]) {
+        uncommittedPaths = Set(files.map(\.path))
+        workingTreeFiles = files
+    }
+
     func setSessionDirectory(_ directory: String?) {
         guard sessionDirectory != directory else { return }
         sessionDirectory = directory
@@ -140,19 +171,24 @@ final class PCodeSessionChangesStore: ObservableObject {
         isLoadingGit = false
         hasLoadedGit = false
         hasGitRepo = false
-        workingTreeFiles = []
+        setWorkingTreeFiles([])
         branchFiles = []
         baseBranchName = nil
         gitError = nil
         if activeScope == .branch {
-            scheduleGitRefresh(for: activeScope)
+            scheduleGitRefresh(for: activeScope, immediate: true)
         }
     }
 
     func setActiveScope(_ scope: PCodeDiffScope, triggerRefresh: Bool = true) {
+        let wasActive = activeScope == scope
         activeScope = scope
         if triggerRefresh && scope == .branch {
-            scheduleGitRefresh(for: scope)
+            if !wasActive {
+                scheduleGitRefresh(for: scope, immediate: !hasLoadedGit)
+            } else if !hasLoadedGit && !isLoadingGit && !tasks.hasPendingDebounce {
+                scheduleGitRefresh(for: scope, immediate: true)
+            }
         }
     }
 
@@ -319,31 +355,41 @@ final class PCodeSessionChangesStore: ObservableObject {
         isLoadingGit = false
     }
 
-    func scheduleGitRefresh(for scope: PCodeDiffScope? = nil) {
+    func scheduleGitRefresh(for scope: PCodeDiffScope? = nil, immediate: Bool = false) {
         let targetScope = scope ?? activeScope
         guard targetScope == .branch else { return }
 
-        let delay = gitDebounceNanoseconds
-        let debounce = Task { [weak self] in
-            if delay > 0 {
-                try? await Task.sleep(nanoseconds: delay)
+        let delay = immediate ? 0 : gitDebounceNanoseconds
+        tasks.beginDebounce { token in
+            Task { [weak self] in
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: delay)
+                }
+                guard !Task.isCancelled, let self else { return }
+                self.tasks.clearDebounce(ifMatching: token)
+                await self.refreshGit(for: targetScope, cancelPendingDebounce: false)
             }
-            guard !Task.isCancelled, let self else { return }
-            await self.refreshGit(for: targetScope)
         }
-        tasks.replaceDebounce(debounce)
     }
 
     func refreshGit(for scope: PCodeDiffScope? = nil) async {
+        await refreshGit(for: scope, cancelPendingDebounce: true)
+    }
+
+    private func refreshGit(for scope: PCodeDiffScope?, cancelPendingDebounce: Bool) async {
         let targetScope = scope ?? activeScope
         guard targetScope == .branch else { return }
         guard !Task.isCancelled else { return }
+
+        if cancelPendingDebounce {
+            tasks.replaceDebounce(nil)
+        }
 
         guard let directory = sessionDirectory, !directory.isEmpty else {
             hasLoadedGit = true
             hasGitRepo = false
             gitError = nil
-            workingTreeFiles = []
+            setWorkingTreeFiles([])
             branchFiles = []
             baseBranchName = nil
             isLoadingGit = false
@@ -386,13 +432,13 @@ final class PCodeSessionChangesStore: ObservableObject {
         gitError = result.branch.error ?? result.workingTree.error
 
         if !result.branch.hasGitRepo {
-            workingTreeFiles = []
+            setWorkingTreeFiles([])
             branchFiles = []
             baseBranchName = nil
             return
         }
 
-        workingTreeFiles = result.workingTree.files
+        setWorkingTreeFiles(result.workingTree.files)
         branchFiles = result.branch.files
         baseBranchName = result.branch.baseBranchName
     }

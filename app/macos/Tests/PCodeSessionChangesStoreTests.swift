@@ -474,6 +474,81 @@ struct PCodeSessionChangesStoreTests {
         refreshTask.cancel()
         await refreshTask.value
         #expect(store.isLoadingGit == false)
+        #expect(store.hasLoadedGit == false)
+    }
+
+    @Test @MainActor
+    func refreshGitHandlesNilDirectoryNonGitNoBaseAndCancelsPendingDebounce() async throws {
+        // 1. Nil session directory marks git loaded with hasGitRepo == false.
+        let nilStore = PCodeSessionChangesStore(sessionDirectory: nil)
+        await nilStore.refreshGit(for: .branch)
+        #expect(nilStore.hasLoadedGit == true)
+        #expect(nilStore.hasGitRepo == false)
+        #expect(nilStore.uncommittedPaths.isEmpty)
+
+        // 2. Non-git directory marks git loaded with hasGitRepo == false.
+        let tempDir = try makeTempDirectory(prefix: "pcode-nongit-store")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let nonGitStore = PCodeSessionChangesStore(sessionDirectory: tempDir.path)
+        await nonGitStore.refreshGit(for: .branch)
+        #expect(nonGitStore.hasLoadedGit == true)
+        #expect(nonGitStore.hasGitRepo == false)
+        #expect(nonGitStore.uncommittedPaths.isEmpty)
+
+        // 3. Unborn git repo (no base branch) marks loaded with hasGitRepo == true and baseBranchName == nil.
+        let repoURL = try makeTempDirectory(prefix: "pcode-unborn-store")
+        defer { try? FileManager.default.removeItem(at: repoURL) }
+        try runGitSync(["init", "-b", "main"], in: repoURL)
+        try "draft\n".write(to: repoURL.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+
+        let unbornStore = PCodeSessionChangesStore(sessionDirectory: repoURL.path, gitDebounceNanoseconds: 250_000_000)
+        // Schedule a slow debounced refresh, then immediately invoke manual refreshGit;
+        // the pending debounce must be cancelled and must not clobber the completed load.
+        unbornStore.setActiveScope(.branch, triggerRefresh: false)
+        unbornStore.scheduleGitRefresh(for: .branch)
+        await unbornStore.refreshGit(for: .branch)
+        #expect(unbornStore.hasLoadedGit == true)
+        #expect(unbornStore.hasGitRepo == true)
+        #expect(unbornStore.baseBranchName == nil)
+        #expect(unbornStore.uncommittedPaths == ["a.txt"])
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(unbornStore.isLoadingGit == false)
+        #expect(unbornStore.uncommittedPaths == ["a.txt"])
+    }
+
+    @Test
+    func pathNormalizerHandlesDeletedFilesUnderSymlinkedDirectory() throws {
+        let root = try makeTempDirectory(prefix: "pcode-norm")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let realWorkspace = root.appendingPathComponent("real-ws", isDirectory: true)
+        try FileManager.default.createDirectory(at: realWorkspace, withIntermediateDirectories: true)
+        let linkWorkspace = root.appendingPathComponent("link-ws", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: linkWorkspace, withDestinationURL: realWorkspace)
+
+        // Deleted leaf inside real path while sessionDirectory uses symlink path.
+        let deletedLeaf = realWorkspace.appendingPathComponent("deleted.swift").path
+        let normDeleted = PCodePathNormalizer.normalize(rawPath: deletedLeaf, sessionDirectory: linkWorkspace.path)
+        #expect(normDeleted.displayPath == "deleted.swift")
+
+        // Deeply nested missing path under symlinked workspace.
+        let deepMissing = realWorkspace.appendingPathComponent("a/b/c/gone.swift").path
+        let normDeep = PCodePathNormalizer.normalize(rawPath: deepMissing, sessionDirectory: linkWorkspace.path)
+        #expect(normDeep.displayPath == "a/b/c/gone.swift")
+
+        // Broken symlink leaf inside workspace still normalizes relative to sessionDirectory.
+        let brokenLink = realWorkspace.appendingPathComponent("broken-link.swift")
+        try FileManager.default.createSymbolicLink(
+            atPath: brokenLink.path,
+            withDestinationPath: "/nonexistent/target/file.swift"
+        )
+        let normBroken = PCodePathNormalizer.normalize(rawPath: brokenLink.path, sessionDirectory: linkWorkspace.path)
+        #expect(normBroken.displayPath == "broken-link.swift")
+
+        // Missing path outside the workspace stays absolute.
+        let outside = root.appendingPathComponent("other/missing.swift").path
+        let normOutside = PCodePathNormalizer.normalize(rawPath: outside, sessionDirectory: linkWorkspace.path)
+        #expect(normOutside.displayPath == outside)
     }
 
     // MARK: - PCodeGitDiffProvider

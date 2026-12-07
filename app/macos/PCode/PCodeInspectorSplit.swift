@@ -837,7 +837,18 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 
     /// Changed files in the scope being looked at.
     private var filesTabCount: Int {
-        changesStore.files(for: inspectorState.diffScope, uncommittedOnly: inspectorState.uncommittedOnly).count
+        let branchState = PCodeBranchViewState.resolve(
+            hasLoadedGit: changesStore.hasLoadedGit,
+            isLoadingGit: changesStore.isLoadingGit,
+            hasGitRepo: changesStore.hasGitRepo,
+            baseBranchName: changesStore.baseBranchName,
+            gitError: changesStore.gitError,
+            requestedUncommittedOnly: inspectorState.uncommittedOnly
+        )
+        return changesStore.files(
+            for: inspectorState.diffScope,
+            uncommittedOnly: branchState.effectiveUncommittedOnly
+        ).count
     }
 
     /// An edit is streaming in, or a file in the editor has unsaved changes.

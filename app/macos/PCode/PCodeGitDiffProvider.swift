@@ -354,12 +354,14 @@ enum PCodePathNormalizer {
         var current = url
         var tail: [String] = []
         while current.path != "/" && !FileManager.default.fileExists(atPath: current.path) {
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
             tail.append(current.lastPathComponent)
-            current.deleteLastPathComponent()
+            current = parent
         }
         var result = current.resolvingSymlinksInPath()
         for component in tail.reversed() {
-            result.appendPathComponent(component)
+            result.appendPathComponent(component, isDirectory: false)
         }
         return result.standardizedFileURL.path
     }

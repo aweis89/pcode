@@ -39,7 +39,6 @@ enum PCodeFileListFilter: String, CaseIterable, Equatable, Hashable, Sendable {
     case all
 }
 
-/// What the Files tab's viewer shows for the listed files.
 /// The Files list header's one-click choice: what changed in the session, what changed on the
 /// branch (git), or the whole workspace. Maps onto `PCodeFileListFilter` and `PCodeDiffScope`
 /// through `PCodeInspectorFiles.listSegment`.
@@ -49,6 +48,44 @@ enum PCodeFileListSegment: Hashable, Sendable {
     case all
 }
 
+/// Derived git state for the Branch view, shared between the tab badge, file list, and diff viewer.
+struct PCodeBranchViewState: Equatable, Sendable {
+    let isLoading: Bool
+    let hasGitRepo: Bool
+    let baseBranchName: String?
+    let gitError: String?
+    /// True when the user asked for uncommitted-only or when the repo has no base branch.
+    let effectiveUncommittedOnly: Bool
+    /// True once loaded for a valid git repo with no error and no detected base branch.
+    let lacksBaseBranch: Bool
+    /// True once loaded and confirmed not a git repository (and no error).
+    let isNotAGitRepo: Bool
+
+    static func resolve(
+        hasLoadedGit: Bool,
+        isLoadingGit: Bool,
+        hasGitRepo: Bool,
+        baseBranchName: String?,
+        gitError: String?,
+        requestedUncommittedOnly: Bool
+    ) -> PCodeBranchViewState {
+        let loading = isLoadingGit || !hasLoadedGit
+        let notAGitRepo = !loading && !hasGitRepo && gitError == nil
+        let lacksBase = !loading && hasGitRepo && gitError == nil && baseBranchName == nil
+        let effectiveUncommitted = requestedUncommittedOnly || lacksBase
+        return PCodeBranchViewState(
+            isLoading: loading,
+            hasGitRepo: hasGitRepo,
+            baseBranchName: hasGitRepo ? baseBranchName : nil,
+            gitError: gitError,
+            effectiveUncommittedOnly: effectiveUncommitted,
+            lacksBaseBranch: lacksBase,
+            isNotAGitRepo: notAGitRepo
+        )
+    }
+}
+
+/// What the Files tab's viewer shows for the listed files.
 enum PCodeFileViewerMode: String, CaseIterable, Equatable, Hashable, Sendable {
     case diff
     case source

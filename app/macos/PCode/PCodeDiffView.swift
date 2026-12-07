@@ -478,6 +478,7 @@ struct PCodeDiffViewer: View {
 
     private var emptyStateTitle: String {
         if isLoading { return "Loading diffs…" }
+        if emptyMessage != nil { return "Couldn't load diffs" }
         switch state.diffScope {
         case .session: return "No edits in this session yet"
         case .branch:

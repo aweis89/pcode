@@ -74,20 +74,23 @@ struct PCodeInspectorFilesTabView: View {
         state.diffScope == .branch
     }
 
-    private var isNotAGitRepo: Bool {
-        changesStore.hasLoadedGit && !changesStore.hasGitRepo
-    }
-
-    private var lacksBaseBranch: Bool {
-        changesStore.hasLoadedGit && changesStore.hasGitRepo && changesStore.baseBranchName == nil
+    private var branchState: PCodeBranchViewState {
+        PCodeBranchViewState.resolve(
+            hasLoadedGit: changesStore.hasLoadedGit,
+            isLoadingGit: changesStore.isLoadingGit,
+            hasGitRepo: changesStore.hasGitRepo,
+            baseBranchName: changesStore.baseBranchName,
+            gitError: changesStore.gitError,
+            requestedUncommittedOnly: state.uncommittedOnly
+        )
     }
 
     private var effectiveUncommittedOnly: Bool {
-        state.uncommittedOnly || lacksBaseBranch
+        branchState.effectiveUncommittedOnly
     }
 
     private var isLoading: Bool {
-        changesStore.isLoadingGit && isGitScope
+        isGitScope && branchState.isLoading
     }
 
     /// The changed row the viewer is on, whichever mode it is in.
@@ -103,7 +106,7 @@ struct PCodeInspectorFilesTabView: View {
     }
 
     private var singleEditLabel: String? {
-        guard case .singleEdit(let callID) = state.diffScope else { return nil }
+        guard state.fileListFilter == .changed, case .singleEdit(let callID) = state.diffScope else { return nil }
         return changesStore.singleEdit(for: callID)?.basename ?? state.diffScope.displayTitle
     }
 
@@ -220,9 +223,7 @@ struct PCodeInspectorFilesTabView: View {
             isLoading: isLoading,
             sessionFileCount: changesStore.sessionFiles.count,
             uncommittedPaths: isGitScope && !effectiveUncommittedOnly ? changesStore.uncommittedPaths : [],
-            baseBranchName: changesStore.hasGitRepo ? changesStore.baseBranchName : nil,
-            hasLoadedGit: changesStore.hasLoadedGit,
-            hasGitRepo: changesStore.hasGitRepo,
+            branchState: branchState,
             onSelectScope: { setScope($0) },
             onSelectChanged: { select($0) },
             onSelectTreeFile: { openSource($0) },
@@ -404,7 +405,7 @@ struct PCodeInspectorFilesTabView: View {
     }
 
     private var collapsedListTitle: String {
-        if state.diffScope.isSingleEdit { return "Edit" }
+        if state.fileListFilter == .changed && state.diffScope.isSingleEdit { return "Edit" }
         switch viewerMode {
         case .source:
             return filesStore.activeBuffer?.basename ?? "Files"
@@ -582,9 +583,9 @@ struct PCodeInspectorFilesTabView: View {
                 actions: actions,
                 followsBottom: isEditStream,
                 isLoading: isLoading,
-                notAGitRepo: isGitScope && isNotAGitRepo,
-                lacksBaseBranch: isGitScope && lacksBaseBranch,
-                emptyMessage: changesStore.gitError,
+                notAGitRepo: isGitScope && branchState.isNotAGitRepo,
+                lacksBaseBranch: isGitScope && branchState.lacksBaseBranch,
+                emptyMessage: isGitScope ? branchState.gitError : nil,
                 codeFont: codeFont,
                 surfaceBackground: surfaceBackground,
                 foregroundColor: foregroundColor
