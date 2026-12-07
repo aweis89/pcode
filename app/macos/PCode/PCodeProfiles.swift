@@ -216,7 +216,13 @@ struct PCodeProfilesConfig: Codable, Equatable, Sendable {
         }
     }
 
+    /// Memoized (see `PCodePathMemo`): resolving symlinks stats the disk, and the
+    /// sidebar resolves a profile for every folder row on each recompute.
     static func normalizedPath(_ raw: String) -> String {
+        PCodePathMemos.profilePaths(raw)
+    }
+
+    static func uncachedNormalizedPath(_ raw: String) -> String {
         let expanded = (raw as NSString).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
         return url.path
@@ -233,6 +239,10 @@ struct PCodeProfilesConfig: Codable, Equatable, Sendable {
     }
 
     private static func pathComponents(_ path: String) -> [String] {
+        PCodePathMemos.profileComponents(path)
+    }
+
+    static func uncachedPathComponents(_ path: String) -> [String] {
         URL(fileURLWithPath: path).standardizedFileURL.pathComponents.filter { $0 != "/" }
     }
 
@@ -341,7 +351,13 @@ final class PCodeProfileStore: ObservableObject {
         "PCODE_MCP_CREDENTIALS_FILE",
     ]
 
-    @Published private(set) var config: PCodeProfilesConfig
+    @Published private(set) var config: PCodeProfilesConfig {
+        didSet { resolvedCache.removeAll() }
+    }
+    /// `config.resolve(forPath:)` per raw path, valid for the current `config` and path-memo
+    /// generation: the sidebar resolves every folder row on each recompute.
+    private var resolvedCache: [String: PCodeResolvedProfile] = [:]
+    private var resolvedCacheGeneration = -1
     @Published private(set) var authStatusByProfile: [UUID: [String: PCodeProviderAuthStatus]] = [:]
     @Published private(set) var loadingStatusProfiles: Set<UUID> = []
     @Published private(set) var activeSignIn: (profileID: UUID, provider: String)?
@@ -424,6 +440,8 @@ final class PCodeProfileStore: ObservableObject {
     }
 
     func reload() {
+        // Coarse invalidation point for memoized path normalization (symlinks may have moved).
+        PCodePathMemos.invalidateAll()
         guard let fileURL else { return }
         if !FileManager.default.fileExists(atPath: fileURL.path) {
             let empty = PCodeProfilesConfig()
@@ -494,7 +512,16 @@ final class PCodeProfileStore: ObservableObject {
     }
 
     func resolvedProfile(forProject projectPath: String?) -> PCodeResolvedProfile {
-        config.resolve(forPath: projectPath)
+        guard let projectPath else { return config.resolve(forPath: nil) }
+        let generation = PCodePathMemos.profilePaths.generation
+        if generation != resolvedCacheGeneration || resolvedCache.count >= 1024 {
+            resolvedCache.removeAll()
+            resolvedCacheGeneration = generation
+        }
+        if let cached = resolvedCache[projectPath] { return cached }
+        let resolved = config.resolve(forPath: projectPath)
+        resolvedCache[projectPath] = resolved
+        return resolved
     }
 
     func inheritedProfile(forProject projectPath: String?) -> PCodeResolvedProfile {
@@ -502,7 +529,7 @@ final class PCodeProfileStore: ObservableObject {
     }
 
     func profile(forProject projectPath: String?) -> PCodeProfile {
-        config.resolve(forPath: projectPath).profile
+        resolvedProfile(forProject: projectPath).profile
     }
 
     /// The sidebar's tag for a project: its profile's name, or nil for the Default profile.
