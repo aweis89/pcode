@@ -1626,6 +1626,9 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
 /// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
+    /// Gap above and below the floating card. The docked Conductor card shares it so the two
+    /// line up when shown side by side.
+    static let cardVerticalInset: CGFloat = 14
     /// Widest the name floating over a terminal Peek gets, to cover little of it.
     static let terminalTitleMaxWidth: CGFloat = 300
     /// Space kept clear on each side of a centered Peek title: the open and close buttons
@@ -1761,7 +1764,7 @@ struct PCodePeekOverlay: View {
             .contentShape(Rectangle())
             .onHover { peek.overlayHoverChanged($0) }
             .padding(.trailing, 16)
-            .padding(.vertical, 14)
+            .padding(.vertical, Self.cardVerticalInset)
     }
 
     @ViewBuilder

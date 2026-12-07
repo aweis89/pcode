@@ -347,8 +347,9 @@ enum PCodeConductorLayout {
     static let maxSplitFraction: CGFloat = 0.55
     static let maxOverlayFraction: CGFloat = 0.80
     static let trailingInset: CGFloat = 12
-    static let verticalTopInset: CGFloat = 10
-    static let verticalBottomInset: CGFloat = 12
+    /// Matches the Peek card so both cards share top and bottom edges side by side.
+    static let verticalTopInset: CGFloat = PCodePeekOverlay.cardVerticalInset
+    static let verticalBottomInset: CGFloat = PCodePeekOverlay.cardVerticalInset
     static let splitGap: CGFloat = 6
     static let fractionDefaultsKey = "PCodeConductorWidthFraction"
 
