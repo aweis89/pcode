@@ -569,4 +569,249 @@ struct PCodeTaskStoreTests {
         controller.clearHover(taskID: taskA.id, projectPath: "/tmp/proj")
         #expect(controller.target == nil)
     }
+
+    @Test @MainActor func movingRightwardToPeekHoldsCardAcrossNeighborRowsAndGaps() {
+        let targets = (0..<5).map { i in
+            PCodePeekTarget.task(PCodeTask(id: "aim\(i)aaaa", title: "A\(i)", body: ""), projectPath: "/tmp/proj")
+        }
+        let clock = PeekClock()
+        let controller = PCodePeekController()
+        clock.attach(to: controller)
+        var pointer = CGPoint(x: 100, y: 500)
+        controller.pointerLocation = { pointer }
+
+        // Open targets[0] by resting on it.
+        controller.rowHoverChanged(targets[0], hovering: true)
+        clock.advance(by: 0.12)
+        #expect(controller.target == targets[0])
+
+        // Move diagonally right-and-down across targets[1] and targets[2] toward the Peek card:
+        // Peek stays locked on targets[0] even though freeSwitches has not been spent.
+        clock.advance(by: 1.0) // Pause reading targets[0], then start moving right.
+        pointer = CGPoint(x: 125, y: 486)
+        controller.notePointerMoved()
+        controller.rowHoverChanged(targets[0], hovering: false)
+        controller.rowHoverChanged(targets[1], hovering: true)
+        #expect(controller.target == targets[0])
+
+        // Keep gliding diagonally rightward across targets[1] and targets[2] into the card.
+        clock.advance(by: 0.03)
+        pointer = CGPoint(x: 155, y: 470)
+        controller.notePointerMoved()
+        controller.rowHoverChanged(targets[1], hovering: false)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        #expect(controller.target == targets[0])
+
+        clock.advance(by: 0.03)
+        pointer = CGPoint(x: 200, y: 446)
+        controller.notePointerMoved()
+        controller.rowHoverChanged(targets[2], hovering: false)
+        clock.advance(by: 0.05)
+        pointer = CGPoint(x: 260, y: 416)
+        controller.overlayHoverChanged(true)
+        clock.advance(by: 0.5)
+        #expect(controller.target == targets[0])
+
+        // Moving left back from the Peek card onto another row switches immediately.
+        pointer = CGPoint(x: 220, y: 416)
+        controller.overlayHoverChanged(false)
+        clock.advance(by: 0.03)
+        pointer = CGPoint(x: 160, y: 416)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        #expect(controller.target == targets[2])
+
+        // Moving straight down (with slight horizontal drift) switches immediately too.
+        clock.advance(by: 0.03)
+        pointer = CGPoint(x: 165, y: 384)
+        controller.rowHoverChanged(targets[2], hovering: false)
+        controller.rowHoverChanged(targets[3], hovering: true)
+        #expect(controller.target == targets[3])
+    }
+
+    @Test @MainActor func aimProtectedSwitchSettlesWhenPointerStopsAndSlowGlideStaysProtected() {
+        let targets = (0..<3).map { i in
+            PCodePeekTarget.task(PCodeTask(id: "settle\(i)a", title: "S\(i)", body: ""), projectPath: "/tmp/proj")
+        }
+        let clock = PeekClock()
+        let controller = PCodePeekController()
+        clock.attach(to: controller)
+        var pointer = CGPoint(x: 100, y: 500)
+        controller.pointerLocation = { pointer }
+
+        controller.rowHoverChanged(targets[0], hovering: true)
+        clock.advance(by: 0.12)
+        #expect(controller.target == targets[0])
+
+        // Cross into targets[1] diagonally rightward, then actually stop on targets[1]:
+        // it should hold initially and swap in once the pointer rests (3 × 0.03 s).
+        clock.advance(by: 0.03)
+        pointer = CGPoint(x: 120, y: 490)
+        controller.rowHoverChanged(targets[0], hovering: false)
+        controller.rowHoverChanged(targets[1], hovering: true)
+        #expect(controller.target == targets[0])
+
+        clock.advance(by: 0.06)
+        #expect(controller.target == targets[0])
+        clock.advance(by: 0.03)
+        #expect(controller.target == targets[1])
+
+        // Slow steady rightward glide (2 pt per 30 ms tick, under restDistance) across targets[2]
+        // should NOT falsely count as resting while still progressing rightward.
+        clock.advance(by: 0.03)
+        pointer = CGPoint(x: 132, y: 486)
+        controller.rowHoverChanged(targets[1], hovering: false)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        #expect(controller.target == targets[1])
+
+        for _ in 0..<5 {
+            pointer.x += 2
+            pointer.y -= 0.5
+            clock.advance(by: 0.03)
+            #expect(controller.target == targets[1])
+        }
+
+        // Entering the overlay cancels the deferred switch and keeps targets[1] open.
+        controller.rowHoverChanged(targets[2], hovering: false)
+        controller.overlayHoverChanged(true)
+        clock.advance(by: 0.5)
+        #expect(controller.target == targets[1])
+    }
+
+    @Test @MainActor func closeGraceExtendsWhileMovingTowardPeekButNotWhenLeavingOverlay() {
+        let target = PCodePeekTarget.task(PCodeTask(id: "grace001", title: "G", body: ""), projectPath: "/tmp/proj")
+        let clock = PeekClock()
+        let controller = PCodePeekController()
+        clock.attach(to: controller)
+        var pointer = CGPoint(x: 80, y: 400)
+        controller.pointerLocation = { pointer }
+
+        controller.rowHoverChanged(target, hovering: true)
+        clock.advance(by: 0.12)
+        #expect(controller.target == target)
+
+        // Leave the row into sidebar dead space (e.g. selected row / header / resize handle)
+        // and keep moving steadily rightward past hoverCloseGrace (0.22 s).
+        pointer = CGPoint(x: 100, y: 392)
+        controller.rowHoverChanged(target, hovering: false)
+        for _ in 0..<6 {
+            clock.advance(by: 0.06)
+            pointer.x += 22
+            pointer.y -= 4
+            controller.notePointerMoved()
+            #expect(controller.target == target)
+        }
+        // Arriving at the Peek card keeps it open.
+        controller.overlayHoverChanged(true)
+        clock.advance(by: 0.5)
+        #expect(controller.target == target)
+
+        // Leaving the Peek card rightward (into the dimmed backdrop) must NOT extend close grace:
+        // it dismisses right at hoverCloseGrace (0.22 s).
+        pointer.x += 30
+        controller.overlayHoverChanged(false)
+        for _ in 0..<3 {
+            clock.advance(by: 0.06)
+            pointer.x += 25
+            controller.notePointerMoved()
+        }
+        #expect(controller.target == target)
+        clock.advance(by: 0.05)
+        #expect(controller.target == nil)
+
+        // Leaving a row rightward and then stopping in empty space dismisses promptly once still.
+        pointer = CGPoint(x: 80, y: 400)
+        controller.rowHoverChanged(target, hovering: true)
+        clock.advance(by: 0.12)
+        #expect(controller.target == target)
+        pointer = CGPoint(x: 110, y: 396)
+        controller.rowHoverChanged(target, hovering: false)
+        clock.advance(by: 0.23)
+        #expect(controller.target == nil)
+    }
+
+    @Test @MainActor func aimProtectionHandlesHighPollingRatesBriefHesitationsCapsAndOutOfOrderHovers() {
+        let targets = (0..<4).map { i in
+            PCodePeekTarget.task(PCodeTask(id: "edge\(i)aaa", title: "E\(i)", body: ""), projectPath: "/tmp/proj")
+        }
+        let clock = PeekClock()
+        let controller = PCodePeekController()
+        clock.attach(to: controller)
+        var pointer = CGPoint(x: 80, y: 500)
+        controller.pointerLocation = { pointer }
+
+        // 1. High-polling-rate (1000 Hz) rightward burst (>64 samples in 0.16 s), then turning
+        // straight down: coalescing keeps the recent window fresh so vertical motion switches at once.
+        controller.rowHoverChanged(targets[0], hovering: true)
+        clock.advance(by: 0.12)
+        #expect(controller.target == targets[0])
+        for _ in 0..<120 {
+            clock.advance(by: 0.001)
+            pointer.x += 0.5
+            controller.notePointerMoved()
+        }
+        for _ in 0..<80 {
+            clock.advance(by: 0.001)
+            pointer.y -= 0.5
+            controller.notePointerMoved()
+        }
+        controller.rowHoverChanged(targets[0], hovering: false)
+        controller.rowHoverChanged(targets[1], hovering: true)
+        #expect(controller.target == targets[1])
+
+        // 2. Slow rightward glide across targets[2] with a 1-tick hesitation must NOT pre-fill
+        // stillSamples and fire immediately on a brief pause.
+        clock.advance(by: 0.03)
+        pointer.x += 12
+        pointer.y -= 4
+        controller.rowHoverChanged(targets[1], hovering: false)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        #expect(controller.target == targets[1])
+        for _ in 0..<4 {
+            pointer.x += 2
+            pointer.y -= 0.5
+            clock.advance(by: 0.03)
+            #expect(controller.target == targets[1])
+        }
+        // One 30 ms hesitation (pointer still), then resume gliding rightward: still holds targets[1].
+        clock.advance(by: 0.03)
+        #expect(controller.target == targets[1])
+        pointer.x += 2
+        clock.advance(by: 0.03)
+        #expect(controller.target == targets[1])
+
+        // 3. Continuous rightward motion inside one row eventually hits aimSwitchMaxDelay (0.75 s).
+        for _ in 0..<25 {
+            pointer.x += 5
+            clock.advance(by: 0.03)
+        }
+        #expect(controller.target == targets[2])
+
+        // 4. Out-of-order hovers: row enter before previous row exit, and overlay enter before row exit.
+        clock.advance(by: 0.03)
+        pointer.x += 15
+        pointer.y -= 4
+        controller.rowHoverChanged(targets[3], hovering: true)
+        controller.rowHoverChanged(targets[2], hovering: false)
+        #expect(controller.target == targets[2])
+        controller.overlayHoverChanged(true)
+        controller.rowHoverChanged(targets[3], hovering: false)
+        clock.advance(by: 0.5)
+        #expect(controller.target == targets[2])
+
+        // 5. Continuous rightward motion in dead space dismisses at aimCloseMaxGrace (0.65 s) without overshoot.
+        controller.overlayHoverChanged(false)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        clock.advance(by: 0.03)
+        pointer.x += 15
+        controller.rowHoverChanged(targets[2], hovering: false)
+        for _ in 0..<10 {
+            clock.advance(by: 0.06)
+            pointer.x += 15
+            controller.notePointerMoved()
+        }
+        #expect(controller.target == targets[2])
+        // At 0.60 s elapsed -> advance 0.05 s to exact 0.65 s ceiling.
+        clock.advance(by: 0.05)
+        #expect(controller.target == nil)
+    }
 }

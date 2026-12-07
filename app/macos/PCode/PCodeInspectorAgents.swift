@@ -369,7 +369,11 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let arguments,
             let agent,
             let task,
-            let activity
+            let activity,
+            _,
+            _,
+            _,
+            _
         ):
             guard !callID.isEmpty else { return }
             var changed = false
@@ -429,7 +433,11 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let error,
             let result,
             let isBackgroundJob,
-            let exitCode
+            let exitCode,
+            _,
+            _,
+            _,
+            _
         ):
             var changed = false
             let isTrackedAgent = !callID.isEmpty && recordsByID[callID] != nil
@@ -505,7 +513,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             // Only the detail's transcript draws output, so the list needn't redraw for it.
             _ = updateChildOutput(callID: callID, parentID: parentID, command: command, output: output)
 
-        case .editPreview(let callID, _, _, _):
+        case .editPreview(let callID, _, _, _, _):
             guard !callID.isEmpty, let parentID = childParentByCallID[callID] else { return }
             appendStream(parentID, replayingHistory: replayingHistory) { $0.update(event) }
 
@@ -1455,6 +1463,9 @@ extension PCodeInspectorActivityView {
                     if state.focusedAgentID != agent.id {
                         state.focusedAgentID = agent.id
                     }
+                    if state.focusedCommandID != nil {
+                        state.focusedCommandID = nil
+                    }
                     if expandedAgentIDs.contains(agent.id) {
                         expandedAgentIDs.remove(agent.id)
                     } else {
@@ -1736,12 +1747,19 @@ extension PCodeInspectorActivityView {
     @ViewBuilder
     func elapsedLabel(for agent: PCodeInspectorAgentItem) -> some View {
         if agent.isActive, let startedAt = agent.startedAt {
-            TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                Text(PCodePeekToolCall.formatDuration(max(0, context.date.timeIntervalSince(startedAt))))
-                    .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 30, alignment: .trailing)
+            PCodeAppKitElapsedLabel(
+                startedAt: startedAt,
+                minWidth: 30,
+                alignment: .right
+            ) { elapsed in
+                PCodeElapsedLabelStyle(
+                    text: PCodePeekToolCall.formatDuration(elapsed),
+                    fontSize: 10.5,
+                    weight: .regular,
+                    color: NSColor.secondaryLabelColor
+                )
             }
+            .fixedSize()
         } else if let elapsed = agent.elapsedSeconds, elapsed >= 0.05 {
             Text(PCodePeekToolCall.formatDuration(elapsed))
                 .font(.system(size: 10.5).monospacedDigit())

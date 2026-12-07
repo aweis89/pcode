@@ -59,6 +59,8 @@ enum PCodeMotion {
     /// Transcript tool-group fold/collapse and chevron rotation.
     static let foldDuration: CFTimeInterval = 0.20
     static let chevronDuration: CFTimeInterval = 0.18
+    /// A tool row trading its running look (spinner, accent) for its settled one, in place.
+    static let settleDuration: CFTimeInterval = 0.15
     /// Ambient breathing pulse for running/active indicators.
     static let pulseDuration: TimeInterval = 0.90
 
@@ -102,6 +104,17 @@ enum PCodeMotion {
         }
         body()
         CATransaction.commit()
+    }
+
+    /// Fade a row from what it shows now to what it is about to be configured as. Call before
+    /// changing the row; compositor-only, so layout and height are untouched.
+    static func crossfadeSettle(_ view: NSView) {
+        guard view.window != nil, !appKitReduceMotion, let layer = view.layer else { return }
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = scaled(settleDuration)
+        fade.timingFunction = easeOut
+        layer.add(fade, forKey: "pcode.row.settle")
     }
 
     // MARK: - SwiftUI Semantic Animations

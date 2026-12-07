@@ -747,21 +747,20 @@ struct PCodeDiffStatText: View {
 }
 
 /// The accent dot for "an edit is landing here" (pulsing) or "landed while you were
-/// elsewhere" (steady).
+/// elsewhere" (steady). Driven by Core Animation so it never ticks the root SwiftUI graph.
 struct PCodeInspectorPulseDot: View {
     let pulsing: Bool
-    @State private var dimmed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
 
     var body: some View {
-        Circle()
-            .fill(Color.accentColor)
-            .frame(width: 5.5, height: 5.5)
-            .opacity(pulsing && dimmed ? 0.35 : 1)
-            .onAppear {
-                guard pulsing, let pulse = PCodeMotion.pulse(reduceMotion: reduceMotion) else { return }
-                withAnimation(pulse) { dimmed = true }
-            }
-            .accessibilityHidden(true)
+        PCodePulseDotRepresentable(
+            pulsing: pulsing,
+            diameter: 5.5,
+            minOpacity: 0.35,
+            duration: PCodeMotion.scaled(PCodeMotion.pulseDuration),
+            environmentOnScreen: onScreen
+        )
+        .frame(width: 5.5, height: 5.5)
+        .accessibilityHidden(true)
     }
 }

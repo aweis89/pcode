@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import Ghostty
@@ -587,5 +588,62 @@ struct PCodeSessionSeedTests {
 
         controller.engage()
         #expect(controller.pinned == true)
+    }
+
+    @Test @MainActor func peekTargetMirrorTracksSessionsAndTasksWithoutSpuriousInitEmit() {
+        let controller = PCodePeekController()
+        let mirror = PCodePeekTargetMirror(peek: controller)
+
+        var emissions = 0
+        let cancellable = mirror.objectWillChange.sink { _ in emissions += 1 }
+        defer { cancellable.cancel() }
+
+        #expect(mirror.target == nil)
+        #expect(emissions == 0)
+
+        let closed = PCodePeekTarget(
+            sessionID: "s-1",
+            title: "Closed",
+            subtitle: nil,
+            directory: "/tmp/proj",
+            turnsHint: 1,
+            updatedDate: nil,
+            isOpen: false,
+            paneID: nil,
+            info: nil
+        )
+        controller.peekFromMenu(closed)
+        #expect(emissions == 1)
+        #expect(mirror.isPeeked(paneID: nil, sessionID: "s-1", selectedPaneID: nil))
+        #expect(!mirror.isPeeked(paneID: nil, sessionID: "s-2", selectedPaneID: nil))
+
+        let paneID = UUID()
+        let live = PCodePeekTarget(
+            sessionID: "s-1",
+            title: "Closed",
+            subtitle: nil,
+            directory: "/tmp/proj",
+            turnsHint: 1,
+            updatedDate: nil,
+            isOpen: true,
+            paneID: paneID,
+            info: nil
+        )
+        controller.promoteToLive(live)
+        #expect(emissions == 2)
+        #expect(mirror.isPeeked(paneID: paneID, sessionID: "s-1", selectedPaneID: nil))
+        #expect(!mirror.isPeeked(paneID: paneID, sessionID: "s-1", selectedPaneID: paneID))
+
+        let task = PCodeTask(id: "t-1", title: "Fix outline", body: "")
+        controller.peekFromMenu(.task(task, projectPath: "/tmp/proj"))
+        #expect(emissions == 3)
+        #expect(mirror.isPeeked(taskID: "t-1", projectPath: "/tmp/proj"))
+        #expect(!mirror.isPeeked(taskID: "t-1", projectPath: "/tmp/other"))
+        #expect(!mirror.isPeeked(paneID: paneID, sessionID: "s-1", selectedPaneID: nil))
+
+        controller.dismiss(restoreFocus: false)
+        #expect(emissions == 4)
+        #expect(mirror.target == nil)
+        #expect(!mirror.isPeeked(taskID: "t-1", projectPath: "/tmp/proj"))
     }
 }

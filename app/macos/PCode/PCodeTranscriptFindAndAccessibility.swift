@@ -373,7 +373,8 @@ extension PCodeTranscriptDocumentView {
         case .table:
             return (.table, "Table", "Table", false)
         case .tool(let call, let isExpanded):
-            let state = call.isRunning ? "running, \(isExpanded ? "expanded" : "collapsed")" : (isExpanded ? "expanded" : "collapsed")
+            let running = PCodeToolCardView.isEffectivelyRunning(call)
+            let state = running ? "running, \(isExpanded ? "expanded" : "collapsed")" : (isExpanded ? "expanded" : "collapsed")
             return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))", call.canExpand)
         case .toolGroup(let payload):
             let state = payload.isExpanded ? "expanded" : "collapsed"

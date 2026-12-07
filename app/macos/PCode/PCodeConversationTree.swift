@@ -1107,11 +1107,11 @@ final class PCodeConversationTreeStore: ObservableObject {
                         if let currentID {
                             fallback.updateLiveTurn(id: currentID, response: markdown)
                         }
-                    case .toolStarted(_, let parentCallID, _, _, _, _, _, _, _, _):
+                    case .toolStarted(_, let parentCallID, _, _, _, _, _, _, _, _, _, _, _, _):
                         if parentCallID.isEmpty, let currentID {
                             fallback.updateLiveTurn(id: currentID, incrementTools: true)
                         }
-                    case .toolSummary(_, let parentCallID, _, _, _, let failed, _, _, _, _, _):
+                    case .toolSummary(_, let parentCallID, _, _, _, let failed, _, _, _, _, _, _, _, _, _):
                         if parentCallID.isEmpty, failed, let currentID {
                             fallback.updateLiveTurn(id: currentID, incrementFailedTools: true)
                         }
@@ -1163,13 +1163,13 @@ final class PCodeConversationTreeStore: ObservableObject {
             next.updateLiveTurn(id: id, response: markdown)
             tree = next
 
-        case .toolStarted(_, let parentCallID, _, _, _, _, _, _, _, _):
+        case .toolStarted(_, let parentCallID, _, _, _, _, _, _, _, _, _, _, _, _):
             guard parentCallID.isEmpty, let id = activeLiveTurnID ?? tree.activeID else { return }
             var next = tree
             next.updateLiveTurn(id: id, incrementTools: true)
             tree = next
 
-        case .toolSummary(_, let parentCallID, _, _, _, let failed, _, _, _, _, _):
+        case .toolSummary(_, let parentCallID, _, _, _, let failed, _, _, _, _, _, _, _, _, _):
             guard parentCallID.isEmpty, failed, let id = activeLiveTurnID ?? tree.activeID else { return }
             var next = tree
             next.updateLiveTurn(id: id, incrementFailedTools: true)

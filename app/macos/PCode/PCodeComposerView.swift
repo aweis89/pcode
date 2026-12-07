@@ -421,6 +421,8 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject var session: PCodeComposerSession
     /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.
     var interactive = true
+    /// True where the pane has a Session Inspector to jump into (false in Peek).
+    var canOpenInspector = true
     /// Fired when the user focuses the composer, opens a popover/picker, or edits inside Peek
     /// so Peek pins itself and won't auto-dismiss on mouse-out.
     var onInteract: (() -> Void)? = nil
@@ -526,6 +528,8 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var showsActivityStrip: Bool {
         let status = session.composerStatus
+        let hasBtw = !session.isConductor
+            && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0)
         return status.busy
             || status.starting
             || !session.state.plan.isEmpty
@@ -534,9 +538,8 @@ struct PCodeNativeSessionPaneContent: View {
             || status.steeringPending > 0
             || status.queued > 0
             || status.jobs > 0
-            || status.btwRunning > 0
-            || status.btwReady > 0
-            || session.btwThreadCount > 0
+            || !pane.commandsStore.postTurnFailedJobIDs.isEmpty
+            || hasBtw
     }
 
     private var activeModel: String {
@@ -635,9 +638,14 @@ struct PCodeNativeSessionPaneContent: View {
                         interactive: interactive,
                         session: session,
                         btwDrawer: session.btwDrawer,
+                        commandsStore: pane.commandsStore,
                         showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
-                        onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil)
+                        onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
+                        onOpenCommand: (interactive && canOpenInspector) ? { commandID in
+                            workspace?.dismissDockedConductorIfNeeded()
+                            pane.inspectorState.openCommand(callID: commandID)
+                        } : nil)
                         .padding(.horizontal, 10)
                         .padding(.top, Self.stripShelfTopPadding)
                         .background(alignment: .top) {
@@ -1357,7 +1365,6 @@ private struct PCodeTurnFailureNotice: View {
 /// MCP status) anchored to the right so spinner and elapsed-clock updates never shift them.
 private struct PCodeNativeActivityStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
-    @Environment(\.pcodeWindowOnScreen) private var onScreen
     let status: PCodeComposerStatus
     let startedAt: Date?
     var tasks: [PCodePlanItem] = []
@@ -1369,25 +1376,32 @@ private struct PCodeNativeActivityStrip: View {
     var interactive: Bool = true
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var btwDrawer: PCodeDrawer
+    @ObservedObject var commandsStore: PCodeInspectorCommandsStore
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
     let colorScheme: ColorScheme
     /// Shows or hides the plan's checklist; nil where the strip is only a picture.
     var onTogglePlan: (() -> Void)? = nil
+    /// Opens a background job in the Session Inspector's Activity tab.
+    var onOpenCommand: ((String?) -> Void)? = nil
 
     private var stripColorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
     private var showsBtwPill: Bool {
-        status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen
+        !session.isConductor
+            && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen)
+    }
+
+    private var showsJobsPill: Bool {
+        status.jobs > 0 || !commandsStore.postTurnFailedJobIDs.isEmpty
     }
 
     private var activityBadges: [String] {
         var items: [String] = []
         if status.steeringPending > 0 { items.append("\(status.steeringPending) steering") }
         if status.queued > 0 { items.append("\(status.queued) queued") }
-        if status.jobs > 0 { items.append("\(status.jobs) \(status.jobs == 1 ? "job" : "jobs")") }
         return items
     }
 
@@ -1404,13 +1418,22 @@ private struct PCodeNativeActivityStrip: View {
                         phaseStabilized: true
                     )
                     if let startedAt {
-                        if onScreen {
-                            TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                                elapsedLabel(context.date.timeIntervalSince(startedAt))
-                            }
-                        } else {
-                            elapsedLabel(Date().timeIntervalSince(startedAt))
+                        PCodeAppKitElapsedLabel(
+                            startedAt: startedAt,
+                            minWidth: 0,
+                            alignment: .left,
+                            isLightOverride: stripColorScheme == .light
+                        ) { elapsed in
+                            guard elapsed >= 1 else { return nil }
+                            return PCodeElapsedLabelStyle(
+                                text: PCodeComposerStatus.formatElapsed(elapsed),
+                                fontSize: 11,
+                                weight: .regular,
+                                color: .secondaryLabelColor,
+                                alpha: 0.75
+                            )
                         }
+                        .fixedSize()
                     }
                 }
                 .layoutPriority(1)
@@ -1426,7 +1449,7 @@ private struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty || showsBtwPill || !tasks.isEmpty || mcp.shouldShowIndicator {
+            if !activityBadges.isEmpty || showsJobsPill || showsBtwPill || !tasks.isEmpty || mcp.shouldShowIndicator {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -1437,6 +1460,19 @@ private struct PCodeNativeActivityStrip: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+                    }
+
+                    if showsJobsPill {
+                        PCodeJobsStripPill(
+                            runningCount: status.jobs,
+                            failedCount: commandsStore.postTurnFailedJobIDs.count
+                        ) {
+                            let targetID = commandsStore.postTurnFailedJobIDs.last
+                                ?? commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
+                            commandsStore.clearPostTurnFailedJobs()
+                            onOpenCommand?(targetID)
+                        }
+                        .allowsHitTesting(interactive && onOpenCommand != nil)
                     }
 
                     if showsBtwPill {
@@ -1480,15 +1516,56 @@ private struct PCodeNativeActivityStrip: View {
         .frame(height: PCodeDock.statusStripHeight)
         .environment(\.colorScheme, stripColorScheme)
     }
+}
 
-    @ViewBuilder
-    private func elapsedLabel(_ elapsed: TimeInterval) -> some View {
-        if elapsed >= 1 {
-            Text(PCodeComposerStatus.formatElapsed(elapsed))
-                .font(.system(size: 11, weight: .regular).monospacedDigit())
-                .foregroundStyle(.secondary.opacity(0.75))
-                .fixedSize(horizontal: true, vertical: false)
+/// Jobs pill on the activity strip: shows running background jobs, and surfaces any
+/// background job that exited non-zero or failed after the turn ended.
+struct PCodeJobsStripPill: View {
+    let runningCount: Int
+    let failedCount: Int
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    static func label(runningCount: Int, failedCount: Int) -> String {
+        if runningCount > 0 && failedCount > 0 {
+            let jobs = runningCount == 1 ? "job" : "jobs"
+            return "\(runningCount) \(jobs) · \(failedCount) failed"
         }
+        if failedCount > 0 {
+            let jobs = failedCount == 1 ? "job" : "jobs"
+            return "\(failedCount) \(jobs) failed"
+        }
+        let jobs = runningCount == 1 ? "job" : "jobs"
+        return "\(runningCount) \(jobs)"
+    }
+
+    var body: some View {
+        let isError = failedCount > 0
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                if isError {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                Text(Self.label(runningCount: runningCount, failedCount: failedCount))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(isError ? Color.red.opacity(0.92) : Color.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isError
+                        ? Color.red.opacity(hovered ? 0.20 : 0.13)
+                        : Color.primary.opacity(hovered ? 0.10 : 0.06)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(isError ? "Show failed background job in Activity" : "Show background jobs in Activity")
     }
 }
 

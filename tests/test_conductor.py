@@ -1277,3 +1277,148 @@ def test_interactive_side_thread_self_catchup_and_capped_two_way_round_trips(tmp
                 assert guard2.self_round_trips == 0
 
     asyncio.run(run())
+
+
+def test_send_to_host_propagates_conductor_source_and_falls_back(tmp_path):
+    """Non-self send_to_host passes source='conductor' on both wait=False and wait=True."""
+    from pcode.gateway import send_nowait
+
+    async def run():
+        async with _short_host_dir() as directory:
+            entry = HostEntry(
+                id="h-cond-src",
+                pid=os.getpid(),
+                model="test:fake",
+                workspace=str(tmp_path),
+                session_id="sess-condsrc1",
+                state="idle",
+            )
+            write_entry(entry, directory)
+            loaded, tools = _load_conductor(tmp_path)
+            mod = _conductor_mod(loaded)
+            calls: list[tuple] = []
+
+            async def fake_request(target_entry, method, *args, **kwargs):
+                calls.append((method, args))
+                return None
+
+            with (
+                patch.object(mod, "_current_pid", return_value=-1),
+                patch("pcode.remote.request_host", side_effect=fake_request),
+            ):
+                res = await tools["send_to_host"](
+                    _ctx("parent-00000000"), "h-cond-src", "### Plan\n- Step 1", wait=False
+                )
+                assert res["status"] == "sent"
+            assert calls == [("send", ("### Plan\n- Step 1", "steering", "conductor"))]
+
+            # wait=True passes source="conductor" to gateway.send.
+            sent_sources: list[str] = []
+
+            async def fake_gateway_send(
+                target_entry, text, *, on_queued=None, mode="queue", source=""
+            ):
+                sent_sources.append(source)
+                if on_queued:
+                    on_queued()
+                return SimpleNamespace(outcome="completed", reply="ok", notes=())
+
+            with (
+                patch.object(mod, "_current_pid", return_value=-1),
+                patch("pcode.gateway.send", side_effect=fake_gateway_send),
+            ):
+                res = await tools["send_to_host"](
+                    _ctx("parent-00000000"), "h-cond-src", "Run check", wait=True
+                )
+                assert res["status"] == "completed"
+            assert sent_sources == ["conductor"]
+
+            # send_nowait falls back cleanly on hosts older than the source argument.
+            fallback_calls: list[tuple] = []
+
+            async def older_host(target_entry, method, *args, **kwargs):
+                fallback_calls.append(args)
+                if len(args) == 3:
+                    raise RemoteError("TypeError", "send() takes from 2 to 3 positional arguments")
+                return None
+
+            with patch("pcode.remote.request_host", side_effect=older_host):
+                status = await send_nowait(entry, "hi", mode="steering", source="conductor")
+            assert status == "sent"
+            assert fallback_calls == [("hi", "steering", "conductor"), ("hi", "steering")]
+
+            # send_nowait falls back all the way to 1-arg send on very old hosts.
+            oldest_calls: list[tuple] = []
+
+            async def oldest_host(target_entry, method, *args, **kwargs):
+                oldest_calls.append(args)
+                if len(args) > 1:
+                    raise RemoteError("TypeError", "send() takes 2 positional arguments")
+                return None
+
+            with patch("pcode.remote.request_host", side_effect=oldest_host):
+                status = await send_nowait(entry, "hi", mode="steering", source="conductor")
+            assert status == "queued"
+            assert oldest_calls == [("hi", "steering", "conductor"), ("hi", "steering"), ("hi",)]
+
+            # start_session passes source="conductor" on both wait=False and wait=True.
+            start_calls: list[tuple] = []
+            start_wait_sources: list[str] = []
+
+            def fake_spawn_host(**kwargs):
+                identity = f"h-start-{len(start_calls)}"
+                write_entry(
+                    HostEntry(
+                        id=identity,
+                        pid=os.getpid(),
+                        model=kwargs["model"],
+                        workspace=str(kwargs["workspace"]),
+                        session_id=f"sess-start-{len(start_calls)}",
+                        state="idle",
+                    ),
+                    directory,
+                )
+                (directory / f"{identity}.sock").touch()
+                proc = SimpleNamespace(poll=lambda: None, wait=lambda: 0, returncode=0, pid=99999)
+                return identity, proc, directory / f"{identity}.log"
+
+            async def fake_start_request(target_entry, method, *args, **kwargs):
+                if method == "peek":
+                    return {"session_id": target_entry.session_id}
+                if method == "send":
+                    start_calls.append(args)
+                return None
+
+            async def fake_start_gateway_send(
+                target_entry, text, *, on_queued=None, mode="queue", source=""
+            ):
+                start_wait_sources.append(source)
+                if on_queued:
+                    on_queued()
+                return SimpleNamespace(outcome="completed", reply="done", notes=())
+
+            with (
+                patch("pcode.remote.spawn_host", side_effect=fake_spawn_host),
+                patch("pcode.remote.request_host", side_effect=fake_start_request),
+                patch("pcode.gateway.send", side_effect=fake_start_gateway_send),
+            ):
+                r1 = await tools["start_session"](
+                    _ctx("parent-00000000"),
+                    project=str(tmp_path),
+                    model="test:fake",
+                    prompt="### Brief\nRun checks.",
+                    wait=False,
+                )
+                assert r1["status"] == "sent"
+                r2 = await tools["start_session"](
+                    _ctx("parent-00000000"),
+                    project=str(tmp_path),
+                    model="test:fake",
+                    prompt="### Brief\nRun and report.",
+                    wait=True,
+                )
+                assert r2["status"] == "completed"
+            assert start_calls == [("### Brief\nRun checks.", "steering", "conductor")]
+            assert start_wait_sources == ["conductor"]
+
+    asyncio.run(run())

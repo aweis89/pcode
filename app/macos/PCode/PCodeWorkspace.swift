@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import GhosttyKit
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -2045,6 +2046,9 @@ final class PCodeWorkspace: ObservableObject {
 
     let ghostty: Ghostty.App
     let peek = PCodePeekController()
+    /// Dedicated publisher for `peek.target` so sidebar rows can outline the peeked item
+    /// without firing `PCodeWorkspace.objectWillChange`.
+    let peekTargetMirror: PCodePeekTargetMirror
     /// Transient handoff when a peeked session is clicked/opened into the active scrollback.
     @Published private(set) var peekPromotion: PCodePeekPromotion?
     let usageStore = PCodeUsageStore()
@@ -2210,6 +2214,7 @@ final class PCodeWorkspace: ObservableObject {
 
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
+        self.peekTargetMirror = PCodePeekTargetMirror(peek: peek)
         PCodeStartupTrace.mark("workspace init")
         PCodeWorkspaceMode.warmLoginShellCache()
         typographySizeSubscription = PCodeTypography.shared.$size
@@ -6286,18 +6291,28 @@ final class PCodeWorkspace: ObservableObject {
     /// windows do: a hidden session must not keep drawing frames that
     /// compete with the one being watched.
     func syncOcclusion() {
-        let windowVisible = windowVisible()
-        if windowVisibility.onScreen != windowVisible {
-            windowVisibility.onScreen = windowVisible
+        let nextActivityState: PCodeWindowActivityState = {
+            guard windowVisible() else { return .hidden }
+            if let window {
+                return MainActor.assumeIsolated {
+                    PCodeWindowActivityState.current(for: window)
+                }
+            }
+            return .active
+        }()
+        let wasVisible = windowVisibility.onScreen
+        windowVisibility.update(activityState: nextActivityState)
+        let isVisible = nextActivityState.isVisible
+        if !wasVisible && isVisible {
             // The periodic history reload skips a hidden window: catch up now.
-            if windowVisible, hasRestored, !restoring,
+            if hasRestored, !restoring,
                Date().timeIntervalSince(lastHistoryReload) >= Self.historyReconcileInterval {
                 reloadHistory()
             }
         }
         let peekedPaneID = peek.target?.paneID
         for pane in panes {
-            let visible = windowVisible && (pane.id == selected || pane.id == peekedPaneID)
+            let visible = isVisible && (pane.id == selected || pane.id == peekedPaneID)
             for view in pane.surfaces {
                 // Always sent: a new surface's flag starts false while its
                 // renderer starts visible, so comparing would skip hiding it.
@@ -7420,6 +7435,7 @@ final class PCodeWorkspace: ObservableObject {
             fresh.inspectorState.fileListFilter = pane.inspectorState.fileListFilter
             fresh.inspectorState.viewerMode = pane.inspectorState.viewerMode
             fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
+            fresh.inspectorState.activityToolFilter = pane.inspectorState.activityToolFilter
             fresh.inspectorState.diffScope = pane.inspectorState.diffScope
             fresh.inspectorState.diffLayout = pane.inspectorState.diffLayout
             fresh.inspectorState.splitFraction = pane.inspectorState.splitFraction
@@ -8145,6 +8161,9 @@ struct PCodeWorkspaceView: View {
                         .transformEnvironment(\.pcodeWindowOnScreen) { onScreen in
                             if !sidebarVisible { onScreen = false }
                         }
+                        .transformEnvironment(\.pcodeWindowActivityState) { state in
+                            if !sidebarVisible { state = .hidden }
+                        }
                         .frame(
                             width: panelWidth + 1,
                             height: geometry.size.height,
@@ -8395,10 +8414,6 @@ struct PCodeWorkspaceView: View {
 
                                     if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
                                         let bgNSColor = NSColor(ghostty.config.backgroundColor)
-                                        let isDark = !bgNSColor.isLightColor
-                                        let borderNSColor: NSColor = activePromotion.wasLiveCard
-                                            ? NSColor.controlAccentColor.withAlphaComponent(0.75)
-                                            : (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.15)
                                         let leftPaneWidth = conductorIsSplit
                                             ? max(1, totalWidth - PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
                                             : totalWidth
@@ -8406,7 +8421,7 @@ struct PCodeWorkspaceView: View {
                                             token: activePromotion.token,
                                             detailWidth: leftPaneWidth,
                                             wasTerminalPane: activePromotion.wasTerminalPane,
-                                            borderColor: borderNSColor,
+                                            borderColor: PCodePeekStyle.outlineNSColor,
                                             surfaceBackground: bgNSColor,
                                             showsOuterVeil: !activePromotion.wasTerminalPane,
                                             startCornerRadius: activePromotion.wasTerminalPane ? 4 : 12,
@@ -8419,6 +8434,11 @@ struct PCodeWorkspaceView: View {
                                     }
                                 }
                             }
+                            .modifier(PCodeDetailCoverage(
+                                peek: workspace.peek,
+                                coveredByPanel: conductorIsOverlay
+                                    || workspace.showingDirectoryPicker
+                                    || workspace.showingQuickAddTask))
                             .environment(\.pcodeWorkspace, workspace)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
@@ -8682,8 +8702,7 @@ struct PCodeWorkspaceView: View {
     }
 
     private var sessionList: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let now = context.date
+        PCodeSidebarAgeClock { now in
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 2) {
                     if workspace.unreadFilterOn {
@@ -8760,6 +8779,7 @@ struct PCodeWorkspaceView: View {
             now: now,
             inactiveStyle: inactiveStyle,
             dividerColor: ghostty.config.splitDividerColor,
+            sidebarBackground: sidebarBackground,
             folderMenu: { folderMenu(group) },
             rowMenu: { rowMenu($0) }
         )
@@ -8776,6 +8796,7 @@ struct PCodeWorkspaceView: View {
                 ForEach(rows, id: \.row.id) { entry in
                     PCodeSidebarRowView(
                         workspace: workspace,
+                        peekTarget: workspace.peekTargetMirror,
                         row: entry.row,
                         now: now,
                         folderName: entry.folder,
@@ -9016,6 +9037,7 @@ private struct PCodeNudge: ViewModifier {
 /// the workspace. Shared by the folder sections and the flat unread list.
 private struct PCodeSidebarRowView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var peekTarget: PCodePeekTargetMirror
     let row: PCodeSidebarRow
     let now: Date
     /// Named in the subtitle when the row is shown outside its folder (the unread list).
@@ -9055,6 +9077,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             now: now,
             folderName: folderName,
             isSelected: pane.id == workspace.selected,
+            isPeeked: peekTarget.isPeeked(paneID: pane.id, sessionID: sessionID, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(sessionID),
             forkEntry: forkEntry,
             onSelect: { workspace.select(pane) },
@@ -9085,6 +9108,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: info.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.wake(info.id) },
@@ -9111,6 +9135,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: hosted.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(hosted.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(hosted.info) },
@@ -9136,6 +9161,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: info.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(info) },
@@ -9164,6 +9190,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     /// names the profile once).
     var inactiveStyle = false
     let dividerColor: Color
+    let sidebarBackground: Color
     @ViewBuilder var folderMenu: () -> FolderMenu
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
@@ -9253,8 +9280,13 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     .onChange(of: effectiveHeight) { updateScrollFades(viewportHeight: $0) }
                     .onChange(of: measuredHeight) { _ in updateScrollFades(viewportHeight: effectiveHeight) }
                     .frame(height: effectiveHeight)
-                    // Rows cut by the section's edges fade out instead of being sliced.
-                    .mask(PCodeSidebarEdgeFade(top: scrollFades.top, bottom: scrollFades.bottom))
+                    // Rows cut by the section's edges fade out into the solid sidebar background
+                    // via non-interactive gradient overlays (avoids offscreen `.mask` passes over
+                    // spinning sidebar dots).
+                    .overlay(
+                        PCodeSidebarEdgeFade(color: sidebarBackground, top: scrollFades.top, bottom: scrollFades.bottom)
+                            .allowsHitTesting(false)
+                    )
                 } else {
                     PCodeFolderRowsView(
                         workspace: workspace,
@@ -9456,22 +9488,49 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     }
 }
 
-/// A mask for a scrolled sidebar section: opaque in the middle, a short fade at the top
-/// and bottom so a partly visible row fades into the edge rather than being hard-cut.
-/// Each edge fades only while there is more content past it.
+/// Overlay gradients for a scrolled sidebar section: fades partly visible rows smoothly
+/// into the solid `sidebarBackground` without forcing an offscreen `.mask` pass in WindowServer.
 private struct PCodeSidebarEdgeFade: View {
     static let fadeHeight: CGFloat = 14
+    var color: Color
     var top: Bool
     var bottom: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            LinearGradient(colors: [.black.opacity(top ? 0 : 1), .black], startPoint: .top, endPoint: .bottom)
-                .frame(height: Self.fadeHeight)
-            Color.black
-            LinearGradient(colors: [.black, .black.opacity(bottom ? 0 : 1)], startPoint: .top, endPoint: .bottom)
-                .frame(height: Self.fadeHeight)
+        if top || bottom {
+            VStack(spacing: 0) {
+                if top {
+                    LinearGradient(colors: [color, color.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fadeHeight)
+                }
+                Spacer(minLength: 0)
+                if bottom {
+                    LinearGradient(colors: [color.opacity(0), color], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fadeHeight)
+                }
+            }
         }
+    }
+}
+
+/// Refreshes relative sidebar ages every 30s only while the sidebar is visible,
+/// avoiding a permanent `TimelineView` in the root SwiftUI graph.
+private struct PCodeSidebarAgeClock<Content: View>: View {
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
+    @State private var now = Date()
+    @ViewBuilder var content: (Date) -> Content
+
+    var body: some View {
+        content(now)
+            .task(id: onScreen) {
+                guard onScreen else { return }
+                now = Date()
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30), tolerance: .seconds(5))
+                    guard !Task.isCancelled else { break }
+                    now = Date()
+                }
+            }
     }
 }
 
@@ -9557,6 +9616,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                     }()
                     PCodeSidebarRowView(
                         workspace: workspace,
+                        peekTarget: workspace.peekTargetMirror,
                         row: entry.row,
                         now: now,
                         forkEntry: entry,
@@ -9630,6 +9690,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
             // A quiet footer under the folder's sessions, out of the status flow.
             PCodeSidebarBacklogSection(
                 workspace: workspace,
+                peekTarget: workspace.peekTargetMirror,
                 projectPath: group.path,
                 launchNamespace: taskLaunchNamespace
             )
@@ -9643,47 +9704,19 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
     }
 }
 
-/// Whether the workspace window is on screen (not hidden, minimized or fully
-/// covered), for views that animate to stop while nobody can see them.
-private struct PCodeWindowOnScreenKey: EnvironmentKey {
-    static let defaultValue = true
-}
-
-extension EnvironmentValues {
-    var pcodeWindowOnScreen: Bool {
-        get { self[PCodeWindowOnScreenKey.self] }
-        set { self[PCodeWindowOnScreenKey.self] = newValue }
-    }
-}
-
-/// The window's on-screen state, kept apart from `PCodeWorkspace` so a change
-/// redraws only what reads `pcodeWindowOnScreen`.
-final class PCodeWindowVisibility: ObservableObject {
-    @Published var onScreen = true
-}
-
-/// Hands `PCodeWindowVisibility` down as `pcodeWindowOnScreen`.
-struct PCodeWindowVisibilityReader<Content: View>: View {
-    @ObservedObject var visibility: PCodeWindowVisibility
-    let content: Content
-
-    var body: some View {
-        content.environment(\.pcodeWindowOnScreen, visibility.onScreen)
-    }
-}
-
 /// A turn running: a soft accent center dot with a thin orbiting arc, distinct
 /// in both color and motion from the settled idle and failed (`Color.red`) dots. Fills its frame; the center dot is 40% of it (~4.8pt in
 /// a 12pt slot) so the orbiting arc reads cleanly.
 private struct PCodeRunningDot: View {
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
+
     var body: some View {
         GeometryReader { geometry in
             let side = min(geometry.size.width, geometry.size.height)
             ZStack {
-                // A Core Animation spin: the render server turns it, so a sidebar full of
-                // running sessions costs the main thread nothing per frame (a SwiftUI
-                // TimelineView re-ran the row's body 30 times a second and fought scrolling).
-                PCodeRunningArc()
+                // A Core Animation spin over a cached CGImage: the render server turns it
+                // with zero offscreen masking, 30fps active, 10fps inactive, paused when hidden.
+                PCodeRunningArc(onScreen: onScreen)
                 Circle()
                     .fill(Color.accentColor.opacity(0.85))
                     .frame(width: side * 0.4, height: side * 0.4)
@@ -9695,11 +9728,24 @@ private struct PCodeRunningDot: View {
     }
 }
 
-/// The running dot's orbiting arc: a conic-gradient ring masked to a third of a circle,
-/// spun by a repeating `CABasicAnimation` so no app code runs per frame.
+/// The running dot's orbiting arc: a cached tapered-arc `CGImage` spun by a window-aware
+/// `CABasicAnimation` so neither the main thread nor WindowServer mask passes run per frame.
 private struct PCodeRunningArc: NSViewRepresentable {
-    func makeNSView(context: Context) -> ArcView { ArcView() }
-    func updateNSView(_ nsView: ArcView, context: Context) {}
+    let onScreen: Bool
+
+    func makeNSView(context: Context) -> ArcView {
+        let view = ArcView()
+        view.setEnvironmentOnScreen(onScreen)
+        return view
+    }
+
+    func updateNSView(_ nsView: ArcView, context: Context) {
+        nsView.setEnvironmentOnScreen(onScreen)
+    }
+
+    static func dismantleNSView(_ nsView: ArcView, coordinator: ()) {
+        nsView.teardown()
+    }
 
     final class ArcView: NSView {
         static let period: CFTimeInterval = 1.5
@@ -9707,31 +9753,62 @@ private struct PCodeRunningArc: NSViewRepresentable {
         static let sweep: CGFloat = 0.32
         private static let spinKey = "pcode.running.spin"
         private let spinner = CALayer()
-        private let gradient = CAGradientLayer()
-        private let arc = CAShapeLayer()
+        private var animationController: PCodeRepeatingAnimationController?
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
-            layer?.addSublayer(spinner)
-            gradient.type = .conic
-            gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
-            gradient.endPoint = CGPoint(x: 1, y: 0.5)
-            gradient.mask = arc
-            spinner.addSublayer(gradient)
-            arc.fillColor = nil
-            arc.strokeColor = NSColor.black.cgColor
-            arc.lineWidth = Self.lineWidth
-            arc.lineCap = .round
             // Clockwise from 3 o'clock with y pointing down, like SwiftUI's Circle().trim.
             spinner.isGeometryFlipped = true
+            spinner.contentsGravity = .resizeAspect
+            layer?.addSublayer(spinner)
+
+            animationController = PCodeRepeatingAnimationController(
+                layer: spinner,
+                key: Self.spinKey,
+                activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
+                inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
+                respectsReduceMotion: false,
+                makeAnimation: { _ in
+                    let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                    spin.fromValue = 0
+                    spin.toValue = 2 * Double.pi
+                    spin.duration = Self.period
+                    spin.repeatCount = .infinity
+                    spin.isRemovedOnCompletion = false
+                    // Every dot shares one phase, as the clock-driven version did.
+                    spin.beginTime = 0
+                    spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.period)
+                    return spin
+                }
+            )
+            animationController?.setRequested(true)
         }
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+            let controller = animationController
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    controller?.detach()
+                }
+            }
+        }
+
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func setEnvironmentOnScreen(_ onScreen: Bool) {
+            animationController?.setEnvironmentVisible(onScreen)
+        }
+
+        func teardown() {
+            NotificationCenter.default.removeObserver(self)
+            animationController?.detach()
+        }
 
         override func layout() {
             super.layout()
@@ -9741,81 +9818,63 @@ private struct PCodeRunningArc: NSViewRepresentable {
             let square = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
             spinner.bounds = CGRect(origin: .zero, size: square.size)
             spinner.position = CGPoint(x: square.midX, y: square.midY)
-            gradient.frame = spinner.bounds
-            arc.frame = spinner.bounds
-            let radius = max(0, side / 2 - Self.lineWidth / 2)
-            let path = CGMutablePath()
-            path.addArc(
-                center: CGPoint(x: side / 2, y: side / 2), radius: radius,
-                startAngle: 0, endAngle: Self.sweep * 2 * .pi, clockwise: false)
-            arc.path = path
             CATransaction.commit()
-            applyColors()
+            refreshArcImage()
         }
 
         override func viewDidChangeEffectiveAppearance() {
             super.viewDidChangeEffectiveAppearance()
-            applyColors()
+            refreshArcImage()
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(
                 self, name: NSColor.systemColorsDidChangeNotification, object: nil)
-            guard window != nil else { return }
-            // The system accent can change under us; keep the arc matching the center dot.
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(systemColorsChanged),
-                name: NSColor.systemColorsDidChangeNotification, object: nil)
-            applyBackingScale()
-            applyColors()
-            // Leaving a window drops layer animations; start again on return.
-            startSpinning()
+            if window != nil {
+                // The system accent can change under us; keep the arc matching the center dot.
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(systemColorsChanged),
+                    name: NSColor.systemColorsDidChangeNotification, object: nil)
+            }
+            animationController?.attach(to: window)
+            refreshArcImage()
         }
 
         override func viewDidChangeBackingProperties() {
             super.viewDidChangeBackingProperties()
-            applyBackingScale()
+            refreshArcImage()
         }
 
-        @objc private func systemColorsChanged() { applyColors() }
+        @objc private func systemColorsChanged() { refreshArcImage() }
 
-        /// Layers added by hand stay at 1x unless told otherwise, which blurs a 1.2pt stroke.
-        private func applyBackingScale() {
+        private func refreshArcImage() {
+            let side = min(bounds.width, bounds.height)
+            guard side > 1 else { return }
             let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            for layer in [spinner, gradient, arc] { layer.contentsScale = scale }
-            CATransaction.commit()
-        }
-
-        private func applyColors() {
-            var accent = NSColor.controlAccentColor.cgColor
+            var accentNS = NSColor.controlAccentColor
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                accent = NSColor.controlAccentColor.cgColor
+                accentNS = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? NSColor.controlAccentColor
             }
+            let head = PCodeTaperedArcImageCache.RGBA(accentNS)
+            let tail = PCodeTaperedArcImageCache.RGBA(accentNS.withAlphaComponent(0))
+            let mid = PCodeTaperedArcImageCache.RGBA(accentNS.withAlphaComponent(0.5))
+            let img = PCodeTaperedArcImageCache.image(
+                side: side,
+                scale: scale,
+                inset: 0,
+                lineWidth: Self.lineWidth,
+                startFrac: 0,
+                endFrac: Self.sweep,
+                startColor: tail,
+                midColor: mid,
+                endColor: head
+            )
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            // Fade back out past the head, so the tail's round cap (just behind 0) isn't solid.
-            gradient.colors = [accent.copy(alpha: 0) ?? accent, accent, accent.copy(alpha: 0) ?? accent]
-            gradient.locations = [0, NSNumber(value: Double(Self.sweep)), 1]
+            spinner.contentsScale = scale
+            spinner.contents = img
             CATransaction.commit()
-        }
-
-        private func startSpinning() {
-            guard spinner.animation(forKey: Self.spinKey) == nil else { return }
-            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-            spin.fromValue = 0
-            spin.toValue = 2 * Double.pi
-            spin.duration = Self.period
-            spin.repeatCount = .infinity
-            spin.isRemovedOnCompletion = false
-            // 30 fps is plenty for a 12pt arc and keeps ProMotion displays from idling at 120 Hz.
-            spin.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
-            // Every dot shares one phase, as the clock-driven version did.
-            spin.beginTime = 0
-            spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.period)
-            spinner.add(spin, forKey: Self.spinKey)
         }
     }
 }
@@ -10350,6 +10409,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var now: Date = Date()
     var folderName: String? = nil
     var isSelected = false
+    var isPeeked = false
     var isPinned = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
     var onSelect: () -> Void
@@ -10366,6 +10426,7 @@ private struct PCodePaneRow<Actions: View>: View {
             PCodeDraftPaneRow(
                 draft: composer.draftTitle,
                 isSelected: isSelected,
+                isPeeked: isPeeked,
                 onSelect: onSelect,
                 onHoverChange: onHoverChange,
                 actions: actions)
@@ -10382,6 +10443,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 failureHelp: failureHelp,
                 unread: pane.unseen,
                 isSelected: isSelected,
+                isPeeked: isPeeked,
                 isPinned: isPinned,
                 forkEntry: forkEntry,
                 browserPane: pane,
@@ -10402,6 +10464,7 @@ private struct PCodePaneRow<Actions: View>: View {
 private struct PCodeDraftPaneRow<Actions: View>: View {
     @ObservedObject var draft: PCodeComposerDraftTitle
     var isSelected: Bool
+    var isPeeked = false
     var onSelect: () -> Void
     var onHoverChange: ((Bool) -> Void)?
     var actions: () -> Actions
@@ -10412,6 +10475,7 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
             subtitle: nil,
             activity: .idle,
             isSelected: isSelected,
+            isPeeked: isPeeked,
             isDraft: true,
             onSelect: onSelect,
             onHoverChange: onHoverChange,
@@ -10469,6 +10533,9 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// A finished response not yet read here.
     var unread = false
     var isSelected = false
+    /// Peek is previewing this row: an accent outline matching the Peek card's border
+    /// (`PCodePeekStyle.outline`), distinct from the selected row's accent fill.
+    var isPeeked = false
     var isPinned = false
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
@@ -10519,9 +10586,10 @@ private struct PCodeSessionRow<Actions: View>: View {
         let isActive = activity != nil && activity != .idle
         let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
         let hasOrphanForkBadge = !isNested && forkEntry?.isFork == true
+        let showsPeekOutline = isPeeked && !isSelected
         let titleColor: Color = {
             if isDraft { return Color.secondary }
-            if unread || isSelected { return Color.primary }
+            if unread || isSelected || showsPeekOutline { return Color.primary }
             if isNested {
                 return Color.primary.opacity(isActive ? 0.84 : 0.65)
             }
@@ -10534,7 +10602,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                 statusMark(showsUnreadDot: showsUnreadDot, compact: true)
             }
             ZStack(alignment: .trailing) {
-                HStack(spacing: isNested ? 3.5 : 4) {
+                let titleRow = HStack(spacing: isNested ? 3.5 : 4) {
                     if hasOrphanForkBadge {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 9, weight: .medium))
@@ -10554,14 +10622,14 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .mask {
-                    if hovering {
+                if hovering {
+                    titleRow.mask {
                         GeometryReader { proxy in
                             hoverFadeGradient(contentWidth: proxy.size.width, compact: isNested)
                         }
-                    } else {
-                        Color.black
                     }
+                } else {
+                    titleRow
                 }
 
                 // Kept mounted while unhovered so the … Menu is never torn down while open,
@@ -10586,16 +10654,27 @@ private struct PCodeSessionRow<Actions: View>: View {
         .padding(.leading, isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding)
         .padding(.trailing, PCodeSidebarLayout.rowPadding)
         .padding(.vertical, isNested ? 2 : 4)
-        .background(
-            RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
-                .fill(
-                    isSelected
-                        ? Color.accentColor.opacity(0.22)
-                        : (hovering ? Color.primary.opacity(0.06) : Color.clear)
-                )
-                .animation(nil, value: isSelected)
-                .animation(nil, value: hovering)
-        )
+        .background {
+            let pill = RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
+            ZStack {
+                pill
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.22)
+                            : (hovering || showsPeekOutline ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+                    .animation(nil, value: isSelected)
+                    .animation(nil, value: hovering)
+                    .animation(nil, value: showsPeekOutline)
+                pill
+                    .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
+                    .opacity(showsPeekOutline ? 1 : 0)
+                    .animation(
+                        isSelected ? nil : PCodeMotion.micro(reduceMotion: reduceMotion),
+                        value: showsPeekOutline
+                    )
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
         .onHover { inside in
@@ -10621,7 +10700,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                     ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
                     topInset: PCodeSidebarForkTree.nestedRowTopGap,
                     isSelected: isSelected,
-                    isHovered: hovering
+                    isHovered: hovering || showsPeekOutline
                 )
             }
         }
@@ -11601,6 +11680,7 @@ struct PCodeSessionPaneView: View {
                             pane: pane,
                             session: composer,
                             interactive: interactive,
+                            canOpenInspector: showInspector,
                             onInteract: onInteract,
                             surfaceBackground: surfaceBackground)
                     }
@@ -11917,6 +11997,19 @@ private struct PCodeTitleBarLayout: Layout {
             anchor: .trailing,
             proposal: ProposedViewSize(width: p.trailingWidth, height: bounds.height)
         )
+    }
+}
+
+/// Tells the main session's transcript when workspace-level surfaces cover its text (an
+/// overlay Conductor with its scrim, Peek over the detail area, or full-window modal overlays
+/// like the directory picker and Quick Add Task), so it pauses following the bottom. A split
+/// Conductor and the Usage card sit beside or above the text and don't.
+private struct PCodeDetailCoverage: ViewModifier {
+    @ObservedObject var peek: PCodePeekController
+    let coveredByPanel: Bool
+
+    func body(content: Content) -> some View {
+        content.environment(\.pcodeDetailCovered, coveredByPanel || peek.isShowing)
     }
 }
 
@@ -12449,6 +12542,11 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         workspace.windowVisible = { [weak window] in
             window?.occlusionState.contains(.visible) ?? false
         }
+        let activityMonitor = PCodeWindowActivityMonitor.forWindow(window)
+        windowActivityMonitor = activityMonitor
+        windowActivityToken = activityMonitor.addObserver(owner: self) { [weak self] _ in
+            self?.workspace.syncOcclusion()
+        }
         // A light/dark switch (`theme = light:…,dark:…`) reloads the config;
         // the titlebar and any gap must take the new background too.
         configSubscription = ghostty.$config
@@ -12484,10 +12582,19 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
 
     private var configSubscription: AnyCancellable?
     private var fontSizeKeyMonitor: Any?
+    private weak var windowActivityMonitor: PCodeWindowActivityMonitor?
+    private var windowActivityToken: UUID?
 
     deinit {
         if let fontSizeKeyMonitor {
             NSEvent.removeMonitor(fontSizeKeyMonitor)
+        }
+        let m = windowActivityMonitor
+        let t = windowActivityToken
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                if let m, let t { m.removeObserver(t) }
+            }
         }
     }
 

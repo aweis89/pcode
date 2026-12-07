@@ -617,6 +617,13 @@ class PreviewApp:
                 group="Display",
             ),
             Command(
+                "/expand-command",
+                "Show the running command whole in the activity panel: on / off; bare toggles",
+                self.expand_command,
+                ("on", "off"),
+                group="Display",
+            ),
+            Command(
                 "/theme",
                 "Set the palette: dark / light / auto; bare toggles dark/light",
                 self.theme,
@@ -723,6 +730,7 @@ class PreviewApp:
         for command in owned.commands:
             if self.registry.find(command.name) is not command:
                 self.registry.replace(command)
+        self.registry.target_completer = owned.target_completer
         self._session_commands = {command.name for command in owned.commands}
 
     def conversation_reset(self, title: str) -> None:
@@ -1157,6 +1165,23 @@ class PreviewApp:
         self.transcript.flash(
             f"Group tools: {'on' if grouped else 'off'}. Usage: /group-tools [on|off] "
             f"({self.shortcut(']')})"
+        )
+
+    def expand_command(self, argument: str) -> None:
+        """`/expand-command [on|off]`: the current command whole in the tool rows."""
+        from pcode.ui_surface import native_transcript_active
+
+        activity = self.activity
+        activity.expand_command = self.toggle_argument(
+            "/expand-command", argument, activity.expand_command
+        )
+        if self.transcript.output is not None:
+            self.transcript.output.app.invalidate()
+        state = "on" if activity.expand_command else "off"
+        if native_transcript_active():
+            state += " (the native transcript draws its own tool rows)"
+        self.transcript.flash(
+            f"Expand command: {state}. Usage: /expand-command [on|off]; /tools shows every call"
         )
 
     def set_thinking_mode(self, mode: str) -> None:

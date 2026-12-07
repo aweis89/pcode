@@ -10,7 +10,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | **Model** | `/model`, `/effort`, `/advisor`, `/login`, `/logout`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
 | **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
-| **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
+| **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
 | **Extensions** | `/plan`, `/manager`, `/reflect`, `/browser`, `/allow-writes`, `/ponytail`, `/skill:NAME` |
 
 ## Slash commands
@@ -474,6 +474,16 @@ turn's three latest calls are shown, fewer in a short pane;
 `/config set tool_max_lines 1` keeps just the call the status row is on.
 A finished call's row clears after 10 seconds (`tool_linger_seconds`; `0` keeps
 it until newer calls push it out).
+
+A command row shows only the first line of a script, with a count of the rest
+(`python3 - <<'EOF' … [12 more lines]`), and is cut to the pane's width.
+`/expand-command on` spells out the command the status row is on instead:
+its stated purpose, then every line as run, wrapped, using up to half the
+pane. A longer one ends with a count of the lines left; `/tools` always has
+the whole thing. A pane too narrow to wrap in keeps the one-line row, and the
+editor box moves as the expanded block comes and goes. `/expand-command off` (or bare `/expand-command`, which
+toggles) goes back to one row. The setting lasts for the session; to put it on
+a key, `/bind` it (see [keybindings](keybindings.md)).
 
 Work pcode runs itself has no tool row, just its detail on the status row:
 

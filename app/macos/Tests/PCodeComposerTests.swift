@@ -894,6 +894,61 @@ struct PCodeComposerTests {
         session.closeBtw()
     }
 
+    @MainActor
+    @Test func conductorDisablesBtwCommandsAutocompleteAndDrawer() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-conductor-btw-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PCodeCatalogStore(directory: directory)
+        let regular = try PCodeCommandCatalog.Snapshot(sessionStateJSON: Data(PCodeCommandCatalogTests.sessionState.utf8))
+        store.save(regular, workspace: "/tmp/other-project")
+
+        let session = PCodeComposerSession(
+            directory: directory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef",
+            catalogStore: store,
+            isConductor: true)
+        defer { session.stop() }
+
+        #expect(PCodeComposerSession.isBtwCommand("/btw"))
+        #expect(PCodeComposerSession.isBtwCommand("/btw why?"))
+        #expect(PCodeComposerSession.isBtwCommand(" /side check this"))
+        #expect(!PCodeComposerSession.isBtwCommand("/btw2"))
+        #expect(!PCodeComposerSession.isBtwCommand("what about /btw?"))
+
+        // Excluded from pre-attach autocomplete even when `last.json` includes `/btw`.
+        #expect(session.completion.catalog.find("/btw") == nil)
+        #expect(session.completion.catalog.completions(before: "/bt").isEmpty)
+
+        // Submitting `/btw` or `/side` is rejected with a toast without opening the drawer.
+        #expect(!session.submit("/btw"))
+        #expect(session.toast == "/btw is not supported in Conductor.")
+        #expect(!session.btwDrawer.isOpen)
+
+        #expect(!session.submit("/side why?"))
+        #expect(session.toast == "/btw is not supported in Conductor.")
+        #expect(!session.btwDrawer.isOpen)
+
+        // Ctrl+Q and background aside updates never open the drawer in Conductor.
+        session.toggleBtw()
+        #expect(session.toast == "/btw is not supported in Conductor.")
+        #expect(!session.btwDrawer.isOpen)
+
+        session.receive("aside_changed", [["id": "a1", "thread": "t1", "status": "answered", "read": false]], [:])
+        #expect(session.asides.isEmpty)
+        #expect(session.btwThreadCount == 0)
+        #expect(!session.btwDrawer.isOpen)
+
+        // Live `/help` catalog also excludes `/btw` even if an older host's `session_state` listed it.
+        if let raw = try JSONSerialization.jsonObject(with: Data(PCodeCommandCatalogTests.sessionState.utf8)) as? [String: Any] {
+            session.receive("session_state", [raw], [:])
+        }
+        let helpCatalog = PCodeNativeCommands.Context.live(session: session, client: nil).catalog()
+        #expect(helpCatalog.find("/btw") == nil)
+        #expect(helpCatalog.find("/compact") != nil)
+    }
+
     @Test func btwPillsTargetWord() {
         typealias S = PCodeComposerSession
         #expect(S.btwTargetWord(model: nil, effort: nil) == nil)

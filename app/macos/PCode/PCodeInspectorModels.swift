@@ -62,7 +62,65 @@ enum PCodeActivityFilter: String, CaseIterable, Equatable, Hashable, Sendable {
         switch self {
         case .all: return "All"
         case .agents: return "Sub-agents"
-        case .commands: return "Commands"
+        case .commands: return "Tools"
+        }
+    }
+}
+
+/// High-level category for a non-delegate tool call shown in the Activity tab.
+enum PCodeActivityToolKind: String, CaseIterable, Equatable, Hashable, Sendable {
+    case shell
+    case mcp
+    case other
+
+    var title: String {
+        switch self {
+        case .shell: return "Shell"
+        case .mcp: return "MCP"
+        case .other: return "Other"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .shell: return "terminal"
+        case .mcp: return "puzzlepiece.extension"
+        case .other: return "wrench.and.screwdriver"
+        }
+    }
+}
+
+/// Filter applied to the Activity tab's Tools view from the top-row filter menu.
+enum PCodeActivityToolFilter: Equatable, Hashable, Sendable {
+    case all
+    case kind(PCodeActivityToolKind)
+    case mcpServer(String)
+
+    var title: String {
+        switch self {
+        case .all: return "All Tools"
+        case .kind(let kind): return kind.title
+        case .mcpServer(let server): return server
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: return "line.3.horizontal.decrease"
+        case .kind(let kind): return kind.systemImage
+        case .mcpServer: return "puzzlepiece.extension"
+        }
+    }
+
+    func matches(_ item: PCodeInspectorCommandItem) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .kind(let kind):
+            return item.toolKind == kind
+        case .mcpServer(let server):
+            return item.toolKind == .mcp
+                && item.mcpServer.caseInsensitiveCompare(server) == .orderedSame
         }
     }
 }
@@ -507,7 +565,8 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
     var isActive: Bool { status == .running || status == .waiting }
 }
 
-/// One shell command or background job displayed in the Inspector's Activity tab.
+/// One shell command, background job, MCP call, or allowlisted external tool
+/// displayed in the Inspector's Activity tab.
 struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
     enum Status: String, Equatable, Hashable, Sendable {
         case running
@@ -518,8 +577,14 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
 
     let id: String
     let parentCallID: String
+    let toolName: String
+    let toolKind: PCodeActivityToolKind
+    let mcpServer: String
+    let mcpTool: String
     let command: String
     let detail: String
+    /// Bounded raw JSON arguments for non-shell tools (formatted lazily on expand).
+    let arguments: String
     let output: String
     let status: Status
     let isBackgroundJob: Bool
@@ -540,8 +605,13 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
     init(
         id: String,
         parentCallID: String = "",
+        toolName: String = "",
+        toolKind: PCodeActivityToolKind = .shell,
+        mcpServer: String = "",
+        mcpTool: String = "",
         command: String,
         detail: String = "",
+        arguments: String = "",
         output: String = "",
         status: Status = .running,
         isBackgroundJob: Bool = false,
@@ -558,8 +628,13 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
     ) {
         self.id = id
         self.parentCallID = parentCallID
+        self.toolName = toolName
+        self.toolKind = toolKind
+        self.mcpServer = mcpServer
+        self.mcpTool = mcpTool
         self.command = command
         self.detail = detail
+        self.arguments = arguments
         self.output = output
         self.status = status
         self.isBackgroundJob = isBackgroundJob
@@ -577,9 +652,122 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
 
     var isRunning: Bool { status == .running }
 
+    var isShell: Bool { toolKind == .shell }
+
+    private var unwrappedToolName: String {
+        PCodeInspectorCommandsStore.unwrapAntigravityBridgeName(toolName)
+    }
+
+    var isMCPSearch: Bool {
+        toolKind == .mcp && unwrappedToolName.lowercased() == "mcp_search"
+    }
+
+    var isMCPProxyCall: Bool {
+        toolKind == .mcp && unwrappedToolName.lowercased() == "mcp_call"
+    }
+
     var displayTitle: String {
-        if !detail.isEmpty { return detail }
-        return command
+        switch toolKind {
+        case .shell:
+            if !detail.isEmpty { return detail }
+            return command
+        case .mcp:
+            if isMCPSearch {
+                return mcpServer.isEmpty ? "MCP search" : "\(mcpServer) · search"
+            }
+            if !mcpServer.isEmpty && !mcpTool.isEmpty {
+                return "\(mcpServer) / \(mcpTool)"
+            }
+            if !mcpTool.isEmpty {
+                return mcpTool
+            }
+            let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isMCPProxyCall && !trimmedDetail.isEmpty {
+                return trimmedDetail.replacingOccurrences(of: "/", with: " / ")
+            }
+            let unwrapped = unwrappedToolName
+            if unwrapped.lowercased().hasPrefix("mcp_"), unwrapped.count > 4 {
+                return String(unwrapped.dropFirst(4))
+            }
+            if !unwrapped.isEmpty { return unwrapped }
+            return trimmedDetail.isEmpty ? "MCP" : trimmedDetail
+        case .other:
+            let unwrapped = unwrappedToolName
+            let friendly = PCodePeekToolCall.friendlyToolName(for: unwrapped, isShellLike: false)
+            if !friendly.isEmpty { return friendly }
+            if !detail.isEmpty { return detail }
+            return command
+        }
+    }
+
+    /// Secondary one-line summary shown under `displayTitle` for non-shell tools when distinct.
+    var displaySubtitle: String? {
+        switch toolKind {
+        case .shell:
+            return nil
+        case .mcp:
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return nil }
+            if isMCPSearch {
+                let serverPrefix = mcpServer.isEmpty ? "" : "\(mcpServer): "
+                if !serverPrefix.isEmpty && trimmed.hasPrefix(serverPrefix) {
+                    let rest = String(trimmed.dropFirst(serverPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return rest.isEmpty ? nil : rest
+                }
+                if !mcpServer.isEmpty && trimmed.caseInsensitiveCompare(mcpServer) == .orderedSame {
+                    return nil
+                }
+                return trimmed
+            }
+            let compactTitle = (!mcpServer.isEmpty && !mcpTool.isEmpty) ? "\(mcpServer)/\(mcpTool)" : displayTitle
+            if trimmed == displayTitle || trimmed == compactTitle {
+                return nil
+            }
+            return trimmed
+        case .other:
+            let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty || trimmed == displayTitle ? nil : trimmed
+        }
+    }
+
+    /// Whether `displayTitle` should render in the code font (shell commands & MCP identifiers).
+    var titleIsCode: Bool {
+        switch toolKind {
+        case .shell:
+            return true
+        case .mcp:
+            return !isMCPSearch
+        case .other:
+            return false
+        }
+    }
+
+    /// SF Symbol for this tool's Activity row.
+    var kindSystemImage: String {
+        switch toolKind {
+        case .shell:
+            return "terminal"
+        case .mcp:
+            return "puzzlepiece.extension"
+        case .other:
+            let lower = unwrappedToolName.lowercased()
+            if ["web_search", "search_web", "web_fetch", "fetch_url", "get_page", "read_url_content"].contains(lower) {
+                return "globe"
+            }
+            return "wrench.and.screwdriver"
+        }
+    }
+
+    /// Accessibility kind label for this tool's Activity row.
+    var kindAccessibilityLabel: String {
+        switch toolKind {
+        case .shell:
+            return isBackgroundJob ? "Background job" : "Command"
+        case .mcp:
+            return "MCP tool"
+        case .other:
+            return "Tool"
+        }
     }
 }
 
@@ -743,6 +931,7 @@ final class PCodeInspectorState: ObservableObject {
     // MARK: Activity tab
 
     @Published var activityFilter: PCodeActivityFilter = .all
+    @Published var activityToolFilter: PCodeActivityToolFilter = .all
     /// Whether the pinned Plan section shows its steps or only its one-line header.
     @Published var isPlanExpanded: Bool = true
     @Published var focusedAgentID: String?
@@ -850,7 +1039,10 @@ final class PCodeInspectorState: ObservableObject {
     }
 
     func openAgent(callID: String? = nil) {
-        if let callID { focusedAgentID = callID }
+        if let callID {
+            focusedAgentID = callID
+            focusedCommandID = nil
+        }
         if activityFilter == .commands { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity
@@ -858,7 +1050,10 @@ final class PCodeInspectorState: ObservableObject {
     }
 
     func openCommand(callID: String? = nil) {
-        if let callID { focusedCommandID = callID }
+        if let callID {
+            focusedCommandID = callID
+            focusedAgentID = nil
+        }
         if activityFilter == .agents { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity

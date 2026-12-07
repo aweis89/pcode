@@ -96,6 +96,7 @@ TERMINAL_COMMANDS = frozenset(
         "/show-edits",
         "/show-commands",
         "/group-tools",
+        "/expand-command",
         "/theme",
         "/syntax",
         "/theme-preview",
@@ -242,6 +243,7 @@ FRONTEND_COMMANDS = frozenset(
         "/show-edits",
         "/show-commands",
         "/group-tools",
+        "/expand-command",
         "/redraw",
         "/config",
         "/sandbox",
@@ -846,6 +848,7 @@ class SessionController:
             *self._resource_commands(),
         ):
             self.registry.register(command)
+        self.registry.target_completer = self.aside_completions
 
     def _aside_commands(self) -> tuple[Command, ...]:
         """The side thread command (`/btw`, alias `/side`)."""
@@ -1132,6 +1135,8 @@ class SessionController:
         commands = []
         arguments = {}
         for command in self.registry.commands:
+            if self.conductor_mode and command.name == "/btw":
+                continue
             commands.append(
                 {
                     "name": command.name,
@@ -5932,6 +5937,8 @@ class SessionController:
         """
         from time import monotonic
 
+        if self.conductor_mode:
+            return
         tree = getattr(self.runtime, "tree", None)
         if tree is None:
             return
@@ -5999,6 +6006,8 @@ class SessionController:
 
         Bare `/btw` reads the answers.
         """
+        if self.conductor_mode:
+            raise ValueError("/btw is not supported in Conductor.")
         models, question = parse_models(argument)
         if not question:
             if not self.asides.items:

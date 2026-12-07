@@ -205,9 +205,23 @@ struct PCodeTranscriptItem: Identifiable {
     /// True for main conversation turn prompts (eligible for `reconcilePromptTurnIDs`);
     /// false for side prompts, steering/`!command` prompts, and local pre-attach stand-ins.
     let isMainTurnPrompt: Bool
+    /// Origin of this prompt (`""` for user, `"side"` for `/btw`, `"conductor"` for Conductor).
+    let promptSource: String
     /// True when this main-thread prompt or steering message originated from a side thread
     /// (tinted like a side thread with a "From side thread" header while keeping main-turn actions).
-    let fromSide: Bool
+    var fromSide: Bool { promptSource == "side" }
+
+    static func promptLabel(forSource source: String) -> String {
+        switch source {
+        case "side": return "From side thread"
+        case "conductor": return "From Conductor"
+        default: return ""
+        }
+    }
+
+    static func usesMarkdown(forSource source: String) -> Bool {
+        source == "side" || source == "conductor"
+    }
 
     var kind: Kind {
         switch payload {
@@ -304,7 +318,8 @@ struct PCodeTranscriptItem: Identifiable {
         depth: Int = 0,
         turnID: String? = nil,
         isMainTurnPrompt: Bool = true,
-        fromSide: Bool = false
+        fromSide: Bool = false,
+        promptSource: String = ""
     ) {
         self.id = id
         self.payload = payload
@@ -312,12 +327,13 @@ struct PCodeTranscriptItem: Identifiable {
         self.revision = revision
         self.depth = max(0, depth)
         self.turnID = turnID
+        let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
         if case .prompt(_, _, let isSide) = payload {
             self.isMainTurnPrompt = isMainTurnPrompt && !isSide
-            self.fromSide = fromSide && !isSide
+            self.promptSource = isSide ? "" : resolvedSource
         } else {
             self.isMainTurnPrompt = false
-            self.fromSide = false
+            self.promptSource = ""
         }
     }
 
@@ -408,7 +424,7 @@ struct PCodeTranscriptItem: Identifiable {
         self.depth = 0
         self.turnID = nil
         self.isMainTurnPrompt = (kind == .prompt && !isSidePrompt)
-        self.fromSide = false
+        self.promptSource = ""
     }
 
     func withSpacingAfter(_ spacing: CGFloat) -> PCodeTranscriptItem {
@@ -416,6 +432,18 @@ struct PCodeTranscriptItem: Identifiable {
             id: id,
             payload: payload,
             spacingAfter: spacing,
+            revision: revision,
+            depth: depth,
+            turnID: turnID,
+            isMainTurnPrompt: isMainTurnPrompt,
+            promptSource: promptSource)
+    }
+
+    func withPayload(_ newPayload: Payload) -> PCodeTranscriptItem {
+        PCodeTranscriptItem(
+            id: id,
+            payload: newPayload,
+            spacingAfter: spacingAfter,
             revision: revision,
             depth: depth,
             turnID: turnID,
@@ -433,7 +461,7 @@ struct PCodeTranscriptItem: Identifiable {
             depth: newDepth,
             turnID: turnID,
             isMainTurnPrompt: isMainTurnPrompt,
-            fromSide: fromSide)
+            promptSource: promptSource)
     }
 
     /// Flatten `PCodePeekTurn`s into virtualized transcript items, parsing Markdown messages
@@ -442,7 +470,7 @@ struct PCodeTranscriptItem: Identifiable {
         var result: [PCodeTranscriptItem] = []
         result.reserveCapacity(turns.count * 4)
         for turn in turns {
-            let promptLabel = turn.side ? "/btw" : (turn.fromSide ? "From side thread" : "")
+            let promptLabel = turn.side ? "/btw" : Self.promptLabel(forSource: turn.promptSource)
             result.append(PCodeTranscriptItem(
                 id: "turn-\(turn.id)-prompt",
                 payload: .prompt(
@@ -451,7 +479,7 @@ struct PCodeTranscriptItem: Identifiable {
                     isSide: turn.side),
                 spacingAfter: 12,
                 turnID: turn.turnID,
-                fromSide: turn.fromSide))
+                promptSource: turn.promptSource))
 
             let lastBlockIndex = turn.blocks.indices.last
             for (blockIdx, block) in turn.blocks.enumerated() {
@@ -535,16 +563,16 @@ struct PCodeTranscriptItem: Identifiable {
                         }
                     }
 
-                case .steering(let blockID, let text, let fromSide):
+                case .steering(let blockID, let text, let source):
                     result.append(PCodeTranscriptItem(
                         id: "turn-\(turn.id)-steer-\(blockID)",
                         payload: .prompt(
-                            label: fromSide ? "From side thread" : "",
+                            label: Self.promptLabel(forSource: source),
                             text: text,
                             isSide: false),
                         spacingAfter: 12,
                         isMainTurnPrompt: false,
-                        fromSide: fromSide))
+                        promptSource: source))
 
                 case .tool(let call):
                     result.append(PCodeTranscriptItem(
@@ -919,16 +947,53 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Each row of a demoted message, mapped to the `.narration` row standing in for it.
     private var narrationIDByRawItemID: [String: String] = [:]
     private var absorbPulseByGroupID: [String: UInt64] = [:]
-    /// When each live tool/diff card started showing as active, so a fast one is held open.
+    /// When each live tool/diff row started showing as active, so its running look can be
+    /// held for `minimumRunningLookSeconds`.
     private var activeSinceByRawID: [String: CFTimeInterval] = [:]
-    /// Settled cards still shown on their own until `minimumLiveCardSeconds` has passed.
-    /// Each held card's token: a timer folds its card only if the hold it was armed for still
-    /// stands, so an older hold's timer cannot cut a later one short.
-    private var heldOpenTokens: [String: UInt64] = [:]
+    /// Least time a row keeps its running look (spinner, accent, clock) once it shows it. A
+    /// call that settles sooner is still drawn as running until this is up, and only then
+    /// as settled, so a read that takes 20ms registers as a beat of work instead of a
+    /// one-frame flash of colour. Each row times itself from its own start, so a burst
+    /// settles as a quick cascade and the transcript never trails the turn by more than this.
+    ///
+    /// The gate is `upsertItem`, which every live row passes through, so top-level cards,
+    /// nested calls and the rows of an expanded group all get it without knowing about it.
+    /// It applies to live updates of a transcript on screen: replayed history, and a
+    /// document in no window, settle at once.
+    var minimumRunningLookSeconds: CFTimeInterval = 0.6
+    private struct DeferredSettle {
+        var item: PCodeTranscriptItem
+        let token: UInt64
+    }
+    /// Settled rows still drawn as running, with the row each becomes once its time is up.
+    private var deferredSettles: [String: DeferredSettle] = [:]
+    private var nextDeferToken: UInt64 = 0
+    /// What a sub-agent row's ticker (or a nested group's one-row window) shows, and since
+    /// when: it changes at most once per `minimumRunningLookSeconds`, skipping calls that
+    /// came and went meanwhile, rather than rewriting itself for every call.
+    private struct TickerDwell {
+        var shown: String
+        var since: CFTimeInterval
+    }
+    private var tickerDwellByRowID: [String: TickerDwell] = [:]
+    private var tickerRefreshToken: UInt64 = 0
+    /// Settled cards still shown on their own below their group, waiting to fold into it
+    /// together (`holdOpen`).
+    private var heldOpenIDs: Set<String> = []
+    /// When the first card of the waiting batch was held, which bounds how long it waits.
+    private var heldBatchStartedAt: CFTimeInterval?
+    /// The one fold timer still standing; arming another retires it.
+    private var heldFoldToken: UInt64 = 0
     private var nextHoldToken: UInt64 = 0
-    /// A live card that settles sooner than this stays visible until it has shown this long,
-    /// rather than flashing in and folding straight into its group.
+    /// The longest a settled card waits on its own before folding into its group, and (up to
+    /// `foldQuietSeconds`) how long the run must go quiet first. `0` folds at once.
+    ///
+    /// Cards fold as a batch, in one motion: each settle pushes the fold back to
+    /// `foldQuietSeconds` after it, but never past this long after the batch's first card,
+    /// so a steady stream of calls still folds every few seconds rather than piling up.
     var minimumLiveCardSeconds: CFTimeInterval = 3
+    /// How long after its last call settles a run waits before its settled cards fold.
+    static let foldQuietSeconds: CFTimeInterval = 1.5
     private var groupIDByRawItemID: [String: String] = [:]
     private var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
@@ -962,6 +1027,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var hoveredItemID: String?
     private var liveRunningTimer: Timer?
     private var runningToolIDs: Set<String> = []
+    /// Running commands already redrawn with their newest output line (`showDueLiveOutput`).
+    private var liveOutputShownIDs: Set<String> = []
 
     // Settle-then-reveal streaming state
     private struct ActiveStreamingMessage {
@@ -1107,6 +1174,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             stopDisplayLink()
             stopLiveRunningTimer()
             cancelResumingDwellTimer()
+            heldFoldToken = 0
+            tickerRefreshToken &+= 1
+            flushDeferredSettles()
             if stickyBottom.mode == .resumingDwell {
                 stickyBottom.didLeavePane()
                 refreshJumpToBottomVisibility()
@@ -1122,6 +1192,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 ensureDisplayLinkRunning()
             }
             syncLiveRunningTimer()
+            if !heldOpenIDs.isEmpty && heldFoldToken == 0 && minimumLiveCardSeconds > 0 {
+                armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
+            }
             // History loaded before joining a window (e.g. a Peek card) never got to schedule.
             scheduleOffscreenMeasuring()
         }
@@ -1152,6 +1225,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     card.updateLiveElapsed(now: now)
                 }
             }
+            self.showDueLiveOutput(now: now)
         }
         // A seconds counter: let the system batch the wakeups.
         timer.tolerance = 0.1
@@ -1162,6 +1236,30 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func stopLiveRunningTimer() {
         liveRunningTimer?.invalidate()
         liveRunningTimer = nil
+    }
+
+    /// Redraw the running commands that have now run long enough to show their newest output
+    /// line (`PCodePeekToolCall.showsLiveOutput`). The row's text depends on the clock there,
+    /// and a command that printed early and then went quiet sends nothing to redraw it.
+    private func showDueLiveOutput(now: Date) {
+        liveOutputShownIDs.formIntersection(runningToolIDs)
+        var redraw = false
+        for id in runningToolIDs where !liveOutputShownIDs.contains(id) {
+            guard let index = itemIndexByID[id],
+                  case .tool(let call, _) = items[index].payload,
+                  PCodeToolCardView.latestOutputLine(for: call, now: now) != nil
+            else { continue }
+            liveOutputShownIDs.insert(id)
+            removeAttributedCache(for: id)
+            appliedStates.removeValue(forKey: id)
+            if mountedViews[id] == nil {
+                layoutEngine.markUnmeasured(at: index)
+            }
+            redraw = true
+        }
+        if redraw {
+            mountViews(in: pcodeClipViewportRect)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -1242,7 +1340,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         expandedNoteIDs.removeAll(keepingCapacity: false)
         absorbPulseByGroupID.removeAll(keepingCapacity: false)
         activeSinceByRawID.removeAll(keepingCapacity: false)
-        heldOpenTokens.removeAll(keepingCapacity: false)
+        heldOpenIDs.removeAll(keepingCapacity: false)
+        heldBatchStartedAt = nil
+        heldFoldToken = 0
+        deferredSettles.removeAll(keepingCapacity: false)
+        tickerDwellByRowID.removeAll(keepingCapacity: false)
+        tickerRefreshToken &+= 1
+        liveOutputShownIDs.removeAll(keepingCapacity: false)
         let loadNow = CACurrentMediaTime()
         for item in newItems where PCodeToolGrouper.isActive(item) {
             activeSinceByRawID[item.id] = loadNow
@@ -1377,7 +1481,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     depth: it.depth,
                     turnID: activePromptTurnIDs[promptOrder],
                     isMainTurnPrompt: true,
-                    fromSide: it.fromSide)
+                    promptSource: it.promptSource)
                 changed = true
             }
         }
@@ -1740,22 +1844,42 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func captureFoldSnapshot(for itemID: String) -> FoldSnapshot? {
+        captureFoldSnapshot(forRawItemIDs: [itemID])
+    }
+
+    /// Snapshot the mounted rows about to fold into their group, in transcript order, so one
+    /// motion tucks the whole batch behind the pill. The last row names the group they join.
+    private func captureFoldSnapshot(forRawItemIDs itemIDs: [String]) -> FoldSnapshot? {
         guard window != nil,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-              let view = mountedViews[itemID],
-              let captured = captureRowBitmapLayer(for: view)
+              let lastID = itemIDs.last
         else { return nil }
+        let lastRawIdx = rawItemIndexByID[lastID]
+        var capturedRows: [(layer: CALayer, drawnFrame: CGRect)] = []
+        capturedRows.reserveCapacity(itemIDs.count)
+        for itemID in itemIDs {
+            if let lastRawIdx, let idx = rawItemIndexByID[itemID], !areInSameToolRun(idx, lastRawIdx) {
+                continue
+            }
+            guard let view = mountedViews[itemID], let captured = captureRowBitmapLayer(for: view) else { continue }
+            capturedRows.append(captured)
+        }
+        guard !capturedRows.isEmpty else { return nil }
+        let minY = capturedRows.map(\.drawnFrame.minY).min() ?? 0
+        let maxY = capturedRows.map(\.drawnFrame.maxY).max() ?? minY
         let container = CALayer()
         container.anchorPoint = CGPoint(x: 0, y: 0)
-        container.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: captured.drawnFrame.height)
-        captured.layer.position = CGPoint(x: captured.drawnFrame.minX, y: 0)
-        container.addSublayer(captured.layer)
+        container.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: maxY - minY)
+        for row in capturedRows {
+            row.layer.position = CGPoint(x: row.drawnFrame.minX, y: row.drawnFrame.minY - minY)
+            container.addSublayer(row.layer)
+        }
         return FoldSnapshot(
             targetGroupID: nil,
-            rawItemID: itemID,
+            rawItemID: lastID,
             contentLayer: container,
-            originTopY: captured.drawnFrame.minY,
-            originBottomY: captured.drawnFrame.maxY)
+            originTopY: minY,
+            originBottomY: maxY)
     }
 
     /// Snapshot the currently mounted child rows of an expanded tool group so manual collapse
@@ -1802,6 +1926,223 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         insertAt: Int? = nil,
         reveal: Bool = false
     ) -> Int {
+        if let shownAt = deferSettleIfTooSoon(item, reveal: reveal) {
+            return shownAt
+        }
+        return applyUpsert(item, insertAt: insertAt, reveal: reveal)
+    }
+
+    /// Where `rawItemID` is drawn: its own row, or the group it is folded into.
+    private func displayIndex(ofRawItemID rawItemID: String) -> Int {
+        itemIndexByID[rawItemID]
+            ?? (groupIDByRawItemID[rawItemID].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
+    }
+
+    /// Hold back a settle that would cut a row's running look short of
+    /// `minimumRunningLookSeconds`, returning the row's display index, or nil when `item`
+    /// should be applied now.
+    private func deferSettleIfTooSoon(_ item: PCodeTranscriptItem, reveal: Bool) -> Int? {
+        let isActive = PCodeToolGrouper.isActive(item)
+        let canDefer = reveal && !isActive && !isReloadingHistory && window != nil && minimumRunningLookSeconds > 0
+        if var waiting = deferredSettles[item.id] {
+            if !canDefer {
+                // Running again, non-live settle (`reveal: false`), detached view, or hold disabled:
+                // drop the deferred entry and apply `item` immediately.
+                deferredSettles.removeValue(forKey: item.id)
+                return nil
+            }
+            // More about the same settled call (its summary after its diff): the newest wins,
+            // on the timer already running.
+            waiting.item = item
+            deferredSettles[item.id] = waiting
+            return displayIndex(ofRawItemID: item.id)
+        }
+        guard canDefer,
+              let rawIdx = rawItemIndexByID[item.id],
+              PCodeToolGrouper.isActive(rawItems[rawIdx]),
+              let shownSince = activeSinceByRawID[item.id]
+        else { return nil }
+        let remaining = minimumRunningLookSeconds - (CACurrentMediaTime() - shownSince)
+        guard remaining > 0 else { return nil }
+
+        nextDeferToken &+= 1
+        let token = nextDeferToken
+        let itemID = item.id
+        deferredSettles[itemID] = DeferredSettle(item: item, token: token)
+        freezeLiveClock(ofRawItemAt: rawIdx, settlingAs: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining) { [weak self] in
+            guard let self, self.deferredSettles[itemID]?.token == token else { return }
+            self.applyDeferredSettle(id: itemID)
+        }
+        return displayIndex(ofRawItemID: itemID)
+    }
+
+    /// While a finished call is still drawn as running, its clock shows the time it took
+    /// rather than counting on past it (and then jumping back when the row settles).
+    private func freezeLiveClock(ofRawItemAt rawIdx: Int, settlingAs settled: PCodeTranscriptItem) {
+        let current = rawItems[rawIdx]
+        guard case .tool(let call, let isExpanded) = current.payload,
+              call.isRunning, !call.isClockFrozen, let startedAt = call.startedAt
+        else { return }
+        let finalElapsed: Double?
+        switch settled.payload {
+        case .tool(let done, _): finalElapsed = done.elapsedSeconds
+        case .diff(let diff, _): finalElapsed = diff.elapsedSeconds
+        default: finalElapsed = nil
+        }
+        // With no duration reported yet, stay on what the clock last showed (nothing, until
+        // it has run long enough to show at all).
+        let frozen = call.withFrozenClock(
+            elapsedSeconds: finalElapsed ?? (call.liveElapsedText() == nil ? 0 : Date().timeIntervalSince(startedAt)))
+        applyUpsert(current.withPayload(.tool(frozen, isExpanded: isExpanded)), insertAt: nil, reveal: false)
+    }
+
+    private func applyDeferredSettle(id: String) {
+        guard let waiting = deferredSettles.removeValue(forKey: id),
+              let rawIdx = rawItemIndexByID[id]
+        else { return }
+        applyUpsert(Self.carryingExpansion(from: rawItems[rawIdx], to: waiting.item), insertAt: nil, reveal: true)
+    }
+
+    /// Settle every row still held in its running look, oldest first: the turn is over (or
+    /// was cancelled), and nothing should look as if it were still working.
+    func flushDeferredSettles() {
+        let waiting = deferredSettles.keys.sorted {
+            (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max)
+        }
+        for id in waiting {
+            applyDeferredSettle(id: id)
+        }
+    }
+
+    /// `settled` as it should open now: the reader may have expanded or collapsed the row
+    /// since the settle was held back.
+    private static func carryingExpansion(
+        from current: PCodeTranscriptItem,
+        to settled: PCodeTranscriptItem
+    ) -> PCodeTranscriptItem {
+        let isExpandedNow: Bool
+        switch current.payload {
+        case .tool(_, let isExpanded), .diff(_, let isExpanded): isExpandedNow = isExpanded
+        default: return settled
+        }
+        switch settled.payload {
+        case .tool(let call, let wasExpanded):
+            let expanded = isExpandedNow && (call.canExpand || call.isDelegate)
+            return expanded == wasExpanded ? settled : settled.withPayload(.tool(call, isExpanded: expanded))
+        case .diff(let diff, let wasExpanded):
+            return isExpandedNow == wasExpanded ? settled : settled.withPayload(.diff(diff, isExpanded: isExpandedNow))
+        default:
+            return settled
+        }
+    }
+
+    /// Whether `rawItems[rawIndex]` is a parent heading nested children (such as a workflow or
+    /// sub-agent), matching `PCodeToolGrouper.memberEnd`.
+    private func rawItemHasNestedChildren(at rawIndex: Int) -> Bool {
+        let parentDepth = rawItems[rawIndex].depth
+        var next = rawIndex + 1
+        while next < rawItems.count {
+            let candidate = rawItems[next]
+            if candidate.kind == .thinking && !showThinking {
+                next += 1
+                continue
+            }
+            return candidate.depth > parentDepth
+        }
+        return false
+    }
+
+    /// Whether `rawItems[idx]` participates in a top-level (`depth == 0`) groupable tool run,
+    /// matching `PCodeToolGrouper.memberEnd`: nested children and parents heading nested children
+    /// split surrounding tool runs rather than joining them.
+    private func isTopLevelGroupRunMember(at idx: Int) -> Bool {
+        let candidate = rawItems[idx]
+        return candidate.depth == 0
+            && PCodeToolGrouper.isGroupable(candidate)
+            && !rawItemHasNestedChildren(at: idx)
+    }
+
+    /// Whether `lhs` and `rhs` belong to the same contiguous top-level groupable tool run.
+    private func areInSameToolRun(_ lhs: Int, _ rhs: Int) -> Bool {
+        let lo = min(lhs, rhs), hi = max(lhs, rhs)
+        guard lo >= 0, hi < rawItems.count else { return false }
+        for idx in lo...hi {
+            let candidate = rawItems[idx]
+            if candidate.kind == .thinking && !showThinking { continue }
+            if isTopLevelGroupRunMember(at: idx) { continue }
+            return false
+        }
+        return true
+    }
+
+    /// Whether another top-level card in the same tool run is still waiting out its
+    /// `minimumRunningLookSeconds` in `deferredSettles` (so a non-tail batch can fold together
+    /// once the last sibling settles).
+    private func hasPendingDeferredSibling(forRawIndex rawIndex: Int) -> Bool {
+        guard !deferredSettles.isEmpty else { return false }
+        for id in deferredSettles.keys {
+            if let idx = rawItemIndexByID[id], idx != rawIndex,
+               isTopLevelGroupRunMember(at: idx),
+               areInSameToolRun(rawIndex, idx)
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func removeHeldOpen(_ id: String) {
+        heldOpenIDs.remove(id)
+        if heldOpenIDs.isEmpty {
+            heldBatchStartedAt = nil
+            heldFoldToken = 0
+        }
+    }
+
+    /// Whether nothing but the rest of its own top-level tool run follows the row at `rawIndex`.
+    /// Only there can a settled card wait before folding: with anything else (prose, a delegate,
+    /// or a workflow with nested children) below it, folding later would pull that up the screen
+    /// after the reader has moved on to it.
+    private func isInTailRun(rawIndex: Int?) -> Bool {
+        guard let rawIndex else { return true }
+        for idx in (rawIndex + 1)..<rawItems.count {
+            let candidate = rawItems[idx]
+            if candidate.kind == .thinking && !showThinking { continue }
+            if isTopLevelGroupRunMember(at: idx) { continue }
+            return false
+        }
+        return true
+    }
+
+    /// Keep a just-settled card on its own below its group, to fold with the rest of its
+    /// batch: `foldQuietSeconds` after the run's latest settle, and no later than
+    /// `minimumLiveCardSeconds` after the batch's first.
+    private func holdOpen(_ rawItemID: String, now: CFTimeInterval) {
+        heldOpenIDs.insert(rawItemID)
+        let batchStart = heldBatchStartedAt ?? now
+        heldBatchStartedAt = batchStart
+        let quiet = min(minimumLiveCardSeconds, Self.foldQuietSeconds)
+        let deadline = min(now + quiet, batchStart + minimumLiveCardSeconds)
+        armHeldFoldTimer(after: max(0, deadline - now))
+    }
+
+    private func armHeldFoldTimer(after delay: CFTimeInterval) {
+        nextHoldToken &+= 1
+        let token = nextHoldToken
+        heldFoldToken = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.heldFoldToken == token else { return }
+            self.flushHeldOpenToolFolds()
+        }
+    }
+
+    @discardableResult
+    private func applyUpsert(
+        _ item: PCodeTranscriptItem,
+        insertAt: Int?,
+        reveal: Bool
+    ) -> Int {
         let existingRawIdx = rawItemIndexByID[item.id]
         let existingRaw = existingRawIdx.map { rawItems[$0] }
         let wasActiveBefore = existingRaw.map { PCodeToolGrouper.isActive($0) } ?? false
@@ -1811,34 +2152,79 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let now = CACurrentMediaTime()
         if isActiveAfter && !wasActiveBefore {
             activeSinceByRawID[item.id] = now
-            // Running again: its pending fold no longer applies.
-            heldOpenTokens.removeValue(forKey: item.id)
+            // Running again: it no longer waits to fold.
+            removeHeldOpen(item.id)
         }
         // A nested call settles in place inside its parent's window: no hold, ghost or pulse.
         let isNested = item.depth > 0
         var settlesLive = reveal && isGroupableItem && !isNested && wasActiveBefore && !isActiveAfter
         let settlesInExpandedGroup = settlesLive && groupTools && isRawItemInExpandedGroup(rawIndex: existingRawIdx)
+        var foldingBatchIDs: [String] = []
         if !isActiveAfter {
-            let shownSince = activeSinceByRawID.removeValue(forKey: item.id)
-            // Keep settled cards readable below a collapsed group pill before folding:
-            // fast calls stay for at least `minimumLiveCardSeconds` total, and longer calls
-            // still get a short post-finish settle beat instead of snapping away immediately.
+            activeSinceByRawID.removeValue(forKey: item.id)
+            // Keep settled cards readable below a collapsed group pill, then fold them as a
+            // batch (`holdOpen`). That only works at the tail: a card with later rows under
+            // it folds once its run's deferred settles finish (unless the reader is in it),
+            // so those rows move once and at once.
             // When the group is already expanded, the row stays in place at the same depth so
             // it settles immediately with no hold, ghost, or pulse.
-            if settlesLive, groupTools, !settlesInExpandedGroup {
-                let postSettleFloor = min(minimumLiveCardSeconds, 1.5)
-                let remaining = shownSince.map { max(minimumLiveCardSeconds - (now - $0), postSettleFloor) } ?? postSettleFloor
-                if remaining > 0 {
-                    scheduleHeldFold(rawItemID: item.id, after: remaining)
+            if settlesLive, groupTools, !settlesInExpandedGroup, minimumLiveCardSeconds > 0 {
+                let inUse = existingRaw.map(isInUse(rawItem:)) ?? false
+                if isInTailRun(rawIndex: existingRawIdx) {
+                    holdOpen(item.id, now: now)
+                    settlesLive = false
+                } else if let rawIdx = existingRawIdx, hasPendingDeferredSibling(forRawIndex: rawIdx) {
+                    // Sibling cards in this run are still finishing their running look: hold
+                    // briefly so the whole run folds above the prose in one motion.
+                    if inUse {
+                        holdOpen(item.id, now: now)
+                    } else {
+                        heldOpenIDs.insert(item.id)
+                        if heldFoldToken == 0 {
+                            armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
+                        }
+                    }
+                    settlesLive = false
+                } else if let rawIdx = existingRawIdx {
+                    // No more deferred siblings in this non-tail run: fold any waiting non-in-use
+                    // siblings immediately (even if this card itself is `inUse` and stays open).
+                    for heldID in Array(heldOpenIDs) {
+                        guard let heldIdx = rawItemIndexByID[heldID],
+                              areInSameToolRun(rawIdx, heldIdx),
+                              !isInUse(rawItem: rawItems[heldIdx])
+                        else { continue }
+                        removeHeldOpen(heldID)
+                        foldingBatchIDs.append(heldID)
+                    }
+                    if inUse {
+                        holdOpen(item.id, now: now)
+                        settlesLive = false
+                    } else if !foldingBatchIDs.isEmpty {
+                        foldingBatchIDs.append(item.id)
+                    }
+                    if !foldingBatchIDs.isEmpty {
+                        foldingBatchIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
+                    }
+                } else if inUse {
+                    holdOpen(item.id, now: now)
                     settlesLive = false
                 }
             }
         }
 
-        // Capture a visual snapshot right before a live active tool/diff folds into a collapsed group.
-        let foldSnapshot: FoldSnapshot? = (groupTools && settlesLive && !settlesInExpandedGroup)
-            ? captureFoldSnapshot(for: item.id)
-            : nil
+        // Capture a visual snapshot right before a live active tool/diff (or waiting batch)
+        // folds into a collapsed group.
+        let foldSnapshot: FoldSnapshot? = if groupTools, !settlesInExpandedGroup {
+            if !foldingBatchIDs.isEmpty {
+                captureFoldSnapshot(forRawItemIDs: foldingBatchIDs)
+            } else if settlesLive {
+                captureFoldSnapshot(for: item.id)
+            } else {
+                nil
+            }
+        } else {
+            nil
+        }
 
         // Update canonical `rawItems`.
         let finalRawIdx: Int
@@ -1891,10 +2277,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Hidden thinking makes display indices differ from raw ones, so positional inserts re-project.
         // Anything folded into a group (a window's nested delegate, say) re-projects, so the
         // group's summary sees the change even while its own row is shown expanded.
-        // A new tool row can demote the message above it, and a sub-agent call can fold into
-        // its run's pill once it settles, so both always re-project.
-        let needsProjection = (demoteNotes && existingRawIdx == nil && (item.kind == .tool || item.kind == .diff))
-            || (groupTools && PCodeToolGrouper.isFoldableDelegate(item))
+        // A new tool-like row can demote the message above it, so it always re-projects.
+        let needsProjection = demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item)
         if (!groupTools && !demoteNotes && (insertAt == nil || showThinking))
             || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
                 && groupIDByRawItemID[item.id] == nil
@@ -1908,7 +2292,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let revealIDs: Set<String> = (reveal && existingRawIdx == nil) ? [item.id] : []
         let pulseRawID: String? = (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item))
             ? item.id
-            : nil
+            : foldingBatchIDs.last
         let parentSettledWithChildren = reveal && hasRawNestedChildren && wasActiveBefore && !isActiveAfter
         // If a parent settled before its last running nested child, animate the shift when
         // that child settles and collapses the nested group's 1-line preview.
@@ -1917,7 +2301,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             revealNewIDs: revealIDs,
             foldSnapshot: foldSnapshot,
             pulseForRawItemID: pulseRawID,
-            animateShift: (settlesLive && !settlesInExpandedGroup) || parentSettledWithChildren || nestedSettledLive)
+            animateShift: (settlesLive && !settlesInExpandedGroup) || !foldingBatchIDs.isEmpty || parentSettledWithChildren || nestedSettledLive)
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
     }
 
@@ -1943,43 +2327,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         var firstID = item.id
         var scan = idx - 1
-        var sawChild = false
-        var hadInvalidChild = false
         while scan >= 0 {
             let candidate = rawItems[scan]
             if !showThinking && candidate.kind == .thinking {
                 scan -= 1
                 continue
             }
-            // Skip nested calls of a finished parent folded into the same run, mirroring `memberEnd`.
-            if candidate.depth > runDepth {
-                sawChild = true
-                let isToolOrDiff: Bool = {
-                    switch candidate.payload {
-                    case .tool, .diff: return true
-                    default: return false
-                    }
-                }()
-                if !isToolOrDiff || PCodeToolGrouper.isActive(candidate) {
-                    hadInvalidChild = true
-                }
-                scan -= 1
-                continue
-            }
-            guard candidate.depth == runDepth else { break }
-            if sawChild {
-                guard case .tool(let call, _) = candidate.payload,
-                      !call.isBackgroundJob,
-                      !PCodeToolGrouper.isActive(candidate),
-                      !hadInvalidChild
-                else { break }
-                sawChild = false
-                hadInvalidChild = false
-            } else {
-                let canJoin = PCodeToolGrouper.isGroupable(candidate)
-                    || (PCodeToolGrouper.isFoldableDelegate(candidate) && !PCodeToolGrouper.isActive(candidate))
-                guard canJoin else { break }
-            }
+            guard candidate.depth == runDepth, PCodeToolGrouper.isGroupable(candidate) else { break }
             firstID = candidate.id
             scan -= 1
         }
@@ -1993,70 +2347,58 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             hideThinking: !showThinking,
             expandedGroupIDs: expandedGroupIDs,
             absorbPulses: absorbPulseByGroupID,
-            heldOpenIDs: Set(heldOpenTokens.keys),
+            heldOpenIDs: heldOpenIDs,
             demoteNotes: demoteNotes,
             expandedNoteIDs: expandedNoteIDs)
     }
 
-    /// Fold a held-open card into its group once its minimum time on screen is up.
-    /// A card the user has expanded or selected text in waits another round rather than
-    /// vanishing into the pill under them.
-    private func scheduleHeldFold(rawItemID: String, after delay: CFTimeInterval) {
-        nextHoldToken &+= 1
-        let token = nextHoldToken
-        heldOpenTokens[rawItemID] = token
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.heldOpenTokens[rawItemID] == token else { return }
-            guard let rawIdx = self.rawItemIndexByID[rawItemID], self.groupTools else {
-                self.heldOpenTokens.removeValue(forKey: rawItemID)
-                return
-            }
-            if self.isRawItemInExpandedGroup(rawIndex: rawIdx) {
-                self.heldOpenTokens.removeValue(forKey: rawItemID)
-                return
-            }
-            if self.isInUse(rawItem: self.rawItems[rawIdx]) {
-                self.scheduleHeldFold(rawItemID: rawItemID, after: self.minimumLiveCardSeconds)
-                return
-            }
-            self.heldOpenTokens.removeValue(forKey: rawItemID)
-            let snapshot = self.captureFoldSnapshot(for: rawItemID)
-            self.syncProjectedItems(
-                revealNewIDs: [],
-                foldSnapshot: snapshot,
-                pulseForRawItemID: rawItemID,
-                animateShift: true)
-        }
-    }
-
-    /// Synchronously folds any held-open tool cards that aren't currently expanded or selected,
-    /// so prose streaming below never jumps upward seconds later when `minimumLiveCardSeconds` expires.
+    /// Fold every held-open card into its group, in one motion: the batch's fold timer ran
+    /// out, or prose is about to stream below (which must not jump upward seconds later) or
+    /// the turn ended. A card the reader has expanded or selected text in stays, and is
+    /// looked at again later, rather than vanishing into the pill under them.
     func flushHeldOpenToolFolds() {
-        guard !heldOpenTokens.isEmpty, groupTools else { return }
-        var flushedIDs: [String] = []
-        for rawItemID in Array(heldOpenTokens.keys) {
+        heldFoldToken = 0
+        guard !heldOpenIDs.isEmpty else {
+            heldBatchStartedAt = nil
+            return
+        }
+        guard groupTools else {
+            heldOpenIDs.removeAll(keepingCapacity: false)
+            heldBatchStartedAt = nil
+            return
+        }
+        var foldingIDs: [String] = []
+        for rawItemID in Array(heldOpenIDs) {
             if let rawIdx = rawItemIndexByID[rawItemID],
                rawItems.indices.contains(rawIdx)
             {
                 if isRawItemInExpandedGroup(rawIndex: rawIdx) {
-                    heldOpenTokens.removeValue(forKey: rawItemID)
+                    heldOpenIDs.remove(rawItemID)
                     continue
                 }
                 if isInUse(rawItem: rawItems[rawIdx]) {
                     continue
                 }
             }
-            heldOpenTokens.removeValue(forKey: rawItemID)
-            flushedIDs.append(rawItemID)
+            heldOpenIDs.remove(rawItemID)
+            foldingIDs.append(rawItemID)
         }
-        guard !flushedIDs.isEmpty else { return }
-        flushedIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
-        let targetID = flushedIDs.last
-        let snapshot = targetID.flatMap { captureFoldSnapshot(for: $0) }
+        if heldOpenIDs.isEmpty {
+            heldBatchStartedAt = nil
+        } else if minimumLiveCardSeconds > 0 {
+            // Cards in use: a new batch of their own, checked again in a while.
+            heldBatchStartedAt = CACurrentMediaTime()
+            armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
+        } else {
+            heldOpenIDs.removeAll(keepingCapacity: false)
+            heldBatchStartedAt = nil
+        }
+        guard !foldingIDs.isEmpty else { return }
+        foldingIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
         syncProjectedItems(
             revealNewIDs: [],
-            foldSnapshot: snapshot,
-            pulseForRawItemID: targetID,
+            foldSnapshot: captureFoldSnapshot(forRawItemIDs: foldingIDs),
+            pulseForRawItemID: foldingIDs.last,
             animateShift: true)
     }
 
@@ -2142,6 +2484,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               lhs.depth == rhs.depth,
               abs(lhs.spacingAfter - rhs.spacingAfter) < 0.001
         else { return false }
+        if case .tool(let aCall, let aExp) = lhs.payload, case .tool(let bCall, let bExp) = rhs.payload {
+            return aExp == bExp && aCall == bCall
+        }
         if case .toolGroup(let a) = lhs.payload, case .toolGroup(let b) = rhs.payload {
             return a == b
         }
@@ -2175,6 +2520,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let oldItems = items
         let oldNarrationMap = narrationIDByRawItemID
         var newItems = projection.items
+        holdTickers(in: &newItems)
         Self.normalizeStackedToolSpacings(&newItems)
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
@@ -2457,6 +2803,71 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// Keep each one-line ticker (a sub-agent row's, a nested group's window) on what it
+    /// shows until that has been up for `minimumRunningLookSeconds`, then let it jump to
+    /// whatever is current. A sub-agent can make a dozen calls a second, and a line
+    /// rewritten that fast cannot be read; counts and state on the row stay current.
+    private func holdTickers(in projected: inout [PCodeTranscriptItem]) {
+        guard window != nil, minimumRunningLookSeconds > 0 else {
+            tickerDwellByRowID.removeAll(keepingCapacity: false)
+            return
+        }
+        let now = CACurrentMediaTime()
+        var liveRowIDs: Set<String> = []
+        var nextChange: CFTimeInterval?
+        for index in projected.indices {
+            let row = projected[index]
+            let current: String
+            switch row.payload {
+            case .tool(let call, _):
+                guard let ticker = call.nestedSummary?.activeTicker else { continue }
+                current = ticker
+            case .toolGroup(let group):
+                guard group.windowRows == 1, let entry = group.windowEntries.first else { continue }
+                current = entry.id
+            default:
+                continue
+            }
+            liveRowIDs.insert(row.id)
+            guard let dwell = tickerDwellByRowID[row.id] else {
+                tickerDwellByRowID[row.id] = TickerDwell(shown: current, since: now)
+                continue
+            }
+            guard dwell.shown != current else { continue }
+            let until = dwell.since + minimumRunningLookSeconds
+            guard now < until, let held = Self.row(row, holdingTicker: dwell.shown) else {
+                tickerDwellByRowID[row.id] = TickerDwell(shown: current, since: now)
+                continue
+            }
+            projected[index] = held
+            nextChange = min(nextChange ?? until, until)
+        }
+        tickerDwellByRowID = tickerDwellByRowID.filter { liveRowIDs.contains($0.key) }
+        guard let nextChange else { return }
+        tickerRefreshToken &+= 1
+        let token = tickerRefreshToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, nextChange - now)) { [weak self] in
+            guard let self, self.tickerRefreshToken == token else { return }
+            self.syncProjectedItems(revealNewIDs: [], foldSnapshot: nil)
+        }
+    }
+
+    /// `row` still showing `shown` on its ticker, or nil when it no longer can (the call a
+    /// window was showing is gone).
+    private static func row(_ row: PCodeTranscriptItem, holdingTicker shown: String) -> PCodeTranscriptItem? {
+        switch row.payload {
+        case .tool(let call, let isExpanded):
+            guard let summary = call.nestedSummary else { return nil }
+            return row.withPayload(
+                .tool(call.withNestedSummary(summary.withActiveTicker(shown)), isExpanded: isExpanded))
+        case .toolGroup(let group):
+            guard group.entries.contains(where: { $0.id == shown }) else { return nil }
+            return row.withPayload(.toolGroup(group.pinningWindowEntry(shown)))
+        default:
+            return nil
+        }
+    }
+
     private static var collapseAnimationDuration: CFTimeInterval {
         PCodeMotion.scaled(PCodeMotion.foldDuration)
     }
@@ -2624,6 +3035,34 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// Put `item` where the row `oldID` is, in one step: the row changes identity (an edit
+    /// preview becoming its call's row) without an instant where it is gone.
+    func replaceItem(id oldID: String, with item: PCodeTranscriptItem) {
+        guard oldID != item.id, let rawIdx = rawItemIndexByID[oldID], rawItemIndexByID[item.id] == nil else {
+            upsertItem(item, reveal: false)
+            return
+        }
+        guard groupTools || demoteNotes else {
+            let shownSince = activeSinceByRawID[oldID]
+            removeItem(id: oldID)
+            upsertItem(item, insertAt: rawIdx, reveal: false)
+            if PCodeToolGrouper.isActive(item), let shownSince {
+                activeSinceByRawID[item.id] = shownSince
+            }
+            return
+        }
+        rawItems[rawIdx] = item
+        rebuildRawItemIndexMap()
+        // The row has been showing all along: its running look counts from the old row's start.
+        let shownSince = activeSinceByRawID.removeValue(forKey: oldID)
+        if PCodeToolGrouper.isActive(item) {
+            activeSinceByRawID[item.id] = shownSince ?? CACurrentMediaTime()
+        }
+        removeHeldOpen(oldID)
+        deferredSettles.removeValue(forKey: oldID)
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+    }
+
     /// Remove an item by stable `id`, recycling its mounted view and updating layout.
     func removeItem(id: String) {
         if let rawIdx = rawItemIndexByID[id] {
@@ -2631,7 +3070,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             rebuildRawItemIndexMap()
         }
         activeSinceByRawID.removeValue(forKey: id)
-        heldOpenTokens.removeValue(forKey: id)
+        removeHeldOpen(id)
+        deferredSettles.removeValue(forKey: id)
         if groupTools || demoteNotes {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
             return
@@ -2670,19 +3110,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         reveal: Bool = true,
         isMainTurn: Bool = true,
         label: String = "",
-        fromSide: Bool = false
+        fromSide: Bool = false,
+        promptSource: String = ""
     ) {
         finishStreamingMessage(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
-        let resolvedLabel = !label.isEmpty ? label : (isSide ? "/btw" : "")
+        let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
+        let resolvedLabel = !label.isEmpty
+            ? label
+            : (isSide ? "/btw" : PCodeTranscriptItem.promptLabel(forSource: resolvedSource))
         let item = PCodeTranscriptItem(
             id: "stream-turn-\(streamingTurnCounter)-prompt",
             payload: .prompt(label: resolvedLabel, text: prompt, isSide: isSide),
             spacingAfter: 12,
             turnID: turnID,
             isMainTurnPrompt: isMainTurn && !isSide,
-            fromSide: fromSide)
+            promptSource: resolvedSource)
         if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
             cancelResumingDwellTimer()
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
@@ -3108,6 +3552,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         reveal: Bool = true,
         suppressStatusBadge: Bool = false
     ) {
+        flushDeferredSettles()
         flushHeldOpenToolFolds()
         finishStreamingMessage(reveal: reveal)
         let answer = lastTurnAnswer
@@ -3213,11 +3658,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// Re-pin to bottom and scroll immediately (used by the floating "Jump to bottom" pill).
-    func scrollToBottomAndPin() {
+    /// Re-pin to bottom and scroll immediately. `byReader` (the floating "Jump to bottom"
+    /// pill) resumes following even in a paused pane, so the pill doesn't come straight back
+    /// with the next row that grows below the fold; programmatic calls leave it `.pausedAway`.
+    func scrollToBottomAndPin(byReader: Bool = false) {
         cancelResumingDwellTimer()
         resetSmoothGlide()
-        stickyBottom.pinToBottom(isPaneActive: isPaneActive)
+        stickyBottom.pinToBottom(isPaneActive: byReader || isPaneActive)
         setHasUnreadStreamingContent(false)
         settlingAtTrueBottom {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
@@ -3421,18 +3868,33 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         newDividerScrollPending = false
         newDividerWantsScroll = false
 
-        // A call inside a finished sub-agent folded into a pill sits two levels down: the
-        // pill opens onto the sub-agent's own nested group, which opens onto the call.
+        // Expand owning tool groups or parent sub-agent rows until the target is mounted.
         var expansions = 0
         while itemIndexByID[targetID] == nil,
               expansions < 3,
               rawItemIndexByID[targetID] != nil,
-              let groupID = groupIDByRawItemID[targetID],
-              !expandedGroupIDs.contains(groupID)
+              let ownerID = groupIDByRawItemID[targetID]
         {
-            expandedGroupIDs.insert(groupID)
-            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
-            expansions += 1
+            if let rawOwnerIdx = rawItemIndexByID[ownerID],
+               rawItems.indices.contains(rawOwnerIdx),
+               case .tool(let ownerCall, let ownerExpanded) = rawItems[rawOwnerIdx].payload
+            {
+                guard !ownerExpanded else { break }
+                rawItems[rawOwnerIdx] = PCodeTranscriptItem(
+                    id: ownerID,
+                    payload: .tool(ownerCall, isExpanded: true),
+                    spacingAfter: rawItems[rawOwnerIdx].spacingAfter,
+                    revision: rawItems[rawOwnerIdx].revision &+ 1,
+                    depth: rawItems[rawOwnerIdx].depth)
+                syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+                expansions += 1
+            } else if !expandedGroupIDs.contains(ownerID) {
+                expandedGroupIDs.insert(ownerID)
+                syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+                expansions += 1
+            } else {
+                break
+            }
         }
 
         guard let index = itemIndexByID[targetID] else { return false }
@@ -3521,10 +3983,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Update whether this pane is currently focused and visible to the user.
     /// Leaving freezes auto-scrolling in place; returning enters a brief dwell before gently
     /// resuming if unread content accumulated below the fold.
-    func setPaneActive(_ active: Bool) {
-        guard active != isPaneActive else { return }
-        isPaneActive = active
+    /// `forcePause` pauses a pane that the reader manually re-pinned while inactive when its
+    /// visibility or coverage worsens (e.g. window minimized/occluded, view hidden, or covered).
+    func setPaneActive(_ active: Bool, forcePause: Bool = false) {
         if !active {
+            let changed = isPaneActive
+            isPaneActive = false
+            guard changed || forcePause else { return }
             cancelResumingDwellTimer()
             let wasFollowing = (stickyBottom.mode == .pinnedToBottom || stickyBottom.mode == .resumingDwell)
             stickyBottom.didLeavePane()
@@ -3537,6 +4002,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return
         }
+        guard !isPaneActive else { return }
+        isPaneActive = true
 
         guard stickyBottom.mode == .pausedAway else { return }
         completeAllReveals()
@@ -3807,12 +4274,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func handleDidEndLiveScroll() {
         guard let scrollView = enclosingScrollView else { return }
         let dist = distanceFromBottom(in: scrollView)
-        stickyBottom.didEndLiveScroll(
-            distanceFromBottom: dist,
-            isPaneActive: isPaneActive)
-        if stickyBottom.mode == .pinnedToBottom
-            || (stickyBottom.mode == .pausedAway && dist <= stickyBottom.bottomThreshold)
-        {
+        stickyBottom.didEndLiveScroll(distanceFromBottom: dist)
+        if stickyBottom.mode == .pinnedToBottom {
             setHasUnreadStreamingContent(false)
         } else {
             refreshJumpToBottomVisibility()
@@ -3841,17 +4304,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if stickyBottom.isLiveScrolling {
                 stickyBottom.didLiveScroll(distanceFromBottom: dist, movedUpward: movedUp)
             } else {
+                // Only re-pin an inactive pane for genuine reader scroll wheel input, not AppKit
+                // clip clamping when the window grows or a bottom shell closes.
+                let canRePin = isPaneActive || NSApp?.currentEvent?.type == .scrollWheel
                 stickyBottom.didLegacyWheelScroll(
                     distanceFromBottom: dist,
                     movedUpward: movedUp,
-                    isPaneActive: isPaneActive)
+                    isPaneActive: canRePin)
                 if !movedUp && smoothGlide.isActive {
                     smoothGlide.clampToRemaining(dist)
                     notifyGlideActiveIfNeeded()
                 }
-                if stickyBottom.mode == .pinnedToBottom
-                    || (stickyBottom.mode == .pausedAway && dist <= stickyBottom.bottomThreshold)
-                {
+                if stickyBottom.mode == .pinnedToBottom {
                     setHasUnreadStreamingContent(false)
                 }
             }
@@ -4226,9 +4690,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(let call, let isExpanded):
-            // Sub-agent cards stand on their own rounded silhouette instead of fusing
-            // flat against neighboring regular tool pills.
-            return !isExpanded && !call.isDelegate
+            // Sub-agent cards and background jobs keep their own standalone silhouette instead
+            // of fusing flush against neighboring regular tool pills (so settling a background
+            // job in place never restores spacing and shifts later scrollback).
+            return !isExpanded && !call.isDelegate && !call.isBackgroundJob
         case .diff(_, let isExpanded):
             return !isExpanded
         case .toolGroup(let payload):
@@ -4326,7 +4791,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case (let view as PCodePromptRowView, .prompt(let label, let text, let isSide)):
             view.pasteboard = pasteboard
             let sideTint = isSide || item.fromSide
-            let attr = cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: sideTint)
+            let attr = cachedPromptAttributedString(
+                for: item.id,
+                label: label,
+                text: text,
+                isSide: sideTint,
+                promptSource: item.promptSource)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
             let actions = isSide ? nil : buildTurnRowActions(forItemAt: index)
             let siblings = isSide ? nil : buildPromptSiblingActions(for: item.turnID)
@@ -4409,7 +4879,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                       let ref = PCodeReadFileReference.parse(detail: call.detail),
                       let onInspectFile {
                 inspectAction = { onInspectFile(ref.path, ref.startLine, ref.endLine) }
-            } else if call.isShellLike && !call.isDelegate, let onInspectCommand {
+            } else if PCodeInspectorCommandsStore.isActivityTool(
+                name: call.name,
+                command: call.command,
+                toolKind: call.toolKind,
+                isBackgroundJob: call.isBackgroundJob
+            ), let onInspectCommand {
                 inspectAction = { onInspectCommand(rawCallID, call.command) }
             } else {
                 inspectAction = nil
@@ -4454,12 +4929,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             } else if let onInspectCommand {
                 let targetEntry = payload.entries.last(where: { entry in
                     if case .tool(let call) = entry.content {
-                        return call.isShellLike && !call.isDelegate && (call.failed || call.exitedNonZero)
+                        return PCodeInspectorCommandsStore.isActivityTool(
+                            name: call.name,
+                            command: call.command,
+                            toolKind: call.toolKind,
+                            isBackgroundJob: call.isBackgroundJob
+                        ) && (call.failed || call.exitedNonZero)
                     }
                     return false
                 }) ?? payload.entries.last(where: { entry in
                     if case .tool(let call) = entry.content {
-                        return call.isShellLike && !call.isDelegate
+                        return PCodeInspectorCommandsStore.isActivityTool(
+                            name: call.name,
+                            command: call.command,
+                            toolKind: call.toolKind,
+                            isBackgroundJob: call.isBackgroundJob
+                        )
                     }
                     return false
                 })
@@ -4612,9 +5097,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             unpinFromBottom()
             expandedGroupIDs.insert(id)
             // Any held-open settled rows in this run immediately join the expanded group,
-            // so cancel their pending fold timers to avoid wasted snapshot work later.
-            for rawItemID in Array(heldOpenTokens.keys) where isRawItemInExpandedGroup(rawIndex: rawItemIndexByID[rawItemID]) {
-                heldOpenTokens.removeValue(forKey: rawItemID)
+            // so they no longer wait to fold.
+            for rawItemID in Array(heldOpenIDs) where isRawItemInExpandedGroup(rawIndex: rawItemIndexByID[rawItemID]) {
+                removeHeldOpen(rawItemID)
             }
         } else {
             collapseSnapshot = captureCollapseSnapshot(forGroupID: id, entries: payload.entries)
@@ -4648,26 +5133,41 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         notifySearchContentWillChange()
         removeAttributedCache(for: id)
+        var rawHasNestedChildren = false
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
+            let parentDepth = rawItems[rawIdx].depth
+            rawHasNestedChildren = (rawIdx + 1) < rawItems.count && rawItems[rawIdx + 1].depth > parentDepth
             rawItems[rawIdx] = PCodeTranscriptItem(
                 id: id,
-                payload: .tool(call, isExpanded: !isExpanded),
+                payload: .tool(call.withNestedSummary(nil), isExpanded: !isExpanded),
                 spacingAfter: rawItems[rawIdx].spacingAfter,
                 revision: rawItems[rawIdx].revision &+ 1,
-                depth: rawItems[rawIdx].depth)
+                depth: parentDepth)
         }
-        items[index] = PCodeTranscriptItem(
-            id: id,
-            payload: .tool(call, isExpanded: !isExpanded),
-            spacingAfter: items[index].spacingAfter,
-            revision: items[index].revision &+ 1,
-            depth: items[index].depth)
-        syncStackedToolSpacing(around: index)
-        invalidateSearchIndex()
-        mountViews(in: pcodeClipViewportRect)
+        let updatedIndex: Int
+        if groupTools && call.isDelegate && rawHasNestedChildren {
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+            updatedIndex = itemIndexByID[id] ?? index
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+        } else {
+            items[index] = PCodeTranscriptItem(
+                id: id,
+                payload: .tool(call, isExpanded: !isExpanded),
+                spacingAfter: items[index].spacingAfter,
+                revision: items[index].revision &+ 1,
+                depth: items[index].depth)
+            syncStackedToolSpacing(around: index)
+            invalidateSearchIndex()
+            mountViews(in: pcodeClipViewportRect)
+            updatedIndex = index
+        }
+        if let proxy = accessibilityRowProxies[id], items.indices.contains(updatedIndex) {
+            let meta = accessibilityMetadata(for: items[updatedIndex])
+            proxy.setAccessibilityLabel(meta.label)
+        }
         // If collapsing a long tool card from its bottom button, unpin and keep its top visible.
-        if isExpanded, let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(index) {
-            let entry = layoutEngine.entries[index]
+        if isExpanded, let scrollView = enclosingScrollView, layoutEngine.entries.indices.contains(updatedIndex) {
+            let entry = layoutEngine.entries[updatedIndex]
             let vis = scrollView.documentVisibleRect
             if entry.yOffset < vis.minY {
                 unpinFromBottom()
@@ -5751,7 +6251,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 referenceDefinitions: refDefs,
                 indent: indent).string
         case .prompt(let label, let text, let isSide):
-            return cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: isSide || item.fromSide).string
+            return cachedPromptAttributedString(
+                for: item.id,
+                label: label,
+                text: text,
+                isSide: isSide || item.fromSide,
+                promptSource: item.promptSource).string
         case .codeBlock(_, let code, _, _, _, _):
             return code
         case .table(let table):
@@ -5863,7 +6368,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .toolGroup(let payload):
             let rows = payload.windowEntries.count
             guard rows > 0 else {
-                return PCodeToolGroupCardView.isQuiet(payload)
+                return PCodeToolGroupCardView.usesQuietHeight(payload)
                     ? PCodeToolGroupCardView.quietRowHeight
                     : PCodeToolGroupCardView.rowHeight
             }
@@ -5878,7 +6383,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .answerActions: return PCodeAnswerActionsRowView.rowHeight
         case .narration(let note): return PCodeNarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
-            let lines = max(1, min(12, text.count / 68 + 1))
+            let newlineLines = text.reduce(1) { $0 + ($1.isNewline ? 1 : 0) }
+            let wrappedLines = text.count / 68 + 1
+            let lines = max(1, min(28, max(newlineLines, wrappedLines)))
             let siblingExtra: CGFloat = (!isSide && item.turnID.flatMap({ treeSnapshot.siblingInfoByTurnID[$0] }) != nil)
                 ? (PCodePromptRowView.siblingBarGap + PCodePromptRowView.siblingBarHeight)
                 : 0
@@ -5927,21 +6434,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         label: String,
         text: String,
-        isSide: Bool
+        isSide: Bool,
+        promptSource: String = ""
     ) -> NSAttributedString {
         if let cached = attributedCache[id] {
             return cached
         }
+        let usesMarkdown = PCodeTranscriptItem.usesMarkdown(forSource: promptSource)
         let labelStyle = NSMutableParagraphStyle()
         let labelLineHeight = typography.lineHeight(scale: 0.82)
         labelStyle.minimumLineHeight = labelLineHeight
         labelStyle.maximumLineHeight = labelLineHeight
-        labelStyle.paragraphSpacing = 2
-
-        let paragraph = NSMutableParagraphStyle()
-        let lineHeight = typography.lineHeight()
-        paragraph.minimumLineHeight = lineHeight
-        paragraph.maximumLineHeight = lineHeight
+        labelStyle.paragraphSpacing = usesMarkdown ? 4 : 2
 
         var trimmedText = text
         while trimmedText.last?.isNewline == true {
@@ -5955,7 +6459,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             .paragraphStyle: labelStyle,
         ]
         // Main prompts carry no label: the card and accent bar already say
-        // whose turn it is. A `/btw` inline in the main transcript keeps one
+        // whose turn it is. A `/btw` inline or agent-authored handoff keeps one
         // to set it apart; the /btw drawer's own prompts drop it.
         if trimmedText.isEmpty {
             out.append(NSAttributedString(string: label, attributes: labelAttrs))
@@ -5963,12 +6467,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if !label.isEmpty {
                 out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
             }
-            let bodyAttrs: [NSAttributedString.Key: Any] = [
-                .font: typography.proseNSFont(weight: promptStyle.bodyWeight(base: typography.weight)),
-                .foregroundColor: theme.foreground,
-                .paragraphStyle: paragraph,
-            ]
-            out.append(NSAttributedString(string: trimmedText, attributes: bodyAttrs))
+            let baseWeight = promptStyle.bodyWeight(base: typography.weight)
+            // Slightly stronger pill fill on tinted prompt bands/washes so inline code stays crisp.
+            let codePillFill: NSColor = promptStyle == .bar
+                ? theme.inlineCodeFill
+                : (theme.isDark
+                    ? NSColor.white.withAlphaComponent(0.085)
+                    : NSColor.black.withAlphaComponent(0.075))
+            if usesMarkdown {
+                out.append(PCodeTranscriptMarkdown.attributedString(
+                    forPromptMarkdown: trimmedText,
+                    typography: typography,
+                    theme: theme,
+                    baseWeight: baseWeight,
+                    inlineCodeFill: codePillFill))
+            } else {
+                out.append(PCodeTranscriptMarkdown.attributedString(
+                    forHumanPrompt: trimmedText,
+                    typography: typography,
+                    theme: theme,
+                    baseWeight: baseWeight,
+                    inlineCodeFill: codePillFill))
+            }
         }
         storeAttributedCache(out, for: id)
         return out
@@ -6224,10 +6744,40 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// Optional predicate gating `⌘F`/`⌘G`/`⌘⇧G` so the scroll view never steals shortcuts
     /// from overlays, `/btw` drawer, or the `⌘J` bottom shell.
     var canHandleFindShortcut: (() -> Bool)?
-    /// Whether this pane is currently the focused, visible pane in the key window.
-    /// When set, `PCodeTranscriptScrollView` observes window/responder/visibility changes
-    /// and forwards active transitions to `transcriptDocumentView.setPaneActive(_:)`.
+    /// Whether this pane is currently active (shorthand provider for callers/tests that do not
+    /// distinguish visibility from coverage; `paneActivityProvider` takes precedence when set).
     var isPaneActiveProvider: (() -> Bool)?
+    /// Full visibility/coverage/activity provider (see `evaluatePaneActivity`).
+    /// When set, `PCodeTranscriptScrollView` observes window/responder/visibility changes
+    /// and forwards transitions to `transcriptDocumentView.setPaneActive(_:forcePause:)`.
+    var paneActivityProvider: (() -> PCodePaneActivity)?
+    private var lastPaneActivity: PCodePaneActivity?
+    /// What pauses this transcript's bottom-following: focus, or only being covered.
+    var pausePolicy: PCodeTranscriptPausePolicy = .focus {
+        didSet {
+            guard pausePolicy != oldValue else { return }
+            refreshPaneActiveState()
+        }
+    }
+
+    /// The standard activity check for a session pane: visibility, coverage, and `pausePolicy`.
+    /// `input` is the pane's composer, which counts as focus inside the pane.
+    func evaluatePaneActivity(input: NSView?) -> PCodePaneActivity {
+        guard !isHiddenOrHasHiddenAncestor, let window else {
+            return PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false)
+        }
+        var focusInPane = false
+        if let responder = window.firstResponder as? NSView {
+            focusInPane = responder === self || responder.isDescendant(of: self)
+                || input.map { responder === $0 || responder.isDescendant(of: $0) } ?? false
+        }
+        let hasAppModal = NSApp?.modalWindow != nil && NSApp?.modalWindow !== window
+        return pausePolicy.evaluate(
+            onScreen: !window.isMiniaturized && window.occlusionState.contains(.visible),
+            isKeyWindow: window.isKeyWindow,
+            hasAttachedSheet: window.attachedSheet != nil || hasAppModal,
+            focusInPane: focusInPane)
+    }
     /// Whether the docked composer has a selection of its own (it then keeps Cmd+C).
     var composerHasSelection: (() -> Bool)?
     /// Maps the app's typography before the rows use it (an inspector card draws smaller).
@@ -6426,6 +6976,12 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                 self?.teardownWindowObservers()
                 self?.refreshPaneActiveState()
             })
+            // `attachedSheet` is only set once the sheet is up, so look again on the next turn.
+            for name in [NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
+                windowObservers.append(nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.scheduleRefreshPaneActiveState()
+                })
+            }
             firstResponderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
                 self?.scheduleRefreshPaneActiveState()
             }
@@ -6445,8 +7001,22 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
     func refreshPaneActiveState() {
         pendingPaneActiveRefresh = false
-        guard let provider = isPaneActiveProvider else { return }
-        transcriptDocumentView.setPaneActive(provider())
+        let activity: PCodePaneActivity
+        if let provider = paneActivityProvider {
+            activity = provider()
+        } else if let provider = isPaneActiveProvider {
+            let active = provider()
+            activity = PCodePaneActivity(isActive: active, isOnScreen: active, isCovered: false)
+        } else {
+            return
+        }
+        let previous = lastPaneActivity
+        lastPaneActivity = activity
+        let lostVisibility = (previous?.isOnScreen ?? true) && !activity.isOnScreen
+        let becameCovered = !(previous?.isCovered ?? false) && activity.isCovered
+        transcriptDocumentView.setPaneActive(
+            activity.isActive,
+            forcePause: lostVisibility || becameCovered)
     }
 
     private func scheduleRefreshPaneActiveState() {
@@ -6482,7 +7052,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     }
 
     @objc private func jumpToBottomPressed() {
-        transcriptDocumentView.scrollToBottomAndPin()
+        transcriptDocumentView.scrollToBottomAndPin(byReader: true)
         transcriptDocumentView.onUserScrolledToEnd?()
     }
 

@@ -302,4 +302,6 @@ def test_the_script_is_displayed_like_run_code(tmp_path):
             kind="code",
         )
     ]
-    assert stream.update(FunctionToolCallEvent(part=end_part)) == [EditPreview("edit-preview:0")]
+    assert stream.update(FunctionToolCallEvent(part=end_part)) == [
+        EditPreview("edit-preview:0", successor="a")
+    ]

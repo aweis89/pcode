@@ -51,12 +51,15 @@ class StreamingEditPreview:
             self.parts[index] = deepcopy(event.part)
         elif isinstance(event, (FunctionToolCallEvent, FunctionToolResultEvent)):
             call_id = event.part.tool_call_id
+            # A call that is about to run takes its preview over; a result
+            # for one still shown just ends it.
+            successor = call_id if isinstance(event, FunctionToolCallEvent) else ""
             for index, part in list(self.parts.items()):
                 if part.tool_call_id == call_id:
                     self.parts.pop(index)
                     self.updated.pop(index, None)
                     if self.shown.pop(index, None) is not None:
-                        clear.append(EditPreview(f"edit-preview:{index}"))
+                        clear.append(EditPreview(f"edit-preview:{index}", successor=successor))
             return clear
         else:
             return clear

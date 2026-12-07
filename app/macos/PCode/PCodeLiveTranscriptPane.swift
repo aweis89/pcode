@@ -405,9 +405,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// The echoed text of a host event that draws a user row, if any.
     static func echoedPrompt(_ event: PCodeHostEvent) -> String? {
         switch event {
-        case .turnStarted(let prompt, let isSide, _, let continuation, let source) where !isSide && continuation == nil && source != "side":
+        case .turnStarted(let prompt, let isSide, _, let continuation, let source) where !isSide && continuation == nil && source.isEmpty:
             return prompt
-        case .user(let text, let source) where source != "side": return text
+        case .user(let text, let source) where source.isEmpty: return text
         default: return nil
         }
     }
@@ -673,7 +673,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             switch event {
             case .editCompleted(let callID, _, _, _, _, _, _, _):
                 if !callID.isEmpty { completedIDs.insert(callID) }
-            case .toolStarted(let callID, _, let name, _, _, _, let arguments, _, _, _):
+            case .toolStarted(let callID, _, let name, _, _, _, let arguments, _, _, _, _, _, _, _):
                 if !callID.isEmpty,
                    PCodeSessionChangesStore.isSynthesizableEditTool(name),
                    arguments.isEmpty {
@@ -1114,6 +1114,29 @@ struct PCodeJournalBranches {
     }
 }
 
+private struct PCodeTranscriptPausePolicyKey: EnvironmentKey {
+    static let defaultValue: PCodeTranscriptPausePolicy = .focus
+}
+
+/// Whether workspace-level surfaces (an overlay Conductor, Peek, modal overlays) cover the main session.
+private struct PCodeDetailCoveredKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// How live transcripts below decide they are paused (`PCodeTranscriptPausePolicy`).
+    var pcodeTranscriptPausePolicy: PCodeTranscriptPausePolicy {
+        get { self[PCodeTranscriptPausePolicyKey.self] }
+        set { self[PCodeTranscriptPausePolicyKey.self] = newValue }
+    }
+
+    /// Set by the workspace on its main session; `PCodeInspectorSplit` folds it into the policy.
+    var pcodeDetailCovered: Bool {
+        get { self[PCodeDetailCoveredKey.self] }
+        set { self[PCodeDetailCoveredKey.self] = newValue }
+    }
+}
+
 /// SwiftUI `NSViewRepresentable` hosting `PCodeTranscriptScrollView` connected to
 /// `PCodeLiveTranscriptController`.
 struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
@@ -1154,6 +1177,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         if let position = paneResolver()()?.newDividerPosition {
             scrollView.transcriptDocumentView.showNewDivider(after: position, scroll: true)
         }
+        scrollView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: scrollView)
         wireWorkspaceRecovery()
         context.coordinator.lastTheme = theme
@@ -1179,6 +1203,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
 
         nsView.bottomContentInset = bottomContentInset
         nsView.extraBottomScrollPadding = extraBottomScrollPadding
+        nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: nsView)
         wireWorkspaceRecovery()
 
@@ -1457,21 +1482,9 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             }
             return false
         }
-        scrollView.isPaneActiveProvider = { [weak scrollView] in
-            guard let scrollView,
-                  !scrollView.isHiddenOrHasHiddenAncestor,
-                  let window = scrollView.window,
-                  window.isKeyWindow,
-                  window.occlusionState.contains(.visible),
-                  let responder = window.firstResponder as? NSView
-            else { return false }
-            if responder === scrollView || responder.isDescendant(of: scrollView) {
-                return true
-            }
-            if let view = input(), responder === view || responder.isDescendant(of: view) {
-                return true
-            }
-            return false
+        scrollView.paneActivityProvider = { [weak scrollView] in
+            scrollView?.evaluatePaneActivity(input: input())
+                ?? PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false)
         }
         scrollView.refreshPaneActiveState()
     }
@@ -1773,15 +1786,13 @@ private struct PCodeTranscriptColumn: ViewModifier {
 /// it floats over scrolling transcript text.
 private struct PCodePendingPromptBubble: View {
     @EnvironmentObject var ghostty: Ghostty.App
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
     let prompt: PCodePendingPrompt
     let style: PCodePromptStyle
     let theme: PCodeTranscriptTheme
     let bodyFont: Font
     let columnWidth: CGFloat
-
-    @State private var pulse = false
 
     private var isSteering: Bool { prompt.mode == .steering }
 
@@ -1846,16 +1857,16 @@ private struct PCodePendingPromptBubble: View {
     @ViewBuilder private var label: some View {
         HStack(spacing: 5) {
             if isSteering {
-                Image(systemName: "arrow.turn.up.right")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(accentColor)
-                    .opacity(pulse ? 0.45 : 1.0)
-                    .onAppear {
-                        guard let pulseAnimation = PCodeMotion.pulse(reduceMotion: reduceMotion) else { return }
-                        withAnimation(pulseAnimation) {
-                            pulse = true
-                        }
-                    }
+                PCodePulsingSymbolRepresentable(
+                    symbolName: "arrow.turn.up.right",
+                    pointSize: 9.5,
+                    weight: .semibold,
+                    tintColor: theme.accent,
+                    minOpacity: 0.45,
+                    duration: PCodeMotion.scaled(PCodeMotion.pulseDuration),
+                    environmentOnScreen: onScreen
+                )
+                .fixedSize()
                 Text("Steering")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(accentColor)
