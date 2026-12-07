@@ -2983,11 +2983,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
     /// Output line counts by call, so the many re-configures of a card whose output has not
     /// changed (hover, clock ticks, sibling rows streaming) skip the envelope regex and the
-    /// scan. An entry is reused only while the output is the same string.
+    /// scan. An entry is reused only while the output is the same string. Entries share the
+    /// transcript's output storage; the small cap limits what a closed transcript leaves alive.
     static let outputLineCountMemo = OutputLineCountMemo()
 
     final class OutputLineCountMemo: @unchecked Sendable {
-        static let capacity = 1024
+        static let capacity = 256
 
         private struct Entry {
             let output: String

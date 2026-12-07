@@ -8036,7 +8036,7 @@ struct PCodeToolCardLineCountTests {
         return s.split(separator: "\n", omittingEmptySubsequences: false).count
     }
 
-    @Test func countLinesMatchesCharacterSplit() {
+    @Test @MainActor func countLinesMatchesCharacterSplit() {
         let samples = [
             "", "\n", "a", "a\n", "a\n\n", "\n\na", "a\nb\nc", "a\r\nb\r\nc\r\n", "a\rb\nc",
             "a\u{2028}b\nc", "é\nñ\n👍🏽\nx", "\r\n", "\r\n\n", "a\n\r\nb", "\u{85}a\nb\u{85}",
