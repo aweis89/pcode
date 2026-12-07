@@ -121,10 +121,6 @@ enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
         case .done: return "Done"
         }
     }
-
-    var isManual: Bool {
-        self == .backlog
-    }
 }
 
 /// Why a card is sitting in the "Inbox" column.
@@ -1014,7 +1010,7 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
     }
 }
 
-/// Watches each project's local task directory so Backlog, Ready, and board views update
+/// Watches each project's local task directory so Backlog and board views update
 /// immediately when the CLI, an agent, or the app writes a card.
 final class PCodeTaskWatcher: PCodeProjectFilesWatcher<PCodeTask> {
     init(root: URL? = nil) {
