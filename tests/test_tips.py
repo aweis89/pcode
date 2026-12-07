@@ -14,6 +14,7 @@ from rich.console import Console
 from pcode import ui
 from pcode.app import PreviewApp
 from pcode.commands import CommandRegistry
+from pcode.controller import TERMINAL_COMMANDS
 from pcode.preferences import save_preferences
 from pcode.tips import TIPS, capability_tips, tip_fragments
 from pcode.ui import Activity, create_prompt
@@ -30,9 +31,7 @@ def test_a_feature_tip_follows_whether_it_is_on():
     assert not any("/browser attach" in tip for tip in on)
     # On, a feature that is only status says nothing; every off wording says how to turn it on.
     assert not any("/sandbox" in tip for tip in on)
-    assert [tip.off for tip in TIPS if tip.feature] == [
-        tip for tip in off if tip.startswith("Run `/")
-    ]
+    assert all(tip.off in off for tip in TIPS if tip.feature)
     # Tips with no feature show either way.
     always = [tip.on for tip in TIPS if not tip.feature]
     assert all(tip in on and tip in off for tip in always)
@@ -132,7 +131,10 @@ def test_a_new_session_shows_a_tip_until_it_has_a_name(monkeypatch):
             now[0] += 5 * ui.TIP_SECONDS
             assert top().startswith("┌─ ✦ Run /mcp to connect")
             assert len(asked) == 3
+            # Emptying the editor does not swap it either: the wait starts again.
             session.default_buffer.text = ""
+            assert top().startswith("┌─ ✦ Run /mcp to connect")
+            now[0] += ui.TIP_SECONDS
             assert top().startswith("┌─ ✦ Second tip ─")
             # A running turn has the border; once the session has a name, that has it.
             activity.prompt, activity.prompt_state, activity.status = "Fix", "running", "Thinking…"
@@ -180,9 +182,11 @@ def test_the_controller_gives_tips_only_to_a_new_session(tmp_path, monkeypatch):
     tips = controller.capability_tips()
     assert tips == controller.session_state()["tips"]
     assert "Ask me to spin up sub-agents, even on other providers' models" in tips
-    # Nothing tells the user to type a command this session does not have.
+    # The terminal's own commands count as there; nothing else unregistered is named.
+    assert "`/tree` rewinds to an earlier prompt and branches from there" in tips
+    assert any("/diffs" in tip for tip in tips)
     for tip in tips:
-        assert set(re.findall(r"`(/[\w:-]+)", tip)) <= registered, tip
+        assert set(re.findall(r"`(/[\w:-]+)", tip)) <= registered | TERMINAL_COMMANDS, tip
     # Features follow the session: an advisor that is set changes the wording.
     controller.advisor.name = None
     assert "Run `/advisor` to give me a stronger model to consult" in controller.capability_tips()
@@ -196,6 +200,9 @@ def test_the_controller_gives_tips_only_to_a_new_session(tmp_path, monkeypatch):
     controller.activity.prompt_state = "done"  # The local preview leaves no outcome.
     assert controller.capability_tips() == []
     controller.activity.prompt_state = ""
+    # A resumed session that never got a name is not new either.
+    controller.runtime = SimpleNamespace(session=None, history=[object()])
+    assert controller.capability_tips() == []
     controller.runtime = SimpleNamespace(
         session=SimpleNamespace(info=SimpleNamespace(name="", title="Fix it"))
     )

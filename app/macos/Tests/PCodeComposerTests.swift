@@ -134,6 +134,7 @@ struct PCodeComposerTests {
         #expect(state.stripIdle == .title(outcome: nil, name: "Fix the login test"))
 
         // A host from before tips sends none.
+        state = PCodeHostClientState()
         state.applySession(try wire(#"{"session_title":""}"#))
         #expect(state.stripIdle == .empty)
     }

@@ -917,6 +917,7 @@ UNKNOWN_TURN_MARK = "•"
 # What leads a new session's capability tip, and how long each one stays.
 TIP_MARK = "✦"
 TIP_SECONDS = 10.0
+TIP_RETRY_SECONDS = 1.0
 
 
 def fit_fragments(fragments: list[tuple[str, str]], width: int) -> list[tuple[str, str]]:
@@ -3015,6 +3016,7 @@ class PromptLayout:
         self._tips: list[str] = []
         self._tip_index = random.randrange(1024)
         self._tip_due = 0.0
+        self._tip_held = False
         self.kitty_spinners = kitty_spinners
         self.composer_state = composer_state
         self._composer_sent: dict | None = None
@@ -3704,7 +3706,10 @@ class PromptLayout:
             return False
         if self.activity.startup_label:
             return True
-        return not self.frame_shaded() and not self.btw_active() and not self.idle_title()
+        # A tip is no title: a new session still gets its settle sweep first.
+        return (
+            not self.frame_shaded() and not self.btw_active() and not self.session_label(leads=True)
+        )
 
     def startup_border(self) -> Window:
         """Animated top border while starting up, then a fast light sweep once ready."""
@@ -4022,10 +4027,17 @@ class PromptLayout:
         if self.activity.prompt_state:
             return []
         now = monotonic()
-        if now >= self._tip_due and not self.session.default_buffer.text:
+        if self.session.default_buffer.text:
+            self._tip_held = True
+        elif self._tip_held:
+            # Emptying the editor starts the wait again; it never swaps the tip.
+            self._tip_held = False
+            self._tip_due = max(self._tip_due, now + TIP_SECONDS)
+        elif now >= self._tip_due:
             self._tips = self.session_tips()
             self._tip_index += 1
-            self._tip_due = now + TIP_SECONDS
+            # With none (yet), ask again soon: the setting or the host's state may change.
+            self._tip_due = now + (TIP_SECONDS if self._tips else TIP_RETRY_SECONDS)
         if not self._tips:
             return []
         tip = self._tips[self._tip_index % len(self._tips)]
@@ -4040,6 +4052,9 @@ class PromptLayout:
             not self.activity.status_shown
             and not self.session.default_buffer.text
             and not self.session_label()
+            # Something else has the top row: nothing to change.
+            and not self.btw_active()
+            and not self.plan_attached()
             and bool(self.idle_title())
         )
 

@@ -1199,7 +1199,13 @@ class SessionController:
         """
         activity = self.activity
         # `prompt_state` covers a turn that leaves no outcome (the local preview).
-        started = bool(activity.turn_outcome or activity.prompt_state)
+        # History covers a resumed session that never got a name.
+        started = bool(
+            activity.turn_outcome
+            or activity.prompt_state
+            or self.resuming
+            or getattr(self.runtime, "history", None)
+        )
         if self.conductor_mode or started or self.session_title():
             return []
         if load_preferences().get("tips", SETTINGS["tips"].default) != "on":
@@ -1210,7 +1216,8 @@ class SessionController:
             features = self._tip_features()
         except Exception:  # noqa: BLE001 - a tip must not break the session's state.
             features = {}
-        commands = {command.name for command in self.registry.commands}
+        # The terminal's own commands (/tree, /diffs) are not in this registry.
+        commands = {command.name for command in self.registry.commands} | TERMINAL_COMMANDS
         return capability_tips(features, commands)
 
     def _tip_features(self) -> dict[str, bool | None]:

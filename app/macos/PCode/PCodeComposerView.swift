@@ -1592,7 +1592,7 @@ struct PCodeStripIdleLabel: View {
             .accessibilityLabel([outcome?.label, name].compactMap { $0 }.filter { !$0.isEmpty }
                 .joined(separator: ", "))
         case .tips(let tips):
-            let tip = tips[step % tips.count]
+            let tip = tips.isEmpty ? "" : tips[step % tips.count]
             HStack(spacing: 5) {
                 Image(systemName: "sparkle")
                     .font(.system(size: 9, weight: .medium))

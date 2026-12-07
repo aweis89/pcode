@@ -54,7 +54,7 @@ TIPS: tuple[Tip, ...] = (
     Tip("`/fork` races another approach in a worktree of its own"),
     Tip(
         "",
-        "Run `/subagents` to pick which models my sub-agents can use",
+        "`/subagents MODEL ...` picks which models my sub-agents can use",
         "subagents",
     ),
     Tip("Ask me to push, watch CI and fix what fails"),

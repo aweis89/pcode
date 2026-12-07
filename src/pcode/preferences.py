@@ -883,12 +883,12 @@ SETTINGS = {
             "off leaves text selection to the terminal"
         ),
     ),
-    # Read when a side answer settles, so `/config set` applies without a restart.
     "tips": Setting(
         "on",
         ("on", "off"),
         description=("Show what pcode can do, one tip at a time, above a new session's editor"),
     ),
+    # Read when a side answer settles, so `/config set` applies without a restart.
     "btw_auto_open": Setting(
         "on",
         ("on", "off"),
