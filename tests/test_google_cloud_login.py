@@ -529,3 +529,11 @@ def test_failed_login_restarts_google_cloud_auth_watcher(monkeypatch, tmp_path):
 def test_host_intent_dismiss_auth_retry_registered():
     assert "dismiss_auth_retry" in ctrl_mod.INTENTS
     assert "failed_auth_provider" in ctrl_mod.SESSION_FIELDS
+
+
+def test_reset_and_mark_ignore_magic_mocks():
+    from unittest.mock import MagicMock
+
+    mock_agent = MagicMock()
+    gcl.mark_google_cloud_adc_stamp(mock_agent.model)
+    assert gcl.reset_google_cloud_credentials(mock_agent.model) == (False, False)
