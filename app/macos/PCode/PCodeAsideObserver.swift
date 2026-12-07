@@ -331,13 +331,20 @@ final class PCodeAsideObserver {
             if count == 0 { return true }
             buffer.append(contentsOf: chunk[0..<count])
             if buffer.count - scanOffset > maxLineBytes { return false }
-            while scanOffset < buffer.count, let newline = buffer[scanOffset...].firstIndex(of: 0x0A) {
-                let line = buffer[scanOffset..<newline]
-                scanOffset = newline + 1
-                guard !line.isEmpty,
-                      let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
-                if !handle(object) { return true }
+            // `JSONSerialization` autoreleases what it parses, and this thread's own pool
+            // only drains when the thread ends: without a pool per read, every message
+            // stayed alive for as long as the app watched this host.
+            let handlerStopped: Bool = autoreleasepool {
+                while scanOffset < buffer.count, let newline = buffer[scanOffset...].firstIndex(of: 0x0A) {
+                    let line = buffer[scanOffset..<newline]
+                    scanOffset = newline + 1
+                    guard !line.isEmpty,
+                          let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                    if !handle(object) { return true }
+                }
+                return false
             }
+            if handlerStopped { return true }
             if scanOffset >= buffer.count {
                 buffer.removeAll(keepingCapacity: true)
                 scanOffset = 0

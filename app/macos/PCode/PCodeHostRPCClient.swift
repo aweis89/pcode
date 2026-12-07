@@ -230,24 +230,31 @@ final class PCodeHostRPCClient {
                 failure = .refused("Host message exceeded maximum line limit.")
                 break
             }
-            while let obj = lines.nextObject() {
-                if !handshaken {
-                    if let error = Self.handshakeError(obj) {
-                        failure = .refused(error)
-                        break reading
+            // `JSONSerialization` autoreleases each parsed message, and this thread's own
+            // pool only drains when the connection ends: without a pool per read, every
+            // message a streaming session sent stayed in memory until its host went away.
+            let refused: Bool = autoreleasepool {
+                while let obj = lines.nextObject() {
+                    if !handshaken {
+                        if let error = Self.handshakeError(obj) {
+                            failure = .refused(error)
+                            return true
+                        }
+                        handshaken = true
+                        lock.lock()
+                        let id = nextID
+                        nextID += 1
+                        attachID = id
+                        lock.unlock()
+                        send(Self.encode(["type": "request", "id": id, "method": "attach", "args": [Any](), "kwargs": [String: Any]()]))
+                        continue
                     }
-                    handshaken = true
-                    lock.lock()
-                    let id = nextID
-                    nextID += 1
-                    attachID = id
-                    lock.unlock()
-                    send(Self.encode(["type": "request", "id": id, "method": "attach", "args": [Any](), "kwargs": [String: Any]()]))
-                    continue
+                    guard let message = Self.parse(obj) else { continue }
+                    deliver(message)
                 }
-                guard let message = Self.parse(obj) else { continue }
-                deliver(message)
+                return false
             }
+            if refused { break reading }
         }
         finish(failure)
     }

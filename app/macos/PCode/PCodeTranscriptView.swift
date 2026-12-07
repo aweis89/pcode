@@ -1056,6 +1056,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var onUserScrolledToEnd: (() -> Void)?
     private var streamingMessageCounter: Int = 0
     private var displayLink: CADisplayLink?
+    /// True while `stepDisplayLink` scrolls the clip view itself. The glide remounts
+    /// right after when the mounted range moved, so `prepareContent` skips its own pass,
+    /// which otherwise walked every mounted row on each 120 Hz frame of a stream.
+    private var isGlideScrolling = false
+    private weak var activityMonitor: PCodeWindowActivityMonitor?
+    private var activityToken: UUID?
+    private var windowActivity: PCodeWindowActivityState = .active
     private var isDraggingSelection = false
     private var dragMoved = false
     private var trackingArea: NSTrackingArea?
@@ -1186,7 +1193,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let activityMonitor, let activityToken {
+            activityMonitor.removeObserver(activityToken)
+        }
+        activityMonitor = nil
+        activityToken = nil
         if let window {
+            let monitor = PCodeWindowActivityMonitor.forWindow(window)
+            activityMonitor = monitor
+            activityToken = monitor.addObserver(owner: self) { [weak self] state in
+                guard let self else { return }
+                self.windowActivity = state
+                self.displayLink?.preferredFrameRateRange = Self.displayLinkFrameRate(for: state)
+            }
             layoutEngine.backingScale = window.backingScaleFactor
             if isStreamingAnimationActive {
                 ensureDisplayLinkRunning()
@@ -4197,6 +4216,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Responsive-scrolling hook: AppKit passes the visible rect plus its own overscan band.
     override func prepareContent(in rect: NSRect) {
         super.prepareContent(in: rect)
+        if isGlideScrolling { return }
         mountViews(in: pcodeEffectivePrepareRect(for: rect))
     }
 
@@ -5408,9 +5428,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         lastDisplayLinkTargetTimestamp = nil
         let proxy = PCodeDisplayLinkProxy(target: self)
         let link = displayLink(target: proxy, selector: #selector(PCodeDisplayLinkProxy.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = Self.displayLinkFrameRate(for: windowActivity)
         link.add(to: .main, forMode: .common)
         displayLink = link
+    }
+
+    /// Full ProMotion rate for the window being looked at; a background window still
+    /// streams smoothly at 60 Hz, and a hidden one only needs to keep the reveal moving.
+    static func displayLinkFrameRate(for state: PCodeWindowActivityState) -> CAFrameRateRange {
+        switch state {
+        case .active: return CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        case .inactiveVisible: return CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        case .hidden: return CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
+        }
     }
 
     private func stopDisplayLink() {
@@ -5454,6 +5484,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func stepDisplayLink(dt: TimeInterval) {
+        // One transaction for the whole tick. On its own, the glide's scroll transaction
+        // committed (laying out and drawing the window) mid-tick, and the reveal updates
+        // below then dirtied layers again for the run loop's commit: two passes a frame.
+        CATransaction.begin()
+        defer { CATransaction.commit() }
         // 1. Step the 120Hz backlog-paced conveyor smooth-scroll glide while pinned.
         if smoothGlide.isActive {
             if stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView {
@@ -5470,12 +5505,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: desiredY), size: clipView.bounds.size))
                 if abs(clamped.origin.y - clipView.bounds.origin.y) >= (0.5 / scale) {
                     isApplyingDocumentHeight = true
+                    isGlideScrolling = true
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
                     clipView.scroll(to: clamped.origin)
                     scrollView.reflectScrolledClipView(clipView)
                     CATransaction.commit()
                     lastClipOriginY = clipView.bounds.origin.y
+                    isGlideScrolling = false
                     isApplyingDocumentHeight = false
                     // Only remount when the visible item range actually changed.
                     let newVisible = layoutEngine.visibleRange(in: mountingRect(including: pcodeClipViewportRect))
