@@ -363,6 +363,53 @@ def test_switching_login_provider_unblocks_foreground_login_via_command_queue(mo
 def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
     app, _, _ = make_app("openai-codex:test-model")
     codex_started, _ = browser_wait(monkeypatch)
+    switched_to = []
+
+    async def noop_after_command(tag=None):
+        pass
+
+    async def fake_switch_model(target: str) -> None:
+        switched_to.append(target)
+
+    monkeypatch.setattr(app, "after_command", noop_after_command)
+    monkeypatch.setattr(app.controller, "switch_model", fake_switch_model)
+    controller = app.controller
+    controller.ready.set()
+
+    async def scenario():
+        loop = asyncio.create_task(controller.consume_commands())
+        try:
+            controller.command("/login openai-codex")
+            await asyncio.wait_for(codex_started.wait(), 1)
+            first = controller.login_task
+            assert first is not None and not first.done()
+            # Same-provider model switch does not cancel the waiting Codex sign-in.
+            assert not controller._should_cancel_blocking_login("/model openai-codex:other-model")
+            # Invalid extra flags are not treated as a valid provider switch.
+            assert not controller._should_cancel_blocking_login(
+                "/model --save claude:claude-opus-5-5"
+            )
+            # Switching to a named profile on the same provider unblocks a default login.
+            assert controller._should_cancel_blocking_login("/model openai-codex@work:gpt-5")
+            # Different-provider model switch cancels the blocking sign-in and runs `/model`.
+            controller.command("/model claude:claude-opus-5-5")
+            await asyncio.wait_for(controller.command_idle.wait(), 1)
+            assert first.cancelled()
+            assert controller.login_task is None
+        finally:
+            controller.running = False
+            loop.cancel()
+            await asyncio.gather(loop, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert switched_to == ["claude:claude-opus-5-5"]
+
+
+def test_blocking_browser_login_is_not_cancelled_when_queued_prompt_blocks_secret_login(
+    monkeypatch,
+):
+    app, _, _ = make_app("openai-codex:test-model")
+    codex_started, _ = browser_wait(monkeypatch)
 
     async def noop_after_command(tag=None):
         pass
@@ -378,11 +425,11 @@ def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
             await asyncio.wait_for(codex_started.wait(), 1)
             first = controller.login_task
             assert first is not None and not first.done()
-            # Same-provider model switch does not cancel the waiting Codex sign-in.
-            assert not controller._should_cancel_blocking_login("/model openai-codex:other-model")
-            # Different-provider model switch cancels the blocking sign-in.
-            assert controller._should_cancel_blocking_login("/model claude:claude-opus-5-5")
-            assert controller._should_cancel_blocking_login("/model --save claude:claude-opus-5-5")
+            controller.prompts.put("follow-up", "queue")
+            assert not controller._should_cancel_blocking_login("/login antigravity")
+            assert not controller._should_cancel_blocking_login("/login anthropic@work")
+            # Browser-only provider switch still unblocks even with a queued prompt.
+            assert controller._should_cancel_blocking_login("/login claude")
             controller.cancel()
             await asyncio.wait_for(controller.command_idle.wait(), 1)
         finally:
@@ -437,6 +484,50 @@ def test_codex_login_retries_transient_eaddrinuse(tmp_path):
     result = asyncio.run(codex_login.login(path=path, flow=FlakyPortFlow(), open_browser=False))
     assert attempts == 3
     assert result == tokens()
+
+
+def test_codex_login_persistent_eaddrinuse_raises_login_error(tmp_path):
+    import errno
+
+    attempts = 0
+
+    class BusyPortFlow:
+        def authorization_url(self):
+            return "https://example.test/authorize"
+
+        async def exchange_code_from_callback(self):
+            nonlocal attempts
+            attempts += 1
+            raise OSError(errno.EADDRINUSE, "Address already in use")
+
+    path = tmp_path / "credentials.json"
+    with pytest.raises(LoginError, match="Port 1455 is already in use"):
+        asyncio.run(
+            codex_login.login(
+                path=path, flow=BusyPortFlow(), open_browser=False, bind_retry_seconds=0.05
+            )
+        )
+    assert attempts >= 2
+
+
+def test_codex_login_non_eaddrinuse_oserror_fails_immediately(tmp_path):
+    import errno
+
+    attempts = 0
+
+    class PermissionDeniedFlow:
+        def authorization_url(self):
+            return "https://example.test/authorize"
+
+        async def exchange_code_from_callback(self):
+            nonlocal attempts
+            attempts += 1
+            raise OSError(errno.EACCES, "Permission denied")
+
+    path = tmp_path / "credentials.json"
+    with pytest.raises(LoginError, match="Port 1455 is already in use"):
+        asyncio.run(codex_login.login(path=path, flow=PermissionDeniedFlow(), open_browser=False))
+    assert attempts == 1
 
 
 def test_unknown_login_source_shows_usage():

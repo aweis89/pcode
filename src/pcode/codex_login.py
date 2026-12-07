@@ -19,11 +19,13 @@ import asyncio
 import errno
 import json
 import os
+import socket
 import tempfile
 import time
 import webbrowser
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from pydantic_ai.exceptions import UserError
 
@@ -163,6 +165,30 @@ def _open_browser(url: str) -> None:
         pass
 
 
+def _port_is_bindable(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError as error:
+            if error.errno == errno.EADDRINUSE:
+                return False
+            return True
+    return True
+
+
+async def _wait_for_callback_port(redirect_uri: str, retry_seconds: float) -> None:
+    """Wait briefly for a just-cancelled callback server to release its localhost port."""
+    parsed = urlparse(redirect_uri)
+    host = parsed.hostname or ""
+    port = parsed.port
+    if host not in ("localhost", "127.0.0.1") or port is None:
+        return
+    deadline = time.monotonic() + retry_seconds
+    while not _port_is_bindable(host, port) and time.monotonic() < deadline:
+        await asyncio.sleep(0.1)
+
+
 async def login(
     *,
     path: Path | None = None,
@@ -170,6 +196,7 @@ async def login(
     open_browser: bool = True,
     timeout: float = LOGIN_TIMEOUT_SECONDS,
     flow: OpenAICodexOAuthFlow | None = None,
+    bind_retry_seconds: float = 1.5,
 ) -> OpenAICodexCredentials:
     """Run the browser sign-in and store the resulting credential."""
     from pydantic_ai.providers.openai_codex import OpenAICodexOAuthFlow
@@ -177,6 +204,10 @@ async def login(
     path = path if path is not None else credentials_path()
     flow = flow if flow is not None else OpenAICodexOAuthFlow()
     url = flow.authorization_url()
+    if open_browser:
+        redirect_uri = getattr(flow, "redirect_uri", "")
+        if isinstance(redirect_uri, str) and redirect_uri:
+            await _wait_for_callback_port(redirect_uri, bind_retry_seconds)
     if notify is not None:
         notify(url)
     if open_browser:
@@ -186,7 +217,7 @@ async def login(
         async with asyncio.timeout(timeout):
             # A just-cancelled Codex login releases port 1455 within OAuthFlow's 0.5s
             # server timeout; retry EADDRINUSE briefly so switching Codex accounts works.
-            bind_deadline = time.monotonic() + 1.5
+            bind_deadline = time.monotonic() + bind_retry_seconds
             while True:
                 try:
                     credentials = await flow.exchange_code_from_callback()

@@ -1918,6 +1918,34 @@ class SessionController:
             # next model request carries this message.
             self.release_shell_waits()
 
+    @staticmethod
+    def _login_needs_secret_prompt(source: str | None) -> bool:
+        return source == "antigravity" or (
+            bool(source) and "@" in source and not source.startswith("openai-codex@")
+        )
+
+    def _login_runs_beside(self) -> bool:
+        """Whether other work or queued prompts mean a sign-in must run beside them."""
+        other_working = any(
+            task is not self.login_task and not task.done() for task in self.tasks()
+        )
+        return other_working or bool(self.activity.queued_prompts)
+
+    def _model_matches_login_source(self, spec: str) -> bool:
+        """Whether `spec` uses the same provider (and profile, if scoped) as `_login_source`."""
+        from pcode.accounts import account_provider, parse_model_spec
+
+        parsed = parse_model_spec(spec)
+        if not self._auth_provider_matches(parsed.provider, self._login_source):
+            return False
+        source = self._login_source or ""
+        if "@" in source:
+            source_provider, _, source_profile = source.partition("@")
+            if account_provider(parsed.provider) != account_provider(source_provider):
+                return False
+            return parsed.is_wildcard or parsed.profile == source_profile
+        return parsed.profile is None or parsed.is_wildcard
+
     def _should_cancel_blocking_login(self, text: str) -> bool:
         """Whether an incoming command switches away from a blocking sign-in."""
         if not self._login_blocking or self.login_task is None or self.login_task.done():
@@ -1929,17 +1957,18 @@ class SessionController:
         arg = parts[1].strip() if len(parts) > 1 else ""
         if name == "/login":
             target = self.logins.resolve_target(arg)
-            return target is not None and target != self._login_source
+            if target is None or target == self._login_source:
+                return False
+            # Don't cancel a waiting browser sign-in if the incoming interactive
+            # sign-in will be refused because prompts or other work are queued.
+            if self._login_needs_secret_prompt(target) and self._login_runs_beside():
+                return False
+            return True
         if name == "/model" and arg:
-            from pcode.accounts import base_provider
             from pcode.models import has_provider
 
-            tokens = [tok for tok in arg.split() if tok != SAVE_FLAG]
-            if len(tokens) == 1 and has_provider(tokens[0]):
-                provider = base_provider(tokens[0])
-                return bool(provider) and not self._auth_provider_matches(
-                    provider, self._login_source
-                )
+            if len(arg.split()) == 1 and has_provider(arg):
+                return not self._model_matches_login_source(arg)
         return False
 
     def command(self, text: str, tag: object = None) -> None:
@@ -2454,14 +2483,9 @@ class SessionController:
         if self.login_task is not None and self.login_task.done():
             self.login_task = None
             self._login_source = None
-        other_working = any(
-            task is not self.login_task and not task.done() for task in self.tasks()
-        )
         # Queued prompts count: the next turn would otherwise wait on the browser.
-        beside = other_working or bool(self.activity.queued_prompts)
-        needs_secret_prompt = source == "antigravity" or (
-            bool(source) and "@" in source and not source.startswith("openai-codex@")
-        )
+        beside = self._login_runs_beside()
+        needs_secret_prompt = self._login_needs_secret_prompt(source)
         if self.login_task is not None:
             if source == self._login_source:
                 # Both flows wait on a browser, and Codex's on a fixed local port.
@@ -2485,10 +2509,7 @@ class SessionController:
             if self.login_task is previous:
                 self.login_task = None
                 self._login_source = None
-            other_working = any(
-                task is not self.login_task and not task.done() for task in self.tasks()
-            )
-            beside = other_working or bool(self.activity.queued_prompts)
+            beside = self._login_runs_beside()
         should_auto_continue = (
             not beside
             and self.activity.turn_outcome == "failed"

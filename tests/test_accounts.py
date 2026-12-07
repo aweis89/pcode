@@ -529,3 +529,22 @@ def test_provider_path_traversal_rejected(tmp_path, monkeypatch, bad_provider):
         rename_profile(bad_provider, "work", "new")
     with pytest.raises(ValueError, match="does not support named account profiles"):
         reorder_profiles(bad_provider, ["work"])
+
+
+def test_swift_login_profile_providers_match_python():
+    import re
+    from pathlib import Path
+
+    from pcode.accounts import API_KEY_PROVIDERS
+
+    swift = (
+        Path(__file__).resolve().parents[1]
+        / "app"
+        / "macos"
+        / "PCode"
+        / "PCodeCommandCatalog.swift"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"static let loginProfileProviders = \[(.*?)\]", swift, re.DOTALL)
+    assert match is not None
+    swift_providers = re.findall(r'"([^"]+)"', match.group(1))
+    assert swift_providers == sorted({"openai-codex", *API_KEY_PROVIDERS})
