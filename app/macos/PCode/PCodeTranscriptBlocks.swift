@@ -2180,10 +2180,118 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
 
 // MARK: - Table Block Row (Horizontal Scroll + 1px Hairline Grid)
 
+/// What a table's cells need, measured once per revision, and the column widths that
+/// follow for any row width. All widths are of cell text; the gaps between columns
+/// (`columnGap`) come on top.
+///
+/// A table takes the first of these that works:
+/// 1. Nothing wraps: columns hug their content, stretched to the row when the table
+///    nearly fills it anyway (`stretchThreshold`), so its edge isn't ragged against prose.
+/// 2. Columns wrap but each keeps a readable width: the row is filled, with the space
+///    shared so the table comes out as short as possible.
+/// 3. Not even that fits: columns take their readable minimum and the table scrolls.
+struct PCodeTableMetrics: Equatable {
+    /// Space between two columns' text.
+    static let columnGap: CGFloat = 24
+    /// A table at least this fraction of its row is stretched to fill it.
+    static let stretchThreshold: CGFloat = 2.0 / 3.0
+
+    /// Unwrapped width of every cell's text, header row first, each row `columnCount` long.
+    let cellWidths: [[CGFloat]]
+    /// Width of each column's longest word.
+    let wordWidths: [CGFloat]
+    /// The narrowest a wrapping column may get (about 18 characters of cell text).
+    let readableWidth: CGFloat
+
+    var columnCount: Int { wordWidths.count }
+    private var gaps: CGFloat { Self.columnGap * CGFloat(max(0, columnCount - 1)) }
+
+    /// Each column's widest cell: its width when nothing wraps.
+    var contentWidths: [CGFloat] {
+        (0..<columnCount).map { col in cellWidths.reduce(0) { max($0, $1[col]) } }
+    }
+
+    /// The narrowest each column may get: its content if that is short, otherwise
+    /// `readableWidth`, or its longest word up to twice that (longer words break).
+    var minimumWidths: [CGFloat] {
+        zip(contentWidths, wordWidths).map { content, word in
+            min(content, max(readableWidth, min(word, readableWidth * 2)))
+        }
+    }
+
+    /// Whether the table can be `width` wide without any column dropping below its minimum.
+    func fits(in width: CGFloat) -> Bool {
+        minimumWidths.reduce(0, +) + gaps <= width
+    }
+
+    /// Text width of each column in a row `width` wide (whole points).
+    func columnWidths(fitting width: CGFloat) -> [CGFloat] {
+        guard columnCount > 0 else { return [] }
+        let available = max(0, width - gaps)
+        let content = contentWidths
+        let contentTotal = content.reduce(0, +)
+        if contentTotal <= available {
+            guard contentTotal > 0, contentTotal + gaps >= width * Self.stretchThreshold else { return content }
+            return Self.rounded(content.map { $0 * available / contentTotal }, total: available)
+        }
+        let minimum = minimumWidths
+        let spare = available - minimum.reduce(0, +)
+        guard spare > 0 else { return minimum }
+        let room = zip(content, minimum).map { $0 - $1 }
+        let roomTotal = room.reduce(0, +)
+        var widths = zip(minimum, room).map { $0 + $1 * spare / roomTotal }
+        balance(&widths, minimum: minimum, content: content)
+        return Self.rounded(widths, total: available)
+    }
+
+    /// Estimated height in text lines: each row is as tall as its most-wrapped cell.
+    /// Fractional lines keep it smooth, so `balance` always has a slope to follow.
+    private func estimatedLines(_ widths: [CGFloat]) -> CGFloat {
+        cellWidths.reduce(0) { total, row in
+            total + zip(row, widths).reduce(1) { max($0, $1.0 / max(1, $1.1)) }
+        }
+    }
+
+    /// Moves width between columns, one step at a time, while that makes the table shorter.
+    private func balance(_ widths: inout [CGFloat], minimum: [CGFloat], content: [CGFloat]) {
+        let step: CGFloat = 6
+        var best = estimatedLines(widths)
+        for _ in 0..<80 {
+            var move: (from: Int, to: Int, lines: CGFloat)?
+            for from in widths.indices where widths[from] - step >= minimum[from] {
+                for to in widths.indices where to != from && widths[to] + step <= content[to] {
+                    var trial = widths
+                    trial[from] -= step
+                    trial[to] += step
+                    let lines = estimatedLines(trial)
+                    if lines < (move?.lines ?? best) - 0.01 { move = (from, to, lines) }
+                }
+            }
+            guard let move else { return }
+            widths[move.from] -= step
+            widths[move.to] += step
+            best = move.lines
+        }
+    }
+
+    /// `widths` in whole points that still sum to `total`: the rounding remainder goes to
+    /// the widest column, where it shows least.
+    private static func rounded(_ widths: [CGFloat], total: CGFloat) -> [CGFloat] {
+        var result = widths.map { floor($0) }
+        if let widest = result.indices.max(by: { result[$0] < result[$1] }) {
+            result[widest] += max(0, floor(total) - result.reduce(0, +))
+        }
+        return result
+    }
+}
+
 private final class PCodeTableGridView: NSView {
     struct CellLayout {
         let attributed: NSAttributedString
         let alignment: PCodeMarkdownTable.Alignment
+        /// Width of the text on one line, and of its longest unbreakable run.
+        let width: CGFloat
+        let wordWidth: CGFloat
     }
 
     /// One cell laid out with TextKit at its drawn width, so clicks and drags can be mapped to
@@ -2249,69 +2357,78 @@ private final class PCodeTableGridView: NSView {
         }
     }
 
+    /// Text width of each column; columns sit `PCodeTableMetrics.columnGap` apart, the
+    /// first starting at `leadingInset`.
     var columnWidths: [CGFloat] = []
     var rowHeights: [CGFloat] = []
     var cells: [[CellText]] = []
     var hasHeader = false
-    var headerFill: NSColor = .clear
-    var gridColor: NSColor = .separatorColor
+    /// The rule under the header row.
+    var headerRuleColor: NSColor = .separatorColor
+    /// The hairlines between body rows.
+    var rowRuleColor: NSColor = .separatorColor
     var selectedRange: NSRange?
 
-    static let cellPadX: CGFloat = 10
+    /// Where the first column's text starts: the same inset prose text has in its row, so
+    /// the table's left edge is the prose's.
+    static let leadingInset: CGFloat = PCodeProseRowView.textInsetX
     static let cellPadY: CGFloat = 7
+    /// Padding above the first row and below the last. There is no box to keep text clear
+    /// of, so more would only read as extra space around the table.
+    static let edgePadY: CGFloat = 2
+
+    /// Space above and below the text of row `row` out of `count`.
+    static func rowPadding(row: Int, count: Int) -> (top: CGFloat, bottom: CGFloat) {
+        (row == 0 ? edgePadY : cellPadY, row == count - 1 ? edgePadY : cellPadY)
+    }
+
+    /// Width of the grid, from the view's left edge to the end of the last column.
+    static func totalWidth(columnWidths: [CGFloat]) -> CGFloat {
+        leadingInset + columnWidths.reduce(0, +)
+            + PCodeTableMetrics.columnGap * CGFloat(max(0, columnWidths.count - 1))
+    }
 
     override var isFlipped: Bool { true }
+
+    /// Text origin x of column `col`.
+    private func columnX(_ col: Int) -> CGFloat {
+        Self.leadingInset + columnWidths.prefix(col).reduce(0, +) + PCodeTableMetrics.columnGap * CGFloat(col)
+    }
+
+    /// Text origin y of row `row`.
+    private func rowTextY(_ row: Int) -> CGFloat {
+        rowHeights.prefix(row).reduce(0, +) + Self.rowPadding(row: row, count: rowHeights.count).top
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, !rowHeights.isEmpty else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
 
-        let totalWidth = columnWidths.reduce(0, +)
-        let totalHeight = rowHeights.reduce(0, +)
-
-        if hasHeader, let firstH = rowHeights.first {
-            ctx.setFillColor(headerFill.cgColor)
-            ctx.fill(CGRect(x: 0, y: 0, width: totalWidth, height: firstH))
-        }
-
-        var y: CGFloat = 0
         for (rowIdx, row) in cells.enumerated() {
-            let h = rowHeights[rowIdx]
-            var x: CGFloat = 0
-            for (colIdx, width) in columnWidths.enumerated() {
-                if colIdx < row.count {
-                    let cell = row[colIdx]
-                    let drawRect = CGRect(
-                        x: x + Self.cellPadX,
-                        y: y + Self.cellPadY,
-                        width: max(1, width - Self.cellPadX * 2),
-                        height: max(1, h - Self.cellPadY * 2))
-                    if drawRect.intersects(dirtyRect) {
-                        draw(cell, at: drawRect.origin, in: ctx)
-                    }
+            let y = rowTextY(rowIdx)
+            for colIdx in columnWidths.indices where colIdx < row.count {
+                let drawRect = CGRect(
+                    x: columnX(colIdx), y: y, width: max(1, columnWidths[colIdx]), height: rowHeights[rowIdx])
+                if drawRect.intersects(dirtyRect) {
+                    draw(row[colIdx], at: drawRect.origin, in: ctx)
                 }
-                x += width
             }
-            y += h
         }
 
-        ctx.setFillColor(gridColor.cgColor)
+        // Rules only between rows: a firmer one under the header, hairlines below it. They
+        // start at the text's edge and no box is drawn, so the table sits in the column
+        // like a paragraph rather than as a card of its own.
         let px: CGFloat = 1.0 / (window?.backingScaleFactor ?? 2.0)
-
+        let ruleX = Self.leadingInset
+        let ruleWidth = Self.totalWidth(columnWidths: columnWidths) - ruleX
         var rowY: CGFloat = 0
-        for (idx, h) in rowHeights.enumerated() {
+        for (idx, h) in rowHeights.dropLast().enumerated() {
             rowY += h
-            if idx < rowHeights.count - 1 {
-                ctx.fill(CGRect(x: 0, y: rowY - px, width: totalWidth, height: px))
-            }
-        }
-        var colX: CGFloat = 0
-        for (idx, w) in columnWidths.enumerated() {
-            colX += w
-            if idx < columnWidths.count - 1 {
-                ctx.fill(CGRect(x: colX - px, y: 0, width: px, height: totalHeight))
-            }
+            let isHeaderRule = hasHeader && idx == 0
+            ctx.setFillColor((isHeaderRule ? headerRuleColor : rowRuleColor).cgColor)
+            let thickness = isHeaderRule ? 1 : px
+            ctx.fill(CGRect(x: ruleX, y: rowY - thickness, width: ruleWidth, height: thickness))
         }
     }
 
@@ -2335,21 +2452,15 @@ private final class PCodeTableGridView: NSView {
     /// The cell under `point`, clamped to the nearest row and column, and its text origin.
     private func cell(near point: CGPoint) -> (cell: CellText, origin: CGPoint)? {
         guard !cells.isEmpty, !columnWidths.isEmpty else { return nil }
-        let (row, y) = Self.span(containing: point.y, in: rowHeights)
-        let (col, x) = Self.span(containing: point.x, in: columnWidths)
+        // A column owns the half gap on either side of its text; a row owns its padding.
+        let halfGap = PCodeTableMetrics.columnGap / 2
+        let col = columnWidths.indices.first { point.x < columnX($0) + columnWidths[$0] + halfGap }
+            ?? columnWidths.count - 1
+        var rowEnd: CGFloat = 0
+        let row = rowHeights.indices.first { rowEnd += rowHeights[$0]; return point.y < rowEnd }
+            ?? rowHeights.count - 1
         guard row < cells.count, col < cells[row].count else { return nil }
-        return (cells[row][col], CGPoint(x: x + Self.cellPadX, y: y + Self.cellPadY))
-    }
-
-    /// The index of the span holding `position` among consecutive `sizes` (clamped to the
-    /// last), and where that span starts.
-    private static func span(containing position: CGFloat, in sizes: [CGFloat]) -> (index: Int, start: CGFloat) {
-        var start: CGFloat = 0
-        for (idx, size) in sizes.enumerated() {
-            if position < start + size || idx == sizes.count - 1 { return (idx, start) }
-            start += size
-        }
-        return (0, 0)
+        return (cells[row][col], CGPoint(x: columnX(col), y: rowTextY(row)))
     }
 
     /// Caret offset in the table's `plainText` for `point` in this view's coordinates.
@@ -2420,12 +2531,12 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         applyLayerColors()
     }
 
-    /// `naturalColumnWidths` is `Self.naturalColumnWidths(table:typography:theme:)`, which
-    /// the transcript caches per revision; it is recomputed here only if it doesn't fit.
+    /// `metrics` is `Self.metrics(table:typography:theme:)`, which the transcript caches
+    /// per revision; it is measured here only when missing or for another column count.
     func configure(
         table: PCodeMarkdownTable,
         width: CGFloat,
-        naturalColumnWidths: [CGFloat],
+        metrics: PCodeTableMetrics?,
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme,
         documentView: PCodeTranscriptDocumentView?,
@@ -2440,33 +2551,26 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
 
         let hasHeader = !table.headers.isEmpty
         let allRows = Self.cellRows(table, colCount: colCount, typography: typography, theme: theme)
-        var colWidths = naturalColumnWidths.count == colCount
-            ? naturalColumnWidths
-            : Self.naturalColumnWidths(allRows, colCount: colCount)
-        let naturalTotal = colWidths.reduce(0, +)
-        if naturalTotal < width && naturalTotal > 0 {
-            let scale = width / naturalTotal
-            colWidths = colWidths.map { floor($0 * scale) }
-            if let last = colWidths.indices.last {
-                colWidths[last] += width - colWidths.reduce(0, +)
-            }
-        }
+        let metrics = metrics?.columnCount == colCount
+            ? metrics! : Self.metrics(allRows, colCount: colCount, typography: typography)
+        let colWidths = metrics.columnWidths(fitting: width - PCodeTableGridView.leadingInset)
 
         var rowHeights: [CGFloat] = []
         rowHeights.reserveCapacity(allRows.count)
-        for row in allRows {
-            var maxH: CGFloat = ceil(typography.lineHeight(scale: 0.92))
+        for (r, row) in allRows.enumerated() {
+            let scale = hasHeader && r == 0 ? Self.headerScale : Self.bodyScale
+            var maxH: CGFloat = ceil(typography.lineHeight(scale: scale))
             for (c, cell) in row.enumerated() {
-                let textW = max(1, colWidths[c] - PCodeTableGridView.cellPadX * 2)
                 let h = cell.attributed.boundingRect(
-                    with: CGSize(width: textW, height: .greatestFiniteMagnitude),
+                    with: CGSize(width: max(1, colWidths[c]), height: .greatestFiniteMagnitude),
                     options: [.usesLineFragmentOrigin, .usesFontLeading]).height
                 if h > maxH { maxH = ceil(h) }
             }
-            rowHeights.append(maxH + PCodeTableGridView.cellPadY * 2)
+            let padding = PCodeTableGridView.rowPadding(row: r, count: allRows.count)
+            rowHeights.append(maxH + padding.top + padding.bottom)
         }
 
-        let totalW = colWidths.reduce(0, +)
+        let totalW = PCodeTableGridView.totalWidth(columnWidths: colWidths)
         let totalH = rowHeights.reduce(0, +)
 
         gridView.columnWidths = colWidths
@@ -2482,18 +2586,28 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         return totalH
     }
 
-    /// Column widths before the table stretches to fill its row: each column fits its
-    /// widest cell, between 68pt and 320pt (longer cells wrap). Their sum is the table's
-    /// natural width.
-    static func naturalColumnWidths(
+    /// Body cells are set a little smaller than prose; the header smaller again, in the
+    /// secondary colour, so it reads as labels for the columns rather than as a first row.
+    static let bodyScale: CGFloat = 0.92
+    static let headerScale: CGFloat = 0.86
+
+    /// What `table`'s cells need (see `PCodeTableMetrics`), or nil for a table with no columns.
+    static func metrics(
         table: PCodeMarkdownTable,
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
-    ) -> [CGFloat] {
+    ) -> PCodeTableMetrics? {
         let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
-        guard colCount > 0 else { return [] }
+        guard colCount > 0 else { return nil }
         let rows = cellRows(table, colCount: colCount, typography: typography, theme: theme)
-        return naturalColumnWidths(rows, colCount: colCount)
+        return metrics(rows, colCount: colCount, typography: typography)
+    }
+
+    /// Row width a table asks of the transcript column: 0 (the prose measure) when it fits
+    /// there, otherwise `wide`, the edge code blocks and diffs grow to. A table never takes
+    /// a width in between, so every row that leaves the prose column ends on the same line.
+    static func preferredRowWidth(_ metrics: PCodeTableMetrics, prose: CGFloat, wide: CGFloat) -> CGFloat {
+        metrics.fits(in: prose - PCodeTableGridView.leadingInset) ? 0 : wide
     }
 
     /// The header row (if any) and body rows, each padded to `colCount` cells.
@@ -2504,9 +2618,10 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme
     ) -> [[PCodeTableGridView.CellLayout]] {
         let header = table.headers.isEmpty ? [] : [(table.headers, true)]
+        let alignments = resolvedAlignments(table, colCount: colCount)
         return (header + table.rows.map { ($0, false) }).map { cells, isHeader in
             buildRow(
-                cells, alignments: table.alignments, colCount: colCount,
+                cells, alignments: alignments, colCount: colCount,
                 isHeader: isHeader, typography: typography, theme: theme)
         }
     }
@@ -2526,7 +2641,7 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
             let lineLength = lengths.reduce(0, +) + max(0, lengths.count - 1)
             var start = lineStart
             let texts = rendered.enumerated().map { col, layout in
-                let width = max(1, columnWidths[col] - PCodeTableGridView.cellPadX * 2)
+                let width = max(1, columnWidths[col])
                 let length = col < lengths.count ? lengths[col] : 0
                 let cellStart = col < lengths.count ? start : lineStart + lineLength
                 if col < lengths.count { start += length + 1 }
@@ -2538,35 +2653,44 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         }
     }
 
-    private static func naturalColumnWidths(
+    private static func metrics(
         _ rows: [[PCodeTableGridView.CellLayout]],
-        colCount: Int
-    ) -> [CGFloat] {
-        var colWidths = Array(repeating: CGFloat(68), count: colCount)
-        for row in rows {
-            for (c, cell) in row.enumerated() {
-                let measured = cell.attributed.boundingRect(
-                    with: CGSize(width: 320 - PCodeTableGridView.cellPadX * 2, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading]).width
-                let w = min(320, max(68, ceil(measured) + PCodeTableGridView.cellPadX * 2 + 4))
-                if w > colWidths[c] { colWidths[c] = w }
-            }
-        }
-        return colWidths
+        colCount: Int,
+        typography: PCodeTypographySnapshot
+    ) -> PCodeTableMetrics {
+        let wordWidths = (0..<colCount).map { col in rows.reduce(0) { max($0, $1[col].wordWidth) } }
+        let cellWidths = rows.map { $0.map(\.width) }
+        let sample = "the loader reads a" as NSString
+        let readable = ceil(sample.size(withAttributes: [.font: typography.proseNSFont(scale: bodyScale)]).width)
+        return PCodeTableMetrics(cellWidths: cellWidths, wordWidths: wordWidths, readableWidth: readable)
     }
 
     private func applyLayerColors() {
         guard let theme = lastTheme else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            gridView.headerFill = theme.toolBackground
-            gridView.gridColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.14 : 0.16)
+            gridView.headerRuleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.30 : 0.32)
+            gridView.rowRuleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.13 : 0.14)
             layer?.backgroundColor = theme.background.cgColor
-            layer?.cornerRadius = 8
-            layer?.borderWidth = 1
-            layer?.borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.14 : 0.16).cgColor
-            layer?.masksToBounds = true
         }
     }
+
+    /// Each column's alignment. One the Markdown leaves unaligned is right-aligned when
+    /// every body cell in it is a number (optionally with a sign, currency or unit), so
+    /// figures line up by magnitude; otherwise it is left-aligned.
+    static func resolvedAlignments(_ table: PCodeMarkdownTable, colCount: Int) -> [PCodeMarkdownTable.Alignment] {
+        (0..<colCount).map { col in
+            let declared = col < table.alignments.count ? table.alignments[col] : .natural
+            guard declared == .natural else { return declared }
+            let cells = table.rows.compactMap { col < $0.count ? $0[col].plainText : nil }.filter { !$0.isEmpty }
+            let numeric = !cells.isEmpty && cells.allSatisfy {
+                $0.range(of: numericCellPattern, options: .regularExpression) != nil
+            }
+            return numeric ? .right : .left
+        }
+    }
+
+    private static let numericCellPattern =
+        #"^[+\-−~≈<>≤≥]?\s*[$€£]?\d[\d.,_ ]*\s*(%|×|x|[A-Za-zµ]{1,3}(/[A-Za-z]{1,3})?)?$"#
 
     private static func buildRow(
         _ cells: [PCodeMarkdownTableCell],
@@ -2576,28 +2700,67 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
     ) -> [PCodeTableGridView.CellLayout] {
-        (0..<colCount).map { idx in
+        let scale = isHeader ? headerScale : bodyScale
+        return (0..<colCount).map { idx in
             let raw = idx < cells.count ? cells[idx].markdown : ""
             let align = idx < alignments.count ? alignments[idx] : .left
             let attr = NSMutableAttributedString(attributedString: PCodeTranscriptMarkdown.attributedString(
                 forInlineCell: raw,
                 typography: typography,
                 theme: theme,
-                scale: 0.92,
+                scale: scale,
                 weight: isHeader ? typography.weight.nsEmphasisWeight : nil))
+            let all = NSRange(location: 0, length: attr.length)
+            if isHeader {
+                // Links keep their colour; everything else steps back to the secondary one.
+                attr.enumerateAttribute(.link, in: all) { link, range, _ in
+                    if link == nil { attr.addAttribute(.foregroundColor, value: theme.secondaryForeground, range: range) }
+                }
+            }
+            if align == .right {
+                // Fixed-width digits, so figures in a right-aligned column line up by place.
+                attr.enumerateAttribute(.font, in: all) { font, range, _ in
+                    guard let font = font as? NSFont else { return }
+                    attr.addAttribute(.font, value: PCodeTypographySnapshot.monospacedDigits(font), range: range)
+                }
+            }
+            // Measured before the paragraph style goes on, so alignment can't shift the result.
+            let text = attr.string as NSString
+            var longestWord = NSRange(location: 0, length: 0)
+            var wordStart = 0
+            for index in 0...text.length {
+                let atBreak = index == text.length
+                    || UnicodeScalar(text.character(at: index)).map(CharacterSet.whitespacesAndNewlines.contains) == true
+                guard atBreak else { continue }
+                if index - wordStart > longestWord.length {
+                    longestWord = NSRange(location: wordStart, length: index - wordStart)
+                }
+                wordStart = index + 1
+            }
+            let width = unwrappedWidth(attr)
+            let wordWidth = longestWord.length == text.length
+                ? width : unwrappedWidth(attr.attributedSubstring(from: longestWord))
+
             let style = NSMutableParagraphStyle()
-            style.minimumLineHeight = typography.lineHeight(scale: 0.92)
-            style.maximumLineHeight = typography.lineHeight(scale: 0.92)
+            style.minimumLineHeight = typography.lineHeight(scale: scale)
+            style.maximumLineHeight = typography.lineHeight(scale: scale)
             switch align {
-            case .left: style.alignment = .left
+            case .left, .natural: style.alignment = .left
             case .center: style.alignment = .center
             case .right: style.alignment = .right
             }
-            if attr.length > 0 {
-                attr.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: attr.length))
-            }
-            return PCodeTableGridView.CellLayout(attributed: attr, alignment: align)
+            attr.addAttribute(.paragraphStyle, value: style, range: all)
+            return PCodeTableGridView.CellLayout(
+                attributed: attr, alignment: align, width: width, wordWidth: wordWidth)
         }
+    }
+
+    /// Width of `text` on a single line, with a spare point so a cell given exactly this
+    /// much never wraps.
+    private static func unwrappedWidth(_ text: NSAttributedString) -> CGFloat {
+        guard text.length > 0 else { return 0 }
+        let size = CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        return ceil(text.boundingRect(with: size, options: [.usesLineFragmentOrigin, .usesFontLeading]).width) + 1
     }
 }
 

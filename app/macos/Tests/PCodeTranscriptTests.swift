@@ -1061,6 +1061,95 @@ struct PCodeTranscriptTests {
         #expect(offset >= middleStart && offset <= middleStart + (urls[1][1] as NSString).length)
     }
 
+    @Test func tableColumnsHugThenFillThenScroll() {
+        // Three columns: a long sentence, a shorter one, a short label.
+        let metrics = PCodeTableMetrics(
+            cellWidths: [[40, 60, 40], [900, 300, 80], [500, 320, 70]],
+            wordWidths: [70, 60, 50],
+            readableWidth: 120)
+        let gaps = PCodeTableMetrics.columnGap * 2
+        #expect(metrics.contentWidths == [900, 320, 80])
+        #expect(metrics.minimumWidths == [120, 120, 80])
+
+        // Room for everything: columns keep their content width, with no stretching.
+        #expect(metrics.columnWidths(fitting: 4000) == [900, 320, 80])
+        // Nearly full: stretched to the row, so the table's edge isn't ragged.
+        let stretched = metrics.columnWidths(fitting: 1500)
+        #expect(stretched.reduce(0, +) + gaps == 1500)
+        #expect(zip(stretched, metrics.contentWidths).allSatisfy { $0 >= $1 })
+
+        // Wrapping: the row is filled exactly, nothing drops below its minimum, the short
+        // label column keeps its content width, and the wordiest column gets the most room.
+        #expect(metrics.fits(in: 560))
+        let fitted = metrics.columnWidths(fitting: 560)
+        #expect(fitted.reduce(0, +) + gaps == 560)
+        #expect(zip(fitted, metrics.minimumWidths).allSatisfy { $0 >= $1 })
+        #expect(fitted[0] > fitted[1] && fitted[1] > fitted[2])
+
+        // Too narrow even for the minimums: they are kept and the table scrolls.
+        #expect(!metrics.fits(in: 300))
+        #expect(metrics.columnWidths(fitting: 300) == metrics.minimumWidths)
+
+        // A long word may hold its column open, but only up to twice the readable width.
+        let url = PCodeTableMetrics(cellWidths: [[800]], wordWidths: [800], readableWidth: 120)
+        #expect(url.minimumWidths == [240])
+    }
+
+    @Test @MainActor func tablesKeepTheProseMeasureOrSnapToTheWideEdge() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 2400, height: 900)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        func cell(_ text: String) -> PCodeMarkdownTableCell { PCodeMarkdownTableCell(markdown: text, plainText: text) }
+        func item(_ id: String, columns: Int, text: String) -> PCodeTranscriptItem {
+            let table = PCodeMarkdownTable(
+                headers: (0..<columns).map { cell("Column \($0)") },
+                alignments: Array(repeating: .natural, count: columns),
+                rows: [(0..<columns).map { _ in cell(text) }])
+            return PCodeTranscriptItem(id: id, payload: .table(table), spacingAfter: 10)
+        }
+        let sentence = "The loader reads the file from disk and parses each record before it returns."
+        doc.setItems([
+            item("small", columns: 2, text: "ok"),
+            item("wrapping", columns: 3, text: sentence),
+            item("crowded", columns: 6, text: sentence),
+            PCodeTranscriptItem(id: "prose", payload: .prose(markdown: "After.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 10),
+        ], pinToBottom: false)
+        scrollView.layoutSubtreeIfNeeded()
+
+        // Tables that fit the prose measure stay on it, wrapping their cells if need be;
+        // one that cannot takes the whole wide measure, never a width in between.
+        #expect(doc.rowSpan(at: 0).width == column.proseWidth)
+        #expect(doc.rowSpan(at: 1).width == column.proseWidth)
+        #expect(doc.rowSpan(at: 2).width == column.wideWidth)
+        #expect(Set((0..<4).map { doc.rowSpan(at: $0).x }).count == 1)
+
+        // A small table hugs its content; a wrapping one fills its row to the edge.
+        let grids = doc.subviews.compactMap { $0 as? PCodeTableBlockView }
+            .sorted { $0.frame.minY < $1.frame.minY }
+            .map { $0.scrollView.documentView?.frame.width ?? 0 }
+        try #require(grids.count == 3)
+        #expect(grids[0] < column.proseWidth / 2)
+        #expect(grids[1] == column.proseWidth)
+        #expect(grids[2] >= column.wideWidth)
+    }
+
+    @Test func unalignedNumericTableColumnsAlignRight() {
+        func cell(_ text: String) -> PCodeMarkdownTableCell { PCodeMarkdownTableCell(markdown: text, plainText: text) }
+        let table = PCodeMarkdownTable(
+            headers: ["Step", "Time", "Share", "Note", "Count"].map(cell),
+            alignments: [.natural, .natural, .natural, .natural, .left],
+            rows: [
+                ["parse", "12.5 ms", "41%", "3 retries", "7"].map(cell),
+                ["load", "~1,204 ms", "-2.5%", "", "12"].map(cell),
+            ])
+        // Numbers (with signs and units) go right; words, mixed text and a column the
+        // Markdown aligned itself are left alone.
+        #expect(PCodeTableBlockView.resolvedAlignments(table, colCount: 5) == [.left, .right, .right, .left, .left])
+    }
+
     @Test @MainActor func tableCellsOpenLinksAndSelectPartOfTheirText() throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
