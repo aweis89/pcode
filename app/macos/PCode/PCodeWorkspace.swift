@@ -3263,6 +3263,10 @@ final class PCodeWorkspace: ObservableObject {
             setConductorProfile(PCodeProfile.defaultID)
         }
         peek.dismiss(restoreFocus: false)
+        // Docked Conductor takes the right edge the `/btw` side card uses (Ctrl+Q reopens it).
+        if let composer = selectedPane?.composer, composer.btwDrawer.isOpen {
+            composer.closeBtw()
+        }
         showingConductor = true
         guard conductorPendingStopSessionID == nil else { return }
         let pane = ensureConductorPane()
@@ -3392,6 +3396,24 @@ final class PCodeWorkspace: ObservableObject {
            responder === conductorResponder || conductorPane?.ownsFocus(responder) == true
         {
             window.makeFirstResponder(nil)
+        }
+    }
+
+    /// `PCodeConductorBtwPolicy`: whether `pane`'s `/btw` side card may open now.
+    @MainActor
+    func btwWillOpen(in pane: PCodeSessionPane, explicit: Bool) -> Bool {
+        switch PCodeConductorBtwPolicy.decision(
+            conductorDocked: showingConductor && !isConductorPoppedOut,
+            paneSelected: selectedPane === pane,
+            explicit: explicit
+        ) {
+        case .open:
+            return true
+        case .dismissConductorThenOpen:
+            dismissConductor()
+            return true
+        case .skip:
+            return false
         }
     }
 
@@ -8109,6 +8131,10 @@ final class PCodeWorkspace: ObservableObject {
         session.onCloseRequested = { [weak self, weak pane] in
             guard let self, let pane else { return }
             self.close(pane)
+        }
+        session.onBtwWillOpen = { [weak self, weak pane] explicit in
+            guard let self, let pane else { return true }
+            return MainActor.assumeIsolated { self.btwWillOpen(in: pane, explicit: explicit) }
         }
         session.start()
         return pane

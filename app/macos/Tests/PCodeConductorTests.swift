@@ -406,6 +406,18 @@ struct PCodeConductorTests {
     }
 
     @Test
+    func btwSideCardAndDockedConductorNeverShowTogether() {
+        // No docked Conductor over this pane: the side card opens as before.
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneSelected: true, explicit: true) == .open)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneSelected: true, explicit: false) == .open)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneSelected: false, explicit: false) == .open)
+        // Asking for /btw closes docked Conductor; an auto-opened answer waits instead.
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneSelected: true, explicit: true)
+            == .dismissConductorThenOpen)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneSelected: true, explicit: false) == .skip)
+    }
+
+    @Test
     func conductorDirectoriesAndSessionsStayIsolatedPerProfile() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-conductor-per-profile-\(UUID().uuidString)", isDirectory: true)

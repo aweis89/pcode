@@ -433,6 +433,22 @@ enum PCodeConductorEscapePolicy {
     }
 }
 
+/// Docked Conductor and a pane's `/btw` side card share the right edge, so only one shows:
+/// opening the side card yourself closes docked Conductor, while an auto-opened answer
+/// waits on the Side pill rather than pulling Conductor away from someone using it.
+enum PCodeConductorBtwPolicy {
+    enum Decision: Equatable {
+        case open
+        case dismissConductorThenOpen
+        case skip
+    }
+
+    static func decision(conductorDocked: Bool, paneSelected: Bool, explicit: Bool) -> Decision {
+        guard conductorDocked, paneSelected else { return .open }
+        return explicit ? .dismissConductorThenOpen : .skip
+    }
+}
+
 // MARK: - Live Fleet Summary
 
 /// Live session counts across the workspace (matches what the sidebar renders).
