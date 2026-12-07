@@ -83,6 +83,24 @@ struct PCodeBrowserProfileTrustTests {
     // MARK: - Profiles on tabs
 
     @Test @MainActor
+    func newWindowRequestsOpenATabInTheOpenersProfile() throws {
+        let settings = Self.makeSettings()
+        let work = try #require(settings.addProfile(name: "Work"))
+        let (store, _, _) = Self.makeStore(settings: settings)
+        let opener = store.newTab(profileID: work.id)
+
+        let openInNewTab = try #require(opener.openInNewTab)
+        openInNewTab(URLRequest(url: URL(string: "https://app.example.com/")!))
+
+        #expect(store.tabs.count == 3)
+        let opened = try #require(store.tabs.last)
+        #expect(opened !== opener)
+        #expect(store.activeTabID == opened.id)
+        #expect(opened.profileID == work.id)
+        #expect(opened.dataStore === settings.dataStore(for: work.id))
+    }
+
+    @Test @MainActor
     func newTabsUseTheProjectDefaultProfile() throws {
         let settings = Self.makeSettings()
         let work = try #require(settings.addProfile(name: "Work"))

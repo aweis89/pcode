@@ -479,6 +479,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tab.isInAgentScope = { [weak self] in
             self?.hasActiveAgentScope(for: tabID) ?? false
         }
+        // Same profile as the opener, so the new tab keeps its signed-in session.
+        tab.openInNewTab = { [weak self, weak tab] request in
+            guard let self, let tab, !tab.isClosed else { return }
+            let newTab = self.newTab(profileID: tab.profileID)
+            _ = newTab.webView.load(request)
+        }
         tab.onDocumentCommitted = { [weak self] url in
             self?.handleDocumentCommitted(tabID: tabID, url: url)
         }

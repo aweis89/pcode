@@ -90,6 +90,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private(set) var committedURL: URL?
     /// Whether to look for a login form after each load (only when a password manager exists).
     var detectsLoginForms: () -> Bool = { false }
+    /// Set by the store: opens `request` in a new tab of this tab's profile. Unset (a tab
+    /// outside a store), new-window requests fall back to loading in-pane or a popup window.
+    var openInNewTab: ((URLRequest) -> Void)?
     /// Set by the store: the trusted-sites gate for a main-frame navigation to `url`, with the
     /// origin of the frame that started it (what an `about:blank` document inherits). Returns
     /// nil to allow it at once (no agent action running here, or the site is trusted), or a
@@ -420,6 +423,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         screenshotMaskDepth = 0
         isClosed = true
         onDocumentCommitted = nil
+        openInNewTab = nil
         pendingUserLoad = nil
         recordedURL = nil
     }
@@ -1801,19 +1805,27 @@ extension PCodeBrowserTab: WKUIDelegate {
                 return nil
             }
 
-            // Simple <a target="_blank" href="https://..."> link clicks without window features
-            // stay in-pane; script-opened popups (OAuth / window.open / form target="_blank")
-            // get a child window sharing the same WKWebViewConfiguration and WKWebsiteDataStore.
-            if navigationAction.navigationType == .linkActivated,
-               navigationAction.targetFrame == nil,
+            // New-window requests to an http(s) URL without a size (`<a target="_blank">`, or
+            // `window.open(url)` as Okta tiles use) open in a new tab, like Safari. Sized
+            // `window.open` calls are OAuth-style popups that need `window.opener`, and an empty
+            // URL means the opener will script the new window, so both get a child window
+            // sharing this WKWebViewConfiguration and WKWebsiteDataStore. While the agent acts,
+            // link clicks stay in-pane so they remain under this tab's trusted-sites gate.
+            if navigationAction.targetFrame == nil,
                windowFeatures.width == nil,
                windowFeatures.height == nil,
                let url = navigationAction.request.url,
                let scheme = url.scheme?.lowercased(),
                (scheme == "http" || scheme == "https")
             {
-                webView.load(navigationAction.request)
-                return nil
+                if !self.agentIsActing, let openInNewTab = self.openInNewTab {
+                    openInNewTab(navigationAction.request)
+                    return nil
+                }
+                if navigationAction.navigationType == .linkActivated {
+                    webView.load(navigationAction.request)
+                    return nil
+                }
             }
 
             let popup = PCodeBrowserPopupWindow(
