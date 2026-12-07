@@ -421,9 +421,6 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject var session: PCodeComposerSession
     /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.
     var interactive = true
-    /// False inside Peek (which mounts without an inspector) so clicking the plan pill doesn't
-    /// mutate a hidden inspector without visible feedback.
-    var canOpenPlan = true
     /// Fired when the user focuses the composer, opens a popover/picker, or edits inside Peek
     /// so Peek pins itself and won't auto-dismiss on mouse-out.
     var onInteract: (() -> Void)? = nil
@@ -438,6 +435,11 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var sandboxPopoverShown = false
     @State private var effortPopoverShown = false
     @State private var mcpPopoverShown = false
+    /// The plan's checklist as a popover on the strip's meter, where the pane has no room
+    /// for the card (`session.planCardPinned`).
+    @State private var planPopoverShown = false
+    /// The reading column follows the font, and the plan card sits beside that column.
+    @ObservedObject private var typography = PCodeTypography.shared
 
     /// A `700pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
@@ -560,6 +562,10 @@ struct PCodeNativeSessionPaneContent: View {
         GeometryReader { geometry in
             let maxEditor = max(40, geometry.size.height * 0.36)
             let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.maxCardWidth)
+            let planCardWidth = PCodePlanCardLayout.cardWidth(
+                paneWidth: geometry.size.width, typography: typography.snapshot)
+            let showsPlanCard = interactive && session.planCardPinned && !session.state.plan.isEmpty
+                && planCardWidth != nil
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
                 ZStack(alignment: .bottom) {
@@ -594,10 +600,23 @@ struct PCodeNativeSessionPaneContent: View {
                                 .transition(.opacity)
                         }
                     }
+
+                    if showsPlanCard, let planCardWidth {
+                        planCard(paneHeight: geometry.size.height)
+                            .frame(width: planCardWidth)
+                            .padding(.trailing, PCodePlanCardLayout.trailingMargin)
+                            .padding(.bottom, PCodePlanCardLayout.bottomMargin)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .transition(PCodeMotion.popoverTransition(
+                                anchor: .bottomTrailing, upward: true, reduceMotion: reduceMotion))
+                    }
                 }
                 .animation(
                     PCodeMotion.overlay(isOpen: pane.isBlank, reduceMotion: reduceMotion),
                     value: pane.isBlank)
+                .animation(
+                    PCodeMotion.popover(isOpen: showsPlanCard, reduceMotion: reduceMotion),
+                    value: showsPlanCard)
                 .zIndex(0)
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
@@ -611,12 +630,14 @@ struct PCodeNativeSessionPaneContent: View {
                         tasks: session.state.plan,
                         mcp: session.mcpState,
                         mcpPopoverShown: $mcpPopoverShown,
+                        planPopoverShown: $planPopoverShown,
+                        planShown: showsPlanCard || planPopoverShown,
                         interactive: interactive,
                         session: session,
                         btwDrawer: session.btwDrawer,
                         showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
-                        onOpenPlan: (interactive && canOpenPlan) ? { session.onShowPlan?() } : nil)
+                        onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil)
                         .padding(.horizontal, 10)
                         .padding(.top, Self.stripShelfTopPadding)
                         .background(alignment: .top) {
@@ -667,6 +688,12 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
                 if !visible { mcpPopoverShown = false }
             }
+            .onChange(of: session.state.plan.isEmpty) { _, empty in
+                if empty { planPopoverShown = false }
+            }
+            .onChange(of: session.planToggleToken) { _, _ in
+                if interactive { togglePlan(cardFits: planCardWidth != nil) }
+            }
             .onChange(of: isFocused) { _, focused in
                 if focused { onInteract?() }
             }
@@ -679,6 +706,10 @@ struct PCodeNativeSessionPaneContent: View {
                 if shown { onInteract?() }
             }
             .onChange(of: mcpPopoverShown) { _, shown in
+                syncPopoverCount()
+                if shown { onInteract?() }
+            }
+            .onChange(of: planPopoverShown) { _, shown in
                 syncPopoverCount()
                 if shown { onInteract?() }
             }
@@ -713,6 +744,41 @@ struct PCodeNativeSessionPaneContent: View {
         session.uiPopoverOpenCount = (effortPopoverShown ? 1 : 0)
             + (sandboxPopoverShown ? 1 : 0)
             + (mcpPopoverShown ? 1 : 0)
+            + (planPopoverShown ? 1 : 0)
+    }
+
+    /// A click on the strip's plan meter, or Cmd+Shift+K: the card where the pane has room
+    /// for one, which stays put; else the popover.
+    private func togglePlan(cardFits: Bool) {
+        if cardFits {
+            planPopoverShown = false
+            session.planCardPinned.toggle()
+        } else {
+            planPopoverShown.toggle()
+        }
+    }
+
+    /// The plan's checklist in the gutter beside the transcript, dressed as the composer card.
+    private func planCard(paneHeight: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        return PCodePlanListPanel(
+            items: session.state.plan,
+            maxListHeight: PCodePlanProgress.listCap(besideHeight: paneHeight),
+            onClose: { session.planCardPinned = false })
+            .background(
+                shape
+                    .fill(cardSurfaceColor)
+                    .shadow(
+                        color: .black.opacity(theme.isDark ? 0.28 : 0.08),
+                        radius: theme.isDark ? 12 : 10,
+                        x: 0,
+                        y: theme.isDark ? 3 : 2))
+            .overlay(
+                shape
+                    .strokeBorder(
+                        ghostty.config.foregroundColor.opacity(theme.isDark ? 0.11 : 0.12), lineWidth: 1)
+                    .allowsHitTesting(false))
+            .contentShape(shape)
     }
 
     private func consumePendingPopover() {
@@ -1297,14 +1363,17 @@ private struct PCodeNativeActivityStrip: View {
     var tasks: [PCodePlanItem] = []
     var mcp: PCodeMCPState = PCodeMCPState()
     @Binding var mcpPopoverShown: Bool
+    @Binding var planPopoverShown: Bool
+    /// The plan's checklist is showing, as the card or the popover.
+    var planShown = false
     var interactive: Bool = true
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var btwDrawer: PCodeDrawer
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
     let colorScheme: ColorScheme
-    /// Opens the plan in the Session Inspector; nil where the strip is only a picture.
-    var onOpenPlan: (() -> Void)? = nil
+    /// Shows or hides the plan's checklist; nil where the strip is only a picture.
+    var onTogglePlan: (() -> Void)? = nil
 
     private var stripColorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
@@ -1383,8 +1452,11 @@ private struct PCodeNativeActivityStrip: View {
                     }
 
                     if !tasks.isEmpty {
-                        PCodeTaskStripSummary(items: tasks, onOpen: onOpenPlan)
-                            .allowsHitTesting(onOpenPlan != nil)
+                        PCodeTaskStripSummary(items: tasks, isOpen: planShown, onToggle: onTogglePlan)
+                            .allowsHitTesting(onTogglePlan != nil)
+                            .popover(isPresented: $planPopoverShown, arrowEdge: .top) {
+                                PCodePlanPopover(session: session, colorScheme: colorScheme)
+                            }
                     }
 
                     if mcp.shouldShowIndicator {
@@ -1555,6 +1627,23 @@ private struct PCodeMCPStripPill: View {
                 .help(mcp.tooltipText)
                 .accessibilityLabel(mcp.accessibilityLabel)
         }
+    }
+}
+
+/// Popover anchored to the status strip's plan meter: the checklist, in a pane too narrow
+/// for the plan card. It observes the session so the steps keep up while it is open.
+private struct PCodePlanPopover: View {
+    @ObservedObject var session: PCodeComposerSession
+    let colorScheme: ColorScheme
+
+    var body: some View {
+        PCodePlanListPanel(
+            items: session.state.plan,
+            maxListHeight: 11 * PCodePlanProgress.sectionRowHeight)
+            .frame(width: PCodePlanCardLayout.popoverWidth)
+            .padding(.vertical, 2)
+            .environment(\.colorScheme, colorScheme)
+            .preferredColorScheme(colorScheme)
     }
 }
 
@@ -2415,7 +2504,7 @@ struct PCodeClosedSessionComposerTray: View {
             HStack(spacing: 8) {
                 Spacer(minLength: 8)
                 if !plan.isEmpty {
-                    PCodeTaskStripSummary(items: plan, onOpen: nil)
+                    PCodeTaskStripSummary(items: plan)
                         .allowsHitTesting(false)
                 }
                 if let mcp = seed.mcp, mcp.shouldShowIndicator {

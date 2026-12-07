@@ -1,0 +1,215 @@
+import SwiftUI
+
+/// The plan's checklist beside the composer, shown and hidden by the strip's plan meter
+/// (or Cmd+Shift+K) without opening the Session Inspector:
+/// - a card docked in the gutter right of the transcript's reading column when the pane
+///   is wide enough for one (`PCodePlanCardLayout`). It covers no prose, so it stays until
+///   it is dismissed; only a wide row (code, a diff, a table) can run under it;
+/// - else a popover on the meter, which goes away with the next click elsewhere.
+/// Both are `PCodePlanListPanel`; its steps are `PCodePlanStepList`, which the inspector's
+/// Plan section shares.
+enum PCodePlanCardLayout {
+    static let maxWidth: CGFloat = 300
+    /// Narrower than this and a step's text wraps too often to scan.
+    static let minWidth: CGFloat = 220
+    /// Clear space between the reading column and the card.
+    static let columnGap: CGFloat = 16
+    /// Clears the transcript's scroller.
+    static let trailingMargin: CGFloat = 16
+    static let bottomMargin: CGFloat = 10
+    static let popoverWidth: CGFloat = 300
+
+    /// The card's width in a pane `paneWidth` wide whose prose column ends at `proseMaxX`,
+    /// or nil when the gutter beside the column is too narrow for a card.
+    static func cardWidth(paneWidth: CGFloat, proseMaxX: CGFloat) -> CGFloat? {
+        let room = floor(paneWidth - proseMaxX - columnGap - trailingMargin)
+        return room >= minWidth ? min(maxWidth, room) : nil
+    }
+
+    static func cardWidth(paneWidth: CGFloat, typography: PCodeTypographySnapshot) -> CGFloat? {
+        let column = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: paneWidth, typography: typography)
+        return cardWidth(paneWidth: paneWidth, proseMaxX: column.originX + column.proseWidth)
+    }
+}
+
+/// The plan's steps, as tall as they are up to `maxHeight` and scrolling inside past it,
+/// with the step in flight kept in view.
+struct PCodePlanStepList: View {
+    let items: [PCodePlanItem]
+    let maxHeight: CGFloat
+    /// Lines a step's text may take: one in the inspector's dense list, two in the card,
+    /// which is narrower and has nothing else to show.
+    var lineLimit = 1
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The rows' measured height; nil until laid out, when one line each is the estimate.
+    @State private var contentHeight: CGFloat?
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        let rows = PCodePlanProgress.rows(items)
+        let focusID = PCodePlanProgress.focusStepID(items)
+        let natural = contentHeight ?? CGFloat(rows.count) * PCodePlanProgress.sectionRowHeight
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        stepRow(row.item, depth: row.depth)
+                            .id(Self.rowID(row.item, index: index))
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(natural, maxHeight))
+            .onAppear { reveal(focusID, in: rows, with: proxy, animated: false) }
+            .onChange(of: focusID) { _, id in reveal(id, in: rows, with: proxy, animated: true) }
+        }
+    }
+
+    /// Step ids come from the model; an empty or repeated one still needs its own row id.
+    private static func rowID(_ item: PCodePlanItem, index: Int) -> String {
+        item.id.isEmpty ? "row-\(index)" : item.id
+    }
+
+    private func reveal(
+        _ id: String?, in rows: [(item: PCodePlanItem, depth: Int)], with proxy: ScrollViewProxy, animated: Bool
+    ) {
+        guard let id, !id.isEmpty, rows.contains(where: { $0.item.id == id }) else { return }
+        if animated {
+            withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) { proxy.scrollTo(id, anchor: .center) }
+        } else {
+            proxy.scrollTo(id, anchor: .center)
+        }
+    }
+
+    private func stepRow(_ item: PCodePlanItem, depth: Int) -> some View {
+        let status = PCodePlanProgress.Status(item.status)
+        let running = status == .inProgress
+        // Top-aligned so a wrapped step keeps its icon beside its first line.
+        return HStack(alignment: .top, spacing: 7) {
+            statusIcon(status)
+                .frame(width: 14, height: 14)
+
+            Text(PCodePlanProgress.title(item))
+                .font(.system(size: 11.5, weight: running ? .medium : .regular))
+                .foregroundStyle(status.isSettled ? Color.secondary.opacity(0.75) : Color.primary)
+                .strikethrough(status == .cancelled, color: .secondary.opacity(0.6))
+                .lineLimit(lineLimit)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+
+            if status == .blocked {
+                Text("Blocked")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Color.orange)
+            }
+        }
+        .padding(.leading, CGFloat(depth) * 14 + 4)
+        .padding(.trailing, 6)
+        .padding(.vertical, lineLimit > 1 ? 5 : 0)
+        .frame(minHeight: PCodePlanProgress.sectionRowHeight)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(running ? Color.accentColor.opacity(isDark ? 0.16 : 0.10) : .clear)
+        )
+        .help(item.content)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(PCodePlanProgress.title(item)), \(status.label)")
+    }
+
+    @ViewBuilder
+    private func statusIcon(_ status: PCodePlanProgress.Status) -> some View {
+        switch status {
+        case .pending:
+            Image(systemName: "circle")
+                .font(.system(size: 10.5, weight: .regular))
+                .foregroundStyle(.tertiary)
+        case .inProgress:
+            ProgressView()
+                .controlSize(.mini)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.green.opacity(isDark ? 0.75 : 0.8))
+        case .cancelled:
+            Image(systemName: "minus.circle")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+        case .blocked:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.orange)
+        }
+    }
+}
+
+/// `Plan`, the count, the progress bar and the steps: what the popover shows, and the
+/// card inside its chrome.
+struct PCodePlanListPanel: View {
+    let items: [PCodePlanItem]
+    let maxListHeight: CGFloat
+    /// The card's close button; nil in the popover, which a click elsewhere closes.
+    var onClose: (() -> Void)?
+
+    @State private var closeHovered = false
+
+    var body: some View {
+        let complete = PCodePlanProgress.isComplete(items)
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Plan")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                Spacer(minLength: 6)
+
+                if complete {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(Color.green.opacity(0.9))
+                        .accessibilityHidden(true)
+                }
+                Text(PCodePlanProgress.countLabel(items))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+
+                if let onClose {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(closeHovered ? .primary : .tertiary)
+                            .frame(width: 16, height: 16)
+                            .background(Circle().fill(Color.primary.opacity(closeHovered ? 0.08 : 0)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { closeHovered = $0 }
+                    .help("Hide plan (⇧⌘K)")
+                    .accessibilityLabel("Hide plan")
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, onClose == nil ? 12 : 8)
+            .frame(height: 30)
+
+            PCodePlanProgressBar(
+                fraction: PCodePlanProgress.fraction(items) ?? 0,
+                tint: complete ? Color.green.opacity(0.9) : .accentColor)
+                .frame(height: 2)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+                .accessibilityHidden(true)
+
+            PCodePlanStepList(items: items, maxHeight: maxListHeight, lineLimit: 2)
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Plan")
+    }
+}

@@ -284,9 +284,12 @@ final class PCodeComposerSession: ObservableObject {
     @Published var filePicker: PCodePicker?
     /// An inline approval card above the composer (e.g. unsandboxed command request).
     @Published var pendingApproval: PCodePendingApproval?
-    /// Show the plan (Cmd+Shift+K or a click on the strip's summary): the pane opens its
-    /// Session Inspector on the Activity tab's Plan section.
-    var onShowPlan: (() -> Void)?
+    /// The plan's checklist is pinned beside the composer (`PCodePlanCard.swift`). It shows
+    /// wherever the pane has room for the card, so it survives a narrow spell.
+    @Published var planCardPinned = false
+    /// Bumped by Cmd+Shift+K: the pane shows or hides the checklist as a click on the
+    /// strip's plan meter does (only the pane knows whether the card fits).
+    @Published var planToggleToken = 0
     /// `PCODE_DEBUG_PLAN_FILE`'s poller (`startDebugPlanFeed`).
     var debugPlanTimer: Timer?
     var draftTimer: Timer?
@@ -1841,8 +1844,8 @@ final class PCodeComposerSession: ObservableObject {
             openFilePicker()
             return true
         case .showPlan:
-            // Only with a plan to show: the section it opens is hidden otherwise.
-            if !state.plan.isEmpty { onShowPlan?() }
+            // Only with a plan to show.
+            if !state.plan.isEmpty { planToggleToken &+= 1 }
             return true
         case .escape:
             if btwCompletion.isOpen {
