@@ -9392,9 +9392,11 @@ private struct PCodeSidebarView: View {
             } label: {
                 Label(pinned ? "Unpin Session" : "Pin Session", systemImage: pinned ? "pin.slash" : "pin")
             }
-            if let target = workspace.forkTarget(for: pane) {
+            // Resolved on click: rows (and this menu) re-render only when their props
+            // change, so a target built here could carry a stale title or directory.
+            if !id.isEmpty {
                 Button {
-                    workspace.presentForkSheet(target)
+                    if let target = workspace.forkTarget(for: pane) { workspace.presentForkSheet(target) }
                 } label: {
                     Label("Fork Session…", systemImage: "arrow.triangle.branch")
                 }
@@ -9622,7 +9624,8 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             scheduleTitle: state.scheduleTitle,
             forkEntry: props.forkEntry,
             onSelect: { workspace.select(pane) },
-            onTogglePin: sessionID.map { id in { workspace.toggleStar(id) } },
+            // Read the id on click: closures aren't compared by the row's `==`.
+            onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
             onToggleForkCollapse: onToggleForkCollapse,
             onOpenBrowser: { workspace.openBrowser(for: pane) },
             onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
