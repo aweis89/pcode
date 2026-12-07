@@ -1360,13 +1360,14 @@ private struct PCodeMarkdownReaderTableBlock: View {
     var body: some View {
         let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
         if colCount > 0 {
+            let alignments = PCodeTableBlockView.resolvedAlignments(table, colCount: colCount)
             ScrollView(.horizontal, showsIndicators: true) {
                 Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                     if !table.headers.isEmpty {
                         GridRow {
                             ForEach(0..<colCount, id: \.self) { col in
                                 let cell = col < table.headers.count ? table.headers[col].markdown : ""
-                                tableCell(cell, isHeader: true, alignment: alignment(for: col))
+                                tableCell(cell, isHeader: true, columnAlignment: alignments[col])
                             }
                         }
                     }
@@ -1374,11 +1375,13 @@ private struct PCodeMarkdownReaderTableBlock: View {
                     // Same look as transcript tables: no box, a firmer rule under the
                     // header and hairlines between rows.
                     ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIdx, row in
-                        Divider().opacity(rowIdx == 0 && !table.headers.isEmpty ? 0.9 : 0.35)
+                        if rowIdx > 0 || !table.headers.isEmpty {
+                            Divider().opacity(rowIdx == 0 && !table.headers.isEmpty ? 0.9 : 0.35)
+                        }
                         GridRow {
                             ForEach(0..<colCount, id: \.self) { col in
                                 let cell = col < row.count ? row[col].markdown : ""
-                                tableCell(cell, isHeader: false, alignment: alignment(for: col))
+                                tableCell(cell, isHeader: false, columnAlignment: alignments[col])
                             }
                         }
                     }
@@ -1387,9 +1390,8 @@ private struct PCodeMarkdownReaderTableBlock: View {
         }
     }
 
-    private func alignment(for col: Int) -> Alignment {
-        guard col < table.alignments.count else { return .leading }
-        switch table.alignments[col] {
+    private func swiftUIAlignment(for alignment: PCodeMarkdownTable.Alignment) -> Alignment {
+        switch alignment {
         case .left, .natural: return .leading
         case .center: return .center
         case .right: return .trailing
@@ -1397,26 +1399,41 @@ private struct PCodeMarkdownReaderTableBlock: View {
     }
 
     @ViewBuilder
-    private func tableCell(_ markdown: String, isHeader: Bool, alignment: Alignment) -> some View {
-        let nsAttr = PCodePathLink.removingMarkers(from: PCodeTranscriptMarkdown.attributedString(
+    private func tableCell(
+        _ markdown: String,
+        isHeader: Bool,
+        columnAlignment: PCodeMarkdownTable.Alignment
+    ) -> some View {
+        let scale = isHeader ? PCodeTableBlockView.headerScale : PCodeTableBlockView.bodyScale
+        let rawAttr = PCodePathLink.removingMarkers(from: PCodeTranscriptMarkdown.attributedString(
             forInlineCell: markdown,
             typography: typography,
             theme: theme,
-            scale: isHeader ? PCodeTableBlockView.headerScale : PCodeTableBlockView.bodyScale,
+            scale: scale,
             weight: isHeader ? .semibold : nil
         ))
+        let nsAttr: NSAttributedString = {
+            guard columnAlignment == .right else { return rawAttr }
+            let mutable = NSMutableAttributedString(attributedString: rawAttr)
+            let all = NSRange(location: 0, length: mutable.length)
+            mutable.enumerateAttribute(.font, in: all) { font, range, _ in
+                guard let font = font as? NSFont else { return }
+                mutable.addAttribute(.font, value: PCodeTypographySnapshot.monospacedDigits(font), range: range)
+            }
+            return mutable
+        }()
         Group {
             if let swiftAttr = try? AttributedString(nsAttr, including: \.appKit) {
                 Text(swiftAttr)
             } else {
                 Text(nsAttr.string)
-                    .font(.system(size: CGFloat(typography.size) * 0.92, weight: isHeader ? .semibold : .regular))
+                    .font(.system(size: CGFloat(typography.size) * scale, weight: isHeader ? .semibold : .regular))
             }
         }
         .opacity(isHeader ? 0.72 : 1)
         .padding(.trailing, 20)
         .padding(.vertical, 6)
-        .frame(maxWidth: 320, alignment: alignment)
+        .frame(maxWidth: 320, alignment: swiftUIAlignment(for: columnAlignment))
     }
 }
 
