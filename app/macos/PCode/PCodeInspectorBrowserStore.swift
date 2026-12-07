@@ -831,13 +831,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         "The user blocked navigation to \(host)."
     }
 
-    /// What a prompt names and Allow Once remembers: the normalized host, or for a URL without
-    /// one (`file:`, app links) its scheme. A `blob:` URL (or an `about:` document with a
-    /// known `origin`) is keyed by its origin's host, as `PCodeBrowserTrust.trustURL` judges it.
+    /// What a prompt names and Allow Once remembers: the normalized host for http(s) URLs, or
+    /// the scheme (`file:`, `slack:`, etc.) for anything else. A `blob:` URL (or an `about:`
+    /// document with a known `origin`) is keyed by its origin's host, as
+    /// `PCodeBrowserTrust.trustURL` judges it.
     nonisolated static func trustKey(for url: URL, origin: URL? = nil) -> String {
         let url = PCodeBrowserTrust.trustURL(for: url, origin: origin)
-        if let host = url.host, !host.isEmpty { return PCodeBrowserTrust.normalizedHost(host) }
-        return (url.scheme?.lowercased() ?? "unknown") + ":"
+        let scheme = url.scheme?.lowercased()
+        if (scheme == "http" || scheme == "https"), let host = url.host, !host.isEmpty {
+            return PCodeBrowserTrust.normalizedHost(host)
+        }
+        return (scheme ?? "unknown") + ":"
     }
 
     private func beginAgentScope(_ tabID: UUID) {
