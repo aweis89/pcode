@@ -3166,6 +3166,12 @@ final class PCodeWorkspace: ObservableObject {
                 self?.dismissConductor()
             }
         }
+        // The docked card stays mounted off-screen while hidden; hold focus requests until
+        // it is showing (or popped out) rather than focusing an invisible composer.
+        session.canTakeFocus = { [weak self] in
+            guard let self else { return false }
+            return MainActor.assumeIsolated { self.showingConductor || self.isConductorPoppedOut }
+        }
         session.onEscape = { [weak self] in
             guard let self else { return false }
             return MainActor.assumeIsolated {
@@ -3344,6 +3350,7 @@ final class PCodeWorkspace: ObservableObject {
     func dismissConductor() {
         guard showingConductor else { return }
         let wasConductorFocused = isConductorFocused
+        let conductorResponder = wasConductorFocused ? window?.firstResponder : nil
         showingConductor = false
         let previous = conductorPreviousResponder
         conductorPreviousResponder = nil
@@ -3373,7 +3380,9 @@ final class PCodeWorkspace: ObservableObject {
         }
         // The docked card stays mounted off-screen while hidden, so never leave typing
         // going into its invisible composer.
-        if let window, let responder = window.firstResponder, conductorPane?.ownsFocus(responder) == true {
+        if let window, let responder = window.firstResponder,
+           responder === conductorResponder || conductorPane?.ownsFocus(responder) == true
+        {
             window.makeFirstResponder(nil)
         }
     }
@@ -8676,10 +8685,12 @@ struct PCodeWorkspaceView: View {
             let conductorUseOverlay = PCodeConductorLayout.shouldUseOverlay(totalWidth: totalWidth)
             let conductorIsSplit = conductorVisible && !conductorUseOverlay
             let conductorIsOverlay = conductorVisible && conductorUseOverlay
+            // Size and style the card from the layout mode alone (not ANDed with visibility),
+            // so a closing overlay card keeps its width and shadow while it slides out.
             let conductorCardWidth = PCodeConductorLayout.cardWidth(
                 in: totalWidth,
                 fraction: workspace.conductorWidthFraction,
-                isOverlay: conductorIsOverlay
+                isOverlay: conductorUseOverlay
             )
 
             ZStack(alignment: .trailing) {
@@ -8773,7 +8784,7 @@ struct PCodeWorkspaceView: View {
                     workspace: workspace,
                     totalWidth: totalWidth,
                     cardWidth: conductorCardWidth,
-                    isOverlay: conductorIsOverlay
+                    isOverlay: conductorUseOverlay
                 )
 
                 PCodeUsageCardHost(

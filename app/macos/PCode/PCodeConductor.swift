@@ -2132,7 +2132,9 @@ struct PCodeConductorSidePanel: View {
     /// layout cost while parked, instead of inside the first animation frames.
     private func syncCardShown() {
         DispatchQueue.main.async {
-            let target = isVisible
+            // Only slide in once there is a card to slide: a pane created later (pending
+            // stop, profile switch) mounts parked and animates in from `onAppear`.
+            let target = isVisible && workspace.conductorPane != nil
             guard cardShown != target else { return }
             cardShown = target
         }
@@ -2221,6 +2223,9 @@ struct PCodeConductorSidePanel: View {
                         .opacity(cardShown ? 1 : 0)
                 }
                 .allowsHitTesting(visible)
+                // Keeps the parked card's SwiftUI controls out of Full Keyboard Access, but
+                // not while it is still sliding out, so its buttons don't dim mid-slide.
+                .disabled(!visible && !cardShown)
                 .accessibilityHidden(!visible)
                 .onAppear { syncCardShown() }
             }
@@ -2228,7 +2233,8 @@ struct PCodeConductorSidePanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         .clipped()
         .allowsHitTesting(visible)
-        .onChange(of: visible) { _ in syncCardShown() }
+        .onChange(of: visible) { _, _ in syncCardShown() }
+        .onChange(of: workspace.conductorPane.map(ObjectIdentifier.init)) { _, _ in syncCardShown() }
         .background(
             PCodeConductorEscapeMonitor(
                 shouldDismiss: { window in canDismissOnEscape(in: window) },
