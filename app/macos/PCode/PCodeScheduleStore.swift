@@ -340,12 +340,8 @@ enum PCodeScheduleStore {
             if rule != initial.rule.text { arguments.append("--rule=\(rule)") }
             if prompt != initialPrompt { arguments.append("--prompt=\(prompt)") }
             if schedule.sessionID.isEmpty {
-                if draft.model != initial.model {
-                    arguments.append("--model=\(draft.model)")
-                    if !schedule.effort.isEmpty {
-                        arguments.append("--effort=")
-                    }
-                }
+                if draft.model != initial.model { arguments.append("--model=\(draft.model)") }
+                if draft.effort != initial.effort { arguments.append("--effort=\(draft.effort)") }
                 if draft.worktree != initial.worktree {
                     arguments.append(draft.worktree ? "--worktree" : "--no-worktree")
                 }
@@ -357,6 +353,7 @@ enum PCodeScheduleStore {
             arguments += ["add", "--rule=\(rule)", "--prompt=\(prompt)"]
             if draft.sessionID.isEmpty {
                 if !draft.model.isEmpty { arguments.append("--model=\(draft.model)") }
+                if !draft.effort.isEmpty { arguments.append("--effort=\(draft.effort)") }
                 if !draft.worktree { arguments.append("--no-worktree") }
             } else {
                 arguments.append("--session=\(draft.sessionID)")
@@ -534,6 +531,7 @@ struct PCodeScheduleDraft: Equatable, Sendable {
     var prompt = ""
     var rule = PCodeScheduleRule()
     var model = ""
+    var effort = ""
     var worktree = true
     var sandbox = false
     var maxMinutes = PCodeScheduleStore.defaultMaxMinutes
@@ -566,6 +564,7 @@ struct PCodeScheduleDraft: Equatable, Sendable {
             if stored.kind == .every { (rule.hour, rule.minute) = (defaults.hour, defaults.minute) }
         }
         model = schedule.model
+        effort = schedule.effort
         worktree = schedule.worktree
         sandbox = schedule.sandbox
         maxMinutes = schedule.maxMinutes
@@ -609,6 +608,7 @@ struct PCodeScheduleDraft: Equatable, Sendable {
             || prompt.trimmingCharacters(in: .whitespacesAndNewlines) != initial.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             || rule.text != initial.rule.text
             || model != initial.model
+            || effort != initial.effort
             || worktree != initial.worktree
             || sandbox != initial.sandbox
             || maxMinutes != initial.maxMinutes

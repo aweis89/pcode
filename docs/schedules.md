@@ -11,11 +11,12 @@ same ones.
 
 ## Adding one
 
-**In Pcode.app.** Choose **New Schedule…** from a project's menu in the
-sidebar. Fill in the prompt, how often it repeats, and optionally a model, an
-end date, and whether each run gets its own worktree. Schedules appear in a
-**Scheduled** group under the project, showing when each runs next and how its
-last run went. A row's menu has Run Now, Edit, Pause and Delete.
+**In Pcode.app.** Open a project's `…` menu (or right-click it) in the
+sidebar and choose **New Schedule…**. Fill in the prompt, how often it repeats,
+and optionally a model and thinking effort, an end date, and whether each run
+gets its own worktree. Schedules appear in a **Scheduled** group under the
+project, showing when each runs next and how its last run went. A row's menu
+has Run Now, Edit, Pause and Delete.
 
 **By asking.** Any session can create one:
 

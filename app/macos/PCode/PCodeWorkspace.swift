@@ -9617,7 +9617,9 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 onToggle: { workspace.toggleCollapsed(group.path) },
                 onOpenConductor: { workspace.openConductor(forProject: group.path) },
                 onNewSession: { workspace.newSession(directory: group.path) },
-                onSearch: { workspace.beginSessionSearch(projectPath: group.path) }
+                onNewSchedule: { workspace.presentNewSchedule(projectPath: group.path) },
+                onSearch: { workspace.beginSessionSearch(projectPath: group.path) },
+                folderMenu: folderMenu
             )
             .padding(.horizontal, 4)
             .opacity(folderDrag.dragging?.path == group.path ? 0.45 : 1)
@@ -10558,8 +10560,8 @@ private struct PCodeInactiveFoldersLine: View {
 }
 
 /// A project folder header in the sidebar: disclosure chevron, name, live status dots,
-/// unread count, and hover Conductor / + buttons.
-private struct PCodeFolderHeader: View {
+/// unread count, and hover search / Conductor / + / … buttons.
+private struct PCodeFolderHeader<FolderMenu: View>: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
     let isCollapsed: Bool
@@ -10569,8 +10571,14 @@ private struct PCodeFolderHeader: View {
     let onToggle: () -> Void
     let onOpenConductor: () -> Void
     let onNewSession: () -> Void
+    let onNewSchedule: () -> Void
     let onSearch: () -> Void
+    @ViewBuilder var folderMenu: () -> FolderMenu
     @State private var hovering = false
+    /// Kept mounted until both the pointer leaves and any open … menu closes, so
+    /// opening the menu never tears down its own SwiftUI `Menu` anchor.
+    @State private var hoverControlsMounted = false
+    @State private var hoverControlsWidth: CGFloat = 0
     /// The SF Symbol of the hover button under the pointer.
     @State private var hoveredButton: String?
 
@@ -10579,8 +10587,50 @@ private struct PCodeFolderHeader: View {
         return profileStore.tag(forProject: group.path)
     }
 
+    private func hoverChanged(_ inside: Bool) {
+        hovering = inside
+        if inside {
+            _ = PCodeMenuTracking.shared
+            hoverControlsMounted = true
+            return
+        }
+        hoveredButton = nil
+        // An open … menu takes hover from the header; tear down only once it closes.
+        PCodeMenuTracking.shared.whenNoMenuOpen { [$hovering, $hoverControlsMounted, $hoverControlsWidth] in
+            if !$hovering.wrappedValue {
+                $hoverControlsMounted.wrappedValue = false
+                $hoverControlsWidth.wrappedValue = 0
+            }
+        }
+    }
+
+    private var effectiveHoverControlsWidth: CGFloat {
+        hoverControlsWidth > 0 ? hoverControlsWidth : 78
+    }
+
+    @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat) -> some View {
+        if let stops = PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: contentWidth,
+            overlayWidth: effectiveHoverControlsWidth,
+            fadeWidth: PCodeSidebarRowLayout.rootHoverFadeWidth
+        ) {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: stops.fadeStart),
+                    .init(color: .clear, location: stops.fadeEnd),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        } else {
+            Color.black
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 5) {
+        let headerRow = HStack(spacing: 5) {
             // Use `onTapGesture` rather than a plain `Button` so dragging anywhere on the
             // folder header immediately begins `.onDrag` instead of being swallowed by a
             // button press-tracking gesture.
@@ -10624,6 +10674,7 @@ private struct PCodeFolderHeader: View {
             .accessibilityAction(named: Text("Search sessions in \(group.name)"), onSearch)
             .accessibilityAction(named: Text("Open Conductor for \(group.name)"), onOpenConductor)
             .accessibilityAction(named: Text("New session in \(group.name)"), onNewSession)
+            .accessibilityAction(named: Text("New schedule in \(group.name)"), onNewSchedule)
 
             if group.hasRunning || group.hasWaiting || group.hasFailed {
                 HStack(spacing: 4) {
@@ -10654,28 +10705,75 @@ private struct PCodeFolderHeader: View {
                 .opacity(hovering ? 0 : 1)
                 .frame(minWidth: 18, alignment: .trailing)
         }
-        // Mount hover buttons only while hovered so each folder doesn't add three
-        // focusable AppKit button/focus-ring views at rest. Because they live in a trailing
-        // overlay, hovering never shifts the header layout; VoiceOver still sees all three
-        // actions via `.accessibilityAction(named:)` above.
-        .overlay(alignment: .trailing) {
+
+        Group {
             if hovering {
+                headerRow.mask {
+                    GeometryReader { proxy in
+                        hoverFadeGradient(contentWidth: proxy.size.width)
+                    }
+                }
+            } else {
+                headerRow
+            }
+        }
+        // Mount hover controls only while hovered (and while their … menu is open) so each
+        // folder doesn't add focusable AppKit button/menu views at rest. Because they live
+        // in a trailing overlay, hovering never shifts the header layout; VoiceOver still
+        // sees the key actions via `.accessibilityAction(named:)` above.
+        .overlay(alignment: .trailing) {
+            if hoverControlsMounted {
                 HStack(spacing: 2) {
                     hoverButton("magnifyingglass", size: 10.5, help: "Search sessions in \(group.name)", action: onSearch)
                     hoverButton(
                         PCodeConductor.systemImage, size: 10.5,
                         help: "Open Conductor for \(group.name)", action: onOpenConductor)
                     hoverButton("plus", size: 11, help: "New session in \(group.name)", action: onNewSession)
+                    hoverMenuButton
                 }
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: PCodeHoverOverlayWidthKey.self, value: proxy.size.width)
+                    }
+                )
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+            }
+        }
+        .onPreferenceChange(PCodeHoverOverlayWidthKey.self) { width in
+            if abs(width - hoverControlsWidth) > 0.5 {
+                hoverControlsWidth = width
             }
         }
         .textCase(nil)
         .padding(.vertical, compact ? 2.5 : 4)
         .contentShape(Rectangle())
-        .onHover { inside in
-            hovering = inside
-            if !inside { hoveredButton = nil }
+        .onHover(perform: hoverChanged)
+    }
+
+    private var hoverMenuButton: some View {
+        let hovered = hoveredButton == "ellipsis"
+        return Menu {
+            folderMenu()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(hovered ? Color.primary.opacity(0.95) : Color.secondary)
+                .frame(width: 18, height: 18)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(hovered ? 0.12 : 0))
+                )
+                .contentShape(Rectangle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { inside in
+            if inside { hoveredButton = "ellipsis" } else if hoveredButton == "ellipsis" { hoveredButton = nil }
+        }
+        .help("More actions for \(group.name)")
+        .accessibilityLabel("More actions for \(group.name)")
     }
 
     private func hoverButton(

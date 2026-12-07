@@ -306,14 +306,15 @@ struct PCodeScheduleStoreTests {
 
         draft.title = "-v is a title"
         draft.model = "claude:claude-sonnet-5-5"
+        draft.effort = "high"
         draft.worktree = false
         draft.sandbox = true
         draft.maxMinutes = 0
         draft.expires = "2027-01-01"
         #expect(PCodeScheduleStore.saveArguments(draft, editing: nil, projectPath: "/repo") == [
             "schedules", "add", "--rule=daily 22:00", "--prompt=Check CI.", "--model=claude:claude-sonnet-5-5",
-            "--no-worktree", "--sandbox", "--max-minutes=0", "--expires=2027-01-01", "--json", "-C", "/repo",
-            "--", "-v is a title",
+            "--effort=high", "--no-worktree", "--sandbox", "--max-minutes=0", "--expires=2027-01-01",
+            "--json", "-C", "/repo", "--", "-v is a title",
         ])
     }
 
@@ -322,6 +323,7 @@ struct PCodeScheduleStoreTests {
             sessionID: "3f9c2a10", now: Self.date("2026-12-06T21:40:00Z"), calendar: Self.utcCalendar)
         draft.prompt = "Status?"
         draft.model = "ignored"
+        draft.effort = "xhigh"
         draft.worktree = false
         #expect(PCodeScheduleStore.saveArguments(draft, editing: nil, projectPath: "/repo") == [
             "schedules", "add", "--rule=daily 22:00", "--prompt=Status?", "--session=3f9c2a10", "--json", "-C", "/repo",
@@ -349,8 +351,9 @@ struct PCodeScheduleStoreTests {
         draft.sandbox = false
         draft.maxMinutes = 30
         draft.expires = nil
-        // A schedule that sends to a session has no model or worktree to change.
+        // A schedule that sends to a session has no model, effort or worktree to change.
         draft.model = "other"
+        draft.effort = "low"
         draft.worktree = true
         #expect(PCodeScheduleStore.saveArguments(draft, editing: (schedule, initial), projectPath: "/repo") == [
             "schedules", "update", "nightly-ci", "--title=Triage CI", "--rule=weekly tue 08:30", "--prompt=New prompt",
@@ -608,11 +611,12 @@ struct PCodeScheduleStoreTests {
         #expect(PCodeScheduleStore.nextRunLabel(finished, now: now) == "Paused")
     }
 
-    @Test func editDraftComparesRuleTextClearsEffortAndRequiresTitle() {
+    @Test func editDraftComparesRuleTextTracksEffortAndRequiresTitle() {
         let existing = PCodeSchedule(
             id: "s1", title: "Morning", prompt: "check", rule: "daily 09:00",
             model: "anthropic:claude", effort: "high")
         let initial = PCodeScheduleDraft(existing)
+        #expect(initial.effort == "high")
         var draft = initial
         // Switching to another rule kind, tweaking an unused field, and returning keeps rule.text equal.
         draft.rule.kind = .weekly
@@ -620,14 +624,25 @@ struct PCodeScheduleStoreTests {
         draft.rule.kind = .daily
         #expect(!draft.hasChanges(from: initial))
         let noOpArgs = PCodeScheduleStore.saveArguments(draft, editing: (existing, initial), projectPath: "/repo")
-        #expect(!noOpArgs.contains(where: { $0.hasPrefix("--rule=") }))
+        #expect(!noOpArgs.contains(where: { $0.hasPrefix("--rule=") || $0.hasPrefix("--effort=") }))
 
-        // Changing model clears stale effort from the prior model.
-        draft.model = "openai:gpt"
+        // Changing effort alone counts as a change and sends `--effort=<level>`.
+        draft.effort = "low"
         #expect(draft.hasChanges(from: initial))
+        let lowArgs = PCodeScheduleStore.saveArguments(draft, editing: (existing, initial), projectPath: "/repo")
+        #expect(lowArgs.contains("--effort=low"))
+        #expect(!lowArgs.contains(where: { $0.hasPrefix("--model=") }))
+
+        // Clearing effort sends `--effort=`, and changing model does not touch an unchanged effort.
+        draft.effort = ""
+        let clearedArgs = PCodeScheduleStore.saveArguments(draft, editing: (existing, initial), projectPath: "/repo")
+        #expect(clearedArgs.contains("--effort="))
+
+        draft.effort = initial.effort
+        draft.model = "openai:gpt"
         let modelArgs = PCodeScheduleStore.saveArguments(draft, editing: (existing, initial), projectPath: "/repo")
         #expect(modelArgs.contains("--model=openai:gpt"))
-        #expect(modelArgs.contains("--effort="))
+        #expect(!modelArgs.contains(where: { $0.hasPrefix("--effort=") }))
 
         // Clearing title when editing produces a validation message.
         draft.title = "   "

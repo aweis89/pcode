@@ -846,6 +846,7 @@ struct PCodeTaskModelPill: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary.opacity(0.65))
                             .lineLimit(1)
+                            .fixedSize()
                     }
                     Text(parts.name.isEmpty ? "Default model" : parts.name)
                         .font(.system(size: 11, weight: .medium))
@@ -856,6 +857,7 @@ struct PCodeTaskModelPill: View {
                         Text("default")
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
+                            .fixedSize()
                     }
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8, weight: .semibold))
@@ -879,7 +881,7 @@ struct PCodeTaskModelPill: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
-        .fixedSize(horizontal: showsProvider, vertical: false)
+        .fixedSize(horizontal: false, vertical: true)
         .pickerPopover(picker, dismiss: dismiss) { picker in
             PCodeNativePickerView(
                 picker: picker, title: "Model", icon: "cpu", shortcut: nil,
@@ -999,8 +1001,8 @@ struct PCodeTaskEffortPill: View {
             }
             .buttonStyle(.plain)
             .help(effort.isEmpty
-                ? "Start with this model's saved thinking effort; click to choose one for this task"
-                : "Start with \(label) thinking effort (this session only)")
+                ? "Start with this model's saved thinking effort; click to choose one"
+                : "Start with \(label) thinking effort")
             .popover(isPresented: $shown, arrowEdge: .top) {
                 PCodeEffortPopover(
                     activeEffort: effort.isEmpty ? inherited : effort,

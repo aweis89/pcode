@@ -426,7 +426,10 @@ struct PCodeScheduleSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             if !sendsToSession {
                 labeled("Model") {
-                    PCodeTaskModelPill(model: $draft.model, projectPath: target.projectPath)
+                    HStack(spacing: 8) {
+                        PCodeTaskModelPill(model: $draft.model, projectPath: target.projectPath)
+                        PCodeTaskEffortPill(effort: $draft.effort, model: draft.model, projectPath: target.projectPath)
+                    }
                 }
                 labeled("Runs in") {
                     Toggle("A new git worktree for each run", isOn: $draft.worktree)
