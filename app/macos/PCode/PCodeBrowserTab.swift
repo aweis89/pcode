@@ -90,6 +90,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private(set) var committedURL: URL?
     /// Whether to look for a login form after each load (only when a password manager exists).
     var detectsLoginForms: () -> Bool = { false }
+    /// Set by the store: opens a new tab of this tab's profile whose web view is built from
+    /// the given WebKit configuration, and returns that web view. Unset (a tab outside a
+    /// store) or returning nil, new-window requests fall back to in-pane or a popup window.
+    var openInNewTab: ((WKWebViewConfiguration) -> WKWebView?)?
     /// Set by the store: the trusted-sites gate for a main-frame navigation to `url`, with the
     /// origin of the frame that started it (what an `about:blank` document inherits). Returns
     /// nil to allow it at once (no agent action running here, or the site is trusted), or a
@@ -294,7 +298,18 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             config.websiteDataStore = .nonPersistent()
             return WKWebView(frame: .zero, configuration: config)
         }
-        let config = WKWebViewConfiguration()
+        return makeWebView(WKWebViewConfiguration())
+    }
+
+    /// Builds this tab's web view from the configuration WebKit handed to an opener's
+    /// `createWebViewWith`, so the returned view stays linked to it (`window.open` gets a live
+    /// handle and `window.opener` works). Nil if this tab already has a web view or is closed.
+    func makeOpenedWebView(_ configuration: WKWebViewConfiguration) -> WKWebView? {
+        guard _webView == nil, !isClosed else { return nil }
+        return makeWebView(configuration)
+    }
+
+    private func makeWebView(_ config: WKWebViewConfiguration) -> WKWebView {
         config.websiteDataStore = dataStore
         config.applicationNameForUserAgent = Self.safariUserAgentSuffix
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -420,6 +435,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         screenshotMaskDepth = 0
         isClosed = true
         onDocumentCommitted = nil
+        openInNewTab = nil
         pendingUserLoad = nil
         recordedURL = nil
     }
@@ -1801,19 +1817,31 @@ extension PCodeBrowserTab: WKUIDelegate {
                 return nil
             }
 
-            // Simple <a target="_blank" href="https://..."> link clicks without window features
-            // stay in-pane; script-opened popups (OAuth / window.open / form target="_blank")
-            // get a child window sharing the same WKWebViewConfiguration and WKWebsiteDataStore.
-            if navigationAction.navigationType == .linkActivated,
-               navigationAction.targetFrame == nil,
+            // New-window requests from this tab's page to an http(s) URL without a size
+            // (`<a target="_blank">`, or `window.open(url)` as Okta tiles use) open in a new
+            // tab, like Safari. The tab's web view is built from WebKit's `configuration`, so
+            // the opener keeps a live handle and WebKit loads the request itself (form POSTs
+            // included). Sized `window.open` calls are OAuth-style popups, and an empty URL
+            // means the opener will script the new window, so both get a child window sharing
+            // this WKWebViewConfiguration and WKWebsiteDataStore, as do requests from inside a
+            // popup. While the agent acts, link clicks stay in-pane so they remain under this
+            // tab's trusted-sites gate.
+            if navigationAction.targetFrame == nil,
                windowFeatures.width == nil,
                windowFeatures.height == nil,
                let url = navigationAction.request.url,
                let scheme = url.scheme?.lowercased(),
                (scheme == "http" || scheme == "https")
             {
-                webView.load(navigationAction.request)
-                return nil
+                if webView === self._webView, !self.agentIsActing,
+                   let opened = self.openInNewTab?(configuration)
+                {
+                    return opened
+                }
+                if navigationAction.navigationType == .linkActivated {
+                    webView.load(navigationAction.request)
+                    return nil
+                }
             }
 
             let popup = PCodeBrowserPopupWindow(

@@ -88,6 +88,45 @@ struct PCodeComposerTests {
         #expect(end == nil)
     }
 
+    @Test func lineBufferFindsAHugeLineSplitAcrossManyReadsInLinearTime() {
+        var buffer = PCodeLineBuffer()
+        let payload = String(repeating: "x", count: 8 * 1024 * 1024)
+        let bytes = Array(#"{"big":""#.utf8) + Array(payload.utf8) + Array("\"}\n{\"n\":2}\n".utf8)
+        let started = Date()
+        var objects: [[String: Any]] = []
+        var offset = 0
+        while offset < bytes.count {
+            let end = min(offset + 64 * 1024, bytes.count)
+            let accepted = buffer.append(bytes[offset..<end])
+            #expect(accepted)
+            while let obj = buffer.nextObject() { objects.append(obj) }
+            offset = end
+        }
+        #expect(objects.count == 2)
+        #expect((objects.first?["big"] as? String)?.count == payload.count)
+        #expect(objects.last?["n"] as? Int == 2)
+        // Rescanning the unfinished line on every read took tens of seconds here.
+        #expect(Date().timeIntervalSince(started) < 5)
+    }
+
+    @Test func lineBufferKeepsFindingLinesAfterCompacting() {
+        var buffer = PCodeLineBuffer()
+        var seen = 0
+        for i in 0..<5000 {
+            // Lines split mid-way across appends, enough bytes to trigger compaction.
+            let line = Array("{\"i\":\(i),\"pad\":\"\(String(repeating: "p", count: 40))\"}\n".utf8)
+            let mid = line.count / 2
+            _ = buffer.append(ArraySlice(line[..<mid]))
+            while buffer.nextObject() != nil { seen += 1 }
+            _ = buffer.append(ArraySlice(line[mid...]))
+            while let obj = buffer.nextObject() {
+                #expect(obj["i"] as? Int == seen)
+                seen += 1
+            }
+        }
+        #expect(seen == 5000)
+    }
+
     // MARK: State
 
     @Test func foldsActivityAndSessionState() throws {

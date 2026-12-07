@@ -1,0 +1,138 @@
+import Foundation
+
+/// The workspace state a sidebar session row draws, behind a protocol so the row
+/// builder can be tested without a `Ghostty.App`.
+@MainActor
+protocol PCodeSidebarRowPropsSource: AnyObject {
+    var selected: UUID? { get }
+    func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution
+    func isUnread(_ row: PCodeSidebarRow) -> Bool
+    func isStarred(_ sessionID: String?) -> Bool
+    func scheduleTitle(forSession sessionID: String?) -> String?
+    func info(for pane: PCodeSessionPane) -> PCodeSessionInfo?
+    func hostStatus(forSession sessionID: String) -> PCodeHostStatus?
+}
+
+extension PCodeWorkspace: PCodeSidebarRowPropsSource {}
+
+/// Everything one sidebar session row shows, resolved by the list that owns it.
+///
+/// Rows used to observe the whole workspace and the Peek mirror, so every selection
+/// change or Peek open/dismiss re-evaluated every mounted row. The list now builds
+/// these values and the row compares them (`PCodeSidebarRowView` is `Equatable`), so
+/// only rows whose values changed redraw. Anything a row or its context menu reads
+/// from the workspace has to be in here, or the row goes stale.
+struct PCodeSidebarRowProps: Equatable {
+    /// What the row's text comes from.
+    enum Content: Equatable {
+        /// An open pane: `PCodePaneRow` observes the pane and derives its title and
+        /// age from it, the saved info and the age clock.
+        case pane(info: PCodeSessionInfo?, now: Date)
+        /// A dormant, hosted or recent session, with its text resolved here.
+        case session(title: String, subtitle: String?, ageText: String?)
+    }
+
+    struct State: Equatable {
+        var sessionID: String?
+        var content: Content
+        var folderName: String?
+        /// The full resolution: the context menu reads the failure flags too.
+        var resolution: PCodeSidebarStatus.Resolution
+        var unread: Bool
+        var isSelected: Bool
+        var isPeeked: Bool
+        var isPinned: Bool
+        var scheduleTitle: String?
+        var forkLayout: PCodeSidebarForkTree.LaidOut<String>?
+    }
+
+    /// Carried for the row's actions and menu; compared by `isSameRow`.
+    let row: PCodeSidebarRow
+    /// Carried for the row view; its layout is compared through `state.forkLayout`.
+    let forkEntry: PCodeSidebarForkTree.Entry?
+    let state: State
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.state == rhs.state && isSameRow(lhs.row, rhs.row)
+    }
+
+    /// Same kind and same data. Panes compare by identity: their live state is
+    /// observed by `PCodePaneRow`, and what the menu needs is in `State`.
+    static func isSameRow(_ lhs: PCodeSidebarRow, _ rhs: PCodeSidebarRow) -> Bool {
+        switch (lhs, rhs) {
+        case let (.pane(a), .pane(b)): return a === b
+        case let (.dormant(a), .dormant(b)), let (.recent(a), .recent(b)): return a == b
+        case let (.hosted(a), .hosted(b)): return a == b
+        default: return false
+        }
+    }
+
+    @MainActor
+    static func make(
+        row: PCodeSidebarRow,
+        source: PCodeSidebarRowPropsSource,
+        isPeeked: (_ paneID: UUID?, _ sessionID: String?) -> Bool,
+        now: Date,
+        folderName: String? = nil,
+        forkEntry: PCodeSidebarForkTree.Entry? = nil
+    ) -> PCodeSidebarRowProps {
+        func subtitle(worktreeName: String?, updatedDate: Date?) -> String? {
+            PCodeWorkspace.sessionSubtitle(
+                folderName: folderName, worktreeName: worktreeName, updatedDate: updatedDate, now: now)
+        }
+        let sessionID = row.sessionID
+        let content: Content
+        var paneID: UUID?
+        var isSelected = false
+        switch row {
+        case .pane(let pane):
+            paneID = pane.id
+            isSelected = pane.id == source.selected
+            content = .pane(info: source.info(for: pane), now: now)
+        case .dormant(let info):
+            let host = source.hostStatus(forSession: info.id)
+            content = .session(
+                title: PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
+                subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
+                ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now))
+        case .hosted(let hosted):
+            content = .session(
+                title: hosted.title,
+                subtitle: subtitle(worktreeName: hosted.info.worktreeName, updatedDate: hosted.updatedDate),
+                ageText: PCodeWorkspace.relativeTime(hosted.updatedDate, now: now))
+        case .recent(let info):
+            content = .session(
+                title: info.label,
+                subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
+                ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now))
+        }
+        let state = State(
+            sessionID: sessionID,
+            content: content,
+            folderName: folderName,
+            resolution: source.statusResolution(for: row),
+            unread: source.isUnread(row),
+            isSelected: isSelected,
+            isPeeked: isPeeked(paneID, sessionID),
+            isPinned: source.isStarred(sessionID),
+            scheduleTitle: source.scheduleTitle(forSession: sessionID),
+            forkLayout: forkEntry.map(forkLayout(of:)))
+        return PCodeSidebarRowProps(row: row, forkEntry: forkEntry, state: state)
+    }
+
+    /// The entry's tree layout without its row, so it can be compared.
+    static func forkLayout(of entry: PCodeSidebarForkTree.Entry) -> PCodeSidebarForkTree.LaidOut<String> {
+        PCodeSidebarForkTree.LaidOut(
+            id: entry.row.id,
+            depth: entry.depth,
+            isFork: entry.isFork,
+            isFirstSibling: entry.isFirstSibling,
+            isLastSibling: entry.isLastSibling,
+            ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
+            directChildCount: entry.directChildCount,
+            totalDescendantCount: entry.totalDescendantCount,
+            isCollapsed: entry.isCollapsed,
+            collapseControl: entry.collapseControl,
+            parentTitle: entry.parentTitle)
+    }
+}

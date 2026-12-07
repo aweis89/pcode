@@ -479,6 +479,21 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tab.isInAgentScope = { [weak self] in
             self?.hasActiveAgentScope(for: tabID) ?? false
         }
+        // Same profile as the opener, so the new tab keeps its signed-in session (and the
+        // data store WebKit's configuration already carries). Only an opener the user is
+        // looking at may switch tabs; a background page's opens land behind it.
+        tab.openInNewTab = { [weak self, weak tab] configuration in
+            // A deleted profile would fall back to another data store than the opener's.
+            guard let self, let tab, !tab.isClosed else { return nil }
+            let profileID = tab.profileID ?? PCodeBrowserProfile.defaultID
+            guard self.profileForNewTab(profileID).id == profileID else { return nil }
+            let newTab = self.newTab(profileID: profileID, activate: self.activeTabID == tab.id)
+            guard let view = newTab.makeOpenedWebView(configuration) else {
+                self.closeTab(newTab.id)
+                return nil
+            }
+            return view
+        }
         tab.onDocumentCommitted = { [weak self] url in
             self?.handleDocumentCommitted(tabID: tabID, url: url)
         }
