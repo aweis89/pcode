@@ -2078,7 +2078,6 @@ final class PCodeWorkspace: ObservableObject {
     @Published var boardProjectPath: String?
     @Published var showingQuickAddTask = false
     @Published var quickAddProjectPath: String?
-    @Published var quickAddInitialReady = false
     @Published var editingTask: PCodeTaskEditTarget?
     /// Unsent text in a backlog task's start box (Peek or popup), by task ID. Not published:
     /// each box reads it once when it appears.
@@ -5921,11 +5920,10 @@ final class PCodeWorkspace: ObservableObject {
         showingBoard = false
     }
 
-    func openQuickAddTask(for projectPath: String? = nil, ready: Bool = false) {
+    func openQuickAddTask(for projectPath: String? = nil) {
         let target = projectPath.map(Self.normalizePath) ?? effectiveBoardProjectPath
         let resolved = target.isEmpty ? Self.normalizePath(NSHomeDirectory()) : target
         quickAddProjectPath = resolved
-        quickAddInitialReady = ready
         showingQuickAddTask = true
     }
 
@@ -5933,7 +5931,6 @@ final class PCodeWorkspace: ObservableObject {
     func addTask(
         title: String,
         body: String = "",
-        ready: Bool = false,
         blockedBy: [String] = [],
         model: String = "",
         projectPath: String
@@ -5943,7 +5940,6 @@ final class PCodeWorkspace: ObservableObject {
             projectPath: normalized,
             title: title,
             body: body,
-            ready: ready,
             blockedBy: blockedBy,
             model: model
         ) else {
@@ -5972,12 +5968,6 @@ final class PCodeWorkspace: ObservableObject {
         _ = saveTask(latest, projectPath: normalized)
     }
 
-    func setTaskReady(_ ready: Bool, id: String, projectPath: String) {
-        let normalized = Self.normalizePath(projectPath)
-        _ = try? PCodeTaskStore.setReady(ready, id: id, projectPath: normalized)
-        taskWatcher.reload(projectPath: normalized)
-    }
-
     func setTaskDone(_ done: Bool, id: String, projectPath: String) {
         let normalized = Self.normalizePath(projectPath)
         _ = try? PCodeTaskStore.setDone(done, id: id, projectPath: normalized)
@@ -5996,11 +5986,8 @@ final class PCodeWorkspace: ObservableObject {
         guard let task = all.first(where: { $0.id == id }) else { return }
         switch column {
         case .backlog:
-            guard task.sessionID.isEmpty else { return }
-            setTaskReady(false, id: id, projectPath: normalized)
-        case .ready:
-            guard task.sessionID.isEmpty else { return }
-            setTaskReady(true, id: id, projectPath: normalized)
+            guard task.sessionID.isEmpty, task.done else { return }
+            setTaskDone(false, id: id, projectPath: normalized)
         case .running:
             guard task.sessionID.isEmpty, !task.done else { return }
             let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -8562,7 +8549,6 @@ struct PCodeWorkspaceView: View {
                         PCodeQuickAddTaskOverlay(
                             workspace: workspace,
                             initialProjectPath: workspace.quickAddProjectPath ?? workspace.effectiveBoardProjectPath,
-                            initialReady: workspace.quickAddInitialReady,
                             onDismiss: { workspace.showingQuickAddTask = false }
                         )
                         .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))

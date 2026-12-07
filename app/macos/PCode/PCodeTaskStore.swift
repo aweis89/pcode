@@ -13,7 +13,6 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
     let id: String
     var title: String
     var body: String
-    var ready: Bool
     var done: Bool
     var createdAt: String
     var updatedAt: String
@@ -26,7 +25,6 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
         id: String,
         title: String,
         body: String = "",
-        ready: Bool = false,
         done: Bool = false,
         createdAt: String = "",
         updatedAt: String = "",
@@ -38,7 +36,6 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
         self.id = id
         self.title = title
         self.body = body
-        self.ready = ready
         self.done = done
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -107,10 +104,9 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// The five board columns: two manual (Backlog, Ready) and three derived from live session state.
+/// The four board columns: one manual (Backlog) and three derived from live session state.
 enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
     case backlog
-    case ready
     case running
     case needsYou
     case done
@@ -120,7 +116,6 @@ enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
     var title: String {
         switch self {
         case .backlog: return "Backlog"
-        case .ready: return "Ready"
         case .running: return "Running"
         case .needsYou: return "Inbox"
         case .done: return "Done"
@@ -128,7 +123,7 @@ enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
     }
 
     var isManual: Bool {
-        self == .backlog || self == .ready
+        self == .backlog
     }
 }
 
@@ -194,7 +189,6 @@ enum PCodeTaskStore {
     private static let knownKeys: Set<String> = [
         "id",
         "title",
-        "ready",
         "done",
         "created_at",
         "updated_at",
@@ -202,6 +196,9 @@ enum PCodeTaskStore {
         "discovered_from",
         "session_id",
     ]
+    /// Keys older files may still carry that are dropped on read rather than kept as extras
+    /// (`RETIRED_KEYS` in `src/pcode/tasks.py`): `ready` backed the retired Ready column.
+    private static let retiredKeys: Set<String> = ["ready"]
 
     static func tasksRoot(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         if let dir = environment["PCODE_TASK_DIR"], !dir.isEmpty {
@@ -467,7 +464,7 @@ enum PCodeTaskStore {
         for (key, value) in pairs {
             if knownKeys.contains(key) {
                 fields[key] = value
-            } else {
+            } else if !retiredKeys.contains(key) {
                 extra.append(PCodeTaskExtraField(key: key, value: value))
             }
         }
@@ -486,7 +483,6 @@ enum PCodeTaskStore {
             id: taskID,
             title: title,
             body: body,
-            ready: (fields["ready"] ?? "false").trimmingCharacters(in: .whitespaces).lowercased() == "true",
             done: (fields["done"] ?? "false").trimmingCharacters(in: .whitespaces).lowercased() == "true",
             createdAt: (fields["created_at"] ?? "").trimmingCharacters(in: .whitespaces),
             updatedAt: (fields["updated_at"] ?? "").trimmingCharacters(in: .whitespaces),
@@ -510,7 +506,6 @@ enum PCodeTaskStore {
             "---",
             "id: \(task.id)",
             "title: \(title)",
-            "ready: \(task.ready ? "true" : "false")",
             "done: \(task.done ? "true" : "false")",
         ]
         let created = cleanSingleLine(task.createdAt)
@@ -525,7 +520,7 @@ enum PCodeTaskStore {
         if !session.isEmpty { lines.append("session_id: \(session)") }
         for field in task.extra {
             let key = field.key.trimmingCharacters(in: .whitespaces).lowercased()
-            if knownKeys.contains(key) || !isValidKey(key) { continue }
+            if knownKeys.contains(key) || retiredKeys.contains(key) || !isValidKey(key) { continue }
             lines.append("\(key): \(cleanSingleLine(field.value))")
         }
         lines.append("---")
@@ -701,7 +696,6 @@ enum PCodeTaskStore {
         projectPath: String,
         title: String,
         body: String = "",
-        ready: Bool = false,
         blockedBy: [String] = [],
         discoveredFrom: String = "",
         sessionID: String = "",
@@ -721,7 +715,6 @@ enum PCodeTaskStore {
             id: newTaskID(existing: existing),
             title: cleanTitle,
             body: normalizedBody,
-            ready: ready,
             done: false,
             createdAt: now,
             updatedAt: now,
@@ -751,22 +744,6 @@ enum PCodeTaskStore {
         try atomicWrite(content, to: dir.appendingPathComponent("\(updated.id).md"))
         writeProjectMarker(projectPath: projectPath, in: dir)
         return updated
-    }
-
-    @discardableResult
-    static func setReady(
-        _ ready: Bool,
-        id: String,
-        projectPath: String,
-        root: URL? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
-    ) throws -> PCodeTask {
-        guard var task = get(id: id, projectPath: projectPath, root: root, environment: environment) else {
-            throw PCodeTaskStoreError.notFound(id)
-        }
-        task.ready = ready
-        task.done = false
-        return try save(task, projectPath: projectPath, root: root, environment: environment)
     }
 
     @discardableResult
@@ -1201,9 +1178,6 @@ enum PCodeTaskBoard {
             } else if startingTaskIDs.contains(task.id) {
                 column = .running
                 reason = nil
-            } else if task.ready {
-                column = .ready
-                reason = nil
             } else {
                 column = .backlog
                 reason = nil
@@ -1271,10 +1245,6 @@ enum PCodeTaskBoard {
         }
 
         // Sort each column predictably.
-        columns[.ready]?.sort { lhs, rhs in
-            if lhs.isBlocked != rhs.isBlocked { return !lhs.isBlocked }
-            return (lhs.updatedDate ?? .distantPast) > (rhs.updatedDate ?? .distantPast)
-        }
         columns[.backlog]?.sort { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
         columns[.running]?.sort { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
         columns[.needsYou]?.sort { lhs, rhs in

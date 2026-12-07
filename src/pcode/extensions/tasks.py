@@ -2,8 +2,8 @@
 
 Workers and main sessions can call `task_create` when they notice an unrelated
 bug, follow-up cleanup, or non-blocking review finding. Cards filed by agents
-always land in Backlog (never Ready) with `discovered_from` set to the filing
-session, keeping the user as the gate on what gets picked up next.
+land in Backlog with `discovered_from` set to the filing session, leaving the
+user to decide what gets picked up next.
 """
 
 from __future__ import annotations
@@ -34,8 +34,7 @@ def setup(pcode) -> None:
     ) -> dict:
         """File a new task into this project's local Backlog for the user to review later.
 
-        Always creates the task in Backlog (not Ready) and records this session as
-        `discovered_from`.
+        Creates the task in Backlog and records this session as `discovered_from`.
 
         Args:
             title: Short, imperative summary of the follow-up task.
@@ -52,7 +51,6 @@ def setup(pcode) -> None:
             return store.create(
                 clean_title,
                 body=body,
-                ready=False,
                 blocked_by=blocked_by or (),
                 discovered_from=discovered_from,
             )
