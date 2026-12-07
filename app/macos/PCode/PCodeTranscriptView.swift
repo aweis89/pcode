@@ -1057,7 +1057,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// What the attributed cache may hold, in UTF-16 units plus a per-entry overhead
     /// (`attributedCacheEntryOverhead`): room for every row of a long transcript, so a width
     /// change re-lays out text without re-parsing it, while bounding a huge one.
-    static let attributedCacheCostLimit = 3_000_000
+    static let attributedCacheCostLimit = 1_500_000
     static let attributedCacheEntryOverhead = 64
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
@@ -4602,6 +4602,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     // MARK: - Scroll Notifications (called by PCodeTranscriptScrollView)
 
     func handleWillStartLiveScroll() {
+        // Rows entering at the top must be measured in the overscan band, where the scroll
+        // origin can absorb their new height, not across the edge.
+        finishWidthSettling()
         cancelResumingDwellTimer()
         resetSmoothGlide()
         stickyBottom.didStartLiveScroll()
@@ -4635,6 +4638,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let delta = originY - lastClipOriginY
         if abs(delta) > 0.5 {
+            if NSApp?.currentEvent?.type == .scrollWheel { finishWidthSettling() }
             let dist = distanceFromBottom(in: scrollView)
             // dist + delta is the distance before this move. Moving up from past the bottom
             // (negative distance) is the elastic bounce-back of an overshoot, not the user
@@ -6778,6 +6782,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func storeAttributedCache(_ value: NSAttributedString, for id: String) {
         let cost = Self.attributedCacheCost(of: value)
+        // One string bigger than the whole budget would evict everything else, then itself.
+        guard cost <= Self.attributedCacheCostLimit / 4 else {
+            removeCachedAttributedValue(for: id)
+            return
+        }
         if let old = attributedCache[id] {
             attributedCacheCost -= Self.attributedCacheCost(of: old.value)
         } else if isMeasuringOffscreen, attributedCacheCost + cost > Self.attributedCacheCostLimit {
@@ -6812,6 +6821,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func removeAttributedCache(for id: String) {
         naturalWidthCache.removeValue(forKey: id)
         toolTrailingMetaCache.removeValue(forKey: id)
+        removeCachedAttributedValue(for: id)
+    }
+
+    private func removeCachedAttributedValue(for id: String) {
         if let old = attributedCache.removeValue(forKey: id) {
             attributedCacheCost -= Self.attributedCacheCost(of: old.value)
             compactAttributedCacheOrderIfNeeded()

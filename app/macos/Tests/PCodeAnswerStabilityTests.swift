@@ -253,6 +253,36 @@ extension PCodeTranscriptTests {
         #expect(abs(try #require(Self.screenY(trackedID, doc, scrollView)) - before) <= 0.5)
     }
 
+    /// The reader scrolling up right after a rewrap ends the settle window, so rows entering
+    /// at the top are measured in the overscan band (scroll-compensated), not across the edge.
+    @Test @MainActor func scrollingUpWhileARewrapSettlesNeverShovesVisibleText() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        doc.setItems(Self.longTranscript(), pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+        doc.measureOffscreenRows(budget: 10)
+        doc.unpinFromBottom()
+        let clip = scrollView.contentView
+        clip.scroll(to: CGPoint(x: 0, y: doc.layoutEngine.totalHeight / 2))
+        scrollView.reflectScrolledClipView(clip)
+        // Wider: rows above re-wrap shorter, the case that would pull text up.
+        scrollView.frame.size.width = 1000
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.isWidthSettling)
+
+        doc.handleWillStartLiveScroll()
+        #expect(!doc.isWidthSettling)
+        for step in 0..<12 {
+            let range = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+            let trackedID = doc.items[range.upperBound - 1].id
+            let before = try #require(Self.screenY(trackedID, doc, scrollView))
+            clip.scroll(to: CGPoint(x: 0, y: clip.bounds.origin.y - 60))
+            scrollView.reflectScrolledClipView(clip)
+            let after = try #require(Self.screenY(trackedID, doc, scrollView))
+            #expect(abs(after - (before + 60)) <= 0.5, "content shifted at step \(step)")
+        }
+        doc.handleDidEndLiveScroll()
+    }
+
     /// Pinned to the bottom, a rewrap and the deferred measuring of everything above keep the
     /// last answer at the bottom of the viewport.
     @Test @MainActor func pinnedRewrapStaysAtTheBottomThroughDeferredMeasuring() throws {
