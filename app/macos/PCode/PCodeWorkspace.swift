@@ -1201,7 +1201,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             if contextUsage != context { contextUsage = context }
             return
         }
-        guard inspectorHistory.shouldApply(event, sessionID: sessionID) else { return }
+        guard inspectorHistory.shouldApply(event, sessionID: sessionID) else {
+            // The tree rereads every branch from disk (off the main thread) on `.history`,
+            // which can hold branches the active history doesn't show: keep doing that.
+            treeStore.apply(event)
+            return
+        }
         changesStore.apply(event)
         filesStore.apply(event)
         agentsStore.apply(event)

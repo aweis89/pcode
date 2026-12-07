@@ -111,6 +111,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
     private var hostHistoryDrawn = false
     /// Off screen with its rows kept (`park()`): showing the same view again only reconnects.
     private(set) var isParked = false
+    /// The session journal's size and mtime when parked: if it changed, the rows are stale.
+    private var parkedJournalStamp: PCodeJournalStamp?
     private var isHydratingInspectorFromJournal = false
     private var bufferedInspectorLiveEvents: [PCodeHostEvent] = []
     private var isConnectingSocket = false
@@ -131,14 +133,26 @@ final class PCodeLiveTranscriptController: ObservableObject {
         hostStoppedTimeout: TimeInterval = 6.0,
         now: @escaping () -> Date = Date.init,
         resolveSocketPath: ((String?, String?) -> String?)? = nil,
-        resolveShowThinking: ((String?, String?) -> Bool?)? = nil
+        resolveShowThinking: ((String?, String?) -> Bool?)? = nil,
+        sessionRoot: URL? = nil
     ) {
+        self.sessionRoot = sessionRoot
         self.retryInterval = retryInterval
         self.hostStartTimeout = hostStartTimeout
         self.hostStoppedTimeout = hostStoppedTimeout
         self.now = now
         self.resolveSocketPath = resolveSocketPath
         self.resolveShowThinking = resolveShowThinking
+    }
+
+    /// Where saved sessions live: `PCodeSessionInfo.root` unless a test says otherwise.
+    private let sessionRoot: URL?
+    private var sessionsRoot: URL { sessionRoot ?? PCodeSessionInfo.root }
+
+    private func journalStamp(_ sessionID: String) -> PCodeJournalStamp? {
+        PCodeJournalStamp(path: sessionsRoot
+            .appendingPathComponent(sessionID)
+            .appendingPathComponent("transcript.jsonl").path)
     }
 
     private func resolveHostTarget(
@@ -179,14 +193,17 @@ final class PCodeLiveTranscriptController: ObservableObject {
             if self.documentView === documentView,
                attachedSessionID == normalizedSession,
                attachedHostID == normalizedHost,
-               normalizedSession != nil || normalizedHost != nil,
+               let normalizedSession,
+               let stamp = parkedJournalStamp,
+               journalStamp(normalizedSession) == stamp,
                let reducer
             {
                 isParked = false
                 resume(documentView: documentView, reducer: reducer)
                 return
             }
-            // Anything else starts over, as an attach to a view this never drew would.
+            // Anything else (another view or session, or a journal that moved on while
+            // hidden) starts over from disk, as an attach to a new view would.
             detach()
         }
         if attachedSessionID == normalizedSession && attachedHostID == normalizedHost && self.documentView === documentView {
@@ -315,10 +332,19 @@ final class PCodeLiveTranscriptController: ObservableObject {
 
     /// The view left the screen but is kept for coming back to (`PCodeParkedTranscripts`):
     /// stop listening to the host, as `detach()` does, but keep the rows, the reducer and
-    /// what they show. Events missed meanwhile come with the welcome on `resume`, which
-    /// redraws only when the history differs from what is on screen.
-    func park() {
-        guard documentView != nil, !isParked else { return }
+    /// what they show. Only a view showing a saved session's settled history and nothing
+    /// since (`shownHistory`) parks, so the welcome on `resume` finds the same history and
+    /// redraws nothing; returns false (nothing changed) otherwise, and the caller detaches.
+    @discardableResult
+    func park() -> Bool {
+        // Still parked: its view was taken back but left again before `attach` resumed it.
+        if isParked { return true }
+        guard documentView != nil, reducer != nil, shownHistory != nil,
+              let sessionID = attachedSessionID,
+              let stamp = journalStamp(sessionID)
+        else { return false }
+        dismissFindBar()
+        parkedJournalStamp = stamp
         attachGeneration &+= 1
         hostRetryTimer?.invalidate()
         hostRetryTimer = nil
@@ -332,8 +358,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
         hostHistoryDrawn = false
         isHydratingInspectorFromJournal = false
         bufferedInspectorLiveEvents.removeAll()
-        resetSessionState(sessionID: attachedSessionID ?? "")
+        resetSessionState(sessionID: sessionID)
+        connectionState = .starting
         isParked = true
+        return true
     }
 
     /// A parked view is back: reconnect to its host over the rows already drawn.
@@ -352,6 +380,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
 
     func detach() {
         isParked = false
+        parkedJournalStamp = nil
         attachGeneration &+= 1
         hostRetryTimer?.invalidate()
         hostRetryTimer = nil
@@ -623,7 +652,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             },
             onEvent: { [weak self] event in
                 guard let self, self.attachGeneration == generation else { return }
-                self.shownHistory = nil
+                if Self.drawsRows(event) { self.shownHistory = nil }
                 if case .thinkingMode(let mode) = event {
                     PCodeThinkingVisibility.remember(
                         PCodeThinkingVisibility.isShown(mode: mode),
@@ -678,6 +707,15 @@ final class PCodeLiveTranscriptController: ObservableObject {
         shown != welcome || (showThinking != nil && showThinking != shownThinking)
     }
 
+    /// Whether the reducer draws anything for `event`: one that doesn't (busy state, model
+    /// details, sub-agent telemetry) leaves the settled history on screen as it was.
+    static func drawsRows(_ event: PCodeHostEvent) -> Bool {
+        switch event {
+        case .sessionState, .sessionMetadata, .childText, .childPlan: return false
+        default: return true
+        }
+    }
+
     /// Draw `sessionID`'s settled journal from disk unless a host's history beats it here.
     private func preloadJournal(
         sessionID: String?,
@@ -685,7 +723,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         reducer: PCodeTranscriptEventReducer
     ) {
         guard let sessionID else { return }
-        let dir = PCodeSessionInfo.root.appendingPathComponent(sessionID)
+        let dir = sessionsRoot.appendingPathComponent(sessionID)
         let path = dir.appendingPathComponent("transcript.jsonl").path
         guard Self.isSafeOwnedDirectory(dir.path) else { return }
 
@@ -745,7 +783,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         generation: UInt64,
         catchUpCalls: [PCodeHostEvent]
     ) {
-        let dir = PCodeSessionInfo.root.appendingPathComponent(sessionID)
+        let dir = sessionsRoot.appendingPathComponent(sessionID)
         let path = dir.appendingPathComponent("transcript.jsonl").path
         guard Self.isSafeOwnedDirectory(dir.path) else { return }
 
@@ -974,18 +1012,35 @@ struct PCodeSettledJournal: Equatable {
     static let empty = PCodeSettledJournal(events: [], plan: [], end: 0)
 }
 
+/// Which version of a session's `transcript.jsonl` is on disk: it changes whenever the file does.
+struct PCodeJournalStamp: Equatable {
+    let mtimeSec: Int
+    let mtimeNsec: Int
+    let size: Int64
+    let inode: UInt64
+
+    /// The regular file at `path`, owned by this user.
+    init?(path: String) {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == Darwin.getuid()
+        else { return nil }
+        mtimeSec = Int(st.st_mtimespec.tv_sec)
+        mtimeNsec = Int(st.st_mtimespec.tv_nsec)
+        size = Int64(st.st_size)
+        inode = st.st_ino
+    }
+
+}
+
 /// Shared mtime/size-keyed LRU cache for parsed `transcript.jsonl` files, shared between
 /// sidebar Peek and `PCodeLiveTranscriptController.preloadJournal` so waking a peeked
 /// session into a live pane renders synchronously with zero blank frame.
 final class PCodeJournalCache {
     static let shared = PCodeJournalCache()
 
-    private struct Stamp: Equatable {
-        let mtimeSec: Int
-        let mtimeNsec: Int
-        let size: Int64
-        let inode: UInt64
-    }
+    private typealias Stamp = PCodeJournalStamp
 
     private struct Entry {
         let stamp: Stamp
@@ -1097,17 +1152,7 @@ final class PCodeJournalCache {
     }
 
     private func statStamp(_ path: String) -> Stamp? {
-        var st = stat()
-        guard Darwin.lstat(path, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_uid == Darwin.getuid()
-        else { return nil }
-        return Stamp(
-            mtimeSec: Int(st.st_mtimespec.tv_sec),
-            mtimeNsec: Int(st.st_mtimespec.tv_nsec),
-            size: Int64(st.st_size),
-            inode: st.st_ino
-        )
+        Stamp(path: path)
     }
 
     private func store(sessionID: String, stamp: Stamp, journal: PCodeSettledJournal) {
@@ -1238,14 +1283,17 @@ final class PCodeParkedTranscripts {
     private(set) var entries: [Entry] = []
 
     /// Park `entry`'s controller and keep its view, dropping the oldest past `capacity`.
-    func park(_ entry: Entry) {
-        guard let pane = entry.pane, entry.isReusable else { return }
+    /// False when it can't park (`PCodeLiveTranscriptController.park()`): nothing is kept.
+    @discardableResult
+    func park(_ entry: Entry) -> Bool {
+        guard let pane = entry.pane, entry.isReusable else { return false }
         remove(pane)
-        entry.controller?.park()
+        guard entry.controller?.park() == true else { return false }
         entries.append(entry)
         while entries.count > Self.capacity {
             release(entries.removeFirst())
         }
+        return true
     }
 
     /// `pane`'s parked transcript, taken out of the cache, if it can be shown again.
@@ -1259,10 +1307,12 @@ final class PCodeParkedTranscripts {
         return entry
     }
 
-    /// Forget `pane`'s transcript (the pane closed), and any whose pane is gone.
+    /// Forget `pane`'s transcript (the pane closed), and any that can no longer be shown
+    /// (their pane gone, or their controller since attached elsewhere).
     func remove(_ pane: PCodeSessionPane) {
-        let dropped = entries.filter { $0.pane == nil || $0.pane === pane }
-        entries.removeAll { $0.pane == nil || $0.pane === pane }
+        let drop: (Entry) -> Bool = { $0.pane == nil || $0.pane === pane || !$0.isReusable }
+        let dropped = entries.filter(drop)
+        entries.removeAll(where: drop)
         dropped.forEach(release)
     }
 
@@ -1311,8 +1361,10 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         composerSurface?.pcodeTranscriptScrollView = scrollView
         nativePane?.transcriptScrollView = scrollView
         // Opened with a response unread: mark where the new part starts once history lands.
-        if let position = paneResolver()()?.newDividerPosition {
-            scrollView.transcriptDocumentView.showNewDivider(after: position, scroll: true)
+        let dividerPosition = paneResolver()()?.newDividerPosition
+        if dividerPosition != nil || parked != nil {
+            // A parked view may still show a divider from before the pane was read: nil clears it.
+            scrollView.transcriptDocumentView.showNewDivider(after: dividerPosition, scroll: dividerPosition != nil)
         }
         scrollView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: scrollView)
