@@ -35,7 +35,6 @@ KNOWN_KEYS = frozenset(
     {
         "id",
         "title",
-        "ready",
         "done",
         "created_at",
         "updated_at",
@@ -44,6 +43,9 @@ KNOWN_KEYS = frozenset(
         "session_id",
     }
 )
+# Keys older files may still carry that are dropped on read rather than kept as extras:
+# `ready` backed the board's retired Ready column.
+RETIRED_KEYS = frozenset({"ready"})
 # Claims older than this whose PID is no longer alive are safe to reclaim.
 STALE_CLAIM_SECONDS = 60.0
 
@@ -65,7 +67,6 @@ class Task:
     id: str
     title: str
     body: str = ""
-    ready: bool = False
     done: bool = False
     created_at: str = ""
     updated_at: str = ""
@@ -112,7 +113,6 @@ class Task:
             "id": self.id,
             "title": self.title,
             "body": self.body,
-            "ready": self.ready,
             "done": self.done,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
@@ -241,7 +241,7 @@ def parse_task(text: str, *, fallback_id: str = "") -> Task:
     for key, value in pairs:
         if key in KNOWN_KEYS:
             fields[key] = value
-        else:
+        elif key not in RETIRED_KEYS:
             extra.append((key, value))
 
     task_id = fields.get("id", "").strip() or fallback_id.strip()
@@ -255,7 +255,6 @@ def parse_task(text: str, *, fallback_id: str = "") -> Task:
         id=task_id,
         title=title,
         body=body,
-        ready=_parse_bool(fields.get("ready", "false")),
         done=_parse_bool(fields.get("done", "false")),
         created_at=fields.get("created_at", "").strip(),
         updated_at=fields.get("updated_at", "").strip(),
@@ -278,7 +277,6 @@ def format_task(task: Task) -> str:
         "---",
         f"id: {task.id}",
         f"title: {title}",
-        f"ready: {'true' if task.ready else 'false'}",
         f"done: {'true' if task.done else 'false'}",
     ]
     if created := _clean_single_line(task.created_at):
@@ -294,7 +292,7 @@ def format_task(task: Task) -> str:
         lines.append(f"session_id: {session_id}")
     for key, value in task.extra:
         clean_key = key.strip().lower()
-        if clean_key in KNOWN_KEYS or not KEY_RE.match(clean_key):
+        if clean_key in KNOWN_KEYS or clean_key in RETIRED_KEYS or not KEY_RE.match(clean_key):
             continue
         lines.append(f"{clean_key}: {_clean_single_line(value)}")
     lines.append("---")
@@ -415,7 +413,6 @@ class TaskStore:
         title: str,
         *,
         body: str = "",
-        ready: bool = False,
         blocked_by: Sequence[str] = (),
         discovered_from: str = "",
         session_id: str = "",
@@ -430,7 +427,6 @@ class TaskStore:
             id=new_task_id(existing_ids),
             title=clean_title,
             body=body.replace("\r\n", "\n").replace("\r", "\n").strip("\n"),
-            ready=bool(ready),
             done=False,
             created_at=now,
             updated_at=now,
@@ -454,7 +450,6 @@ class TaskStore:
         *,
         title: str | None = None,
         body: str | None = None,
-        ready: bool | None = None,
         done: bool | None = None,
         blocked_by: Sequence[str] | None = None,
         discovered_from: str | None = None,
@@ -469,8 +464,6 @@ class TaskStore:
             changes["title"] = clean
         if body is not None:
             changes["body"] = body.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-        if ready is not None:
-            changes["ready"] = bool(ready)
         if done is not None:
             changes["done"] = bool(done)
         if blocked_by is not None:
@@ -687,7 +680,7 @@ def board_status(task: Task, host, blocked: bool = False) -> str:
         return "unread" if host.unseen else "review"
     if blocked:
         return "blocked"
-    return "ready" if task.ready else "backlog"
+    return "backlog"
 
 
 def _task_state_label(task: Task, all_tasks: Sequence[Task]) -> str:
@@ -695,10 +688,8 @@ def _task_state_label(task: Task, all_tasks: Sequence[Task]) -> str:
         return "done"
     if task.session_id:
         return f"session:{task.session_id[:8]}"
-    if task.ready:
-        blockers = [b for b in all_tasks if b.id in task.blocked_by and not b.done]
-        return "ready (blocked)" if blockers else "ready"
-    return "backlog"
+    blockers = [b for b in all_tasks if b.id in task.blocked_by and not b.done]
+    return "backlog (blocked)" if blockers else "backlog"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -720,7 +711,6 @@ def _build_parser() -> argparse.ArgumentParser:
     add = sub.add_parser("add", parents=[common], help="Add a task to the backlog")
     add.add_argument("title", nargs="+", help="Short task title")
     add.add_argument("-b", "--body", default="", help="Optional Markdown details")
-    add.add_argument("--ready", action="store_true", help="Mark ready for pickup immediately")
     add.add_argument(
         "--blocked-by",
         action="append",
@@ -739,7 +729,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ls.add_argument("--all", action="store_true", help="Include done tasks")
     ls.add_argument("--backlog", action="store_true", help="Show only Backlog items")
-    ls.add_argument("--ready", action="store_true", help="Show only Ready items")
     ls.add_argument("--done", action="store_true", help="Show only Done items")
     ls.add_argument("--json", action="store_true", help="Output tasks as JSON")
 
@@ -748,8 +737,6 @@ def _build_parser() -> argparse.ArgumentParser:
     show.add_argument("--json", action="store_true", help="Output task as JSON")
 
     for name, help_text in (
-        ("ready", "Move a task to Ready"),
-        ("unready", "Move a task back to Backlog"),
         ("done", "Mark a task Done"),
         ("reopen", "Reopen a Done task"),
         ("delete", "Delete a task permanently"),
@@ -784,15 +771,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             task = store.create(
                 title,
                 body=args.body,
-                ready=args.ready,
                 blocked_by=blockers,
                 discovered_from=args.discovered_from,
             )
             if args.json:
                 print(json.dumps(task.to_dict()))
             else:
-                column = "ready" if task.ready else "backlog"
-                print(f"{task.id}  [{column}]  {task.title}")
+                print(f"{task.id}  [backlog]  {task.title}")
             return 0
 
         if args.command in ("list", "ls"):
@@ -801,9 +786,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.done:
                 tasks = [t for t in tasks if t.done]
             elif args.backlog:
-                tasks = [t for t in tasks if not t.done and not t.session_id and not t.ready]
-            elif args.ready:
-                tasks = [t for t in tasks if not t.done and not t.session_id and t.ready]
+                tasks = [t for t in tasks if not t.done and not t.session_id]
             elif not args.all:
                 tasks = [t for t in tasks if not t.done]
             if args.json:
@@ -823,16 +806,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(task.to_dict()))
             else:
                 sys.stdout.write(format_task(task))
-            return 0
-
-        if args.command == "ready":
-            task = store.update(args.id, ready=True, done=False)
-            print(f"{task.id}  [ready]  {task.title}")
-            return 0
-
-        if args.command == "unready":
-            task = store.update(args.id, ready=False)
-            print(f"{task.id}  [backlog]  {task.title}")
             return 0
 
         if args.command == "done":

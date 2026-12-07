@@ -252,8 +252,7 @@ struct PCodeMotionTests {
         let controller = PCodePeekController()
         let task = PCodeTask(
             id: "task-1",
-            title: "Ship motion",
-            ready: true
+            title: "Ship motion"
         )
         let target = PCodePeekTarget.task(task, projectPath: "/tmp/proj")
         #expect(!target.matches(paneID: UUID(), sessionID: "sess-1"))

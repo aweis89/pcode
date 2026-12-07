@@ -6,8 +6,8 @@ import UniformTypeIdentifiers
 
 /// Full Kanban board view mode inside the main Pcode.app window (`⌥⌘B`).
 ///
-/// Five columns:
-/// - Manual: `Backlog` and `Ready` (backed directly by local task files).
+/// Four columns:
+/// - Manual: `Backlog` (backed directly by local task files).
 /// - Automatic: `Running`, `Inbox`, and `Done` (derived live from session state).
 struct PCodeBoardView: View {
     @ObservedObject var workspace: PCodeWorkspace
@@ -249,16 +249,16 @@ struct PCodeBoardView: View {
                     .padding(.vertical, 1)
                     .background(Color.primary.opacity(0.06), in: Capsule())
                 Spacer()
-                if column == .backlog || column == .ready {
+                if column == .backlog {
                     Button {
-                        workspace.openQuickAddTask(for: activeProjectPath, ready: column == .ready)
+                        workspace.openQuickAddTask(for: activeProjectPath)
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help(column == .ready ? "Add task to Ready" : "Quick add task to Backlog (⌘⇧T)")
+                    .help("Quick add task to Backlog (⌘⇧T)")
                 } else if column == .needsYou && !cards.isEmpty {
                     Button {
                         workspace.summarizeInbox(projectName: projectDisplayName(activeProjectPath))
@@ -321,7 +321,7 @@ struct PCodeBoardView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider], onto column: PCodeTaskColumn) -> Bool {
-        // Only manual moves (Backlog <-> Ready), starting (to Running), and marking Done are valid drops.
+        // Only reopening (to Backlog), starting (to Running), and marking Done are valid drops.
         guard column != .needsYou else { return false }
         guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
             return false
@@ -339,7 +339,6 @@ struct PCodeBoardView: View {
     private func columnAccent(_ column: PCodeTaskColumn) -> Color {
         switch column {
         case .backlog: return .secondary
-        case .ready: return .green
         case .running: return .blue
         case .needsYou: return .orange
         case .done: return .purple
@@ -349,8 +348,7 @@ struct PCodeBoardView: View {
     private func emptyColumnHint(_ column: PCodeTaskColumn) -> String {
         switch column {
         case .backlog: return "Drop ideas here with ⌘⇧T or /todo."
-        case .ready: return "Approve Backlog items when ready."
-        case .running: return "Drag a Ready card here to start."
+        case .running: return "Drag a Backlog card here to start."
         case .needsYou: return "Nothing waiting on you."
         case .done: return "Merged work lands here."
         }
@@ -404,7 +402,7 @@ private struct PCodeBoardCardView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let preview = card.bodyPreview, card.column == .backlog || card.column == .ready {
+            if let preview = card.bodyPreview, card.column == .backlog {
                 Text(preview)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -466,11 +464,7 @@ private struct PCodeBoardCardView: View {
         switch card.column {
         case .backlog:
             Circle()
-                .strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1.2)
-                .frame(width: 8, height: 8)
-        case .ready:
-            Circle()
-                .fill(card.isBlocked ? Color.orange : Color.green)
+                .strokeBorder(card.isBlocked ? Color.orange : Color.secondary.opacity(0.6), lineWidth: 1.2)
                 .frame(width: 8, height: 8)
         case .running:
             ProgressView()
@@ -577,14 +571,6 @@ private struct PCodeBoardCardView: View {
             switch card.column {
             case .backlog:
                 if let task = card.task {
-                    Button("Ready") {
-                        workspace.setTaskReady(true, id: task.id, projectPath: projectPath)
-                    }
-                    .controlSize(.mini)
-                    .buttonStyle(.bordered)
-                }
-            case .ready:
-                if let task = card.task {
                     Button {
                         workspace.startTask(task, projectPath: projectPath)
                     } label: {
@@ -651,9 +637,6 @@ private struct PCodeBoardCardView: View {
                 workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
             }
             if task.sessionID.isEmpty && !task.done {
-                Button(task.ready ? "Move to Backlog" : "Mark Ready") {
-                    workspace.setTaskReady(!task.ready, id: task.id, projectPath: projectPath)
-                }
                 Button("Start in New Worktree Session") {
                     workspace.startTask(task, projectPath: projectPath)
                 }
@@ -700,7 +683,7 @@ private struct PCodeBoardCardView: View {
 
 // MARK: - Sidebar Backlog Subsection
 
-/// Compact Backlog / Ready list embedded inside a sidebar project folder when tasks exist.
+/// Compact Backlog list embedded inside a sidebar project folder when tasks exist.
 struct PCodeSidebarBacklogSection: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
@@ -726,12 +709,7 @@ struct PCodeSidebarBacklogSection: View {
         // A task leaves the list the moment its session pane opens, not when the host binds
         // the session (`sessionID`) seconds later.
         let launched = workspace.startingTaskIDs(in: projectPath)
-        let open = allTasks.filter { !$0.done && $0.sessionID.isEmpty && !launched.contains($0.id) }
-        return open.filter(\.ready) + open.filter { !$0.ready }
-    }
-
-    private var readyCount: Int {
-        pendingTasks.filter(\.ready).count
+        return allTasks.filter { !$0.done && $0.sessionID.isEmpty && !launched.contains($0.id) }
     }
 
     var body: some View {
@@ -756,16 +734,6 @@ struct PCodeSidebarBacklogSection: View {
                             Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                                 .font(.system(size: 7, weight: .semibold))
                                 .foregroundStyle(.tertiary)
-                            if readyCount > 0 {
-                                Text("\(readyCount) ready")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .lineLimit(1)
-                                    .fixedSize()
-                                    .foregroundStyle(.green)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(Color.green.opacity(0.12), in: Capsule())
-                            }
                         }
                     }
                     .buttonStyle(.plain)
@@ -805,25 +773,14 @@ struct PCodeSidebarBacklogSection: View {
                         let isPeeked = peekTarget.isPeeked(taskID: task.id, projectPath: projectPath)
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(isBlocked ? Color.orange : (task.ready ? Color.green : Color.secondary.opacity(0.45)))
+                                .fill(isBlocked ? Color.orange : Color.secondary.opacity(0.45))
                                 .frame(width: 6, height: 6)
                             Text(task.title)
                                 .font(.system(size: 12))
-                                .foregroundStyle(task.ready || isPeeked ? .primary : .secondary)
+                                .foregroundStyle(isPeeked ? .primary : .secondary)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
-                            if isHovered || task.ready {
-                                if !task.ready {
-                                    Button {
-                                        workspace.setTaskReady(true, id: task.id, projectPath: projectPath)
-                                    } label: {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Mark Ready")
-                                }
+                            if isHovered {
                                 Button {
                                     workspace.peek.dismiss(restoreFocus: false)
                                     workspace.startTask(task, projectPath: projectPath)
@@ -881,9 +838,6 @@ struct PCodeSidebarBacklogSection: View {
                             Button("Edit Task…") {
                                 workspace.peek.dismiss(restoreFocus: false)
                                 workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
-                            }
-                            Button(task.ready ? "Move to Backlog" : "Mark Ready") {
-                                workspace.setTaskReady(!task.ready, id: task.id, projectPath: projectPath)
                             }
                             Button("Start in New Worktree Session") {
                                 workspace.peek.dismiss(restoreFocus: false)

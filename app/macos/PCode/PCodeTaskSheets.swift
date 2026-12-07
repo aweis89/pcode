@@ -20,7 +20,6 @@ struct PCodeQuickAddTaskOverlay: View {
     @State private var title: String = ""
     @State private var bodyText: String = ""
     @State private var showNotes: Bool = false
-    @State private var markReady: Bool = false
     @State private var model: String = ""
     @State private var selectedProject: String
     @FocusState private var titleFocused: Bool
@@ -29,14 +28,12 @@ struct PCodeQuickAddTaskOverlay: View {
     init(
         workspace: PCodeWorkspace,
         initialProjectPath: String,
-        initialReady: Bool = false,
         onDismiss: @escaping () -> Void
     ) {
         self.workspace = workspace
         self.initialProjectPath = initialProjectPath
         self.onDismiss = onDismiss
         _selectedProject = State(initialValue: initialProjectPath)
-        _markReady = State(initialValue: initialReady)
     }
 
     private var projectChoices: [(name: String, path: String)] {
@@ -126,10 +123,6 @@ struct PCodeQuickAddTaskOverlay: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
 
-                    Toggle("Ready for pickup", isOn: $markReady)
-                        .toggleStyle(.checkbox)
-                        .font(.caption)
-
                     PCodeTaskModelPill(model: $model, projectPath: selectedProject, showsProvider: false)
                         .id(selectedProject)
                         .frame(maxWidth: 150, alignment: .leading)
@@ -170,7 +163,6 @@ struct PCodeQuickAddTaskOverlay: View {
         _ = workspace.addTask(
             title: trimmed,
             body: bodyText,
-            ready: markReady,
             model: model,
             projectPath: selectedProject
         )
@@ -244,7 +236,6 @@ struct PCodeTaskDetailSheet: View {
     @State private var bodyText: String
     @State private var model: String
     @State private var effort: String
-    @State private var ready: Bool
     @State private var done: Bool
     @State private var blockedBy: Set<String>
     @State private var isEditing: Bool
@@ -270,7 +261,6 @@ struct PCodeTaskDetailSheet: View {
         _bodyText = State(initialValue: task.body)
         _model = State(initialValue: task.model)
         _effort = State(initialValue: task.effort)
-        _ready = State(initialValue: task.ready)
         _done = State(initialValue: task.done)
         _blockedBy = State(initialValue: Set(task.blockedBy))
         _isEditing = State(initialValue: startInEditMode)
@@ -338,7 +328,6 @@ struct PCodeTaskDetailSheet: View {
             || bodyText != savedTask.body
             || model != savedTask.model
             || effort != savedTask.effort
-            || ready != savedTask.ready
             || done != savedTask.done
             || blockedBy != Set(savedTask.blockedBy)
     }
@@ -347,8 +336,7 @@ struct PCodeTaskDetailSheet: View {
         PCodeTaskVisuals.statusBadge(
             done: done,
             hasSession: !savedTask.sessionID.isEmpty,
-            isBlocked: !activeBlockerTitles.isEmpty,
-            ready: ready
+            isBlocked: !activeBlockerTitles.isEmpty
         )
     }
 
@@ -403,9 +391,6 @@ struct PCodeTaskDetailSheet: View {
         .onChange(of: liveTask) { updated in
             guard let updated, !isEditing, !hasUnsavedChanges else { return }
             syncFromSavedTask(updated)
-        }
-        .onChange(of: done) { isDone in
-            if isDone { ready = false }
         }
     }
 
@@ -603,9 +588,6 @@ struct PCodeTaskDetailSheet: View {
             .frame(maxHeight: .infinity)
 
             HStack(spacing: 18) {
-                Toggle("Ready for pickup", isOn: $ready)
-                    .toggleStyle(.checkbox)
-                    .disabled(!savedTask.sessionID.isEmpty || done)
                 Toggle("Done", isOn: $done)
                     .toggleStyle(.checkbox)
                 Spacer()
@@ -714,16 +696,6 @@ struct PCodeTaskDetailSheet: View {
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } else {
-                if savedTask.sessionID.isEmpty && !done {
-                    Button(ready ? "Move to Backlog" : "Mark Ready") {
-                        workspace.setTaskReady(!savedTask.ready, id: savedTask.id, projectPath: projectPath)
-                        if let latest = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) {
-                            syncFromSavedTask(latest)
-                        }
-                    }
-                    .controlSize(.regular)
-                }
-
                 Button(done ? "Reopen" : "Mark Done") {
                     workspace.setTaskDone(!savedTask.done, id: savedTask.id, projectPath: projectPath)
                     if let latest = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) {
@@ -746,7 +718,6 @@ struct PCodeTaskDetailSheet: View {
         copy.body = bodyText
         copy.model = model
         copy.effort = effort
-        copy.ready = ready
         copy.done = done
         copy.blockedBy = Array(blockedBy).sorted()
         return copy
@@ -758,7 +729,6 @@ struct PCodeTaskDetailSheet: View {
         bodyText = task.body
         model = task.model
         effort = task.effort
-        ready = task.ready
         done = task.done
         blockedBy = Set(task.blockedBy)
     }
@@ -788,7 +758,6 @@ struct PCodeTaskDetailSheet: View {
         updated.body = bodyText
         updated.model = model
         updated.effort = effort
-        updated.ready = done ? false : ready
         updated.done = done
         updated.blockedBy = Array(activeBlockedByIDs).sorted()
         guard let saved = workspace.saveTask(updated, projectPath: projectPath) else {
@@ -1279,8 +1248,7 @@ enum PCodeTaskVisuals {
     static func statusBadge(
         done: Bool,
         hasSession: Bool,
-        isBlocked: Bool,
-        ready: Bool
+        isBlocked: Bool
     ) -> (label: String, color: Color, icon: String?) {
         if done {
             return ("Done", .secondary, "checkmark.circle.fill")
@@ -1290,9 +1258,6 @@ enum PCodeTaskVisuals {
         }
         if isBlocked {
             return ("Blocked", .orange, "lock.fill")
-        }
-        if ready {
-            return ("Ready", .green, nil)
         }
         return ("Backlog", .secondary, nil)
     }
@@ -1502,8 +1467,7 @@ struct PCodeTaskPeekCard: View {
         let status = PCodeTaskVisuals.statusBadge(
             done: current.done,
             hasSession: !current.sessionID.isEmpty,
-            isBlocked: !activeBlockerTitles.isEmpty,
-            ready: current.ready
+            isBlocked: !activeBlockerTitles.isEmpty
         )
         let dateSummary = PCodeTaskDateFormatter.relativeSummary(
             createdAt: current.createdAt,
@@ -1643,13 +1607,6 @@ struct PCodeTaskPeekCard: View {
 
                 Spacer()
 
-                if current.sessionID.isEmpty && !current.done {
-                    Button(current.ready ? "Move to Backlog" : "Mark Ready") {
-                        workspace.setTaskReady(!current.ready, id: current.id, projectPath: projectPath)
-                    }
-                    .controlSize(.regular)
-                }
-
                 Button(current.done ? "Reopen" : "Mark Done") {
                     workspace.setTaskDone(!current.done, id: current.id, projectPath: projectPath)
                 }
@@ -1754,8 +1711,7 @@ struct PCodeTodoPickerSheet: View {
     }
 
     private var pendingTasks: [PCodeTask] {
-        let base = allTasks.filter { !$0.done && $0.sessionID.isEmpty }
-        let ordered = base.filter(\.ready) + base.filter { !$0.ready }
+        let ordered = allTasks.filter { !$0.done && $0.sessionID.isEmpty }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return ordered }
         return ordered.filter {
@@ -1809,7 +1765,7 @@ struct PCodeTodoPickerSheet: View {
 
             if pendingTasks.isEmpty {
                 VStack(spacing: 6) {
-                    Text(query.isEmpty ? "No backlog or ready tasks yet." : "No tasks match \"\(query)\".")
+                    Text(query.isEmpty ? "No backlog tasks yet." : "No tasks match \"\(query)\".")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     if query.isEmpty {
@@ -1827,7 +1783,7 @@ struct PCodeTodoPickerSheet: View {
                             let isBlocked = !blockers.isEmpty
                             HStack(alignment: .center, spacing: 8) {
                                 Circle()
-                                    .fill(isBlocked ? Color.orange : (task.ready ? Color.green : Color.secondary.opacity(0.45)))
+                                    .fill(isBlocked ? Color.orange : Color.secondary.opacity(0.45))
                                     .frame(width: 7, height: 7)
 
                                 VStack(alignment: .leading, spacing: 2) {
@@ -1842,13 +1798,6 @@ struct PCodeTodoPickerSheet: View {
                                                 .padding(.horizontal, 5)
                                                 .padding(.vertical, 1)
                                                 .background(Color.orange.opacity(0.14), in: Capsule())
-                                        } else if task.ready {
-                                            Text("Ready")
-                                                .font(.caption2.weight(.medium))
-                                                .foregroundStyle(.green)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(Color.green.opacity(0.14), in: Capsule())
                                         }
                                     }
                                     if let preview = task.bodyPreview {
@@ -1859,11 +1808,6 @@ struct PCodeTodoPickerSheet: View {
                                     }
                                 }
                                 Spacer(minLength: 8)
-
-                                Button(task.ready ? "Backlog" : "Ready") {
-                                    workspace.setTaskReady(!task.ready, id: task.id, projectPath: projectPath)
-                                }
-                                .controlSize(.mini)
 
                                 if let pane = currentPane {
                                     Button("Take here") {
