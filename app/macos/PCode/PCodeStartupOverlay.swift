@@ -306,11 +306,10 @@ final class PCodeSpinnerColorCache: @unchecked Sendable {
 
     func fadeGradient(r: Double, g: Double, b: Double, opacity: Double) -> CGGradient? {
         let key = Self.key(r: r, g: g, b: b, opacity: opacity)
-        let clear = key & ~0xFF
         lock.lock()
         defer { lock.unlock() }
         if let hit = gradients[key] { return hit }
-        let stops = [Self.makeColor(key: key, alpha: key & 0xFF), Self.makeColor(key: clear, alpha: 0)] as CFArray
+        let stops = [Self.makeColor(key: key, alpha: key & 0xFF), Self.makeColor(key: key, alpha: 0)] as CFArray
         let locations: [CGFloat] = [0, 1]
         guard let made = CGGradient(colorsSpace: Self.srgbSpace, colors: stops, locations: locations) else {
             return nil

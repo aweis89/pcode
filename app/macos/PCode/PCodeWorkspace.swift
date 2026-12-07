@@ -2927,7 +2927,7 @@ final class PCodeWorkspace: ObservableObject {
         PCodeConductor.filterProjects(
             projectGroups,
             forProfile: conductorProfileID,
-            config: profileStore.config
+            profileStore: profileStore
         )
     }
 
@@ -3958,8 +3958,9 @@ final class PCodeWorkspace: ObservableObject {
             // Sessions deleted outside the app (no directory left at all).
             // String paths: `URL.appendingPathComponent` stats each one to guess a directory hint.
             let rootPath = PCodeSessionInfo.root.path
+            let base = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
             let gone = tracked.filter {
-                !FileManager.default.fileExists(atPath: rootPath + "/" + $0)
+                !FileManager.default.fileExists(atPath: base + $0)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, generation == self.historyGeneration else { return }

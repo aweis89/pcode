@@ -596,6 +596,7 @@ final class PCodeProfileStore: ObservableObject {
     /// Attach a folder to a profile (moving it off another profile if already claimed).
     func addDirectory(_ rawPath: String, to profileID: UUID) {
         guard profileID != PCodeProfile.defaultID else { return }
+        PCodePathMemos.invalidateAll()
         let abbreviated = PCodeProfilesConfig.abbreviatedPath(rawPath)
         let normalized = PCodeProfilesConfig.normalizedPath(rawPath)
         guard !abbreviated.isEmpty else { return }
@@ -659,6 +660,7 @@ final class PCodeProfileStore: ObservableObject {
 
     /// Set an explicit project override (`nil` = Inherit; passing `defaultID` = explicitly Default).
     func setProjectOverride(_ profileID: UUID?, forProject projectPath: String) {
+        PCodePathMemos.invalidateAll()
         let normalized = PCodeProfilesConfig.normalizedPath(projectPath)
         guard !normalized.isEmpty else { return }
         update { cfg in

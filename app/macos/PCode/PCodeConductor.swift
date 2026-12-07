@@ -293,6 +293,17 @@ enum PCodeConductor {
         return groups.filter { config.resolve(forPath: $0.path).profile.id == targetID }
     }
 
+    /// Filter project groups using `profileStore`'s cached profile resolutions.
+    @MainActor
+    static func filterProjects(
+        _ groups: [PCodeProjectGroup],
+        forProfile profileID: UUID,
+        profileStore: PCodeProfileStore
+    ) -> [PCodeProjectGroup] {
+        let targetID = profileStore.profile(id: profileID)?.id ?? PCodeProfile.defaultID
+        return groups.filter { profileStore.profile(forProject: $0.path).id == targetID }
+    }
+
     /// Choose the active project path within a profile's eligible projects:
     /// explicit dropdown choice > selected pane > open board > first eligible project.
     static func resolveFocusedProject(

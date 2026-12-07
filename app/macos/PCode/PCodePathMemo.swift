@@ -28,7 +28,7 @@ final class PCodePathMemo<Value: Sendable>: @unchecked Sendable {
         compute: @escaping @Sendable (String) -> Value
     ) {
         self.ttl = ttl
-        self.capacity = capacity
+        self.capacity = max(1, capacity)
         self.now = now
         self.compute = compute
         self.expiresAt = now().addingTimeInterval(ttl)
