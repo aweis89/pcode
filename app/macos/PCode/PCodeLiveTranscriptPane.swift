@@ -186,16 +186,34 @@ final class PCodeLiveTranscriptController: ObservableObject {
         detach()
     }
 
+    private static func normalizedSessionID(_ id: String?) -> String? {
+        guard let id, !id.isEmpty, PCode.valid(id, length: 1...64) else { return nil }
+        return id
+    }
+
+    private static func normalizedHostID(_ id: String?) -> String? {
+        guard let id, !id.isEmpty, PCode.valid(id, length: 8...8, hex: true) else { return nil }
+        return id
+    }
+
+    /// Whether attaching the parked view to `sessionID`/`hostID` would resume it as it is:
+    /// the same session and host, and a journal that hasn't moved on since it parked.
+    func canResume(sessionID: String?, hostID: String?) -> Bool {
+        guard isParked, reducer != nil,
+              let session = Self.normalizedSessionID(sessionID),
+              attachedSessionID == session,
+              attachedHostID == Self.normalizedHostID(hostID),
+              let stamp = parkedJournalStamp
+        else { return false }
+        return journalStamp(session) == stamp
+    }
+
     func attach(sessionID: String?, hostID: String? = nil, documentView: PCodeTranscriptDocumentView) {
-        let normalizedSession = (sessionID?.isEmpty == false && PCode.valid(sessionID!, length: 1...64)) ? sessionID : nil
-        let normalizedHost = (hostID?.isEmpty == false && PCode.valid(hostID!, length: 8...8, hex: true)) ? hostID : nil
+        let normalizedSession = Self.normalizedSessionID(sessionID)
+        let normalizedHost = Self.normalizedHostID(hostID)
         if isParked {
             if self.documentView === documentView,
-               attachedSessionID == normalizedSession,
-               attachedHostID == normalizedHost,
-               let normalizedSession,
-               let stamp = parkedJournalStamp,
-               journalStamp(normalizedSession) == stamp,
+               canResume(sessionID: normalizedSession, hostID: normalizedHost),
                let reducer
             {
                 isParked = false
@@ -344,6 +362,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
               let stamp = journalStamp(sessionID)
         else { return false }
         dismissFindBar()
+        documentView?.releaseCachesForParking()
         parkedJournalStamp = stamp
         attachGeneration &+= 1
         hostRetryTimer?.invalidate()
@@ -1296,21 +1315,26 @@ final class PCodeParkedTranscripts {
         return true
     }
 
-    /// `pane`'s parked transcript, taken out of the cache, if it can be shown again.
-    func take(for pane: PCodeSessionPane) -> Entry? {
-        guard let index = entries.firstIndex(where: { $0.pane === pane }) else { return nil }
-        let entry = entries.remove(at: index)
-        guard entry.isReusable else {
+    /// `pane`'s parked transcript, taken out of the cache, if it can show `sessionID` on
+    /// `hostID` as it is. Otherwise (`/resume` aimed at the hidden pane, a host restarted with
+    /// a new id, a journal that moved on) it is let go, so the caller starts a blank view
+    /// rather than showing the old rows until `attach` notices a run-loop turn later.
+    func take(for pane: PCodeSessionPane, sessionID: String?, hostID: String?) -> Entry? {
+        let index = entries.firstIndex(where: { $0.pane === pane })
+        let entry = index.map { entries.remove(at: $0) }
+        remove(nil)
+        guard let entry else { return nil }
+        guard entry.isReusable, entry.controller?.canResume(sessionID: sessionID, hostID: hostID) == true else {
             release(entry)
             return nil
         }
         return entry
     }
 
-    /// Forget `pane`'s transcript (the pane closed), and any that can no longer be shown
-    /// (their pane gone, or their controller since attached elsewhere).
-    func remove(_ pane: PCodeSessionPane) {
-        let drop: (Entry) -> Bool = { $0.pane == nil || $0.pane === pane || !$0.isReusable }
+    /// Forget `pane`'s transcript (the pane closed; nil: none), and any that can no longer
+    /// be shown (their pane gone, or their controller since attached elsewhere).
+    func remove(_ pane: PCodeSessionPane?) {
+        let drop: (Entry) -> Bool = { $0.pane == nil || (pane != nil && $0.pane === pane) || !$0.isReusable }
         let dropped = entries.filter(drop)
         entries.removeAll(where: drop)
         dropped.forEach(release)
@@ -1353,7 +1377,11 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> PCodeTranscriptScrollView {
         // A native pane shown again picks up its parked transcript, rows and scroll intact;
         // `updateNSView` brings its appearance up to date if that changed meanwhile.
-        let parked = nativePane.flatMap { PCodeParkedTranscripts.shared.take(for: $0) }
+        // A Peek of the pane hosts this same representable, configured the same way here and in
+        // `updateNSView`, so a view parked from Peek is as good as one parked from the pane.
+        let parked = nativePane.flatMap {
+            PCodeParkedTranscripts.shared.take(for: $0, sessionID: sessionID, hostID: hostID)
+        }
         let scrollView = parked?.scrollView ?? PCodeTranscriptScrollView(typography: typography, theme: theme)
         scrollView.bottomContentInset = bottomContentInset
         scrollView.extraBottomScrollPadding = extraBottomScrollPadding

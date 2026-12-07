@@ -1269,6 +1269,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             stopDisplayLink()
             stopLiveRunningTimer()
             cancelResumingDwellTimer()
+            widthSettleWorkItem?.cancel()
+            widthSettleWorkItem = nil
             heldFoldToken = 0
             tickerRefreshToken &+= 1
             flushDeferredSettles()
@@ -1302,6 +1304,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if !heldOpenIDs.isEmpty && heldFoldToken == 0 && minimumLiveCardSeconds > 0 {
                 armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
             }
+            // A width change that left with the view settles now it can mount the overscan band.
+            if isWidthSettling { noteWidthChanged() }
             // History loaded before joining a window (e.g. a Peek card) never got to schedule.
             scheduleOffscreenMeasuring()
         }
@@ -4567,7 +4571,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func noteWidthChanged() {
         isWidthSettling = true
         widthSettleWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.finishWidthSettling() }
+        // Off screen it waits: joining a window settles it again (`viewDidMoveToWindow`).
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.finishWidthSettling()
+        }
         widthSettleWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.widthSettleDelay, execute: work)
     }
@@ -6857,13 +6865,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    private func clearAttributedCache() {
-        attributedCache.removeAll(keepingCapacity: true)
-        attributedCacheOrder.removeAll(keepingCapacity: true)
+    private func clearAttributedCache(keepingCapacity: Bool = true) {
+        attributedCache.removeAll(keepingCapacity: keepingCapacity)
+        attributedCacheOrder.removeAll(keepingCapacity: keepingCapacity)
         attributedCacheOrderHead = 0
         attributedCacheCost = 0
-        naturalWidthCache.removeAll(keepingCapacity: true)
-        toolTrailingMetaCache.removeAll(keepingCapacity: true)
+        naturalWidthCache.removeAll(keepingCapacity: keepingCapacity)
+        toolTrailingMetaCache.removeAll(keepingCapacity: keepingCapacity)
+    }
+
+    /// Kept off screen for later (`PCodeParkedTranscripts`): drop the parsed text of every row so
+    /// a few parked transcripts don't each hold a full cache. Mounted rows keep their laid-out
+    /// text, so coming back at the same width re-parses nothing; the measurer refills the rest.
+    func releaseCachesForParking() {
+        clearAttributedCache(keepingCapacity: false)
+        widthSettleWorkItem?.cancel()
+        widthSettleWorkItem = nil
     }
 
     /// `PCodeToolCardView.trailingMetaText`, memoized per item revision.
