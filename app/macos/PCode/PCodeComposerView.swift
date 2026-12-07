@@ -45,7 +45,7 @@ final class PCodeComposerTextView: NSTextView {
         case complete
         /// Cmd+Shift+K: show or hide the plan's checklist.
         case showPlan
-        /// Escape with the menu closed: close the checklist or the /btw side chat, else `NSTextView`'s.
+        /// Escape with the menu closed: close the /btw side chat, else `NSTextView`'s.
         case escape
         /// Ctrl+\: the next /btw thread, while the side chat shows one.
         case nextThread
@@ -440,6 +440,9 @@ struct PCodeNativeSessionPaneContent: View {
     /// The plan's checklist as a popover on the strip's meter, where the pane has no room
     /// for the card (`session.planCardPinned`).
     @State private var planPopoverShown = false
+    /// Measured height of the upper transcript region so the gutter card never pushes or
+    /// overflows a short pane.
+    @State private var transcriptHeight: CGFloat = 0
     /// The reading column follows the font, and the plan card sits beside that column.
     @ObservedObject private var typography = PCodeTypography.shared
 
@@ -603,23 +606,30 @@ struct PCodeNativeSessionPaneContent: View {
                                 .transition(.opacity)
                         }
                     }
-
-                    if showsPlanCard, let planCardWidth {
-                        planCard(paneHeight: geometry.size.height)
-                            .frame(width: planCardWidth)
-                            .padding(.trailing, PCodePlanCardLayout.trailingMargin)
-                            .padding(.bottom, PCodePlanCardLayout.bottomMargin)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .transition(PCodeMotion.popoverTransition(
-                                anchor: .bottomTrailing, upward: true, reduceMotion: reduceMotion))
-                    }
                 }
                 .animation(
                     PCodeMotion.overlay(isOpen: pane.isBlank, reduceMotion: reduceMotion),
                     value: pane.isBlank)
-                .animation(
-                    PCodeMotion.popover(isOpen: showsPlanCard, reduceMotion: reduceMotion),
-                    value: showsPlanCard)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
+                .overlay(alignment: .bottomTrailing) {
+                    ZStack(alignment: .bottomTrailing) {
+                        if showsPlanCard, let planCardWidth {
+                            let maxListHeight = PCodePlanCardLayout.cardListMaxHeight(
+                                transcriptHeight: transcriptHeight)
+                            if maxListHeight > 0 {
+                                planCard(maxListHeight: maxListHeight)
+                                    .frame(width: planCardWidth)
+                                    .padding(.trailing, PCodePlanCardLayout.trailingMargin)
+                                    .padding(.bottom, PCodePlanCardLayout.bottomMargin)
+                                    .transition(PCodeMotion.popoverTransition(
+                                        anchor: .bottomTrailing, upward: true, reduceMotion: reduceMotion))
+                            }
+                        }
+                    }
+                    .animation(
+                        PCodeMotion.popover(isOpen: showsPlanCard, reduceMotion: reduceMotion),
+                        value: showsPlanCard)
+                }
                 .zIndex(0)
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
@@ -699,6 +709,12 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: session.state.plan.isEmpty) { _, empty in
                 if empty { planPopoverShown = false }
             }
+            .onChange(of: planCardWidth != nil) { _, cardFits in
+                PCodePlanCardLayout.reconcileForWidth(
+                    pinned: &session.planCardPinned,
+                    popoverShown: &planPopoverShown,
+                    cardFits: cardFits)
+            }
             .onChange(of: session.planToggleToken) { _, _ in
                 if interactive { togglePlan(cardFits: planCardWidth != nil) }
             }
@@ -758,20 +774,18 @@ struct PCodeNativeSessionPaneContent: View {
     /// A click on the strip's plan meter, or Cmd+Shift+K: the card where the pane has room
     /// for one, which stays put; else the popover.
     private func togglePlan(cardFits: Bool) {
-        if cardFits {
-            planPopoverShown = false
-            session.planCardPinned.toggle()
-        } else {
-            planPopoverShown.toggle()
-        }
+        PCodePlanCardLayout.toggle(
+            pinned: &session.planCardPinned,
+            popoverShown: &planPopoverShown,
+            cardFits: cardFits)
     }
 
     /// The plan's checklist in the gutter beside the transcript, dressed as the composer card.
-    private func planCard(paneHeight: CGFloat) -> some View {
+    private func planCard(maxListHeight: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         return PCodePlanListPanel(
             items: session.state.plan,
-            maxListHeight: PCodePlanProgress.listCap(besideHeight: paneHeight),
+            maxListHeight: maxListHeight,
             onClose: { session.planCardPinned = false })
             .background(
                 shape
@@ -1491,7 +1505,10 @@ private struct PCodeNativeActivityStrip: View {
                         PCodeTaskStripSummary(items: tasks, isOpen: planShown, onToggle: onTogglePlan)
                             .allowsHitTesting(onTogglePlan != nil)
                             .popover(isPresented: $planPopoverShown, arrowEdge: .top) {
-                                PCodePlanPopover(session: session, colorScheme: colorScheme)
+                                PCodePlanPopover(
+                                    session: session,
+                                    colorScheme: colorScheme,
+                                    onClose: { planPopoverShown = false })
                             }
                     }
 
@@ -1712,6 +1729,7 @@ private struct PCodeMCPStripPill: View {
 private struct PCodePlanPopover: View {
     @ObservedObject var session: PCodeComposerSession
     let colorScheme: ColorScheme
+    let onClose: () -> Void
 
     var body: some View {
         PCodePlanListPanel(
@@ -1719,6 +1737,13 @@ private struct PCodePlanPopover: View {
             maxListHeight: 11 * PCodePlanProgress.sectionRowHeight)
             .frame(width: PCodePlanCardLayout.popoverWidth)
             .padding(.vertical, 2)
+            .background {
+                Button("") { onClose() }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .environment(\.colorScheme, colorScheme)
             .preferredColorScheme(colorScheme)
     }

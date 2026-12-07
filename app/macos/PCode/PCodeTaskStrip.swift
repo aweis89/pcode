@@ -173,41 +173,47 @@ struct PCodeTaskStripSummary: View {
     var body: some View {
         let complete = PCodePlanProgress.isComplete(items)
         let done = Color.green.opacity(0.9)
-        Button { onToggle?() } label: {
-            HStack(spacing: 4) {
-                if complete {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(done)
-                        .accessibilityHidden(true)
-                }
-                Text("Plan \(PCodePlanProgress.countLabel(items))")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(isOpen || hovered ? .primary : .secondary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            // An overlay, as in the context meter, so the text stays on the strip's
-            // centre line with the pills beside it.
-            .overlay(alignment: .bottom) {
-                PCodePlanProgressBar(
-                    fraction: PCodePlanProgress.fraction(items) ?? 0,
-                    tint: complete ? done : .accentColor)
-                    .frame(height: Self.barHeight)
-                    .offset(y: Self.barHeight + 2)
+        let meter = HStack(spacing: 4) {
+            if complete {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(done)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 4)
-            // The whole height of the strip takes the click, not just the glyphs.
-            .frame(height: PCodeDock.statusStripHeight)
-            .contentShape(Rectangle())
+            Text("Plan \(PCodePlanProgress.countLabel(items))")
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(isOpen || hovered ? .primary : .secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 && onToggle != nil }
-        .help(Self.tooltip(items, isOpen: isOpen))
-        .accessibilityLabel(Self.accessibilityLabel(items))
-        .accessibilityValue(isOpen ? "expanded" : "collapsed")
-        .accessibilityHint(isOpen ? "Hides the steps" : "Shows the steps")
+        // An overlay, as in the context meter, so the text stays on the strip's
+        // centre line with the pills beside it.
+        .overlay(alignment: .bottom) {
+            PCodePlanProgressBar(
+                fraction: PCodePlanProgress.fraction(items) ?? 0,
+                tint: complete ? done : .accentColor)
+                .frame(height: Self.barHeight)
+                .offset(y: Self.barHeight + 2)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 4)
+        // The whole height of the strip takes the click, not just the glyphs.
+        .frame(height: PCodeDock.statusStripHeight)
+        .contentShape(Rectangle())
+
+        if let onToggle {
+            Button(action: onToggle) { meter }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 }
+                .help(Self.tooltip(items, isOpen: isOpen))
+                .accessibilityLabel(Self.accessibilityLabel(items))
+                .accessibilityValue(isOpen ? "expanded" : "collapsed")
+                .accessibilityHint(isOpen ? "Hides the steps" : "Shows the steps")
+        } else {
+            meter
+                .help(Self.tooltip(items, isOpen: isOpen))
+                .accessibilityLabel(Self.accessibilityLabel(items))
+        }
     }
 
     static func tooltip(_ items: [PCodePlanItem], isOpen: Bool = false) -> String {

@@ -5441,6 +5441,27 @@ final class PCodeWorkspace: ObservableObject {
         selectedPane?.composer?.adjustEffort(direction)
     }
 
+    /// Route ⇧⌘K to Conductor when it is focused (or in narrow overlay mode), to the
+    /// currently peeked live session when Peek is showing, else to the active pane's composer.
+    func togglePlanForActiveOrPeek() {
+        guard !showingDirectoryPicker else { return }
+        if (isConductorSplitOverlay || isConductorFocused), let composer = conductorPane?.composer {
+            composer.togglePlan()
+            return
+        }
+        guard !isGlobalBrowserFullWidth else { return }
+        if let target = peek.target, target.taskTarget == nil {
+            if target.isOpen, let paneID = target.paneID,
+               let pane = panes.first(where: { $0.id == paneID }),
+               let composer = pane.composer, !composer.state.plan.isEmpty {
+                peek.engage()
+                composer.togglePlan()
+            }
+            return
+        }
+        selectedPane?.composer?.togglePlan()
+    }
+
     // MARK: Session Forking
 
     /// Build a fork target for a saved session info (dormant, hosted, or recent).
@@ -8317,6 +8338,10 @@ struct PCodeWorkspaceView: View {
                     workspace.adjustEffortForActiveOrPeek(-1)
                 }
                     .keyboardShortcut("p", modifiers: [.command, .option])
+                Button("") {
+                    workspace.togglePlanForActiveOrPeek()
+                }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
                 Button("") { workspace.toggleUsagePopover() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
                 // Also Window > Mark as Unread / Mark as Read (⌥⌘U).
@@ -8408,7 +8433,7 @@ struct PCodeWorkspaceView: View {
                             // to the main session pane so it never sweeps across the right inspector/activity panel.
                             PCodeInspectorSplit(pane: pane, suppressInspector: conductorVisible) {
                                 ZStack {
-                                    PCodeSessionPaneView(pane: pane, showInspector: false)
+                                    PCodeSessionPaneView(pane: pane, showInspector: false, canOpenInspector: true)
                                         .environment(\.pcodeWorkspace, workspace)
                                         .id(pane.id)
 
@@ -11638,6 +11663,9 @@ private struct PCodePaneStartupOverlay: View {
 struct PCodeSessionPaneView: View {
     @ObservedObject var pane: PCodeSessionPane
     var showInspector = true
+    /// True where the pane has a Session Inspector (either embedded or hoisted by the
+    /// workspace) so strip actions like background jobs can jump into it; nil defaults to `showInspector`.
+    var canOpenInspector: Bool? = nil
     /// False for a non-interactive snapshot; true for active panes and interactive Peek.
     var interactive = true
     /// Fired on composer/popover interaction when mounted in Peek.
@@ -11663,6 +11691,9 @@ struct PCodeSessionPaneView: View {
         }
     }
 
+    /// Whether this pane has an inspector that strip actions can open.
+    var effectiveCanOpenInspector: Bool { canOpenInspector ?? showInspector }
+
     private var paneContent: some View {
         GeometryReader { geometry in
             let maxShell = max(Self.minShell, geometry.size.height - Self.minSession)
@@ -11680,7 +11711,7 @@ struct PCodeSessionPaneView: View {
                             pane: pane,
                             session: composer,
                             interactive: interactive,
-                            canOpenInspector: showInspector,
+                            canOpenInspector: effectiveCanOpenInspector,
                             onInteract: onInteract,
                             surfaceBackground: surfaceBackground)
                     }

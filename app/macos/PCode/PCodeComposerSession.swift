@@ -1085,6 +1085,7 @@ final class PCodeComposerSession: ObservableObject {
             asideChanged(aside, answered: method == "aside_answered")
         case "conversation_reset":
             resumeSessionID = nil
+            planCardPinned = false
             var next = state
             next.sessionID = ""
             next.plan = []
@@ -1853,7 +1854,7 @@ final class PCodeComposerSession: ObservableObject {
             return true
         case .showPlan:
             // Only with a plan to show.
-            if !state.plan.isEmpty { planToggleToken &+= 1 }
+            togglePlan()
             return true
         case .escape:
             if btwCompletion.isOpen {
@@ -1879,6 +1880,11 @@ final class PCodeComposerSession: ObservableObject {
             if completion.rows.count == 1, let only = completion.rows.first { take(only) }
             return true
         }
+    }
+
+    /// Show or hide the plan's checklist beside the composer (Cmd+Shift+K or meter click).
+    func togglePlan() {
+        if !state.plan.isEmpty { planToggleToken &+= 1 }
     }
 
     /// Empty the composer. `undoable` (Ctrl+C) goes through the text system, so ⌘Z

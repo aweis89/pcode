@@ -17,6 +17,9 @@ enum PCodePlanCardLayout {
     /// Clears the transcript's scroller.
     static let trailingMargin: CGFloat = 16
     static let bottomMargin: CGFloat = 10
+    static let topMargin: CGFloat = 10
+    /// Header (30) + progress bar (2) + bar bottom padding (6) + list bottom padding (6).
+    static let panelChromeHeight: CGFloat = 44
     static let popoverWidth: CGFloat = 300
 
     /// The card's width in a pane `paneWidth` wide whose prose column ends at `proseMaxX`,
@@ -29,6 +32,38 @@ enum PCodePlanCardLayout {
     static func cardWidth(paneWidth: CGFloat, typography: PCodeTypographySnapshot) -> CGFloat? {
         let column = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: paneWidth, typography: typography)
         return cardWidth(paneWidth: paneWidth, proseMaxX: column.originX + column.proseWidth)
+    }
+
+    /// Maximum step-list height for the gutter card inside a transcript region `transcriptHeight`
+    /// tall: follows `PCodePlanProgress.listCap` while clamping to available space so a short pane
+    /// never clips or pushes the composer tray.
+    static func cardListMaxHeight(transcriptHeight: CGFloat) -> CGFloat {
+        let cap = PCodePlanProgress.listCap(besideHeight: transcriptHeight)
+        let available = max(0, floor(transcriptHeight - panelChromeHeight - bottomMargin - topMargin))
+        return min(cap, available)
+    }
+
+    /// Toggle the checklist from the strip meter or Cmd+Shift+K.
+    /// Closing a showing popover takes precedence so a click to hide never opens the card.
+    static func toggle(pinned: inout Bool, popoverShown: inout Bool, cardFits: Bool) {
+        if popoverShown {
+            popoverShown = false
+            return
+        }
+        if cardFits {
+            pinned.toggle()
+        } else {
+            popoverShown = true
+        }
+    }
+
+    /// Reconcile presentation when the pane crosses the wide/narrow card threshold: widening
+    /// while the popover is open dismisses the popover and docks the card, avoiding a double display.
+    static func reconcileForWidth(pinned: inout Bool, popoverShown: inout Bool, cardFits: Bool) {
+        if cardFits && popoverShown {
+            popoverShown = false
+            pinned = true
+        }
     }
 }
 
@@ -60,7 +95,15 @@ struct PCodePlanStepList: View {
                             .id(Self.rowID(row.item, index: index))
                     }
                 }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                    let firstMeasure = contentHeight == nil
+                    contentHeight = newHeight
+                    if firstMeasure && newHeight > maxHeight {
+                        DispatchQueue.main.async {
+                            reveal(focusID, in: rows, with: proxy, animated: false)
+                        }
+                    }
+                }
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: min(natural, maxHeight))
@@ -88,8 +131,9 @@ struct PCodePlanStepList: View {
     private func stepRow(_ item: PCodePlanItem, depth: Int) -> some View {
         let status = PCodePlanProgress.Status(item.status)
         let running = status == .inProgress
-        // Top-aligned so a wrapped step keeps its icon beside its first line.
-        return HStack(alignment: .top, spacing: 7) {
+        // Top-aligned when wrapping so a multi-line step keeps its icon beside its first line;
+        // centered on 1-line inspector rows so the icon, text, and Blocked badge share one baseline.
+        return HStack(alignment: lineLimit > 1 ? .top : .center, spacing: 7) {
             statusIcon(status)
                 .frame(width: 14, height: 14)
 

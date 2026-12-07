@@ -23,7 +23,9 @@ struct PCodeInspectorPlanSection: View {
         if PCodePlanProgress.isVisible(items) {
             VStack(spacing: 0) {
                 header(items)
-                PCodePlanProgressBar(fraction: PCodePlanProgress.fraction(items) ?? 0)
+                PCodePlanProgressBar(
+                    fraction: PCodePlanProgress.fraction(items) ?? 0,
+                    tint: PCodePlanProgress.isComplete(items) ? Color.green.opacity(0.9) : .accentColor)
                     .frame(height: 2)
                     .padding(.horizontal, 10)
                     .padding(.bottom, state.isPlanExpanded ? 4 : 8)

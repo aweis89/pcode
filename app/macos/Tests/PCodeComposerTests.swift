@@ -775,6 +775,89 @@ struct PCodeComposerTests {
         session.receive("plan_changed", [[["id": "a", "content": "A", "status": "pending"]]], [:])
         #expect(session.editor.textView.onAction?(.showPlan) == true)
         #expect(session.planToggleToken == 1)
+
+        // Direct togglePlan() (used by workspace/Conductor shortcuts when focus leaves the composer)
+        // behaves the same way, and conversation_reset clears any pinned card.
+        session.planCardPinned = true
+        session.togglePlan()
+        #expect(session.planToggleToken == 2)
+
+        session.receive("conversation_reset", [], [:])
+        #expect(session.state.plan.isEmpty)
+        #expect(session.planCardPinned == false)
+        session.togglePlan()
+        #expect(session.planToggleToken == 2)
+    }
+
+    @Test func planCardToggleAndResizeStateMachine() {
+        typealias Layout = PCodePlanCardLayout
+        var pinned = false
+        var popover = false
+
+        // Wide toggle pins/unpins the gutter card.
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == true && popover == false)
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == false && popover == false)
+
+        // Narrow toggle opens/closes the popover without touching `pinned`.
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
+        #expect(pinned == false && popover == true)
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
+        #expect(pinned == false && popover == false)
+
+        // Pinned card survives a narrow spell, and widening while the narrow popover is open
+        // dismisses the popover and docks the card (never showing both at once).
+        pinned = true
+        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: false)
+        #expect(pinned == true && popover == false)
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: false)
+        #expect(pinned == true && popover == true)
+        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == true && popover == false)
+
+        // Widening from an unpinned narrow popover promotes it to the docked card cleanly.
+        pinned = false
+        popover = true
+        Layout.reconcileForWidth(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == true && popover == false)
+
+        // Even if a click arrives while a popover is still open on a wide pane, clicking
+        // closes the popover instead of flipping `pinned` on.
+        pinned = false
+        popover = true
+        Layout.toggle(pinned: &pinned, popoverShown: &popover, cardFits: true)
+        #expect(pinned == false && popover == false)
+    }
+
+    @Test func planCardListMaxHeightClampsToShortTranscripts() {
+        typealias Layout = PCodePlanCardLayout
+        let chrome = Layout.panelChromeHeight + Layout.bottomMargin + Layout.topMargin
+        // Too short for even chrome: returns 0 so the card hides rather than overflowing.
+        #expect(Layout.cardListMaxHeight(transcriptHeight: chrome) == 0)
+        #expect(Layout.cardListMaxHeight(transcriptHeight: 20) == 0)
+        // Short transcript: clamps below listCap's 5-row floor so it never pushes the tray.
+        #expect(Layout.cardListMaxHeight(transcriptHeight: chrome + 60) == 60)
+        // Tall transcript: matches PCodePlanProgress.listCap.
+        #expect(Layout.cardListMaxHeight(transcriptHeight: 700) == PCodePlanProgress.listCap(besideHeight: 700))
+    }
+
+    @Test @MainActor func sessionPaneEffectiveCanOpenInspectorHonorsHoistedInspector() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(
+            directory: dir,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+        // Default follows showInspector (embedded inspector = true; Peek/Conductor = false).
+        #expect(PCodeSessionPaneView(pane: pane, showInspector: true).effectiveCanOpenInspector == true)
+        #expect(PCodeSessionPaneView(pane: pane, showInspector: false).effectiveCanOpenInspector == false)
+        // Main workspace hoists PCodeInspectorSplit outside PCodeSessionPaneView with showInspector: false.
+        #expect(
+            PCodeSessionPaneView(pane: pane, showInspector: false, canOpenInspector: true)
+                .effectiveCanOpenInspector == true)
     }
 
     @Test func activityRunningCountLeavesThePlanOut() {
