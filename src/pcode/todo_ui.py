@@ -11,16 +11,14 @@ from pcode.tasks import NEEDS_YOU, Task
 DONE_SHOWN = 10
 
 
-def _rank(task: Task, status: str) -> int:
+def _rank(status: str) -> int:
     if status in NEEDS_YOU:
         return 0
-    if status == "blocked":
-        return 2 if task.ready else 3
-    return {"running": 1, "ready": 2, "backlog": 3}.get(status, 4)
+    return {"running": 1, "blocked": 2, "backlog": 2}.get(status, 3)
 
 
 def order(tasks: Sequence[Task], statuses: dict[str, str]) -> list[Task]:
-    """Inbox, Running, Ready, Backlog, then the newest `DONE_SHOWN` Done.
+    """Inbox, Running, Backlog, then the newest `DONE_SHOWN` Done.
 
     `tasks` come newest first (`TaskStore.list`); the sort is stable, so each
     column keeps that order.
@@ -31,7 +29,7 @@ def order(tasks: Sequence[Task], statuses: dict[str, str]) -> list[Task]:
         reverse=True,
     )
     shown = [task for task in tasks if not task.done] + done[:DONE_SHOWN]
-    return sorted(shown, key=lambda task: _rank(task, statuses[task.id]))
+    return sorted(shown, key=lambda task: _rank(statuses[task.id]))
 
 
 def item(task: Task, status: str, blockers: Sequence[Task]) -> PickItem:
@@ -51,7 +49,7 @@ def actions(task: Task, *, blocked: bool) -> list[PickItem]:
     """What can be done with `task` where it sits on the board, likeliest first."""
     rows: list[PickItem] = []
     if task.done:
-        rows.append(PickItem("reopen", "Reopen", "Move back to Backlog or Ready"))
+        rows.append(PickItem("reopen", "Reopen", "Move back to Backlog"))
     elif task.session_id:
         rows.append(PickItem("open", "Open session", "Show the task's session in this terminal"))
     else:
@@ -70,11 +68,6 @@ def actions(task: Task, *, blocked: bool) -> list[PickItem]:
                     "Binds this session and sends the task as the next prompt",
                 )
             )
-        rows.append(
-            PickItem("toggle_ready", "Move to Backlog", "Return to Backlog")
-            if task.ready
-            else PickItem("toggle_ready", "Mark Ready", "Approve for pickup")
-        )
     rows.append(PickItem("details", "Show details", "Print the full task here"))
     rows.append(PickItem("edit", "Edit", "Open the task file in $EDITOR"))
     if not task.done:

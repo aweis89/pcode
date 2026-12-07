@@ -38,18 +38,16 @@ def test_claimed_task_status_follows_its_session(entry, expected):
 
 def test_unclaimed_task_status():
     assert board_status(Task(id="t", title="x"), None) == "backlog"
-    assert board_status(Task(id="t", title="x", ready=True), None) == "ready"
-    assert board_status(Task(id="t", title="x", ready=True), None, blocked=True) == "blocked"
+    assert board_status(Task(id="t", title="x"), None, blocked=True) == "blocked"
     assert board_status(Task(id="t", title="x", done=True, session_id="s"), host()) == "done"
 
 
 def test_order_puts_inbox_first_and_caps_done():
     tasks = [
         Task(id="backlog", title="b"),
-        Task(id="ready", title="r", ready=True),
         Task(id="running", title="w", session_id="s1"),
         Task(id="inbox", title="i", session_id="s2"),
-        Task(id="blocked", title="k", ready=True),
+        Task(id="blocked", title="k"),
         *(
             Task(id=f"done{n:02}", title="d", done=True, updated_at=f"2026-01-{n:02}")
             for n in range(1, 13)
@@ -60,9 +58,10 @@ def test_order_puts_inbox_first_and_caps_done():
 
     ordered = [task.id for task in todo_ui.order(tasks, statuses)]
 
-    assert ordered[:5] == ["inbox", "running", "ready", "blocked", "backlog"]
+    # Blocked cards stay in Backlog, in its newest-first order.
+    assert ordered[:4] == ["inbox", "running", "backlog", "blocked"]
     # Newest done first, only DONE_SHOWN of them.
-    assert ordered[5:] == [f"done{n:02}" for n in range(12, 12 - todo_ui.DONE_SHOWN, -1)]
+    assert ordered[4:] == [f"done{n:02}" for n in range(12, 12 - todo_ui.DONE_SHOWN, -1)]
 
 
 def action_ids(task, blocked=False):
@@ -73,13 +72,12 @@ def test_actions_depend_on_column():
     assert action_ids(Task(id="t", title="x")) == [
         "start",
         "take",
-        "toggle_ready",
         "details",
         "edit",
         "done",
         "delete",
     ]
-    assert action_ids(Task(id="t", title="x"), blocked=True)[0] == "toggle_ready"
+    assert action_ids(Task(id="t", title="x"), blocked=True)[0] == "details"
     assert action_ids(Task(id="t", title="x", session_id="s1")) == [
         "open",
         "details",

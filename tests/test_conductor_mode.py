@@ -1316,7 +1316,7 @@ async def test_start_session_links_kanban_task_and_handles_task_guards(
     done_task = store.create("Done task")
     store.update(done_task.id, done=True)
     linked_task = store.create("Already started", session_id="existing-sess-1")
-    ready_task = store.create("Implement caching", body="Add TTL cache to fetcher", ready=True)
+    ready_task = store.create("Implement caching", body="Add TTL cache to fetcher")
     # Persist task-level model & effort frontmatter like Pcode.app does.
     ready_task = store.save(
         ready_task.__class__(
@@ -1326,7 +1326,7 @@ async def test_start_session_links_kanban_task_and_handles_task_guards(
             }
         )
     )
-    failing_task = store.create("Task whose host fails startup", ready=True)
+    failing_task = store.create("Task whose host fails startup")
 
     with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
         hosts_dir = Path(raw_hosts)
@@ -1492,7 +1492,7 @@ async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cle
     project.mkdir()
     sessions_dir = tmp_path / "sessions"
     store = TaskStore(project)
-    cancel_task = store.create("Cancelled during boot", ready=True)
+    cancel_task = store.create("Cancelled during boot")
 
     with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
         hosts_dir = Path(raw_hosts)
