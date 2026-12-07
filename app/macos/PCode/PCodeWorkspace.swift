@@ -11826,9 +11826,10 @@ private struct PCodeWindowTitleBar: View {
         let isOpen = workspace.showingConductor || workspace.isConductorPoppedOut
         let isRunning = workspace.isConductorRunning
         let unread = workspace.unreadCount
+        let base = "Conductor (⌥⌘K): \(PCodeConductor.shortSummary)"
         let help = unread > 0
-            ? "Toggle Conductor (⌥⌘K) — \(PCodeUnread.countDescription(unread))"
-            : "Toggle Conductor (⌥⌘K)"
+            ? "\(base) — \(PCodeUnread.countDescription(unread))"
+            : base
         return Button {
             workspace.toggleConductor()
         } label: {

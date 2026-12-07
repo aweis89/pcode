@@ -748,13 +748,13 @@ struct PCodeNativeSessionPaneContent: View {
                         isFocused: $isFocused)
                         .onAppear {
                             if session.isConductor {
-                                session.editor.textView.placeholder = "Ask about your sessions… (⇧↩ for newline)"
+                                session.editor.textView.placeholder = PCodeConductor.composerPlaceholder
                             }
                         }
                 } else {
                     let draft = session.textView?.string ?? ""
                     let placeholder = session.isConductor
-                        ? "Ask about your sessions… (⇧↩ for newline)"
+                        ? PCodeConductor.composerPlaceholder
                         : "Message pcode… (⇧↩ for newline)"
                     Text(draft.isEmpty ? placeholder : draft)
                         .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))

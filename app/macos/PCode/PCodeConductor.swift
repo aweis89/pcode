@@ -32,6 +32,14 @@ enum PCodeConductor {
     static let sessionIDsByProfileDefaultsKey = "PCodeConductorSessionIDsByProfile"
     static let windowAutosaveName = "PCodeConductorWindow"
 
+    /// One-line description shown in the empty state and Settings.
+    static let summary =
+        "Ask what your agents are up to, have sessions opened or started for you, "
+        + "mark them read or done, and steer work across projects."
+    /// Short form for tooltips.
+    static let shortSummary = "ask about, open, start, and steer sessions"
+    static let composerPlaceholder = "Ask about, open, or start sessions… (⇧↩ for newline)"
+
     /// Root state directory for all Conductor profiles (`~/.local/state/pcode/conductor`).
     static func baseDirectoryPath(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -1988,7 +1996,7 @@ struct PCodeConductorEmptyView: View {
                         .font(Font(typography.snapshot.proseNSFont(scale: 1.15, weight: .semibold)))
                         .foregroundStyle(primary)
                 }
-                Text("Summarize unread agents, mark sessions read or done, and steer work across projects.")
+                Text(PCodeConductor.summary)
                     .font(Font(typography.snapshot.proseNSFont(scale: 0.88)))
                     .foregroundStyle(muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2555,6 +2563,7 @@ final class PCodeConductorMenu: NSObject, NSMenuItemValidation {
         }
         let item = NSMenuItem(title: Self.title, action: #selector(toggleConductor(_:)), keyEquivalent: "k")
         item.keyEquivalentModifierMask = [.command, .option]
+        item.toolTip = "Conductor: \(PCodeConductor.shortSummary)"
         item.target = self
         if let browserIndex = viewMenu.items.firstIndex(where: { $0.title == PCodeGlobalBrowserMenu.title }) {
             viewMenu.insertItem(item, at: browserIndex + 1)

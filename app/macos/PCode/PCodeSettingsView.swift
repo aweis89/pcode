@@ -399,7 +399,9 @@ struct PCodeSettingsView: View {
                             }
                         }
 
-                        Text("Global Conductor (⌥⌘K) keeps its own model and effort, independent of project sessions.")
+                        Text(
+                            "Global Conductor (⌥⌘K): \(PCodeConductor.shortSummary). "
+                                + "It keeps its own model and effort, independent of project sessions.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
