@@ -83,14 +83,17 @@ struct PCodeBrowserProfileTrustTests {
     // MARK: - Profiles on tabs
 
     @Test @MainActor
-    func newWindowRequestsOpenATabInTheOpenersProfile() throws {
+    func windowOpenOpensALinkedTabInTheOpenersProfile() async throws {
         let settings = Self.makeSettings()
         let work = try #require(settings.addProfile(name: "Work"))
         let (store, _, _) = Self.makeStore(settings: settings)
         let opener = store.newTab(profileID: work.id)
+        try await Self.loadAsUser(opener, "<title>Dashboard</title>")
 
-        let openInNewTab = try #require(opener.openInNewTab)
-        openInNewTab(URLRequest(url: URL(string: "https://app.example.com/")!))
+        // The page keeps a live handle to the window it opened, as in Safari.
+        let gotHandle = try await opener.webView.evaluateJavaScript(
+            "window.__w = window.open('http://127.0.0.1:9/app'); !!window.__w && !window.__w.closed")
+        #expect(gotHandle as? Bool == true)
 
         #expect(store.tabs.count == 3)
         let opened = try #require(store.tabs.last)
@@ -98,6 +101,21 @@ struct PCodeBrowserProfileTrustTests {
         #expect(store.activeTabID == opened.id)
         #expect(opened.profileID == work.id)
         #expect(opened.dataStore === settings.dataStore(for: work.id))
+        #expect(opened.webView.configuration.websiteDataStore === settings.dataStore(for: work.id))
+        #expect(opened.webView.navigationDelegate === opened)
+    }
+
+    @Test @MainActor
+    func windowOpenFromABackgroundTabDoesNotSwitchTabs() async throws {
+        let (store, _, _) = Self.makeStore()
+        let background = store.newTab()
+        try await Self.loadAsUser(background, "<title>Background</title>")
+        let front = store.newTab()
+
+        _ = try await background.webView.evaluateJavaScript("window.open('http://127.0.0.1:9/app'); true")
+
+        #expect(store.tabs.count == 4)
+        #expect(store.activeTabID == front.id)
     }
 
     @Test @MainActor
