@@ -649,7 +649,12 @@ struct PCodeSettingsView: View {
                 value: Binding(
                     get: { Double(transcriptPrefs.revealParams[keyPath: key]) },
                     // Snap here rather than with `step:`, which draws a tick mark per step.
-                    set: { transcriptPrefs.revealParams[keyPath: key] = (CGFloat($0) / step).rounded() * step }),
+                    // Snapping back onto the default lands on it exactly (0.85 isn't 17 × 0.05 in binary).
+                    set: {
+                        let snapped = (CGFloat($0) / step).rounded() * step
+                        let base = PCodeRevealEffectParams()[keyPath: key]
+                        transcriptPrefs.revealParams[keyPath: key] = abs(snapped - base) < 0.001 ? base : snapped
+                    }),
                 in: Double(range.lowerBound)...Double(range.upperBound))
                 .controlSize(.small)
                 .frame(maxWidth: 160)

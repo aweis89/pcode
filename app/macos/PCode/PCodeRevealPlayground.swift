@@ -106,7 +106,7 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
         doc.paceMode = .typed
         doc.revealEffectOnBlocks = true
         doc.revealEffect = effect
-        doc.revealEffectParams = params
+        doc.revealEffectParams = PCodeRevealEffectParams.effective(for: effect, tuned: params)
         doc.streamingSpeedMultiplier = CGFloat(revealSpeed)
     }
 
@@ -121,8 +121,10 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
     }
 
     private func applySettings(params: PCodeRevealEffectParams, speed: Double) {
-        for doc in activeDocs {
-            doc.revealEffectParams = params
+        // Like Settings, the "Feather (current)" pane keeps the shipped values.
+        for (effect, entry) in panes {
+            guard let doc = entry.doc else { continue }
+            doc.revealEffectParams = PCodeRevealEffectParams.effective(for: effect, tuned: params)
             doc.streamingSpeedMultiplier = CGFloat(speed)
         }
     }

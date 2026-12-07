@@ -49,6 +49,13 @@ struct PCodeRevealEffectTests {
         #expect(defaults.object(forKey: "PCodeTranscriptRevealBlur") == nil)
     }
 
+    @Test func snappedTintIsNotEqualToDefaultWithoutTheSettingsGuard() {
+        // Why the Settings slider setter swaps in the default when within 0.001.
+        let snapped = (CGFloat(0.85) / 0.05).rounded() * 0.05
+        #expect(snapped != PCodeRevealEffectParams().tintStrength)
+        #expect(abs(snapped - PCodeRevealEffectParams().tintStrength) < 0.001)
+    }
+
     @Test func plainFeatherIgnoresTunedSliders() {
         var tuned = PCodeRevealEffectParams()
         tuned.featherWidth = 120
