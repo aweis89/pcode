@@ -2758,6 +2758,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private var currentCall: PCodePeekToolCall?
     private var textToCopy = ""
     private var showsCopy = false
+    /// Re-runs the last `configure` (hover changes the text's room; the live clock grew).
+    private var relayout: (() -> Void)?
+    /// Characters in the live clock as last laid out, and the time `updateLiveElapsed` asked for.
+    private var liveClockCharCount = 0
+    private var clockNow: Date?
     /// The header's hover highlight and click target (chevron through duration).
     private(set) var hugRect: CGRect = .zero
     /// The header line's hover-only controls, so the pointer can reach them without
@@ -2833,6 +2838,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
+        if !lastIsExpanded, onInspect != nil { relayout?() }
         updateHoverControls()
         if let theme = lastTheme, let call = currentCall {
             glyphView.configure(
@@ -2853,10 +2859,16 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return hugRect.contains(point) || controlsRect.contains(point)
     }
 
-    var peekAnchorRect: CGRect? { lastIsExpanded || !lastCanExpand ? nil : hugRect }
+    var peekAnchorRect: CGRect? {
+        guard !lastIsExpanded, lastCanExpand, let call = currentCall, !Self.isEffectivelyRunning(call) else { return nil }
+        return hugRect
+    }
 
     func resetForTranscriptReuse() {
         lastHovered = false
+        relayout = nil
+        liveClockCharCount = 0
+        clockNow = nil
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
@@ -2895,7 +2907,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     /// relayout): its width is reserved for the widest clock, so nothing shifts.
     func updateLiveElapsed(now: Date = Date()) {
         guard let call = currentCall, call.isRunning else { return }
-        if let text = call.liveElapsedText(now: now) {
+        let text = call.liveElapsedText(now: now)
+        if (text?.count ?? 0) != liveClockCharCount, let relayout {
+            // The clock gained a character (9.9s to 10s, 59m to 1h): widen its slot once.
+            clockNow = now
+            relayout()
+            clockNow = nil
+        }
+        if let text {
             elapsedLabel.stringValue = text
             elapsedLabel.isHidden = false
         } else {
@@ -3036,7 +3055,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         if isExpanded, call.isDelegate, let nested = call.nestedSummary, nested.totalCount > 0 {
             let countLabel = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
-            append("  · \(countLabel)", small, secondary)
+            append(" · \(countLabel)", small, secondary)
             if nested.failedCount > 0 {
                 append(" · \(nested.failedCount) failed", small, secondary)
             }
@@ -3065,7 +3084,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         if let code = exitTagCode {
             // Expanded, the tag stays on the header line, before the command.
             let tag = NSAttributedString(
-                string: "  · exit \(code)",
+                string: " · exit \(code)",
                 attributes: [.font: small, .foregroundColor: secondary, .paragraphStyle: style])
             if isExpanded, !summary.isEmpty {
                 let headerEnd = (out.string as NSString).range(of: "\n").location
@@ -3078,6 +3097,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         if !isExpanded {
             let lineCount = expandableLineCount(for: call)
             let lines = lineCount == 1 ? "1 line" : "\(lineCount) lines"
+            // A summary that already states a line count (`read a.py → lines 1-2 · 2 lines`)
+            // gets no second, differently counted one after it.
+            let summaryCountsLines = summary.range(of: #"\b\d+ lines?\b"#, options: .regularExpression) != nil
             if call.isRunning {
                 if let latest = latestOutputLine(for: call, now: now) {
                     // A running command's newest line, on a line of its own so a long
@@ -3100,11 +3122,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                             .foregroundColor: secondary,
                             .paragraphStyle: liveStyle,
                         ]))
-                } else if lineCount > 0 {
-                    append("  · \(lines)", small, theme.accent.withAlphaComponent(0.78))
+                } else if lineCount > 0, !summaryCountsLines {
+                    append(" · \(lines)", small, theme.accent.withAlphaComponent(0.78))
                 }
-            } else if lineCount > 0 {
-                append("  · \(lines)", small, PCodeToolRowHeader.durationColor(theme))
+            } else if lineCount > 0, !summaryCountsLines {
+                append(" · \(lines)", small, PCodeToolRowHeader.durationColor(theme))
             }
         }
 
@@ -3156,8 +3178,13 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         // A call held in its running look after it finished shows the time it took.
         let showLiveElapsed = running && call.startedAt != nil && !call.isClockFrozen
         let settledElapsedText: String? = (running && !call.isClockFrozen) ? nil : call.formattedElapsed
+        // The live clock's slot fits its current text with every digit as wide as a zero,
+        // so it ticks in place; it only re-lays out when the clock gains a character
+        // (`updateLiveElapsed`), and never clips (100m0s and beyond).
+        let liveClockText = showLiveElapsed ? call.liveElapsedText(now: clockNow ?? Date()) : nil
+        liveClockCharCount = liveClockText?.count ?? 0
         let durationWidth: CGFloat? = showLiveElapsed
-            ? header.durationWidth(header.liveClockTemplate)
+            ? liveClockText.map(header.durationWidth)
             : settledElapsedText.map(header.durationWidth)
         let copyWidth: CGFloat = showsCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let controlCount = onInspect != nil ? 1 : 0
@@ -3165,9 +3192,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             + (showsCopy ? copyWidth + header.controlGap : 0)
 
         let textX = header.textX
+        // The hover controls only take room while they show, so a resting row's text runs
+        // to the edge and a hovered one truncates just enough for them (same height).
         let textWidth = isExpanded
             ? max(1, width - textX - Self.expandedTrailingPad)
-            : header.maxTextWidth(rowWidth: width, durationWidth: durationWidth, controlsWidth: controlsWidth)
+            : header.maxTextWidth(
+                rowWidth: width,
+                durationWidth: durationWidth,
+                controlsWidth: lastHovered ? controlsWidth : 0)
         let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let lineHeight = textView.lineFrames(limit: 1).frames.first?.height ?? textHeight
@@ -3198,13 +3230,17 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         }
         CATransaction.commit()
 
-        // The header line hugs its content: chevron, text, then the duration.
+        // The header line hugs its content: chevron, text, then the duration. Collapsed with
+        // a live output line below, the highlight covers both lines.
         let usedWidth = header.usedWidth(of: textView)
+        let visibleLines = isExpanded ? 1 : textView.lineFrames(limit: 2).frames.count
         let layout = header.layout(
             usedTextWidth: usedWidth,
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
-            headerHeight: header.height)
+            headerHeight: header.height,
+            blockWidth: visibleLines > 1 ? header.usedWidth(of: textView, lines: visibleLines) : nil,
+            blockMaxY: visibleLines > 1 ? textView.frame.minY + textHeight : nil)
         hugRect = layout.hugRect
 
         // Clicking the hugged header toggles; the rest of the row (and an expanded card's
@@ -3222,7 +3258,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             elapsedLabel.frame = durationFrame
             if showLiveElapsed {
                 header.styleDuration(elapsedLabel, color: header.runningDurationColor(theme))
-                updateLiveElapsed()
+                updateLiveElapsed(now: clockNow ?? Date())
             } else if let settledElapsedText {
                 elapsedLabel.stringValue = settledElapsedText
                 header.styleDuration(
@@ -3237,8 +3273,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         // Hover-only controls sit right after the highlight: open in inspector, then copy.
         // (An expanded card's header can be wider than the room left; keep them inside.)
-        var controlsX = min(layout.controlsX, width - header.trailingInset - max(0, controlsWidth - header.controlGap))
-        controlsRect = .zero
+        var controlsX = header.controlsStartX(layout: layout, rowWidth: width, controlsWidth: controlsWidth)
+        var controls = CGRect.zero
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
             inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Open in Inspector")?
@@ -3251,10 +3287,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(
                 x: controlsX,
-                y: layout.hugRect.midY - header.controlSize * 0.5,
+                y: layout.headerMidY - header.controlSize * 0.5,
                 width: header.controlSize,
                 height: header.controlSize)
-            controlsRect = inspectButton.frame
+            controls = inspectButton.frame
             controlsX = inspectButton.frame.maxX + header.controlGap
         }
         if showsCopy {
@@ -3263,16 +3299,22 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             }
             copyButton.frame = CGRect(
                 x: controlsX,
-                y: layout.hugRect.midY - header.controlSize * 0.5,
+                y: layout.headerMidY - header.controlSize * 0.5,
                 width: copyWidth,
                 height: header.controlSize)
-            controlsRect = controlsRect.isEmpty ? copyButton.frame : controlsRect.union(copyButton.frame)
+            controls = controls.isEmpty ? copyButton.frame : controls.union(copyButton.frame)
         }
-        if !controlsRect.isEmpty {
-            // Bridge the gap so moving from the highlight to a control never drops hover.
-            controlsRect = controlsRect.union(CGRect(x: layout.hugRect.maxX, y: layout.hugRect.minY, width: 1, height: layout.hugRect.height))
-        }
+        controlsRect = layout.controlsHoverRect(controls)
         updateHoverControls()
+        // Hovering changes how much room the text gets (above); re-run this layout then.
+        relayout = (!isExpanded && controlsWidth > 0) || showLiveElapsed
+            ? { [weak self] in
+                _ = self?.configure(
+                    call: call, isExpanded: isExpanded, attributedText: attributedText, width: width,
+                    theme: theme, selectedRange: self?.textView.selectedRange,
+                    onToggle: onToggle, onInspect: onInspect)
+            }
+            : nil
 
         bottomCollapseButton.isHidden = !showBottomCollapse
         bottomDivider.isHidden = !showBottomCollapse
@@ -3535,6 +3577,8 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     /// The summary line's hover highlight and click target (chevron through duration).
     private(set) var hugRect: CGRect = .zero
     private var controlsRect: CGRect = .zero
+    /// Re-runs the last `configure` (hovering changes the text's room).
+    private var relayout: (() -> Void)?
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -3588,6 +3632,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
+        if !lastIsExpanded { relayout?() }
         inspectButton.isHidden = (onInspect == nil) || !hovered
         if let theme = lastTheme, let payload = lastPayload {
             glyphView.configure(
@@ -3606,10 +3651,16 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         return hugRect.contains(point) || controlsRect.contains(point)
     }
 
-    var peekAnchorRect: CGRect? { lastIsExpanded ? nil : hugRect }
+    var peekAnchorRect: CGRect? {
+        guard let payload = lastPayload, !payload.isExpanded, payload.runningCount == 0,
+              payload.windowEntries.isEmpty
+        else { return nil }
+        return hugRect
+    }
 
     func resetForTranscriptReuse() {
         lastHovered = false
+        relayout = nil
         lastConfiguredGroupID = nil
         lastAbsorbPulse = 0
         lastPayload = nil
@@ -3813,7 +3864,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         let elapsedText = payload.formattedTotalElapsed
         let durationWidth = elapsedText.map(header.durationWidth)
         let controlsWidth = header.controlsWidth(count: onInspect != nil ? 1 : 0)
-        let textWidth = header.maxTextWidth(rowWidth: width, durationWidth: durationWidth, controlsWidth: controlsWidth)
+        // The inspect control only takes room while it shows (hovered).
+        let textWidth = header.maxTextWidth(
+            rowWidth: width,
+            durationWidth: durationWidth,
+            controlsWidth: lastHovered ? controlsWidth : 0)
         let measuredHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let windowRowCount = payload.windowEntries.count
@@ -3843,11 +3898,14 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             theme: theme,
             animated: expansionChanged)
 
+        // A live group's preview rows below the summary are part of the click target too.
         let layout = header.layout(
             usedTextWidth: header.usedWidth(of: textView),
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
-            headerHeight: headerHeight)
+            headerHeight: headerHeight,
+            blockWidth: windowRowCount > 0 ? header.usedWidth(of: textView, lines: windowRowCount + 1) : nil,
+            blockMaxY: windowRowCount > 0 ? textY + textHeight : nil)
         hugRect = layout.hugRect
 
         if let elapsedText, let frame = layout.durationFrame {
@@ -3867,15 +3925,25 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = inspectTooltip ?? "Show in Activity"
             inspectButton.contentTintColor = theme.secondaryForeground
-            var frame = header.controlFrame(index: 0, layout: layout)
-            frame.origin.x = min(frame.minX, width - header.trailingInset - header.controlSize)
-            inspectButton.frame = frame
+            inspectButton.frame = CGRect(
+                x: header.controlsStartX(layout: layout, rowWidth: width, controlsWidth: controlsWidth),
+                y: layout.headerMidY - header.controlSize * 0.5,
+                width: header.controlSize,
+                height: header.controlSize)
             inspectButton.isHidden = !lastHovered
-            controlsRect = inspectButton.frame.union(
-                CGRect(x: layout.hugRect.maxX, y: layout.hugRect.minY, width: 1, height: layout.hugRect.height))
+            controlsRect = layout.controlsHoverRect(inspectButton.frame)
         } else {
             inspectButton.isHidden = true
         }
+
+        relayout = onInspect != nil
+            ? { [weak self] in
+                _ = self?.configure(
+                    payload: payload, groupID: groupID, attributedText: attributedText, width: width,
+                    lineHeight: lineHeight, theme: theme, selectedRange: self?.textView.selectedRange,
+                    onToggle: onToggle, onInspect: onInspect, inspectTooltip: inspectTooltip)
+            }
+            : nil
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -4234,6 +4302,8 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     private var previewingCallID: String?
     /// The header's hover highlight and click target (chevron through duration).
     private(set) var hugRect: CGRect = .zero
+    /// Re-runs the last `configure` (hovering changes the header text's room).
+    private var relayout: (() -> Void)?
     private var controlsRect: CGRect = .zero
 
     var primaryTextView: PCodeTextKit2BlockView? { scrollView.isHidden ? nil : textView }
@@ -4311,6 +4381,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
+        if !lastIsExpanded { relayout?() }
         updateHoverControls()
         if let theme = lastTheme, let payload = lastPayload {
             glyphView.configure(
@@ -4329,13 +4400,17 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         return hugRect.contains(point) || controlsRect.contains(point)
     }
 
-    var peekAnchorRect: CGRect? { lastIsExpanded || !lastCanExpand ? nil : hugRect }
+    var peekAnchorRect: CGRect? {
+        guard !lastIsExpanded, lastCanExpand, lastPayload?.isPreview == false else { return nil }
+        return hugRect
+    }
 
     func resetForTranscriptReuse() {
         lastHovered = false
         lastIsExpanded = false
         lastCanExpand = false
         lastPayload = nil
+        relayout = nil
         previewingCallID = nil
         hugRect = .zero
         controlsRect = .zero
@@ -4531,7 +4606,11 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         let copyW: CGFloat = showBody ? max(54, copyButton.frame.width + 8) : 0
         let controlCount = (onInspect != nil ? 1 : 0) + (onInspectFile != nil ? 1 : 0)
         let controlsWidth = header.controlsWidth(count: controlCount) + (showBody ? copyW + header.controlGap : 0)
-        let maxTextWidth = header.maxTextWidth(rowWidth: width, durationWidth: durationWidth, controlsWidth: controlsWidth)
+        // Collapsed, the hover controls only take room while they show.
+        let maxTextWidth = header.maxTextWidth(
+            rowWidth: width,
+            durationWidth: durationWidth,
+            controlsWidth: (isExpanded || lastHovered) ? controlsWidth : 0)
 
         let headerTextHeight = headerText.configure(attributedText: headerAttr, width: maxTextWidth)
         headerText.frame = CGRect(
@@ -4561,15 +4640,15 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
                 + (payload.failed ? ", Failed" : ""))
 
         // Hover-only controls right after the highlight: inspect, open file, then copy.
-        var controlsX = min(layout.controlsX, width - header.trailingInset - max(0, controlsWidth - header.controlGap))
-        controlsRect = .zero
+        var controlsX = header.controlsStartX(layout: layout, rowWidth: width, controlsWidth: controlsWidth)
+        var controls = CGRect.zero
         func place(_ view: NSView, width controlWidth: CGFloat) {
             view.frame = CGRect(
                 x: controlsX,
-                y: layout.hugRect.midY - header.controlSize * 0.5,
+                y: layout.headerMidY - header.controlSize * 0.5,
                 width: controlWidth,
                 height: header.controlSize)
-            controlsRect = controlsRect.isEmpty ? view.frame : controlsRect.union(view.frame)
+            controls = controls.isEmpty ? view.frame : controls.union(view.frame)
             controlsX = view.frame.maxX + header.controlGap
         }
         let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
@@ -4591,11 +4670,16 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             }
             place(copyButton, width: copyW)
         }
-        if !controlsRect.isEmpty {
-            controlsRect = controlsRect.union(
-                CGRect(x: layout.hugRect.maxX, y: layout.hugRect.minY, width: 1, height: layout.hugRect.height))
-        }
+        controlsRect = layout.controlsHoverRect(controls)
         updateHoverControls()
+        relayout = (!isExpanded && controlCount > 0)
+            ? { [weak self] in
+                _ = self?.configure(
+                    payload: payload, isExpanded: isExpanded, attributedPatch: attributedPatch, width: width,
+                    naturalWidth: naturalWidth, typography: typography, theme: theme, documentView: documentView,
+                    selectedRange: selectedRange, onToggle: onToggle, onInspect: onInspect, onInspectFile: onInspectFile)
+            }
+            : nil
 
         dividerLayer.isHidden = !showBody
         dividerLayer.frame = CGRect(x: 0, y: headerHeight - 1, width: width, height: 1)

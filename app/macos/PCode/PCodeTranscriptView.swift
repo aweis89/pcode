@@ -1046,9 +1046,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let scheduler = PCodeRowPeekScheduler()
         scheduler.onShow = { [weak self] id in self?.showRowPeek(for: id) }
         scheduler.onHide = { [weak self] in self?.hideRowPeek() }
+        scheduler.onActiveChange = { [weak self] active in self?.setRowPeekEventMonitor(active: active) }
         return scheduler
     }()
     var rowPeekView: PCodeRowPeekView?
+    /// The shown peek's row as it was when the peek opened (`validateRowPeek`).
+    var rowPeekShownState: (id: String, revision: UInt64, frame: CGRect)?
+    /// Closes the peek on any click or key press in the window while one is pending or shown.
+    var rowPeekEventMonitor: Any?
     private var liveRunningTimer: Timer?
     private var runningToolIDs: Set<String> = []
     /// Running commands already redrawn with their newest output line (`showDueLiveOutput`).
@@ -1194,6 +1199,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             rowPeek.cancel()
+            setRowPeekEventMonitor(active: false)
             clearActiveFoldGhostLayers()
             completeAllReveals()
             stopDisplayLink()
@@ -1302,10 +1308,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         updateHover(at: point)
-        if isPointOverRowPeek(point) {
-            NSCursor.arrow.set()
-            return
-        }
         let superPoint = superview?.convert(event.locationInWindow, from: nil) ?? point
         if let hit = super.hitTest(superPoint), hit is NSButton || hit is NSScroller {
             if let disclosure = hit as? PCodeDisclosureHeaderButton,
@@ -1330,11 +1332,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func updateHover(at point: CGPoint) {
-        // Over the peek itself: the row keeps its hover and the peek stays.
-        if isPointOverRowPeek(point) {
-            rowPeek.hoverChanged(to: nil, overPeek: true)
-            return
-        }
         defer { updateRowPeekHover() }
         guard let idx = layoutEngine.itemIndex(atY: point.y),
               items.indices.contains(idx)
@@ -1385,6 +1382,133 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         rowPeek.hoverChanged(to: id)
     }
 
+    // MARK: Row secondary actions (hover controls and accessibility)
+
+    /// A tool row's inspect action: the sub-agent, the file it read, or the command.
+    func toolInspectAction(itemID: String, call: PCodePeekToolCall) -> (() -> Void)? {
+        let rawCallID = itemID.hasPrefix("call-") ? String(itemID.dropFirst(5)) : itemID
+        if call.isDelegate, let onInspectAgent {
+            return { [weak self] in self?.rowPeek.cancel(); onInspectAgent(rawCallID) }
+        }
+        if PCodeReadFileReference.isInspectableFileTool(call.name),
+           let ref = PCodeReadFileReference.parse(detail: call.detail),
+           let onInspectFile {
+            return { [weak self] in self?.rowPeek.cancel(); onInspectFile(ref.path, ref.startLine, ref.endLine) }
+        }
+        if PCodeInspectorCommandsStore.isActivityTool(
+            name: call.name,
+            command: call.command,
+            toolKind: call.toolKind,
+            isBackgroundJob: call.isBackgroundJob
+        ), let onInspectCommand {
+            return { [weak self] in self?.rowPeek.cancel(); onInspectCommand(rawCallID, call.command) }
+        }
+        return nil
+    }
+
+    /// A group row's inspect action: its parent sub-agent when nested, otherwise the most
+    /// telling command in it (the last failure, else the last command).
+    func groupInspectAction(
+        at index: Int,
+        item: PCodeTranscriptItem,
+        payload: PCodeToolGroupPayload
+    ) -> (action: () -> Void, tooltip: String)? {
+        if payload.isNestedGroup {
+            guard let onInspectAgent else { return nil }
+            var parentCallID: String?
+            var scan = index - 1
+            while scan >= 0, items.indices.contains(scan) {
+                let candidate = items[scan]
+                if candidate.depth < item.depth {
+                    if case .tool(let parentCall, _) = candidate.payload, parentCall.isDelegate {
+                        parentCallID = candidate.id.hasPrefix("call-")
+                            ? String(candidate.id.dropFirst(5))
+                            : candidate.id
+                    }
+                    break
+                }
+                scan -= 1
+            }
+            guard let parentCallID, !parentCallID.isEmpty else { return nil }
+            return ({ [weak self] in self?.rowPeek.cancel(); onInspectAgent(parentCallID) }, "Open agent in Activity")
+        }
+        guard let onInspectCommand else { return nil }
+        func isActivity(_ call: PCodePeekToolCall) -> Bool {
+            PCodeInspectorCommandsStore.isActivityTool(
+                name: call.name,
+                command: call.command,
+                toolKind: call.toolKind,
+                isBackgroundJob: call.isBackgroundJob)
+        }
+        let target = payload.entries.last(where: { entry in
+            if case .tool(let call) = entry.content { return isActivity(call) && (call.failed || call.exitedNonZero) }
+            return false
+        }) ?? payload.entries.last(where: { entry in
+            if case .tool(let call) = entry.content { return isActivity(call) }
+            return false
+        })
+        guard let target, case .tool(let call) = target.content else { return nil }
+        let rawCallID = target.id.hasPrefix("call-") ? String(target.id.dropFirst(5)) : target.id
+        return ({ [weak self] in self?.rowPeek.cancel(); onInspectCommand(rawCallID, call.command) }, "Show in Activity")
+    }
+
+    func diffInspectAction(payload: PCodeDiffPayload) -> (() -> Void)? {
+        onInspectDiff.map { handler in
+            { [weak self] in self?.rowPeek.cancel(); handler(payload.callID, payload.path) }
+        }
+    }
+
+    func diffOpenFileAction(payload: PCodeDiffPayload) -> (() -> Void)? {
+        guard !payload.path.isEmpty, let onInspectFile else { return nil }
+        return { [weak self] in self?.rowPeek.cancel(); onInspectFile(payload.path, nil, nil) }
+    }
+
+    /// The row's hover-only controls as accessibility custom actions, so VoiceOver and
+    /// keyboard users reach them without a pointer: inspect, open file, copy.
+    func rowAccessibilityActions(at index: Int) -> [NSAccessibilityCustomAction] {
+        guard items.indices.contains(index) else { return [] }
+        let item = items[index]
+        func action(_ name: String, _ body: @escaping () -> Void) -> NSAccessibilityCustomAction {
+            NSAccessibilityCustomAction(name: name) { body(); return true }
+        }
+        func copy(_ text: String) -> () -> Void {
+            {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+            }
+        }
+        var actions: [NSAccessibilityCustomAction] = []
+        switch item.payload {
+        case .tool(let call, _):
+            if let inspect = toolInspectAction(itemID: item.id, call: call) {
+                let name = call.isDelegate
+                    ? "Open agent in Inspector"
+                    : (PCodeReadFileReference.isInspectableFileTool(call.name)
+                        ? "Open file in Inspector"
+                        : "Open command in Inspector")
+                actions.append(action(name, inspect))
+            }
+            let text = !call.output.isEmpty ? call.output : call.summaryText
+            if !text.isEmpty { actions.append(action("Copy", copy(text))) }
+        case .toolGroup(let payload):
+            if let inspect = groupInspectAction(at: index, item: item, payload: payload) {
+                actions.append(action(inspect.tooltip, inspect.action))
+            }
+        case .diff(let payload, _):
+            if let inspect = diffInspectAction(payload: payload) {
+                actions.append(action("Open diff in Inspector", inspect))
+            }
+            if let open = diffOpenFileAction(payload: payload) {
+                actions.append(action("Open file in Inspector", open))
+            }
+            if !payload.patch.isEmpty { actions.append(action("Copy patch", copy(payload.patch))) }
+        default:
+            break
+        }
+        return actions
+    }
+
     func mountedRow(forItemID id: String) -> (any PCodeTranscriptRowHosting)? {
         mountedViews[id]
     }
@@ -1394,17 +1518,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return items[index]
     }
 
-    /// Expand or collapse the row a peek is showing (a click on the peek).
-    func toggleRowFromPeek(id: String) {
-        guard let index = itemIndexByID[id], items.indices.contains(index) else { return }
-        switch items[index].payload {
-        case .tool: toggleToolExpansion(id: id)
-        case .toolGroup: toggleToolGroupExpansion(id: id)
-        case .diff: toggleDiffExpansion(id: id)
-        case .narration: toggleNarrationExpansion(id: id)
-        default: break
-        }
-    }
 
     /// Replace all transcript items (e.g. when opening Peek or loading history).
     /// Settled history gets no reveal animation.
@@ -2584,11 +2697,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard !isReloadingHistory else { return }
         defer {
             // A peek whose row changed shape (expanded, regrouped, gone) is stale.
-            if let shown = rowPeek.shownItemID ?? rowPeek.pendingItemID,
-               mountedViews[shown]?.peekAnchorRect == nil
-            {
-                rowPeek.cancel()
-            }
+            // A peek whose row changed shape (expanded, regrouped, gone) is stale.
+            validateRowPeek()
         }
         // First projection to discover target group ID for any absorb pulse.
         var projection = projectRawItems()
@@ -4476,6 +4586,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func mountViews(in requestedRect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
         guard !isReloadingHistory else { return }
+        // Rows may have moved or been re-configured: a peek must not outlive its row's look.
+        defer { if pass == 0 { validateRowPeek() } }
         let rect = mountingRect(including: requestedRect)
         // Rows above the divider change height as they mount and stream.
         defer { if pass == 0 { positionNewDivider() } }
@@ -4774,7 +4886,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Every collapsed tool, edit and group row (running or settled, sub-agent or job) is
     /// one quiet line, so a run of them stacks flush into an even list. Being stackable
     /// never depends on running state, so a call settling in place never shifts spacing.
-    static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
+    private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(_, let isExpanded), .diff(_, let isExpanded):
             return !isExpanded
@@ -4931,24 +5043,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case (let view as PCodeToolCardView, .tool(let call, let isExpanded)):
             let attr = cachedToolAttributedString(for: item.id, call: call, isExpanded: isExpanded)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
-            let rawCallID = item.id.hasPrefix("call-") ? String(item.id.dropFirst(5)) : item.id
-            let inspectAction: (() -> Void)?
-            if call.isDelegate, let onInspectAgent {
-                inspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectAgent(rawCallID) }
-            } else if PCodeReadFileReference.isInspectableFileTool(call.name),
-                      let ref = PCodeReadFileReference.parse(detail: call.detail),
-                      let onInspectFile {
-                inspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectFile(ref.path, ref.startLine, ref.endLine) }
-            } else if PCodeInspectorCommandsStore.isActivityTool(
-                name: call.name,
-                command: call.command,
-                toolKind: call.toolKind,
-                isBackgroundJob: call.isBackgroundJob
-            ), let onInspectCommand {
-                inspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectCommand(rawCallID, call.command) }
-            } else {
-                inspectAction = nil
-            }
+            let inspectAction = toolInspectAction(itemID: item.id, call: call)
             return view.configure(
                 call: call,
                 isExpanded: isExpanded,
@@ -4964,57 +5059,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case (let view as PCodeToolGroupCardView, .toolGroup(let payload)):
             let attr = cachedToolGroupAttributedString(for: item.id, payload: payload)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
-            var groupInspectAction: (() -> Void)? = nil
-            var groupInspectTooltip: String? = nil
-            if payload.isNestedGroup, let onInspectAgent {
-                var parentCallID: String?
-                var scan = index - 1
-                while scan >= 0 {
-                    let candidate = items[scan]
-                    if candidate.depth < item.depth {
-                        if case .tool(let parentCall, _) = candidate.payload, parentCall.isDelegate {
-                            parentCallID = candidate.id.hasPrefix("call-")
-                                ? String(candidate.id.dropFirst(5))
-                                : candidate.id
-                        }
-                        break
-                    }
-                    scan -= 1
-                }
-                if let parentCallID, !parentCallID.isEmpty {
-                    groupInspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectAgent(parentCallID) }
-                    groupInspectTooltip = "Open agent in Activity"
-                }
-            } else if let onInspectCommand {
-                let targetEntry = payload.entries.last(where: { entry in
-                    if case .tool(let call) = entry.content {
-                        return PCodeInspectorCommandsStore.isActivityTool(
-                            name: call.name,
-                            command: call.command,
-                            toolKind: call.toolKind,
-                            isBackgroundJob: call.isBackgroundJob
-                        ) && (call.failed || call.exitedNonZero)
-                    }
-                    return false
-                }) ?? payload.entries.last(where: { entry in
-                    if case .tool(let call) = entry.content {
-                        return PCodeInspectorCommandsStore.isActivityTool(
-                            name: call.name,
-                            command: call.command,
-                            toolKind: call.toolKind,
-                            isBackgroundJob: call.isBackgroundJob
-                        )
-                    }
-                    return false
-                })
-                if let targetEntry, case .tool(let call) = targetEntry.content {
-                    let rawCallID = targetEntry.id.hasPrefix("call-")
-                        ? String(targetEntry.id.dropFirst(5))
-                        : targetEntry.id
-                    groupInspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectCommand(rawCallID, call.command) }
-                    groupInspectTooltip = "Show in Activity"
-                }
-            }
+            let groupInspect = groupInspectAction(at: index, item: item, payload: payload)
             return view.configure(
                 payload: payload,
                 groupID: item.id,
@@ -5026,20 +5071,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 onToggle: { [weak self] in
                     self?.toggleToolGroupExpansion(id: item.id)
                 },
-                onInspect: groupInspectAction,
-                inspectTooltip: groupInspectTooltip)
+                onInspect: groupInspect?.action,
+                inspectTooltip: groupInspect?.tooltip)
 
         case (let view as PCodeDiffCardView, .diff(let payload, let isExpanded)):
             let attr = isExpanded
                 ? cachedDiffAttributedString(for: item.id, payload: payload)
                 : NSAttributedString()
             let localSel = isExpanded ? selection?.localRange(forItem: index, utf16Length: attr.length) : nil
-            let inspectAction: (() -> Void)? = onInspectDiff.map { handler in
-                { [weak self] in self?.rowPeek.cancel(); handler(payload.callID, payload.path) }
-            }
-            let inspectFileAction: (() -> Void)? = (!payload.path.isEmpty && onInspectFile != nil)
-                ? { [weak self, onInspectFile] in self?.rowPeek.cancel(); onInspectFile?(payload.path, nil, nil) }
-                : nil
+            let inspectAction = diffInspectAction(payload: payload)
+            let inspectFileAction = diffOpenFileAction(payload: payload)
             return view.configure(
                 payload: payload,
                 isExpanded: isExpanded,

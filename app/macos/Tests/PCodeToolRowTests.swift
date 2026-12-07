@@ -103,49 +103,70 @@ extension PCodeTranscriptTests {
         #expect(row.peekAnchorRect != nil)
     }
 
-    @Test @MainActor func peekSchedulerWaitsOutTheDwellAndCancelsOnLeaveScrollOrClick() {
+    @Test @MainActor func peekSchedulerWaitsOutTheDwellAndClosesAfterAGraceOnLeave() {
         let scheduler = PCodeRowPeekScheduler()
         var shown: [String] = []
         var hides = 0
+        var activity: [Bool] = []
         scheduler.onShow = { shown.append($0) }
         scheduler.onHide = { hides += 1 }
+        scheduler.onActiveChange = { activity.append($0) }
 
         // Hovering only starts the dwell; nothing shows yet.
         scheduler.hoverChanged(to: "a")
         #expect(scheduler.pendingItemID == "a")
         #expect(shown.isEmpty)
+        #expect(activity == [true])
         // Leaving before the dwell ends cancels it.
         scheduler.hoverChanged(to: nil)
         #expect(scheduler.pendingItemID == nil)
+        #expect(activity == [true, false])
         scheduler.fireOpen()
         #expect(shown.isEmpty)
 
-        // Dwell finishes: the peek shows.
+        // Dwell finishes: the peek shows. Hovering the same row again is a no-op.
         scheduler.hoverChanged(to: "a")
         scheduler.fireOpen()
         #expect(shown == ["a"])
-        #expect(scheduler.shownItemID == "a")
-        // Moving onto the peek keeps it; hovering the same row again is a no-op.
-        scheduler.hoverChanged(to: nil, overPeek: true)
         scheduler.hoverChanged(to: "a")
         #expect(scheduler.shownItemID == "a")
-        #expect(hides == 0)
 
-        // Scroll, mouse-down or a drag cancel at once.
-        scheduler.cancel()
+        // Leaving closes after a short grace, not at once (crossing between rows doesn't flicker)...
+        scheduler.hoverChanged(to: nil)
+        #expect(scheduler.shownItemID == "a")
+        #expect(hides == 0)
+        // ...and coming back within the grace keeps it.
+        scheduler.hoverChanged(to: "a")
+        scheduler.fireClose()
+        #expect(scheduler.shownItemID == "a")
+        scheduler.hoverChanged(to: nil)
+        scheduler.fireClose()
         #expect(scheduler.shownItemID == nil)
         #expect(hides == 1)
+        #expect(activity.last == false)
 
-        // Moving straight to another row swaps the peek after that row's own dwell.
+        // Moving onto a different peekable row closes the old peek after the grace and
+        // starts that row's own dwell.
         scheduler.hoverChanged(to: "a")
         scheduler.fireOpen()
         scheduler.hoverChanged(to: "b")
-        #expect(scheduler.shownItemID == nil)
-        #expect(hides == 2)
+        #expect(scheduler.shownItemID == "a")
         #expect(scheduler.pendingItemID == "b")
+        scheduler.fireClose()
+        #expect(scheduler.shownItemID == nil)
         scheduler.fireOpen()
         #expect(shown == ["a", "a", "b"])
+        // Even if the dwell wins the race, the old peek closes first.
+        scheduler.hoverChanged(to: "c")
+        scheduler.fireOpen()
+        #expect(scheduler.shownItemID == "c")
+        #expect(hides == 3)
+
+        // A click, key press or scroll cancels at once.
         scheduler.cancel()
+        #expect(scheduler.shownItemID == nil)
+        #expect(scheduler.pendingItemID == nil)
+        #expect(activity.last == false)
     }
 
     @Test func peekContentShowsWhatTheRowHolds() {
@@ -194,53 +215,223 @@ extension PCodeTranscriptTests {
         #expect(PCodeRowPeekContent.attributedText(for: tinyItem, typography: snap, theme: theme) == nil)
     }
 
-    @Test @MainActor func peekIsAnOverlayThatNeverReflowsTheTranscript() {
+    /// A windowed transcript: a peekable settled group, a running call, a windowed running
+    /// group, then enough prose to scroll.
+    @MainActor private func peekHarness() -> (NSWindow, PCodeTranscriptScrollView, PCodeTranscriptDocumentView) {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
-        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 420)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
         scrollView.layoutSubtreeIfNeeded()
         let doc = scrollView.transcriptDocumentView
-        doc.groupTools = true
-        let calls = (1...4).map { n in
-            PCodeTranscriptItem(
-                id: "call-\(n)",
-                payload: .tool(PCodePeekToolCall(
-                    id: n, name: "shell", detail: "echo \(n)", failed: false, elapsedSeconds: 0.5,
-                    command: "echo \(n)"), isExpanded: false),
-                spacingAfter: 4)
+        doc.groupTools = false
+        let group = PCodeToolGroupPayload(entries: (1...4).map { Self.entry($0, "shell") }, isExpanded: false)
+        let running = PCodePeekToolCall(
+            id: 50, name: "shell", detail: "make", failed: false, elapsedSeconds: nil, command: "make",
+            output: "a\nb", isRunning: true, startedAt: Date())
+        let windowed = PCodeToolGroupPayload(
+            entries: [Self.entry(60, "read_file")], isExpanded: false, windowRows: 1)
+        var items: [PCodeTranscriptItem] = [
+            PCodeTranscriptItem(id: "g", payload: .toolGroup(group), spacingAfter: 8),
+            PCodeTranscriptItem(id: "call-50", payload: .tool(running, isExpanded: false), spacingAfter: 8),
+            PCodeTranscriptItem(id: "w", payload: .toolGroup(windowed), spacingAfter: 8),
+        ]
+        for n in 0..<40 {
+            items.append(PCodeTranscriptItem(
+                id: "p\(n)", payload: .prose(markdown: "Paragraph \(n).", referenceDefinitions: "", copyMarkdown: ""),
+                spacingAfter: 8))
         }
-        doc.setItems(calls + [
-            PCodeTranscriptItem(
-                id: "p", payload: .prose(markdown: "After", referenceDefinitions: "", copyMarkdown: "After"), spacingAfter: 8),
-        ], pinToBottom: false)
+        doc.setItems(items, pinToBottom: false)
         doc.layoutSubtreeIfNeeded()
-        let before = doc.layoutEngine.entries.map { ($0.yOffset, $0.height) }
-        #expect(doc.items.first?.kind == .toolGroup)
-        guard let groupID = doc.items.first?.id else { return }
+        return (window, scrollView, doc)
+    }
 
-        doc.showRowPeek(for: groupID)
-        guard let peek = doc.rowPeekView else {
-            Issue.record("Expected a peek view")
+    @MainActor private func showPeek(_ doc: PCodeTranscriptDocumentView, _ id: String = "g") {
+        doc.rowPeek.hoverChanged(to: id)
+        doc.rowPeek.fireOpen()
+    }
+
+    @Test @MainActor func peekIsAPassiveOverlayThatNeverReflowsOrTakesClicks() {
+        let (window, scrollView, doc) = peekHarness()
+        _ = window
+        let before = doc.layoutEngine.entries.map { ($0.yOffset, $0.height) }
+        showPeek(doc)
+        guard let peek = doc.rowPeekView, peek.superview === scrollView else {
+            Issue.record("Expected a peek on the scroll view")
             return
         }
-        #expect(peek.superview === scrollView)
-        // Below its row, inside the visible transcript.
-        if let row = doc.mountedRow(forItemID: groupID), let anchor = row.peekAnchorRect {
+        #expect(doc.rowPeek.shownItemID == "g")
+        // Below its row, inside the unobscured transcript.
+        if let row = doc.mountedRow(forItemID: "g"), let anchor = row.peekAnchorRect {
             let peekInDoc = doc.convert(peek.frame, from: scrollView)
             #expect(peekInDoc.minY >= row.convert(anchor, to: doc).maxY)
             #expect(scrollView.bounds.contains(peek.frame))
-        } else {
-            Issue.record("Expected the group row mounted with a peek anchor")
         }
+        // It hit-tests as nothing: clicks, cursor and scrolling reach what is underneath.
+        let center = NSPoint(x: peek.frame.midX, y: peek.frame.midY)
+        #expect(peek.hitTest(peek.convert(center, from: scrollView)) == nil)
+        let hit = scrollView.hitTest(scrollView.superview?.convert(center, from: scrollView) ?? center)
+        #expect(hit !== peek)
+        #expect(hit.map { !$0.isDescendant(of: peek) } ?? true)
+        // Nothing moved.
         doc.layoutSubtreeIfNeeded()
         let after = doc.layoutEngine.entries.map { ($0.yOffset, $0.height) }
         #expect(before.map(\.0) == after.map(\.0))
         #expect(before.map(\.1) == after.map(\.1))
+    }
 
-        // Clicking the transcript closes it.
-        doc.rowPeek.hoverChanged(to: groupID)
+    @Test @MainActor func clickKeyScrollResizeAndKeyLossAllCloseThePeek() async throws {
+        let (window, scrollView, doc) = peekHarness()
+
+        // A window-scoped event monitor lives exactly while a peek is pending or shown.
+        #expect(doc.rowPeekEventMonitor == nil)
+        doc.rowPeek.hoverChanged(to: "g")
+        #expect(doc.rowPeekEventMonitor != nil)
         doc.rowPeek.fireOpen()
-        doc.rowPeek.cancel()
+        #expect(doc.rowPeekEventMonitor != nil)
+
+        // A mouse-down through the document view closes it and the view leaves the scroll view.
+        let point = doc.convert(NSPoint(x: 300, y: 200), to: nil)
+        if let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+            doc.mouseDown(with: down)
+        }
         #expect(doc.rowPeek.shownItemID == nil)
+        #expect(doc.rowPeekEventMonitor == nil)
+        // The fade-out ends and the view is removed (await lets the main queue run).
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(doc.rowPeekView?.superview == nil)
+
+        // Scrolling closes it.
+        showPeek(doc)
+        #expect(doc.rowPeek.shownItemID == "g")
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: 120))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.handleBoundsDidChange()
+        #expect(doc.rowPeek.shownItemID == nil)
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.handleBoundsDidChange()
+        doc.layoutSubtreeIfNeeded()
+
+        // A width change closes it.
+        showPeek(doc)
+        #expect(doc.rowPeek.shownItemID == "g")
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 420)
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.rowPeek.shownItemID == nil)
+
+        // The window losing key closes it (no mouseExited arrives then).
+        showPeek(doc)
+        #expect(doc.rowPeek.shownItemID == "g")
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(doc.rowPeek.shownItemID == nil)
+
+        // Its row changing after it opened (new revision or frame) closes it.
+        showPeek(doc)
+        if let state = doc.rowPeekShownState {
+            doc.rowPeekShownState = (state.id, state.revision &+ 1, state.frame)
+        }
+        doc.validateRowPeek()
+        #expect(doc.rowPeek.shownItemID == nil)
+
+        // Leaving the window tears the monitor down.
+        doc.rowPeek.hoverChanged(to: "g")
+        #expect(doc.rowPeekEventMonitor != nil)
+        doc.viewWillMove(toWindow: nil)
+        #expect(doc.rowPeekEventMonitor == nil)
+    }
+
+    @Test @MainActor func runningAndLiveGroupRowsNeverPeek() {
+        let (window, _, doc) = peekHarness()
+        _ = window
+        #expect(doc.mountedRow(forItemID: "g")?.peekAnchorRect != nil)
+        #expect(doc.mountedRow(forItemID: "call-50")?.peekAnchorRect == nil)
+        #expect(doc.mountedRow(forItemID: "w")?.peekAnchorRect == nil)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        for id in ["call-50", "w"] {
+            guard let item = doc.item(withID: id) else {
+                Issue.record("Missing \(id)")
+                continue
+            }
+            #expect(PCodeRowPeekContent.attributedText(for: item, typography: PCodeTypography.shared.snapshot, theme: theme) == nil)
+            showPeek(doc, id)
+            #expect(doc.rowPeek.shownItemID == nil)
+            #expect(doc.rowPeekView?.superview == nil)
+        }
+    }
+
+    @Test @MainActor func hoverOnlyControlsAreAccessibilityActions() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = false
+        var inspected: [String] = []
+        doc.onInspectCommand = { id, _ in inspected.append("command:\(id)") }
+        doc.onInspectDiff = { id, _ in inspected.append("diff:\(id)") }
+        doc.onInspectFile = { path, _, _ in inspected.append("file:\(path)") }
+        let call = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "ls", failed: false, elapsedSeconds: 0.2, command: "ls", output: "a\nb")
+        let diff = PCodeDiffPayload(
+            callID: "e1", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, removed: 1,
+            isPreview: false, truncated: false, depth: 0, toolName: "edit_file")
+        let group = PCodeToolGroupPayload(entries: [Self.entry(7, "shell"), Self.entry(8, "shell")], isExpanded: false)
+        doc.setItems([
+            PCodeTranscriptItem(id: "call-1", payload: .tool(call, isExpanded: false), spacingAfter: 8),
+            PCodeTranscriptItem(id: "call-e1", payload: .diff(diff, isExpanded: false), spacingAfter: 8),
+            PCodeTranscriptItem(id: "g", payload: .toolGroup(group), spacingAfter: 8),
+        ], pinToBottom: false)
+
+        let elements = (doc.accessibilityChildren() ?? []).compactMap { $0 as? PCodeTranscriptAccessibilityRowElement }
+        func names(_ id: String) -> [String] {
+            elements.first { $0.itemID == id }?.accessibilityCustomActions()?.map(\.name) ?? []
+        }
+        #expect(names("call-1") == ["Open command in Inspector", "Copy"])
+        #expect(names("call-e1") == ["Open diff in Inspector", "Open file in Inspector", "Copy patch"])
+        #expect(names("g") == ["Show in Activity"])
+
+        // Performing them runs the same actions the hover buttons do.
+        for element in elements {
+            for action in element.accessibilityCustomActions() ?? [] where action.name.hasPrefix("Open") || action.name.hasPrefix("Show") {
+                _ = action.handler?()
+            }
+        }
+        #expect(inspected == ["command:1", "diff:e1", "file:a.swift", "command:8"])
+    }
+
+    @Test @MainActor func diffRowShowsItsDurationInlineAfterTheHeaderText() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let diff = PCodeDiffPayload(
+            callID: "e1", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n",
+            added: 1, removed: 1, isPreview: false, truncated: false, depth: 0,
+            toolName: "edit_file", elapsedSeconds: 0.05)
+        #expect(PCodeDiffCardView.summaryLine(for: diff) == "edit a.swift +1 −1")
+        let width: CGFloat = 520
+        for isExpanded in [false, true] {
+            let card = PCodeDiffCardView()
+            _ = card.configure(
+                payload: diff,
+                isExpanded: isExpanded,
+                attributedPatch: PCodeDiffCardView.attributedPatch(for: diff, typography: snap, theme: theme),
+                width: width,
+                naturalWidth: 0,
+                typography: snap,
+                theme: theme,
+                documentView: nil,
+                selectedRange: nil,
+                onToggle: {},
+                onInspect: {},
+                onInspectFile: {})
+            #expect(!card.elapsedLabel.isHidden)
+            #expect(card.elapsedLabel.stringValue == "0.05s")
+            let textEnd = card.headerText.frame.minX + PCodeToolRowHeader.usedWidth(of: card.headerText)
+            #expect(abs(card.elapsedLabel.frame.minX - (textEnd + PCodeToolRowHeader.durationGap)) <= 1)
+            #expect(card.elapsedLabel.frame.maxX < width * 0.6)
+            #expect(card.elapsedLabel.frame.maxY <= PCodeToolRowHeader.height)
+            #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + PCodeToolRowHeader.hugTrailingPad)) < 0.5)
+            #expect(card.headerText.frame.minX == PCodeToolRowHeader.textX)
+        }
     }
 }

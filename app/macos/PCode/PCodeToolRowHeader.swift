@@ -35,9 +35,6 @@ enum PCodeToolRowHeader {
     /// Room kept clear at a row's right edge.
     static let trailingInset: CGFloat = 4
 
-    /// The widest clock a running row can show, so its live duration never resizes the row.
-    static let liveClockTemplate = "00m00s"
-
     static var durationFont: NSFont {
         NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
     }
@@ -109,10 +106,26 @@ enum PCodeToolRowHeader {
     struct Layout: Equatable {
         /// The inline duration's frame, when the row shows one.
         var durationFrame: CGRect?
-        /// The hover highlight and click target: chevron through duration.
+        /// The hover highlight and click target: chevron through duration, and through
+        /// every visible line when the row shows more than one.
         var hugRect: CGRect
         /// Where the first hover-only control starts.
         var controlsX: CGFloat
+        /// Vertical centre of the first (header) line, where the controls sit.
+        var headerMidY: CGFloat
+
+        /// The hover region the controls add: their frames plus a 1pt bridge from the
+        /// highlight, so moving from the highlight to a control never drops hover.
+        func controlsHoverRect(_ controls: CGRect) -> CGRect {
+            guard !controls.isEmpty else { return .zero }
+            return controls.union(CGRect(x: hugRect.maxX, y: controls.minY, width: 1, height: controls.height))
+        }
+    }
+
+    /// Where a row's first hover control goes: right after the highlight, but never past
+    /// the row's right edge.
+    static func controlsStartX(layout: Layout, rowWidth: CGFloat, controlsWidth: CGFloat) -> CGFloat {
+        min(layout.controlsX, rowWidth - trailingInset - max(0, controlsWidth - controlGap))
     }
 
     /// How far below a duration label's top its baseline sits.
@@ -136,18 +149,21 @@ enum PCodeToolRowHeader {
 
     /// Lay out a header line whose text is `usedTextWidth` wide, starting at `textX`.
     /// With `baseline`, the duration sits on the text's baseline; otherwise it is centred.
+    /// A row showing more lines below the header passes their widest `blockWidth` and the
+    /// block's bottom `blockMaxY`, so the highlight covers all of it.
     @MainActor static func layout(
         usedTextWidth: CGFloat,
         durationWidth: CGFloat?,
         baseline: CGFloat? = nil,
-        lineTop: CGFloat = 0,
-        headerHeight: CGFloat
+        headerHeight: CGFloat,
+        blockWidth: CGFloat? = nil,
+        blockMaxY: CGFloat? = nil
     ) -> Layout {
         var contentMaxX = textX + max(0, ceil(usedTextWidth))
         var durationFrame: CGRect?
         if let durationWidth {
             let y = baseline.map { round($0 - durationBaselineOffset) }
-                ?? (lineTop + floor((headerHeight - durationHeight) * 0.5))
+                ?? floor((headerHeight - durationHeight) * 0.5)
             let frame = CGRect(
                 x: contentMaxX + durationGap,
                 y: y,
@@ -156,21 +172,20 @@ enum PCodeToolRowHeader {
             durationFrame = frame
             contentMaxX = frame.maxX
         }
+        if let blockWidth {
+            contentMaxX = max(contentMaxX, textX + ceil(blockWidth))
+        }
+        let bottom = max(headerHeight - 1, (blockMaxY ?? 0) + 1)
         let hug = CGRect(
             x: hugMinX,
-            y: lineTop + 1,
+            y: 1,
             width: contentMaxX + hugTrailingPad - hugMinX,
-            height: max(1, headerHeight - 2))
-        return Layout(durationFrame: durationFrame, hugRect: hug, controlsX: hug.maxX + controlGap)
-    }
-
-    /// Frame of the `index`th hover control (0 is nearest the content).
-    static func controlFrame(index: Int, layout: Layout) -> CGRect {
-        CGRect(
-            x: layout.controlsX + CGFloat(index) * (controlSize + controlGap),
-            y: layout.hugRect.midY - controlSize * 0.5,
-            width: controlSize,
-            height: controlSize)
+            height: max(1, bottom - 1))
+        return Layout(
+            durationFrame: durationFrame,
+            hugRect: hug,
+            controlsX: hug.maxX + controlGap,
+            headerMidY: headerHeight * 0.5)
     }
 
     /// The width a laid-out text view's lines actually use (at most `limit` lines).

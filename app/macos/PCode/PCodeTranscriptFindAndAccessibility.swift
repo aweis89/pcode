@@ -333,6 +333,7 @@ extension PCodeTranscriptDocumentView {
             element.setAccessibilityRole(role)
             element.setAccessibilityRoleDescription(roleDesc)
             element.setAccessibilityLabel(label)
+            element.setAccessibilityCustomActions(rowAccessibilityActions(at: idx))
             children.append(element)
         }
         // Prune proxies that scrolled out of the visible range.

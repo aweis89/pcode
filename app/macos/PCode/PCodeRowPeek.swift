@@ -3,61 +3,56 @@ import QuartzCore
 
 /// The transcript's hover peek: dwelling on a collapsed row floats a small card over the
 /// transcript showing what the row holds (a group's calls, a call's command and first lines
-/// of output, more of a collapsed note), without expanding or reflowing anything. A click
-/// still expands the row inline.
+/// of output, more of a collapsed note), without expanding or reflowing anything.
 ///
-/// It is a plain overlay view on the enclosing scroll view rather than a window or
-/// popover: it never takes key focus, never moves rows, and it goes away on scroll, so it
-/// doesn't need to follow the content.
+/// It is purely informational: a plain overlay view on the enclosing scroll view that
+/// hit-tests as nothing, so clicks, the cursor and scrolling all reach whatever is under
+/// it. It never takes key focus, never moves rows, and closes once the pointer leaves its
+/// row, on scroll, and on any click or key press in the window.
 @MainActor
 final class PCodeRowPeekScheduler {
     /// Dwell before a peek shows; long enough that sweeping the pointer across rows doesn't
     /// flash peeks, short enough to feel like hover.
     static let dwellDelay: TimeInterval = 0.38
-    /// Grace before a shown peek closes once the pointer leaves row and peek, so crossing
-    /// the small gap between them doesn't close it.
+    /// Grace before a shown peek closes once the pointer leaves its row, so crossing the
+    /// few points between stacked rows doesn't flicker it.
     static let closeGrace: TimeInterval = 0.12
 
     /// The row waiting out its dwell.
-    private(set) var pendingItemID: String?
+    private(set) var pendingItemID: String? { didSet { notifyActive() } }
     /// The row whose peek is showing.
-    private(set) var shownItemID: String?
+    private(set) var shownItemID: String? { didSet { notifyActive() } }
     private var openWork: DispatchWorkItem?
     private var closeWork: DispatchWorkItem?
+    private var lastActive = false
 
     /// Show a peek for this row now (the dwell finished).
     var onShow: ((String) -> Void)?
     /// Take the peek down.
     var onHide: (() -> Void)?
+    /// A peek is pending or shown (`true`), or neither any more (`false`). Fires on change only.
+    var onActiveChange: ((Bool) -> Void)?
+
+    /// Whether a peek is pending or shown.
+    var isActive: Bool { pendingItemID != nil || shownItemID != nil }
 
     /// The pointer now hovers `itemID`'s peekable region (`nil`: no peekable row).
-    /// `overPeek` is true while the pointer is over the shown peek itself.
-    func hoverChanged(to itemID: String?, overPeek: Bool = false) {
-        if overPeek, shownItemID != nil {
-            cancelClose()
-            return
-        }
+    func hoverChanged(to itemID: String?) {
         if let itemID, itemID == shownItemID {
             cancelClose()
             return
         }
         if let itemID, itemID == pendingItemID { return }
         cancelOpen()
-        if shownItemID != nil {
-            if let itemID {
-                // Moving straight to another row swaps the peek after its own dwell.
-                hide()
-                scheduleOpen(itemID)
-            } else {
-                scheduleClose()
-            }
-            return
-        }
+        // Leaving the shown row closes its peek after a short grace...
+        if shownItemID != nil { scheduleClose() }
+        // ...and a different peekable row starts its own dwell (longer than the grace, so
+        // the old peek is gone before the new one shows).
         if let itemID { scheduleOpen(itemID) }
     }
 
-    /// Scroll, a mouse-down, a drag-selection, the row changing or the window going away:
-    /// drop any pending peek and close a shown one at once.
+    /// Scroll, a click or key press, the row changing or the window going away: drop any
+    /// pending peek and close a shown one at once.
     func cancel() {
         cancelOpen()
         cancelClose()
@@ -68,14 +63,30 @@ final class PCodeRowPeekScheduler {
     func fireOpen() {
         guard let id = pendingItemID else { return }
         openWork = nil
-        pendingItemID = nil
+        if shownItemID != nil { hide() }
         shownItemID = id
+        pendingItemID = nil
         onShow?(id)
+    }
+
+    /// Finish the close grace now (tests; the timer calls this too).
+    func fireClose() {
+        guard closeWork != nil else { return }
+        closeWork?.cancel()
+        closeWork = nil
+        hide()
     }
 
     /// The peek could not show after all (nothing to peek, row unmounted).
     func showFailed() {
         shownItemID = nil
+    }
+
+    private func notifyActive() {
+        let active = isActive
+        guard active != lastActive else { return }
+        lastActive = active
+        onActiveChange?(active)
     }
 
     private func scheduleOpen(_ itemID: String) {
@@ -87,10 +98,7 @@ final class PCodeRowPeekScheduler {
 
     private func scheduleClose() {
         guard closeWork == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            self?.closeWork = nil
-            self?.hide()
-        }
+        let work = DispatchWorkItem { [weak self] in self?.fireClose() }
         closeWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.closeGrace, execute: work)
     }
@@ -122,8 +130,6 @@ final class PCodeRowPeekView: NSView {
     static let padY: CGFloat = 9
 
     let textView = PCodeTextKit2BlockView()
-    /// A click on the peek expands its row, as a click on the row would.
-    var onClick: (() -> Void)?
     private let fadeMask = CAGradientLayer()
 
     override var isFlipped: Bool { true }
@@ -150,20 +156,35 @@ final class PCodeRowPeekView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Lay out `text` for a peek at most `maxWidth` wide; returns the card's size.
-    func configure(text: NSAttributedString, maxWidth: CGFloat, theme: PCodeTranscriptTheme) -> CGSize {
+    /// Purely informational: clicks, the cursor and scroll go to whatever is underneath.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Lay out `text` for a peek at most `maxWidth` wide and `maxHeight` tall (content past
+    /// that is clipped behind a fade); returns the card's size.
+    func configure(
+        text: NSAttributedString,
+        maxWidth: CGFloat,
+        maxHeight: CGFloat = PCodeRowPeekView.maxHeight,
+        theme: PCodeTranscriptTheme
+    ) -> CGSize {
         // Never wider than the room given, even below `minWidth` in a very narrow pane.
-        let width = min(maxWidth, max(Self.minWidth, min(Self.maxWidth, maxWidth)))
-        let textWidth = width - Self.padX * 2
+        let width = max(1, min(maxWidth, max(Self.minWidth, min(Self.maxWidth, maxWidth))))
+        let textWidth = max(1, width - Self.padX * 2)
         let textHeight = textView.configure(attributedText: text, width: textWidth)
-        let visibleHeight = min(textHeight, Self.maxHeight - Self.padY * 2)
+        let room = max(1, min(Self.maxHeight, maxHeight) - Self.padY * 2)
+        let visibleHeight = min(textHeight, room)
         textView.frame = CGRect(x: Self.padX, y: Self.padY, width: textWidth, height: textHeight)
         // A long peek is cut at the bottom with a fade rather than scrolling: it is a glance.
-        let clipped = textHeight > visibleHeight + 0.5
-        layer?.masksToBounds = false
-        if clipped {
-            fadeMask.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor]
-            fadeMask.locations = [0, NSNumber(value: Double(max(0, (visibleHeight - 28) / textHeight))), NSNumber(value: Double(visibleHeight / textHeight))]
+        // The mask is clear past `visibleHeight`, so nothing draws outside the card.
+        if textHeight > visibleHeight + 0.5 {
+            let fadeStart = max(0, visibleHeight - min(28, visibleHeight * 0.5))
+            fadeMask.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor, NSColor.clear.cgColor]
+            fadeMask.locations = [
+                0,
+                NSNumber(value: Double(fadeStart / textHeight)),
+                NSNumber(value: Double(visibleHeight / textHeight)),
+                1,
+            ]
             fadeMask.startPoint = CGPoint(x: 0.5, y: 0)
             fadeMask.endPoint = CGPoint(x: 0.5, y: 1)
             fadeMask.frame = textView.bounds
@@ -185,14 +206,6 @@ final class PCodeRowPeekView: NSView {
         super.layout()
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: 8, cornerHeight: 8, transform: nil)
     }
-
-    override func mouseDown(with event: NSEvent) {
-        onClick?()
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .arrow)
-    }
 }
 
 /// What a row's peek shows. Pure, so it is shared by the view and tests.
@@ -209,12 +222,16 @@ enum PCodeRowPeekContent {
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
     ) -> NSAttributedString? {
+        // Live rows (a spinner, a running group's preview line) already show what is
+        // happening and change under the pointer, so they don't peek.
         switch item.payload {
-        case .toolGroup(let payload) where !payload.isExpanded:
+        case .toolGroup(let payload)
+            where !payload.isExpanded && payload.runningCount == 0 && payload.windowEntries.isEmpty:
             return group(payload, typography: typography, theme: theme)
-        case .tool(let call, let isExpanded) where !isExpanded && call.canExpand:
+        case .tool(let call, let isExpanded)
+            where !isExpanded && call.canExpand && !PCodeToolCardView.isEffectivelyRunning(call):
             return tool(call, typography: typography, theme: theme)
-        case .diff(let payload, let isExpanded) where !isExpanded && !payload.patch.isEmpty:
+        case .diff(let payload, let isExpanded) where !isExpanded && !payload.patch.isEmpty && !payload.isPreview:
             return diff(payload, typography: typography, theme: theme)
         case .narration(let note) where !note.isExpanded:
             return narration(note, typography: typography, theme: theme)
@@ -369,9 +386,17 @@ extension PCodeTranscriptDocumentView {
     /// Gap between the row and its peek.
     private static let peekGap: CGFloat = 3
 
-    func isPointOverRowPeek(_ point: CGPoint) -> Bool {
-        guard let peek = rowPeekView, let host = peek.superview, rowPeek.shownItemID != nil else { return false }
-        return peek.frame.contains(host.convert(point, from: self))
+    /// The part of the document the reader can see: the clip view less the insets that
+    /// floating chrome (the composer, the top bar) sits in.
+    private func unobscuredVisibleRect(in scrollView: NSScrollView) -> CGRect {
+        let clip = scrollView.contentView.bounds
+        let insets = scrollView.contentInsets
+        let scroller = scrollView.verticalScroller.map { $0.isHidden ? 0 : $0.frame.width } ?? 0
+        return CGRect(
+            x: clip.minX + insets.left,
+            y: clip.minY + insets.top,
+            width: max(1, clip.width - insets.left - insets.right - scroller),
+            height: max(1, clip.height - insets.top - insets.bottom))
     }
 
     func showRowPeek(for id: String) {
@@ -386,28 +411,32 @@ extension PCodeTranscriptDocumentView {
         }
         let peek = rowPeekView ?? PCodeRowPeekView()
         rowPeekView = peek
-        peek.onClick = { [weak self] in
-            self?.rowPeek.cancel()
-            self?.toggleRowFromPeek(id: id)
-        }
 
-        let visible = scrollView.contentView.documentVisibleRect
+        let visible = unobscuredVisibleRect(in: scrollView)
         let anchorRect = row.convert(anchor, to: self)
         let margin = Self.peekMargin
-        let size = peek.configure(text: text, maxWidth: visible.width - margin * 2, theme: theme)
+        // Open on whichever side of the row has more room, and never taller than that room,
+        // so it can't run under the composer or past the top bar.
+        let roomBelow = visible.maxY - margin - (anchorRect.maxY + Self.peekGap)
+        let roomAbove = (anchorRect.minY - Self.peekGap) - (visible.minY + margin)
+        let size = peek.configure(
+            text: text,
+            maxWidth: visible.width - margin * 2,
+            maxHeight: max(roomBelow, roomAbove),
+            theme: theme)
         // The peek's text lines up with the row's text (and the prose).
         let textAlignedX = anchorRect.minX - anchor.minX + PCodeToolRowHeader.textX - PCodeRowPeekView.padX
         let x = max(visible.minX + margin, min(textAlignedX, visible.maxX - size.width - margin))
-        var y = anchorRect.maxY + Self.peekGap
-        if y + size.height > visible.maxY - margin, anchorRect.minY - Self.peekGap - size.height >= visible.minY + margin {
-            y = anchorRect.minY - Self.peekGap - size.height
-        }
+        let y = (size.height <= roomBelow || roomBelow >= roomAbove)
+            ? anchorRect.maxY + Self.peekGap
+            : anchorRect.minY - Self.peekGap - size.height
         let frameInDocument = CGRect(x: x, y: y, width: size.width, height: size.height)
         peek.frame = scrollView.convert(frameInDocument, from: self)
         if peek.superview !== scrollView {
             peek.removeFromSuperview()
             scrollView.addSubview(peek, positioned: .above, relativeTo: nil)
         }
+        rowPeekShownState = (id: id, revision: item.revision, frame: row.frame)
         peek.isHidden = false
         peek.layer?.removeAllAnimations()
         peek.layer?.opacity = 1
@@ -422,26 +451,66 @@ extension PCodeTranscriptDocumentView {
     }
 
     func hideRowPeek() {
+        rowPeekShownState = nil
         guard let peek = rowPeekView, peek.superview != nil else { return }
-        peek.onClick = nil
         peek.layer?.removeAllAnimations()
         guard !PCodeMotion.appKitReduceMotion, window != nil else {
             peek.removeFromSuperview()
             return
         }
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self, weak peek] in
-            // A new peek may have reused the view meanwhile.
-            guard let peek, self?.rowPeek.shownItemID == nil else { return }
-            peek.removeFromSuperview()
-        }
+        let duration = PCodeMotion.scaled(PCodeMotion.peekExitDuration)
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
         fade.toValue = 0
-        fade.duration = PCodeMotion.scaled(PCodeMotion.peekExitDuration)
+        fade.duration = duration
         fade.timingFunction = PCodeMotion.easeOut
         peek.layer?.opacity = 0
         peek.layer?.add(fade, forKey: "pcode.rowPeek.fade")
-        CATransaction.commit()
+        // Removed on a timer rather than the animation's completion, which never fires when
+        // the window isn't drawing. The peek hit-tests as nothing, so it never swallows a
+        // click meanwhile.
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.02) { [weak self, weak peek] in
+            // A new peek may have reused the view meanwhile.
+            guard let peek, self?.rowPeekShownState == nil else { return }
+            peek.removeFromSuperview()
+        }
+    }
+
+    /// Close a shown peek whose row changed after it opened (new content, moved, resized,
+    /// unmounted), so it never drifts from its row or shows stale content.
+    func validateRowPeek() {
+        guard let shown = rowPeekShownState else {
+            if let pending = rowPeek.pendingItemID, mountedRow(forItemID: pending)?.peekAnchorRect == nil {
+                rowPeek.cancel()
+            }
+            return
+        }
+        guard let item = item(withID: shown.id), item.revision == shown.revision,
+              let row = mountedRow(forItemID: shown.id), row.frame == shown.frame,
+              row.peekAnchorRect != nil
+        else {
+            rowPeek.cancel()
+            return
+        }
+    }
+
+    /// While a peek is pending or shown, any click or key press anywhere in this window
+    /// (the composer included, which keeps first responder) closes it; the event itself
+    /// passes through untouched.
+    func setRowPeekEventMonitor(active: Bool) {
+        if active {
+            guard rowPeekEventMonitor == nil, window != nil else { return }
+            rowPeekEventMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+            ) { [weak self] event in
+                if let self, event.window === self.window {
+                    self.rowPeek.cancel()
+                }
+                return event
+            }
+        } else if let monitor = rowPeekEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            rowPeekEventMonitor = nil
+        }
     }
 }
