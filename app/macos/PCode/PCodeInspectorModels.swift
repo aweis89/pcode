@@ -39,6 +39,52 @@ enum PCodeFileListFilter: String, CaseIterable, Equatable, Hashable, Sendable {
     case all
 }
 
+/// The Files list header's one-click choice: what changed in the session, what changed on the
+/// branch (git), or the whole workspace. Maps onto `PCodeFileListFilter` and `PCodeDiffScope`
+/// through `PCodeInspectorFiles.listSegment`.
+enum PCodeFileListSegment: Hashable, Sendable {
+    case session
+    case branch
+    case all
+}
+
+/// Derived git state for the Branch view, shared between the tab badge, file list, and diff viewer.
+struct PCodeBranchViewState: Equatable, Sendable {
+    let isLoading: Bool
+    let hasGitRepo: Bool
+    let baseBranchName: String?
+    let gitError: String?
+    /// True when the user asked for uncommitted-only or when the repo has no base branch.
+    let effectiveUncommittedOnly: Bool
+    /// True once loaded for a valid git repo with no error and no detected base branch.
+    let lacksBaseBranch: Bool
+    /// True once loaded and confirmed not a git repository (and no error).
+    let isNotAGitRepo: Bool
+
+    static func resolve(
+        hasLoadedGit: Bool,
+        isLoadingGit: Bool,
+        hasGitRepo: Bool,
+        baseBranchName: String?,
+        gitError: String?,
+        requestedUncommittedOnly: Bool
+    ) -> PCodeBranchViewState {
+        let loading = isLoadingGit || !hasLoadedGit
+        let notAGitRepo = !loading && !hasGitRepo && gitError == nil
+        let lacksBase = !loading && hasGitRepo && gitError == nil && baseBranchName == nil
+        let effectiveUncommitted = requestedUncommittedOnly || lacksBase
+        return PCodeBranchViewState(
+            isLoading: loading,
+            hasGitRepo: hasGitRepo,
+            baseBranchName: hasGitRepo ? baseBranchName : nil,
+            gitError: gitError,
+            effectiveUncommittedOnly: effectiveUncommitted,
+            lacksBaseBranch: lacksBase,
+            isNotAGitRepo: notAGitRepo
+        )
+    }
+}
+
 /// What the Files tab's viewer shows for the listed files.
 enum PCodeFileViewerMode: String, CaseIterable, Equatable, Hashable, Sendable {
     case diff
@@ -161,9 +207,9 @@ struct PCodeInspectorTabMigration: Equatable, Sendable {
 enum PCodeDiffScope: Equatable, Hashable, Sendable {
     /// Edits created by this session (default), ordered by most recently modified.
     case session
-    /// Uncommitted git working tree + untracked files in the session directory.
-    case workingTree
-    /// Full branch diff (merge-base...HEAD + working tree) when on a feature branch.
+    /// Git changes: the merge base with the base branch against the working tree (commits plus
+    /// uncommitted and untracked files). `PCodeInspectorState.uncommittedOnly` narrows it to
+    /// the working tree against `HEAD`.
     case branch
     /// One specific edit clicked from the transcript.
     case singleEdit(callID: String)
@@ -171,28 +217,8 @@ enum PCodeDiffScope: Equatable, Hashable, Sendable {
     var displayTitle: String {
         switch self {
         case .session: return "This Session"
-        case .workingTree: return "Working Tree"
         case .branch: return "Branch"
         case .singleEdit: return "Single Edit"
-        }
-    }
-
-    /// Short form for the scope menu's label in the file list header.
-    var compactTitle: String {
-        switch self {
-        case .session: return "Session"
-        case .workingTree: return "Working"
-        case .branch: return "Branch"
-        case .singleEdit: return "Edit"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .session: return "sparkles"
-        case .workingTree: return "tray.full"
-        case .branch: return "arrow.triangle.branch"
-        case .singleEdit: return "doc.text"
         }
     }
 }
@@ -891,6 +917,8 @@ final class PCodeInspectorState: ObservableObject {
     }
     @Published var isFileListDropdownPresented: Bool = false
     @Published var diffScope: PCodeDiffScope = .session
+    /// Under `.branch`, list only uncommitted changes (the working tree against `HEAD`).
+    @Published var uncommittedOnly: Bool = false
     @Published var sessionDiffViewMode: PCodeSessionDiffViewMode = {
         if let raw = UserDefaults.standard.string(forKey: PCodeInspectorState.sessionDiffViewModeKey),
            let mode = PCodeSessionDiffViewMode(rawValue: raw) {

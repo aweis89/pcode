@@ -406,6 +406,62 @@ struct PCodeConductorTests {
     }
 
     @Test
+    func btwSideCardAndDockedConductorNeverShowTogether() {
+        // No docked Conductor: the side card opens as before.
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneVisible: true, explicit: true) == .open)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneVisible: true, explicit: false) == .open)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneVisible: false, explicit: false) == .open)
+        // Asking for /btw on the visible pane closes docked Conductor; auto-opened answers
+        // and hidden/background panes skip so unread state waits on the Side pill.
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneVisible: true, explicit: true)
+            == .dismissConductorThenOpen)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneVisible: true, explicit: false) == .skip)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneVisible: false, explicit: false) == .skip)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneVisible: false, explicit: true) == .skip)
+    }
+
+    @Test @MainActor
+    func openBtwConsultsOnBtwWillOpenForAutoOpenAndExplicitOpen() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef"
+        )
+        defer { session.stop() }
+
+        var conductorDocked = true
+        var receivedExplicit: [Bool] = []
+        session.onBtwWillOpen = { explicit in
+            receivedExplicit.append(explicit)
+            switch PCodeConductorBtwPolicy.decision(
+                conductorDocked: conductorDocked, paneVisible: true, explicit: explicit
+            ) {
+            case .open:
+                return true
+            case .dismissConductorThenOpen:
+                conductorDocked = false
+                return true
+            case .skip:
+                return false
+            }
+        }
+
+        // Auto-opened answer waits while docked Conductor is open.
+        session.openBtw(thread: "t1", focusInput: false)
+        #expect(!session.btwDrawer.isOpen)
+        #expect(conductorDocked)
+        #expect(receivedExplicit == [false])
+
+        // Explicit open dismisses docked Conductor and opens the side card.
+        session.openBtw(thread: "t1", focusInput: true)
+        #expect(session.btwDrawer.isOpen)
+        #expect(!conductorDocked)
+        #expect(receivedExplicit == [false, true])
+        session.closeBtw()
+    }
+
+    @Test
     func conductorDirectoriesAndSessionsStayIsolatedPerProfile() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-conductor-per-profile-\(UUID().uuidString)", isDirectory: true)
@@ -502,6 +558,20 @@ struct PCodeConductorTests {
             boardPath: nil
         )
         #expect(staleExplicit == PCodeWorkspace.normalizePath("/tmp/work/web"))
+    }
+
+    @Test
+    func conductorProjectNamePrefersGroupNameThenHomeThenLastComponent() {
+        let groups = [
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/api"), openPanes: [], recentSessions: []),
+        ]
+        let api = PCodeWorkspace.normalizePath("/tmp/work/api")
+        #expect(PCodeWorkspace.conductorProjectName(path: api, in: groups) == groups[0].name)
+        #expect(PCodeWorkspace.conductorProjectName(path: "/tmp/elsewhere/web", in: groups) == "web")
+        #expect(PCodeWorkspace.conductorProjectName(
+            path: PCodeWorkspace.normalizePath(NSHomeDirectory()), in: []) == "~")
+        #expect(PCodeWorkspace.conductorProjectName(path: nil, in: groups) == nil)
+        #expect(PCodeWorkspace.conductorProjectName(path: "", in: groups) == nil)
     }
 
     @Test @MainActor

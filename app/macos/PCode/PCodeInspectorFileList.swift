@@ -225,6 +225,13 @@ enum PCodeInspectorFiles {
         }
     }
 
+    /// The list header's segment for a filter and scope. A single edit opened from the
+    /// transcript belongs to the session.
+    static func listSegment(filter: PCodeFileListFilter, scope: PCodeDiffScope) -> PCodeFileListSegment {
+        if filter == .all { return .all }
+        return scope == .branch ? .branch : .session
+    }
+
     /// The session's edits shown one by one as they land, pinned to the newest at the bottom.
     static func isEditStream(scope: PCodeDiffScope, sessionMode: PCodeSessionDiffViewMode) -> Bool {
         scope == .session && sessionMode == .stream
@@ -241,11 +248,6 @@ enum PCodeInspectorFiles {
         requested: PCodeFileViewerMode, filter: PCodeFileListFilter, selectedFileHasDiff: Bool
     ) -> PCodeFileViewerMode {
         isDiffAvailable(filter: filter, selectedFileHasDiff: selectedFileHasDiff) ? requested : .source
-    }
-
-    /// The `Changed (N)` segment's label.
-    static func changedTitle(count: Int) -> String {
-        count > 0 ? "Changed \(count)" : "Changed"
     }
 }
 
@@ -266,6 +268,7 @@ struct PCodeInspectorSegments<Value: Hashable>: View {
     let segments: [Segment]
     @Binding var selection: Value
     let accessibilityLabel: String
+    var onReselect: ((Value) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -276,7 +279,11 @@ struct PCodeInspectorSegments<Value: Hashable>: View {
             ForEach(segments) { segment in
                 let selected = segment.value == selection
                 Button {
-                    guard segment.isEnabled, !selected else { return }
+                    guard segment.isEnabled else { return }
+                    if selected {
+                        onReselect?(segment.value)
+                        return
+                    }
                     withAnimation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion)) { selection = segment.value }
                 } label: {
                     HStack(spacing: 4) {
@@ -361,8 +368,8 @@ struct PCodeInspectorIconButton: View {
 
 // MARK: - List column
 
-/// The Files tab's list: `Changed (N) | All` and the scope menu over either the scope's
-/// changed files or the workspace tree. Drawn as a column beside the viewer, or inside the
+/// The Files tab's list: `Session | Branch | All` over the session's edits, the branch's git
+/// changes, or the workspace tree. Drawn as a column beside the viewer, or inside the
 /// toolbar's dropdown when the tab is too narrow for both.
 struct PCodeInspectorFileListView: View {
     @ObservedObject var state: PCodeInspectorState
@@ -372,6 +379,11 @@ struct PCodeInspectorFileListView: View {
     /// The path the viewer is on: a changed row's display path, or the source editor's file.
     let selectedChangedPath: String?
     let isLoading: Bool
+    /// The `Session` segment's count, live even while another segment is selected.
+    let sessionFileCount: Int
+    /// Rows to mark as uncommitted; empty outside the full branch list.
+    let uncommittedPaths: Set<String>
+    let branchState: PCodeBranchViewState
     let onSelectScope: (PCodeDiffScope) -> Void
     let onSelectChanged: (PCodeChangedFileRow) -> Void
     let onSelectTreeFile: (String) -> Void
@@ -404,81 +416,212 @@ struct PCodeInspectorFileListView: View {
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 6) {
-            PCodeInspectorSegments(
-                segments: [
-                    .init(
-                        value: PCodeFileListFilter.changed, title: "Changed",
-                        badge: rows.isEmpty ? nil : "\(rows.count)",
-                        help: "Files changed in \(state.diffScope.displayTitle)"),
-                    .init(value: PCodeFileListFilter.all, title: "All", help: "Every file in the workspace"),
-                ],
-                selection: $state.fileListFilter,
-                accessibilityLabel: "File list filter")
-
-            Spacer(minLength: 0)
-
-            if isLoading {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.7)
-                    .frame(width: 16, height: 16)
-            }
-            scopeMenu
+        // The counts are the first thing to go in a narrow column.
+        ViewThatFits(in: .horizontal) {
+            listSegments(showsCounts: true)
+            listSegments(showsCounts: false)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 8)
         .padding(.trailing, 6)
     }
 
-    private var scopeMenu: some View {
-        Menu {
-            Section("Changes from") {
-                scopeItem(.session)
-                scopeItem(.workingTree)
-                scopeItem(.branch)
-            }
-            Divider()
-            Button(action: onRefresh) {
-                Label("Refresh", systemImage: "arrow.clockwise")
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: state.diffScope.systemImage)
-                    .font(.system(size: 10, weight: .medium))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 7.5, weight: .bold))
-                    .foregroundStyle(.tertiary)
-            }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Changes from: \(state.diffScope.displayTitle)")
-        .accessibilityLabel("Change scope")
-        .accessibilityValue(state.diffScope.displayTitle)
+    private func listSegments(showsCounts: Bool) -> some View {
+        let branchCount = state.fileListFilter == .changed && state.diffScope == .branch && !rows.isEmpty
+            ? rows.count : nil
+        return PCodeInspectorSegments(
+            segments: [
+                .init(
+                    value: PCodeFileListSegment.session, title: "Session",
+                    badge: showsCounts && sessionFileCount > 0 ? "\(sessionFileCount)" : nil,
+                    help: "Files this session edited"),
+                .init(
+                    value: PCodeFileListSegment.branch, title: "Branch",
+                    badge: showsCounts ? branchCount.map { "\($0)" } : nil,
+                    help: branchState.baseBranchName.map { "Git changes since \($0), including uncommitted ones" }
+                        ?? "Git changes on this branch, including uncommitted ones"),
+                .init(value: PCodeFileListSegment.all, title: "All", help: "Every file in the workspace"),
+            ],
+            selection: Binding(
+                get: { PCodeInspectorFiles.listSegment(filter: state.fileListFilter, scope: state.diffScope) },
+                set: { selectSegment($0) }),
+            accessibilityLabel: "File list",
+            onReselect: { segment in
+                if segment == .session && state.diffScope.isSingleEdit {
+                    onSelectScope(.session)
+                }
+            })
     }
 
-    private func scopeItem(_ scope: PCodeDiffScope) -> some View {
-        Toggle(isOn: Binding(
-            get: { state.diffScope == scope },
-            set: { if $0 { onSelectScope(scope) } }
-        )) {
-            Label(scope.displayTitle, systemImage: scope.systemImage)
+    private func selectSegment(_ segment: PCodeFileListSegment) {
+        switch segment {
+        case .session:
+            state.fileListFilter = .changed
+            onSelectScope(.session)
+        case .branch:
+            state.fileListFilter = .changed
+            onSelectScope(.branch)
+        case .all:
+            if state.diffScope.isSingleEdit {
+                onSelectScope(.session)
+            }
+            state.fileListFilter = .all
         }
+    }
+
+    /// Over the branch list: narrow it to uncommitted changes, see the base, refresh.
+    private var branchBar: some View {
+        let toggleDisabled = branchState.isLoading || branchState.isNotAGitRepo || branchState.lacksBaseBranch
+        let toggleOn = !branchState.isNotAGitRepo && branchState.effectiveUncommittedOnly
+        let toggleHelp: String = {
+            if branchState.isNotAGitRepo {
+                return "Not a git repository"
+            }
+            if branchState.lacksBaseBranch {
+                return "No base branch detected — showing uncommitted changes against HEAD"
+            }
+            return state.uncommittedOnly
+                ? "Showing uncommitted changes against HEAD. Click to show the whole branch"
+                : "Show only uncommitted changes, diffed against HEAD"
+        }()
+        let baseRef = branchState.effectiveUncommittedOnly ? nil : branchState.baseBranchName
+
+        return HStack(spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    uncommittedTogglePill(
+                        title: "Uncommitted only", isOn: toggleOn, isDisabled: toggleDisabled, help: toggleHelp)
+                    Spacer(minLength: 0)
+                    if let baseRef {
+                        baseBranchLabel(baseRef)
+                    }
+                }
+                HStack(spacing: 0) {
+                    uncommittedTogglePill(
+                        title: "Uncommitted only", isOn: toggleOn, isDisabled: toggleDisabled, help: toggleHelp)
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 0) {
+                    uncommittedTogglePill(
+                        title: "Uncommitted", isOn: toggleOn, isDisabled: toggleDisabled, help: toggleHelp)
+                    Spacer(minLength: 0)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.6)
+                    .frame(width: 18, height: 18)
+                    .accessibilityLabel("Loading git changes")
+            } else {
+                Button(action: onRefresh) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Refresh git changes")
+                .accessibilityLabel("Refresh")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 26)
+    }
+
+    private func uncommittedTogglePill(
+        title: String, isOn: Bool, isDisabled: Bool, help: String
+    ) -> some View {
+        // Wrap the disabled button so `.help(...)` still displays hover tooltips on macOS.
+        HStack(spacing: 0) {
+            Button {
+                state.uncommittedOnly.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(title)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 6)
+                .frame(height: 18)
+                .background(
+                    Capsule().fill(
+                        isOn
+                            ? Color.accentColor.opacity(isDark ? 0.22 : 0.13)
+                            : Color.primary.opacity(isDark ? 0.07 : 0.05)))
+                .opacity(isDisabled ? (branchState.isNotAGitRepo ? 0.45 : 0.65) : 1)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isDisabled)
+            .accessibilityLabel("Uncommitted only")
+            .accessibilityHint(help)
+            .accessibilityAddTraits(isOn ? [.isSelected] : [])
+        }
+        .contentShape(Capsule())
+        .help(help)
+    }
+
+    private func baseBranchLabel(_ baseBranchName: String) -> some View {
+        Text("vs \(baseBranchName)")
+            .font(.system(size: 10))
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("Compared with the merge base of \(baseBranchName)")
+    }
+
+    /// Over the list while showing one edit clicked from the transcript: dismiss back to Session.
+    private var singleEditBar: some View {
+        HStack(spacing: 6) {
+            Text("Single edit")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer(minLength: 2)
+
+            Button {
+                onSelectScope(.session)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Back to all session edits")
+            .accessibilityLabel("Show all session edits")
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 26)
     }
 
     // MARK: Changed
 
     @ViewBuilder
     private var changedList: some View {
+        if state.diffScope == .branch {
+            branchBar
+            Divider().opacity(0.4)
+        } else if state.diffScope.isSingleEdit {
+            singleEditBar
+            Divider().opacity(0.4)
+        }
         if rows.isEmpty {
-            listEmptyState(
-                title: isLoading ? "Loading…" : emptyChangedTitle,
-                detail: isLoading ? nil : "Showing \(state.diffScope.displayTitle).")
+            if isLoading {
+                listEmptyState(title: "Loading…", detail: nil)
+            } else {
+                changedEmptyState
+            }
         } else {
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
@@ -499,18 +642,41 @@ struct PCodeInspectorFileListView: View {
         }
     }
 
-    private var emptyChangedTitle: String {
+    /// Empty, each list points at the one most likely to have something.
+    @ViewBuilder
+    private var changedEmptyState: some View {
         switch state.diffScope {
-        case .session: return "No edits yet"
-        case .workingTree: return "Working tree is clean"
-        case .branch: return "No branch changes"
-        case .singleEdit: return "Edit unavailable"
+        case .session:
+            listEmptyState(
+                title: "No edits yet", detail: "This session hasn't changed any files.",
+                action: ("Show branch changes", { selectSegment(.branch) }))
+        case .branch where branchState.gitError != nil:
+            listEmptyState(
+                title: "Couldn't load git diffs", detail: branchState.gitError,
+                action: ("Retry", onRefresh))
+        case .branch where branchState.isNotAGitRepo:
+            listEmptyState(
+                title: "Not a git repository", detail: "Git diffs aren't available in this folder.")
+        case .branch where branchState.lacksBaseBranch:
+            listEmptyState(
+                title: "Working tree is clean", detail: "No base branch to compare against.")
+        case .branch where state.uncommittedOnly:
+            listEmptyState(
+                title: "Everything is committed", detail: nil,
+                action: ("Show all branch changes", { state.uncommittedOnly = false }))
+        case .branch:
+            listEmptyState(
+                title: "No branch changes",
+                detail: branchState.baseBranchName.map { "Nothing differs from \($0)." })
+        case .singleEdit:
+            listEmptyState(title: "Edit unavailable", detail: nil)
         }
     }
 
     private func changedRow(_ row: PCodeChangedFileRow) -> some View {
         let selected = row.path == selectedChangedPath
         let unseen = state.unseenUpdatedFiles.contains(row.path)
+        let uncommitted = uncommittedPaths.contains(row.path)
         return Button {
             onSelectChanged(row)
         } label: {
@@ -535,6 +701,13 @@ struct PCodeInspectorFileListView: View {
                     if row.isStreaming || unseen {
                         PCodeInspectorPulseDot(pulsing: row.isStreaming)
                     }
+                    if uncommitted {
+                        Circle()
+                            .fill(Color.orange.opacity(isDark ? 0.9 : 0.8))
+                            .frame(width: 5, height: 5)
+                            .help("Uncommitted changes")
+                            .accessibilityHidden(true)
+                    }
                 }
 
                 Spacer(minLength: 4)
@@ -549,8 +722,8 @@ struct PCodeInspectorFileListView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredRow = $0 ? row.id : (hoveredRow == row.id ? nil : hoveredRow) }
-        .help(row.path)
-        .accessibilityLabel(row.accessibilityLabel)
+        .help(uncommitted ? "\(row.path) (uncommitted)" : row.path)
+        .accessibilityLabel(uncommitted ? "\(row.accessibilityLabel), uncommitted" : row.accessibilityLabel)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
@@ -708,7 +881,9 @@ struct PCodeInspectorFileListView: View {
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
-    private func listEmptyState(title: String, detail: String?) -> some View {
+    private func listEmptyState(
+        title: String, detail: String?, action: (title: String, run: () -> Void)? = nil
+    ) -> some View {
         VStack(spacing: 3) {
             Text(title)
                 .font(.system(size: 11.5, weight: .medium))
@@ -717,6 +892,12 @@ struct PCodeInspectorFileListView: View {
                 Text(detail)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
+            }
+            if let action {
+                Button(action.title, action: action.run)
+                    .buttonStyle(.link)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .padding(.top, 4)
             }
         }
         .multilineTextAlignment(.center)

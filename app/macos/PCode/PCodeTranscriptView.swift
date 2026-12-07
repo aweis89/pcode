@@ -746,9 +746,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return (column.minX(forWidth: width), width)
     }
 
-    /// Width a code, table or diff row needs to show its content without scrolling
-    /// sideways (0 when the prose measure will do). The chunks of one long code block
-    /// share the widest chunk's width, so they stack as one card.
+    /// Preferred width for a code, table, or diff row (0 when the prose measure will do).
+    /// Code and diff rows ask for the width needed to avoid scrolling sideways; tables stay
+    /// on the prose measure whenever they can wrap readably and otherwise snap to the wide
+    /// measure. Chunks of one long code block share the widest chunk's width.
     func naturalWidth(for item: PCodeTranscriptItem) -> CGFloat {
         if case .diff(_, let isExpanded) = item.payload, !isExpanded { return 0 }
         guard let groupID = item.codeBlockGroupID, let index = itemIndexByID[item.id] else {
@@ -766,13 +767,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func ownNaturalWidth(for item: PCodeTranscriptItem) -> CGFloat {
-        naturalMeasure(for: item).width
+        let measure = naturalMeasure(for: item)
+        if let metrics = measure.tableMetrics {
+            let measures = Self.readingMeasures(for: typography)
+            return PCodeTableBlockView.preferredRowWidth(
+                metrics, prose: measures.prose - item.leadingIndent(typography: typography), wide: measures.wide)
+        }
+        return measure.width
     }
 
-    /// `item`'s natural width (and a table's cell metrics), measured once per revision
-    /// and shared by layout and the row's `configure`, so neither measures it again.
+    /// `item`'s natural width (and a table's cell metrics), measured once per revision and
+    /// typography snapshot, shared by layout and the row's `configure`, so neither measures it again.
     private func naturalMeasure(for item: PCodeTranscriptItem) -> NaturalMeasure {
-        if let cached = naturalWidthCache[item.id], cached.revision == item.revision {
+        if let cached = naturalWidthCache[item.id],
+           cached.revision == item.revision,
+           cached.typography == typography {
             return cached.measure
         }
         let measure: NaturalMeasure
@@ -781,19 +790,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             measure = NaturalMeasure(width: PCodeCodeBlockView.naturalWidth(code: code, typography: typography))
         case .table(let table):
             let metrics = PCodeTableBlockView.metrics(table: table, typography: typography, theme: theme)
-            let measures = Self.readingMeasures(for: typography)
-            let width = metrics.map {
-                PCodeTableBlockView.preferredRowWidth(
-                    $0, prose: measures.prose - item.leadingIndent(typography: typography), wide: measures.wide)
-            }
-            measure = NaturalMeasure(width: width ?? 0, tableMetrics: metrics)
+            measure = NaturalMeasure(width: 0, tableMetrics: metrics)
         case .diff(let payload, _):
             let patch = cachedDiffAttributedString(for: item.id, payload: payload).string
             measure = NaturalMeasure(width: PCodeCodeBlockView.naturalWidth(code: patch, typography: typography))
         default:
             measure = NaturalMeasure(width: 0)
         }
-        naturalWidthCache[item.id] = (item.revision, measure)
+        naturalWidthCache[item.id] = (item.revision, typography, measure)
         return measure
     }
 
@@ -1031,8 +1035,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let width: CGFloat
         var tableMetrics: PCodeTableMetrics?
     }
-    /// `naturalMeasure` per item ID, valid for that revision; invalidated with the attributed cache.
-    private var naturalWidthCache: [String: (revision: UInt64, measure: NaturalMeasure)] = [:]
+    /// `naturalMeasure` per item ID, valid for that revision and typography; invalidated with the attributed cache.
+    private var naturalWidthCache: [String: (revision: UInt64, typography: PCodeTypographySnapshot, measure: NaturalMeasure)] = [:]
     private static let maxAttributedCacheEntries = 256
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
@@ -6691,8 +6695,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let lineCount = max(1, code.split(separator: "\n", omittingEmptySubsequences: false).count)
             return (showHeader ? PCodeCodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
         case .table(let table):
-            let rowCount = table.rows.count + (table.headers.isEmpty ? 0 : 1)
-            return CGFloat(max(1, rowCount)) * (typography.lineHeight(scale: 0.92) + 14)
+            return PCodeTableBlockView.estimatedHeight(for: table, typography: typography)
         case .diff(let diff, let isExpanded):
             guard isExpanded else { return PCodeDiffCardView.headerHeight }
             let lineCount = max(1, min(200, diff.patch.split(separator: "\n", omittingEmptySubsequences: false).count))

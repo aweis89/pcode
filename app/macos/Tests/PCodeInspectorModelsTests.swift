@@ -53,12 +53,12 @@ struct PCodeInspectorModelsTests {
         state.toggleCollapsed(filePath: "a.swift")
         #expect(state.collapsedFiles.contains("a.swift"))
 
-        state.openChanges(filePath: "a.swift", scope: .workingTree)
+        state.openChanges(filePath: "a.swift", scope: .branch)
         #expect(state.isOpen)
         #expect(state.activeTab == .files)
         #expect(state.fileListFilter == .changed)
         #expect(state.viewerMode == .diff)
-        #expect(state.diffScope == .workingTree)
+        #expect(state.diffScope == .branch)
         #expect(state.focusedFilePath == "a.swift")
         #expect(!state.collapsedFiles.contains("a.swift"))
 
@@ -536,7 +536,95 @@ struct PCodeInspectorModelsTests {
 
         #expect(Files.isEditStream(scope: .session, sessionMode: .stream))
         #expect(!Files.isEditStream(scope: .session, sessionMode: .files))
-        #expect(!Files.isEditStream(scope: .workingTree, sessionMode: .stream))
+        #expect(!Files.isEditStream(scope: .branch, sessionMode: .stream))
+
+        // The list header's one-click segments.
+        #expect(Files.listSegment(filter: .changed, scope: .session) == .session)
+        #expect(Files.listSegment(filter: .changed, scope: .singleEdit(callID: "c")) == .session)
+        #expect(Files.listSegment(filter: .changed, scope: .branch) == .branch)
+        #expect(Files.listSegment(filter: .all, scope: .branch) == .all)
         #expect(!Files.isEditStream(scope: .singleEdit(callID: "c"), sessionMode: .stream))
+    }
+
+    @Test func branchViewStateResolutionCoversLoadingErrorsAndNoBaseBranch() {
+        // Before the first load completes, stay in loading state (never flash empty/not-a-repo/no-base).
+        let initial = PCodeBranchViewState.resolve(
+            hasLoadedGit: false,
+            isLoadingGit: false,
+            hasGitRepo: false,
+            baseBranchName: nil,
+            gitError: nil,
+            requestedUncommittedOnly: false
+        )
+        #expect(initial.isLoading)
+        #expect(!initial.isNotAGitRepo)
+        #expect(!initial.lacksBaseBranch)
+        #expect(!initial.effectiveUncommittedOnly)
+
+        // Git error must not masquerade as lacksBaseBranch or isNotAGitRepo.
+        let errored = PCodeBranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: true,
+            baseBranchName: nil,
+            gitError: "git diff failed",
+            requestedUncommittedOnly: false
+        )
+        #expect(!errored.isLoading)
+        #expect(!errored.isNotAGitRepo)
+        #expect(!errored.lacksBaseBranch)
+        #expect(!errored.effectiveUncommittedOnly)
+        #expect(errored.gitError == "git diff failed")
+
+        // Non-git folder.
+        let nonGit = PCodeBranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: false,
+            baseBranchName: nil,
+            gitError: nil,
+            requestedUncommittedOnly: false
+        )
+        #expect(!nonGit.isLoading)
+        #expect(nonGit.isNotAGitRepo)
+        #expect(!nonGit.lacksBaseBranch)
+
+        // Git repo with no detected base branch forces effectiveUncommittedOnly.
+        let noBase = PCodeBranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: true,
+            baseBranchName: nil,
+            gitError: nil,
+            requestedUncommittedOnly: false
+        )
+        #expect(!noBase.isLoading)
+        #expect(!noBase.isNotAGitRepo)
+        #expect(noBase.lacksBaseBranch)
+        #expect(noBase.effectiveUncommittedOnly)
+
+        // Normal feature branch honors requestedUncommittedOnly.
+        let fullBranch = PCodeBranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: true,
+            baseBranchName: "main",
+            gitError: nil,
+            requestedUncommittedOnly: false
+        )
+        #expect(!fullBranch.lacksBaseBranch)
+        #expect(!fullBranch.effectiveUncommittedOnly)
+        #expect(fullBranch.baseBranchName == "main")
+
+        let uncommitted = PCodeBranchViewState.resolve(
+            hasLoadedGit: true,
+            isLoadingGit: false,
+            hasGitRepo: true,
+            baseBranchName: "main",
+            gitError: nil,
+            requestedUncommittedOnly: true
+        )
+        #expect(!uncommitted.lacksBaseBranch)
+        #expect(uncommitted.effectiveUncommittedOnly)
     }
 }

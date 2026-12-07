@@ -641,7 +641,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             .transition(.opacity)
                     }
 
-                    if let btwSession, let thread = btwDrawer.thread, btwDrawer.visible {
+                    if btwOpen, let btwSession, let thread = btwDrawer.thread {
                         PCodeBtwSideChatCard(
                             session: btwSession,
                             drawer: btwDrawer,
@@ -745,7 +745,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         let shouldPollGit = !suppressInspector
             && inspectorState.isOpen
             && inspectorState.activeTab == .files
-            && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch)
+            && inspectorState.diffScope == .branch
         if shouldPollGit {
             pollingChangesStore = changesStore
             changesStore.setActiveScope(inspectorState.diffScope, triggerRefresh: true)
@@ -837,7 +837,18 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 
     /// Changed files in the scope being looked at.
     private var filesTabCount: Int {
-        changesStore.files(for: inspectorState.diffScope).count
+        let branchState = PCodeBranchViewState.resolve(
+            hasLoadedGit: changesStore.hasLoadedGit,
+            isLoadingGit: changesStore.isLoadingGit,
+            hasGitRepo: changesStore.hasGitRepo,
+            baseBranchName: changesStore.baseBranchName,
+            gitError: changesStore.gitError,
+            requestedUncommittedOnly: inspectorState.uncommittedOnly
+        )
+        return changesStore.files(
+            for: inspectorState.diffScope,
+            uncommittedOnly: branchState.effectiveUncommittedOnly
+        ).count
     }
 
     /// An edit is streaming in, or a file in the editor has unsaved changes.

@@ -1139,15 +1139,108 @@ struct PCodeTranscriptTests {
     @Test func unalignedNumericTableColumnsAlignRight() {
         func cell(_ text: String) -> PCodeMarkdownTableCell { PCodeMarkdownTableCell(markdown: text, plainText: text) }
         let table = PCodeMarkdownTable(
-            headers: ["Step", "Time", "Share", "Note", "Count"].map(cell),
-            alignments: [.natural, .natural, .natural, .natural, .left],
+            headers: ["Step", "Time", "Share", "Note", "Count", "Micro", "Bounds", "Sci"].map(cell),
+            alignments: Array(repeating: .natural, count: 4) + [.left] + Array(repeating: .natural, count: 3),
             rows: [
-                ["parse", "12.5 ms", "41%", "3 retries", "7"].map(cell),
-                ["load", "~1,204 ms", "-2.5%", "", "12"].map(cell),
+                ["parse", "12.5 ms", "41%", "3 retries", "7", "150 μs", ">= 100", ".5"].map(cell),
+                ["load", "~1,204 ms", "-2.5%", "", "12", "—", "<= 50 ms", "1e-5"].map(cell),
+                ["sync", "—", "± 0.5%", "ok", "19", "4.2 MB/s", "2.5E+6", "-"].map(cell),
             ])
-        // Numbers (with signs and units) go right; words, mixed text and a column the
-        // Markdown aligned itself are left alone.
-        #expect(PCodeTableBlockView.resolvedAlignments(table, colCount: 5) == [.left, .right, .right, .left, .left])
+        // Numbers (with signs, comparators, scientific notation, known units and dash placeholders)
+        // go right; words, mixed text and a column the Markdown aligned itself are left alone.
+        #expect(PCodeTableBlockView.resolvedAlignments(table, colCount: 8) == [
+            .left, .right, .right, .left, .left, .right, .right, .right,
+        ])
+
+        // Non-numeric strings that start with digits (semver, IPv4, lists, ordinals, short words)
+        // and columns containing only placeholder dashes must stay left-aligned.
+        let falsePositives = PCodeMarkdownTable(
+            headers: ["Ver", "IP", "List", "Ord", "Status", "Dashes"].map(cell),
+            alignments: Array(repeating: .natural, count: 6),
+            rows: [
+                ["1.2.3", "192.168.1.1", "1 2 3", "1st", "200 OK", "—"].map(cell),
+                ["2.0.1", "10.0.0.1", "4 5 6", "2nd", "3 PRs", "-"].map(cell),
+            ])
+        #expect(PCodeTableBlockView.resolvedAlignments(falsePositives, colCount: 6) == Array(repeating: .left, count: 6))
+    }
+
+    @Test func tableMetricsHandlesRaggedRowsLargeTablesAndRenderedWordWidths() throws {
+        // Ragged rows should not crash and still compute content widths safely.
+        let ragged = PCodeTableMetrics(cellWidths: [[100], [50, 200]], wordWidths: [40, 40], readableWidth: 120)
+        #expect(ragged.contentWidths == [100, 200])
+
+        // Partial final step: column 0 is only ~5pt shy of unwrapping across 3 rows while
+        // column 1 only reaches its widest cell in 1 row, so a <6pt step should finish unwrapping.
+        let nearFit = PCodeTableMetrics(
+            cellWidths: [[203, 60], [203, 60], [203, 60], [60, 140]],
+            wordWidths: [60, 60],
+            readableWidth: 100)
+        let widths = nearFit.columnWidths(fitting: 360)
+        #expect(widths.reduce(0, +) + PCodeTableMetrics.columnGap == 360)
+        #expect(widths[0] == 203)
+
+        // Large 10-column x 200-row table balances cleanly and preserves width invariants.
+        let largeRows: [[CGFloat]] = (0..<200).map { (r: Int) -> [CGFloat] in
+            (0..<10).map { (c: Int) -> CGFloat in
+                let value = 120 + ((r * 17 + c * 53) % 420)
+                return CGFloat(value)
+            }
+        }
+        let large = PCodeTableMetrics(
+            cellWidths: largeRows,
+            wordWidths: Array(repeating: 60, count: 10),
+            readableWidth: 90)
+        let target: CGFloat = 1400
+        let balanced = large.columnWidths(fitting: target)
+        #expect(balanced.reduce(0, +) + PCodeTableMetrics.columnGap * 9 == target)
+        #expect(zip(balanced, large.minimumWidths).allSatisfy { $0 >= $1 })
+
+        // Rendered word width (not UTF-16 length) drives wordWidths, and space-free CJK prose
+        // stays breakable so it does not inflate minimumWidths past readableWidth.
+        let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let narrowVsWide = PCodeMarkdownTable(
+            headers: [PCodeMarkdownTableCell(markdown: "Col", plainText: "Col")],
+            alignments: [.natural],
+            rows: [[PCodeMarkdownTableCell(markdown: "iiiiiiiiii `WWWWWWWW`", plainText: "iiiiiiiiii WWWWWWWW")]])
+        let onlyWide = PCodeMarkdownTable(
+            headers: [PCodeMarkdownTableCell(markdown: "Col", plainText: "Col")],
+            alignments: [.natural],
+            rows: [[PCodeMarkdownTableCell(markdown: "`WWWWWWWW`", plainText: "WWWWWWWW")]])
+        let mMixed = try #require(PCodeTableBlockView.metrics(table: narrowVsWide, typography: snap, theme: theme))
+        let mWide = try #require(PCodeTableBlockView.metrics(table: onlyWide, typography: snap, theme: theme))
+        #expect(mMixed.wordWidths[0] >= mWide.wordWidths[0])
+
+        let cjk = PCodeMarkdownTable(
+            headers: [PCodeMarkdownTableCell(markdown: "説明", plainText: "説明")],
+            alignments: [.natural],
+            rows: [[PCodeMarkdownTableCell(
+                markdown: "データベースの設定と接続プールをすべて確認してから実行してください",
+                plainText: "データベースの設定と接続プールをすべて確認してから実行してください")]])
+        let mCjk = try #require(PCodeTableBlockView.metrics(table: cjk, typography: snap, theme: theme))
+        #expect(mCjk.minimumWidths[0] <= mCjk.readableWidth)
+    }
+
+    @Test @MainActor func tablePreferredWidthTracksItemDepthWithoutStaleCache() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 2400, height: 900)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        func cell(_ text: String) -> PCodeMarkdownTableCell { PCodeMarkdownTableCell(markdown: text, plainText: text) }
+        // Three wrapping columns fit the unindented prose width, so depth 0 stays on prose.
+        // At deeper nesting the remaining prose width shrinks below 3 * readableWidth + gaps,
+        // so naturalWidth must re-evaluate against the new indent even with the same revision.
+        let sentence = "The loader reads the file from disk and parses each record before it returns."
+        let table = PCodeMarkdownTable(
+            headers: (0..<3).map { cell("Col \($0)") },
+            alignments: Array(repeating: .natural, count: 3),
+            rows: [(0..<3).map { _ in cell(sentence) }])
+        let rootItem = PCodeTranscriptItem(id: "depth-tbl", payload: .table(table), spacingAfter: 10)
+        #expect(doc.naturalWidth(for: rootItem) == 0)
+        let nestedItem = rootItem.withDepth(12)
+        #expect(nestedItem.revision == rootItem.revision)
+        #expect(doc.naturalWidth(for: nestedItem) > 0)
     }
 
     @Test @MainActor func tableCellsOpenLinksAndSelectPartOfTheirText() throws {
@@ -8113,5 +8206,42 @@ private func nestedSplitSummary(_ blocks: [PCodeMarkdownBlock]) -> [String] {
         case .table:
             return "table"
         }
+    }
+}
+
+struct PCodeToolCardLineCountTests {
+    /// The previous `countLines`, kept as the reference the byte scan must match.
+    private static func referenceCountLines(_ raw: String) -> Int {
+        var s = raw[...]
+        if s.last?.isNewline == true { s = s.dropLast() }
+        guard !s.isEmpty else { return 0 }
+        return s.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+
+    @Test @MainActor func countLinesMatchesCharacterSplit() {
+        let samples = [
+            "", "\n", "a", "a\n", "a\n\n", "\n\na", "a\nb\nc", "a\r\nb\r\nc\r\n", "a\rb\nc",
+            "a\u{2028}b\nc", "é\nñ\n👍🏽\nx", "\r\n", "\r\n\n", "a\n\r\nb", "\u{85}a\nb\u{85}",
+            "x\n\u{301}y",
+        ]
+        for sample in samples {
+            #expect(PCodeToolCardView.countLines(sample) == Self.referenceCountLines(sample), "\(sample.debugDescription)")
+        }
+    }
+
+    @Test @MainActor func expandableLineCountMemoUpdatesWhenOutputChanges() {
+        func call(_ output: String) -> PCodePeekToolCall {
+            PCodePeekToolCall(
+                id: 987_654, name: "shell", detail: "stream", failed: false, elapsedSeconds: 1,
+                command: "make", output: output, isRunning: true)
+        }
+        let first = call("a\nb")
+        #expect(PCodeToolCardView.expandableLineCount(for: first) == 2)
+        #expect(PCodeToolCardView.expandableLineCount(for: first) == 2)
+        #expect(PCodeToolCardView.expandableLineCount(for: call("a\nb\nc")) == 3)
+        // Same length, different content still recounts.
+        #expect(PCodeToolCardView.expandableLineCount(for: call("a\nbcd")) == 2)
+        #expect(PCodeToolCardView.expandableLineCount(for: call("ab\nc\nd")) == 3)
+        #expect(PCodeToolCardView.expandableLineCount(for: call("line\n[j8 · exit 0 · 2.0s]")) == 1)
     }
 }
