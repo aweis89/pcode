@@ -9,19 +9,10 @@ enum PCodeStreamingPaceMode: String, CaseIterable, Equatable {
     case typed
     case off
 
-    /// Read `~/.config/pcode/preferences.json` as a local fallback (Python's default is `.rows`).
-    /// Live host sessions override this from session state when connected.
+    /// Read pcode's `preferences.json` (the same file `PCodePreferences.set` writes) as a local
+    /// fallback (Python's default is `.rows`). Live host sessions override this when connected.
     static func loadDefaultFromPreferences() -> PCodeStreamingPaceMode {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/pcode/preferences.json")
-        guard let data = try? Data(contentsOf: url),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let raw = json["paced_scrollback"] as? String,
-              let mode = PCodeStreamingPaceMode(rawValue: raw)
-        else {
-            return .rows
-        }
-        return mode
+        (PCodePreferences.load()["paced_scrollback"] as? String).flatMap(Self.init(rawValue:)) ?? .rows
     }
 }
 

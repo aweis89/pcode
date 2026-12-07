@@ -1120,7 +1120,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Speed multiplier applied to both reveal queue and smooth-scroll conveyor (`1.0` live / `4.0` fast replay).
     var streamingSpeedMultiplier: CGFloat = 1.0
     /// How the ink-sweep frontier line is drawn; pushed to each revealing text view.
-    var revealEffect: PCodeRevealEffect = PCodeTranscriptPreferences.shared.revealEffect {
+    /// Standalone views (tests) stay on `.feather`; `PCodeTranscriptScrollView` applies Settings.
+    var revealEffect: PCodeRevealEffect = .feather {
         didSet {
             guard revealEffect != oldValue else { return }
             syncRevealEffectState()
@@ -1132,6 +1133,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             syncRevealEffectState()
         }
     }
+    /// Whether curtain reveals (diffs, code, tools, and all blocks in Rows pace) get the effect too.
+    var revealEffectOnBlocks = false
+    /// Effect for curtain edges; rise never applies there (it would nudge a whole block).
+    var curtainRevealEffect: PCodeRevealEffect { revealEffectOnBlocks ? revealEffect : .feather }
     /// True while at least one settled block is still traversing the reveal queue.
     var hasActiveReveal: Bool { !revealQueue.isEmpty }
 
@@ -4823,7 +4828,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     rowView.setCurtainRevealProgress(nil)
                 case .curtain:
                     rowView.primaryTextView?.inkSweepFrontier = nil
-                    rowView.setCurtainRevealProgress(revealState.curtainProgress)
+                    rowView.setCurtainRevealProgress(
+                        revealState.curtainProgress, effect: curtainRevealEffect, params: revealEffectParams)
                 }
             } else {
                 rowView.primaryTextView?.inkSweepFrontier = nil
@@ -5827,7 +5833,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     applyRevealEffect(to: rowView.primaryTextView)
                     rowView.primaryTextView?.inkSweepFrontier = update.frontier
                 case .curtain:
-                    rowView.setCurtainRevealProgress(update.curtainProgress)
+                    rowView.setCurtainRevealProgress(
+                        update.curtainProgress, effect: curtainRevealEffect, params: revealEffectParams)
                 }
             }
         }
@@ -7142,6 +7149,9 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         if !allowsNoteDemotion {
             self.transcriptDocumentView.demoteNotes = false
         }
+        let revealPrefs = PCodeTranscriptPreferences.shared
+        self.transcriptDocumentView.revealEffect = revealPrefs.revealEffect
+        self.transcriptDocumentView.revealEffectOnBlocks = revealPrefs.revealEffectOnBlocks
         super.init(frame: .zero)
 
         hasVerticalScroller = true
@@ -7225,12 +7235,13 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             }
         let prefs = PCodeTranscriptPreferences.shared
         revealEffectCancellable = prefs.$revealBlurRise
-            .combineLatest(prefs.$revealEdgeTint)
+            .combineLatest(prefs.$revealEdgeTint, prefs.$revealEffectOnBlocks)
             .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] blur, tint in
+            .sink { [weak self] blur, tint, onBlocks in
                 guard let self, self.followsRevealEffectPreference else { return }
                 self.transcriptDocumentView.revealEffect = PCodeRevealEffect.from(blurRise: blur, edgeTint: tint)
+                self.transcriptDocumentView.revealEffectOnBlocks = onBlocks
             }
     }
 

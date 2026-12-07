@@ -26,8 +26,9 @@ protocol PCodeTranscriptRowHosting: NSView {
     var peekAnchorRect: CGRect? { get }
     /// Reset transient state (scroll offsets, in-flight tasks, copy flash, selection) before pooling.
     func resetForTranscriptReuse()
-    /// Apply a compositor-only top-to-bottom curtain reveal mask (`nil` = fully revealed, `0...1` = revealing).
-    func setCurtainRevealProgress(_ progress: CGFloat?)
+    /// Apply a compositor-only top-to-bottom curtain reveal mask (`nil` = fully revealed, `0...1` = revealing),
+    /// with the edge decorated per `effect` (blur and/or accent tint; rise does not apply to curtains).
+    func setCurtainRevealProgress(_ progress: CGFloat?, effect: PCodeRevealEffect, params: PCodeRevealEffectParams)
 }
 
 extension PCodeTranscriptRowHosting {
@@ -56,12 +57,18 @@ extension PCodeTranscriptRowHosting {
     }
 
     func setCurtainRevealProgress(_ progress: CGFloat?) {
+        setCurtainRevealProgress(progress, effect: .feather, params: PCodeRevealEffectParams())
+    }
+
+    func setCurtainRevealProgress(_ progress: CGFloat?, effect: PCodeRevealEffect, params: PCodeRevealEffectParams) {
         guard let layer else { return }
         guard let progress else {
-            if layer.mask != nil {
+            let edgeLayers = PCodeCurtainEdge.layers(in: layer)
+            if layer.mask != nil || !edgeLayers.isEmpty {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 layer.mask = nil
+                edgeLayers.forEach { $0.removeFromSuperlayer() }
                 CATransaction.commit()
             }
             return
@@ -103,7 +110,92 @@ extension PCodeTranscriptRowHosting {
             NSNumber(value: Double(solidEnd)),
             NSNumber(value: Double(lead)),
         ]
+        PCodeCurtainEdge.update(
+            in: self, layer: layer, effect: effect, params: params,
+            solidEndY: solidEnd * h, leadY: lead * h)
         CATransaction.commit()
+    }
+}
+
+/// Blur and accent-tint decorations riding a curtain reveal's soft edge. Both are sublayers of
+/// the row's layer, so the curtain mask fades them with the edge; both are removed when the
+/// reveal completes. Coordinates match the mask: y grows downward from the row's top.
+enum PCodeCurtainEdge {
+    static let blurName = "pcode.curtain.blur"
+    static let tintName = "pcode.curtain.tint"
+
+    static func layers(in layer: CALayer) -> [CALayer] {
+        (layer.sublayers ?? []).filter { $0.name == blurName || $0.name == tintName }
+    }
+
+    /// Call inside a `CATransaction` with actions disabled.
+    static func update(
+        in view: NSView, layer: CALayer, effect: PCodeRevealEffect, params: PCodeRevealEffectParams,
+        solidEndY: CGFloat, leadY: CGFloat
+    ) {
+        let wantsBlur = (effect == .blurRise || effect == .blurRiseTint) && params.blurRadius > 0
+        let wantsTint = effect.usesTint && params.tintStrength > 0
+        let width = layer.bounds.width
+        let height = layer.bounds.height
+        // `solidEndY`/`leadY` count from the row's top like the mask; sublayer frames may not.
+        let topDown = layer.contentsAreFlipped()
+        func band(top: CGFloat, height bandHeight: CGFloat) -> CGRect {
+            CGRect(x: 0, y: topDown ? top : height - top - bandHeight, width: width, height: bandHeight)
+        }
+
+        // Blur the edge band plus a stretch above it, sharpening upward, so rows come into focus
+        // as the curtain passes.
+        let blurLayer = sublayer(named: blurName, in: layer, create: wantsBlur)
+        if let blurLayer {
+            if !view.layerUsesCoreImageFilters { view.layerUsesCoreImageFilters = true }
+            let top = max(0, solidEndY - 24)
+            blurLayer.frame = band(top: top, height: max(1, leadY - top))
+            if blurLayer.backgroundFilters == nil,
+               let blur = CIFilter(name: "CIGaussianBlur")
+            {
+                blur.setValue(params.blurRadius * 0.8, forKey: kCIInputRadiusKey)
+                blurLayer.backgroundFilters = [blur]
+            } else {
+                blurLayer.setValue(params.blurRadius * 0.8, forKeyPath: "backgroundFilters.CIGaussianBlur.inputRadius")
+            }
+            let fade = (blurLayer.mask as? CAGradientLayer) ?? {
+                let g = CAGradientLayer()
+                g.colors = [CGColor(gray: 1, alpha: 0), CGColor(gray: 1, alpha: 1)]
+                g.startPoint = CGPoint(x: 0.5, y: 0)
+                g.endPoint = CGPoint(x: 0.5, y: 1)
+                blurLayer.mask = g
+                return g
+            }()
+            fade.frame = blurLayer.bounds
+        }
+
+        // Accent wash across the soft edge, strongest at the leading row.
+        let tintLayer = sublayer(named: tintName, in: layer, create: wantsTint) as? CAGradientLayer
+        if let tintLayer {
+            let tintHeight = max(1, leadY - solidEndY) + 18
+            tintLayer.frame = band(top: max(0, leadY - tintHeight), height: tintHeight)
+            let peak = min(1, max(0, params.tintStrength)) * 0.32
+            let tint = params.tintColor.usingColorSpace(.sRGB) ?? .systemBlue
+            tintLayer.colors = [tint.withAlphaComponent(0).cgColor, tint.withAlphaComponent(peak).cgColor]
+            tintLayer.startPoint = CGPoint(x: 0.5, y: 0)
+            tintLayer.endPoint = CGPoint(x: 0.5, y: 1)
+        }
+    }
+
+    /// The named decoration sublayer, created on top of the row's content when `create`, removed otherwise.
+    private static func sublayer(named name: String, in layer: CALayer, create: Bool) -> CALayer? {
+        let existing = layer.sublayers?.first { $0.name == name }
+        guard create else {
+            existing?.removeFromSuperlayer()
+            return nil
+        }
+        if let existing { return existing }
+        let created: CALayer = name == tintName ? CAGradientLayer() : CALayer()
+        created.name = name
+        created.zPosition = 100
+        created.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "colors": NSNull()]
+        layer.addSublayer(created)
+        return created
     }
 }
 

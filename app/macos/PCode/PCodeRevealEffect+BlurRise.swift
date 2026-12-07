@@ -47,7 +47,11 @@ extension PCodeRevealEffectRenderer {
         guard let capture = BandCapture(fragment: l.fragment, origin: l.fragmentFrame.origin,
                                         clip: captureRect, pad: pad, scale: scale, sigmaPx: sigmaPx)
         else {
+            // Step 1 already drew the run left of the band; feather only the band itself.
+            context.saveGState()
+            context.clip(to: CGRect(x: bandStart, y: lineRect.minY, width: clipRight - bandStart, height: lineRect.height))
             drawFeather(l)
+            context.restoreGState()
             return
         }
 

@@ -104,6 +104,7 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
         let doc = scrollView.transcriptDocumentView
         panes[effect] = PaneEntry(scrollView: scrollView, doc: doc)
         doc.paceMode = .typed
+        doc.revealEffectOnBlocks = true
         doc.revealEffect = effect
         doc.revealEffectParams = params
         doc.streamingSpeedMultiplier = CGFloat(revealSpeed)

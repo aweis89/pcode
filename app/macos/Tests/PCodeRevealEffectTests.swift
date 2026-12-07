@@ -29,6 +29,27 @@ struct PCodeRevealEffectTests {
         prefs.revealEdgeTint = true
         let reloaded = PCodeTranscriptPreferences(defaults: defaults)
         #expect(reloaded.revealEffect == .blurRiseTint)
+        #expect(reloaded.revealEffectOnBlocks == false)
+    }
+
+    @Test @MainActor func curtainEdgeAddsDecorationsPerEffectAndClearsThem() {
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        view.wantsLayer = true
+        let layer = view.layer!
+        func names() -> Set<String> { Set(PCodeCurtainEdge.layers(in: layer).compactMap(\.name)) }
+        let params = PCodeRevealEffectParams()
+
+        PCodeCurtainEdge.update(in: view, layer: layer, effect: .feather, params: params, solidEndY: 50, leadY: 80)
+        #expect(names().isEmpty)
+        PCodeCurtainEdge.update(in: view, layer: layer, effect: .blurRiseTint, params: params, solidEndY: 50, leadY: 80)
+        #expect(names() == [PCodeCurtainEdge.blurName, PCodeCurtainEdge.tintName])
+        // The decorations stop at the curtain's leading edge.
+        for edge in PCodeCurtainEdge.layers(in: layer) {
+            let bottomFromTop = layer.contentsAreFlipped() ? edge.frame.maxY : 200 - edge.frame.minY
+            #expect(bottomFromTop <= 80.5)
+        }
+        PCodeCurtainEdge.update(in: view, layer: layer, effect: .edgeTint, params: params, solidEndY: 60, leadY: 90)
+        #expect(names() == [PCodeCurtainEdge.tintName])
     }
 
     @Test func settleWidthRespectsMinimumAndExtendsForEdgeTint() {

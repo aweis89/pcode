@@ -457,6 +457,7 @@ struct PCodeSettingsView: View {
             keepAwake.start()
             keepAwake.refreshPowerSource()
             sandboxDefaultOn = PCodeSandboxState.fromPreferences().defaultEnabled
+            streamingPace = PCodeStreamingPaceMode.loadDefaultFromPreferences()
             conductorModel = PCodeConductor.loadModel()
             conductorEffort = PCodeConductor.loadEffort()
             conductorScope = PCodeConductor.loadScope()
@@ -571,7 +572,8 @@ struct PCodeSettingsView: View {
             .pickerStyle(.segmented)
             .fixedSize()
 
-            let effectsEnabled = streamingPace == .typed
+            let effectsEnabled = streamingPace != .off
+            let anyEffect = transcriptPrefs.revealBlurRise || transcriptPrefs.revealEdgeTint
             Toggle("Blur and rise", isOn: $transcriptPrefs.revealBlurRise)
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -580,11 +582,13 @@ struct PCodeSettingsView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .disabled(!effectsEnabled)
+            Toggle("Also on diffs, code and tool output", isOn: $transcriptPrefs.revealEffectOnBlocks)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(!effectsEnabled || !anyEffect)
 
             HStack(spacing: 8) {
-                Text(effectsEnabled
-                    ? "New prose sharpens and lifts into place, or glows in your accent colour, as it types out. Turn both on to combine them."
-                    : "The effects need Typed pace, which types prose out instead of rolling whole blocks in. Pace changes apply to sessions opened afterwards.")
+                Text(revealCaption)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -594,6 +598,17 @@ struct PCodeSettingsView: View {
                 .controlSize(.small)
                 .help(PCodeRevealPlaygroundMenu.title)
             }
+        }
+    }
+
+    private var revealCaption: String {
+        switch streamingPace {
+        case .off:
+            return "Blocks appear at once, so there is nothing to animate. Pace changes apply to sessions opened afterwards."
+        case .typed:
+            return "Prose sharpens and lifts into place, or glows in your accent colour, as it types out. Turn both on to combine them."
+        case .rows:
+            return "Rows rolls whole blocks in, so the effects show only with “Also on diffs” on. Typed adds them to prose as it types out."
         }
     }
 

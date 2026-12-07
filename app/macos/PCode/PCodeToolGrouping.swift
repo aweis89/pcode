@@ -90,6 +90,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
         static let promptStyle = "PCodeTranscriptPromptStyle"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
         static let revealEdgeTint = "PCodeTranscriptRevealEdgeTint"
+        static let revealEffectOnBlocks = "PCodeTranscriptRevealEffectOnBlocks"
     }
 
     private let defaults: UserDefaults
@@ -136,6 +137,14 @@ final class PCodeTranscriptPreferences: ObservableObject {
         }
     }
 
+    /// Diffs, code blocks and tool output (everything revealed by the curtain) get blur/tint too.
+    @Published var revealEffectOnBlocks: Bool {
+        didSet {
+            guard revealEffectOnBlocks != oldValue else { return }
+            defaults.set(revealEffectOnBlocks, forKey: Keys.revealEffectOnBlocks)
+        }
+    }
+
     /// The reveal effect the two toggles select (both on combine).
     var revealEffect: PCodeRevealEffect {
         PCodeRevealEffect.from(blurRise: revealBlurRise, edgeTint: revealEdgeTint)
@@ -145,6 +154,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
         self.defaults = defaults
         self.revealBlurRise = defaults.bool(forKey: Keys.revealBlurRise)
         self.revealEdgeTint = defaults.bool(forKey: Keys.revealEdgeTint)
+        self.revealEffectOnBlocks = defaults.bool(forKey: Keys.revealEffectOnBlocks)
         if defaults.object(forKey: Keys.groupTools) == nil {
             self.groupTools = true
         } else {
