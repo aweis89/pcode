@@ -1389,6 +1389,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             let activity: Activity
             let failureReason: String?
         }
+        var previousActivity: Activity? = nil
         progressSubscription = composer.$state
             .combineLatest(composer.$connection, composer.$pendingApproval)
             .map { state, connection, pendingApproval -> ComposerSignal in
@@ -1419,11 +1420,20 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             .removeDuplicates()
             .sink { [weak self] signal in
                 guard let self else { return }
-                if signal.failureReason != self.liveFailureReason {
+                let reasonChanged = signal.failureReason != self.liveFailureReason
+                if reasonChanged {
                     self.liveFailureReason = signal.failureReason
-                    // A new failure (or clearing a failure on Reopen) resets manual dismissal.
+                }
+                // A new failure (or leaving `.failed`, e.g. on Reopen or a new turn) resets
+                // manual dismissal, while clearing an auth-specific reason on `/model` while
+                // staying `.failed` preserves the dismissal.
+                if signal.activity != .failed
+                    || previousActivity != .failed
+                    || (reasonChanged && signal.failureReason != nil)
+                {
                     self.paneErrorDismissed = false
                 }
+                previousActivity = signal.activity
                 self.resolver.setOSCActivity(signal.activity)
                 self.resolve()
             }
@@ -7035,6 +7045,7 @@ final class PCodeWorkspace: ObservableObject {
             pane.paneErrorDismissed = acknowledged
             if acknowledged {
                 pane.dismissFailure()
+                pane.composer?.dismissAuthRetry()
             } else {
                 pane.restoreFailure()
             }

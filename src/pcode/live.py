@@ -1465,34 +1465,40 @@ class AgentRuntime:
                                 continue
                     # Google Cloud ADC credentials cached in memory go stale once
                     # the user reauthenticates on disk (`gcloud auth application-default login`).
-                    # Always clear cached credentials on `RefreshError` so a later
-                    # `/continue` reads fresh ADC, and retry immediately once when
-                    # disk credentials changed since the client loaded them.
-                    if (
-                        not reloaded_auth
-                        and not self.recovery_blocked
-                        and not self.context.checkpoint.emitted_output
-                    ):
-                        from pcode.google_cloud_login import (
-                            is_google_refresh_error,
-                            reset_google_cloud_credentials,
-                        )
+                    # Always clear cached credentials on `RefreshError` (even after
+                    # earlier steps emitted output) so a later `/continue` reads fresh
+                    # ADC, and retry immediately once when disk credentials changed
+                    # before any output was emitted.
+                    from pcode.google_cloud_login import (
+                        is_google_refresh_error,
+                        reset_google_cloud_credentials,
+                    )
 
-                        if is_google_refresh_error(error):
-                            targets: list[object] = [self.agent.model]
-                            if chosen and chosen.model:
-                                targets.append(chosen.model.model)
-                            found_gc, should_retry_gc = reset_google_cloud_credentials(targets)
+                    if is_google_refresh_error(error):
+                        active_target = (
+                            chosen.model.model if chosen and chosen.model else self.agent.model
+                        )
+                        found_gc, should_retry_gc = reset_google_cloud_credentials(active_target)
+                        if chosen and chosen.model:
+                            # Clear the session model's cache too without letting its stamp
+                            # trigger a retry on a freshly resolved borrowed turn model.
+                            reset_google_cloud_credentials(self.agent.model)
+                        if (
+                            not reloaded_auth
+                            and not self.recovery_blocked
+                            and not self.context.checkpoint.emitted_output
+                            and found_gc
+                            and should_retry_gc
+                        ):
                             reloaded_auth = True
-                            if found_gc and should_retry_gc:
-                                if self.context.checkpoint.messages is not None:
-                                    send = None
-                                continue_kind = "checkpoint" if send is None else "retry"
-                                self.retry_notice(
-                                    "Google Cloud credentials updated on disk; "
-                                    "reloading and retrying…"
-                                )
-                                continue
+                            if self.context.checkpoint.messages is not None:
+                                send = None
+                            continue_kind = "checkpoint" if send is None else "retry"
+                            self.retry_notice(
+                                "Google Cloud credentials updated on disk; reloading and retrying…"
+                            )
+                            continue
+                        reloaded_auth = True
                     # Failover across explicit fallback chains, wildcard account
                     # profiles, or the active profile's rate-limit backups before
                     # partial output is emitted (or on stream-start/auth errors).

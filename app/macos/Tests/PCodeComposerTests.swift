@@ -1433,7 +1433,18 @@ struct PCodeComposerTests {
         #expect(session.state.failedAuthProvider == "google-cloud")
         #expect(pane.liveFailureReason == "Google Cloud sign-in expired")
 
+        // Dismissing the auth failure and then clearing `failed_auth_provider` while still
+        // `.failed` (e.g. after switching models with `/model`) must not resurrect the banner.
+        pane.paneErrorDismissed = true
+        session.receive("state", [[
+            "failed_auth_provider": "",
+        ]], [:])
+        #expect(session.state.failedAuthProvider.isEmpty)
+        #expect(pane.liveFailureReason == nil)
+        #expect(pane.paneErrorDismissed == true)
+
         session.receive("conversation_reset", [], [:])
         #expect(session.state.failedAuthProvider.isEmpty)
+        #expect(session.state.turnOutcome.isEmpty)
     }
 }

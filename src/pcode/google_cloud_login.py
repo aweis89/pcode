@@ -15,10 +15,12 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 
 from pcode.auth import LoginError
@@ -38,11 +40,8 @@ def remote_session() -> bool:
     return any(os.environ.get(name) for name in REMOTE_VARIABLES)
 
 
-def adc_credentials_path() -> Path:
-    """Path to the active Google Application Default Credentials file."""
-    explicit = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
-    if explicit:
-        return Path(explicit).expanduser()
+def gcloud_adc_credentials_path() -> Path:
+    """Path where `gcloud auth application-default login` writes credentials."""
     config_dir = os.environ.get("CLOUDSDK_CONFIG", "").strip()
     if config_dir:
         return Path(config_dir).expanduser() / "application_default_credentials.json"
@@ -51,6 +50,29 @@ def adc_credentials_path() -> Path:
         if appdata:
             return Path(appdata) / "gcloud" / "application_default_credentials.json"
     return Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
+
+
+def explicit_adc_override() -> Path | None:
+    """Return `$GOOGLE_APPLICATION_CREDENTIALS` when it overrides gcloud's ADC file."""
+    explicit = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    if not explicit:
+        return None
+    explicit_path = Path(explicit).expanduser()
+    try:
+        if explicit_path.resolve() == gcloud_adc_credentials_path().resolve():
+            return None
+    except OSError:
+        if explicit_path == gcloud_adc_credentials_path():
+            return None
+    return explicit_path
+
+
+def adc_credentials_path() -> Path:
+    """Path to the active Google Application Default Credentials file."""
+    explicit = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    return gcloud_adc_credentials_path()
 
 
 def adc_file_stamp(path: Path | None = None) -> tuple[int, int] | None:
@@ -68,7 +90,7 @@ def adc_file_stamp(path: Path | None = None) -> tuple[int, int] | None:
 def manual_login_command() -> str:
     config_dir = os.environ.get("CLOUDSDK_CONFIG", "").strip()
     if config_dir:
-        return f"CLOUDSDK_CONFIG={config_dir} gcloud auth application-default login"
+        return f"CLOUDSDK_CONFIG={shlex.quote(config_dir)} gcloud auth application-default login"
     return "gcloud auth application-default login"
 
 
@@ -155,6 +177,8 @@ def reset_google_cloud_credentials(target, *, force_retry: bool = False) -> tupl
         had_cached = getattr(api_client, "_credentials", None) is not None
         if hasattr(api_client, "_credentials"):
             api_client._credentials = None  # type: ignore[attr-defined]
+        if hasattr(api_client, "_authorized_session"):
+            api_client._authorized_session = None  # type: ignore[attr-defined]
         prev = getattr(api_client, "_pcode_adc_stamp", _UNSET)
         api_client._pcode_adc_stamp = current  # type: ignore[attr-defined]
         if force_retry:
@@ -174,6 +198,12 @@ async def google_cloud_login(
     timeout: float = LOGIN_TIMEOUT_SECONDS,
 ) -> None:
     """Run `gcloud auth application-default login` so pcode never handles OAuth tokens."""
+    if (override := explicit_adc_override()) is not None:
+        raise LoginError(
+            f"GOOGLE_APPLICATION_CREDENTIALS is set to {override}, which overrides "
+            "`gcloud auth application-default login`. Unset GOOGLE_APPLICATION_CREDENTIALS "
+            "or refresh that credentials file, then retry."
+        )
     exe = executable or shutil.which("gcloud")
     if exe is None:
         raise LoginError(
@@ -208,11 +238,9 @@ async def google_cloud_login(
                     notify(line)
             code = await process.wait()
     except TimeoutError:
-        await _stop(process)
         raise LoginError(f"Google Cloud sign-in timed out. Run {RETRY} to try again.") from None
-    except asyncio.CancelledError:
+    finally:
         await _stop(process)
-        raise
     if code != 0:
         raise LoginError(
             f"Google Cloud sign-in did not complete (exit {code}). "
@@ -223,9 +251,15 @@ async def google_cloud_login(
 async def _stop(process: asyncio.subprocess.Process) -> None:
     if process.returncode is not None:
         return
-    process.terminate()
+    with suppress(ProcessLookupError):
+        process.terminate()
     try:
         await asyncio.wait_for(process.wait(), timeout=2.0)
     except TimeoutError:
-        process.kill()
+        with suppress(ProcessLookupError):
+            process.kill()
         await process.wait()
+    except asyncio.CancelledError:
+        with suppress(ProcessLookupError):
+            process.kill()
+        raise

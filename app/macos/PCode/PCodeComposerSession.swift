@@ -882,6 +882,7 @@ final class PCodeComposerSession: ObservableObject {
         let welcomeFallback = (welcomeSession?["rate_limit_fallback_from"] as? String) ?? ""
         if let welcomeSession { applySessionState(welcomeSession) }
         var next = state
+        next.failedAuthProvider = ""
         if let activity = welcome["activity"] as? [String: Any] { next.applyActivity(activity) }
         let welcomePlan = PCodePlanItem.decode(welcome["plan"])
         if !welcomePlan.isEmpty || !next.startupPending {
@@ -1091,6 +1092,7 @@ final class PCodeComposerSession: ObservableObject {
             planCardPinned = false
             var next = state
             next.sessionID = ""
+            next.turnOutcome = ""
             next.failedAuthProvider = ""
             next.plan = []
             next.context = ""

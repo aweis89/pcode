@@ -1407,7 +1407,6 @@ private struct PCodeTurnFailureNotice: View {
                         }),
                         ("Continue", { session.sendSessionCommand("/continue") }),
                         ("Dismiss", {
-                            session.dismissAuthRetry()
                             workspace.setErrorAcknowledged(true, row: .pane(pane))
                         }),
                     ])

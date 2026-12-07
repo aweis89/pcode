@@ -224,7 +224,7 @@ AUTH_WATCH_MAX_SECONDS = 1800.0
 
 def reauth_provider_for_error(error: BaseException, model_spec: str | None) -> str | None:
     """Return the `/login` target that can resolve `error`, or `None`."""
-    from pcode.accounts import _is_mcp_error, base_provider, parse_model_spec
+    from pcode.accounts import _is_mcp_error, parse_model_spec
     from pcode.auth import LoginError
     from pcode.claude_sdk import failure_hint
     from pcode.diagnostics import error_details
@@ -238,30 +238,44 @@ def reauth_provider_for_error(error: BaseException, model_spec: str | None) -> s
     hint = failure_hint(error)
     if hint and "/login claude" in hint:
         return "claude"
+    sources = set(login_sources())
+    parsed = parse_model_spec(model_spec) if model_spec else None
+
+    def _spec_target() -> str | None:
+        if parsed is None:
+            return None
+        if parsed.provider == "openai-codex" and parsed.profile and not parsed.is_wildcard:
+            return f"openai-codex@{parsed.profile}"
+        if parsed.provider in sources:
+            return parsed.provider
+        return None
+
     name = type(error).__name__
     if name == "CredentialsRefreshError" or (
         name == "UserError" and "Codex CLI credentials" in str(error)
     ):
-        if model_spec:
-            parsed = parse_model_spec(model_spec)
-            if parsed.provider == "openai-codex" and parsed.profile and not parsed.is_wildcard:
-                return f"openai-codex@{parsed.profile}"
+        if (
+            parsed is not None
+            and parsed.provider == "openai-codex"
+            and parsed.profile
+            and not parsed.is_wildcard
+        ):
+            return f"openai-codex@{parsed.profile}"
         return "openai-codex"
-    sources = set(login_sources())
-    current = base_provider(model_spec or "")
-    if current not in sources:
+    target = _spec_target()
+    if target is None:
         return None
     if isinstance(error, LoginError):
-        return current
+        return target
     detail = error_details(error)
     while detail:
         if detail.get("status") == 401:
-            return current
+            return target
         dtype = detail.get("type", "")
         if dtype in {"AuthenticationError", "LoginError"} or (
             "Credential" in dtype or "Authentication" in dtype
         ):
-            return current
+            return target
         detail = detail.get("cause", detail.get("context", {}))
     return None
 
@@ -2029,10 +2043,26 @@ class SessionController:
             return False
         if failed_provider == login_source:
             return True
-        from pcode.accounts import base_provider
+        from pcode.accounts import account_provider
 
-        return "@" not in failed_provider and base_provider(failed_provider) == base_provider(
-            login_source
+        failed_base, failed_sep, _ = failed_provider.partition("@")
+        if failed_sep:
+            return False
+        login_base, _, _ = login_source.partition("@")
+        norm_failed = account_provider(failed_base)
+        norm_login = account_provider(login_base)
+        return bool(norm_failed) and norm_failed == norm_login
+
+    def _can_auto_continue_auth(self, login_source: str | None) -> bool:
+        return (
+            not self.closing()
+            and self.running
+            and self.activity.turn_outcome == "failed"
+            and self._auth_provider_matches(self.activity.failed_auth_provider, login_source)
+            and not self.working()
+            and not self.activity.queued_prompts
+            and not self.commands_pending
+            and self.login_task is None
         )
 
     def _start_auth_watch(self, provider: str) -> None:
@@ -2059,36 +2089,21 @@ class SessionController:
         try:
             while loop.time() < deadline:
                 await asyncio.sleep(AUTH_WATCH_POLL_SECONDS)
-                if (
-                    self.closing()
-                    or not self.running
-                    or self.activity.turn_outcome != "failed"
-                    or self.activity.failed_auth_provider != "google-cloud"
-                    or self.working()
-                    or self.activity.queued_prompts
-                    or self.login_task is not None
-                ):
+                if not self._can_auto_continue_auth("google-cloud"):
                     return
                 current = adc_file_stamp()
                 if current is None or current == initial_stamp:
                     continue
                 if AUTH_WATCH_SETTLE_SECONDS > 0:
                     await asyncio.sleep(AUTH_WATCH_SETTLE_SECONDS)
-                if (
-                    self.closing()
-                    or not self.running
-                    or self.activity.turn_outcome != "failed"
-                    or self.activity.failed_auth_provider != "google-cloud"
-                    or self.working()
-                    or self.activity.queued_prompts
-                    or self.login_task is not None
-                    or adc_file_stamp() is None
-                ):
+                if not self._can_auto_continue_auth("google-cloud") or adc_file_stamp() is None:
                     return
                 agent = getattr(self.runtime, "agent", None)
                 if agent is not None:
                     reset_google_cloud_credentials(agent.model)
                 await self.refresh_live_model_async(changed_provider="google-cloud")
+                if not self._can_auto_continue_auth("google-cloud"):
+                    return
                 self._auto_continue_after_auth(
                     "Google Cloud credentials refreshed; continuing from the last checkpoint…"
                 )
@@ -2396,6 +2411,7 @@ class SessionController:
         # Taken here, not in the task: a Ctrl+C landing before the task's first
         # step must still consume the request, or the next command would rerun it.
         source, self.login_requested = self.login_requested, None
+        had_auth_watch = self._auth_watch_task is not None and not self._auth_watch_task.done()
         self._cancel_auth_watch()
         if self.login_task is not None:
             # Both flows wait on a browser, and Codex's on a fixed local port.
@@ -2438,16 +2454,13 @@ class SessionController:
                 self.view.command_finished()
             self.login_task = None
             self.refresh_busy()
+        continued = False
         if not task.cancelled():
             succeeded = bool(task.result())
-            if (
-                succeeded
-                and should_auto_continue
-                and self.activity.turn_outcome == "failed"
-                and not self.working()
-                and not self.activity.queued_prompts
-            ):
-                self._auto_continue_after_auth()
+            if succeeded and should_auto_continue and self._can_auto_continue_auth(source):
+                continued = self._auto_continue_after_auth()
+        if not continued and had_auth_watch and self._can_auto_continue_auth("google-cloud"):
+            self._start_auth_watch("google-cloud")
 
     def _login_finished(self, task: asyncio.Task) -> None:
         """A sign-in that ran beside other work ended: nothing awaits it to settle it."""
@@ -2807,7 +2820,8 @@ class SessionController:
         self.activity.finish_prompt(outcome)
         self.activity.turn_outcome = outcome
         if failure is not None:
-            auth_provider = reauth_provider_for_error(failure, self.model) or ""
+            turn_model = chosen.model if chosen is not None and chosen.model else self.model
+            auth_provider = reauth_provider_for_error(failure, turn_model) or ""
             self.activity.failed_auth_provider = auth_provider
             if auth_provider == "google-cloud":
                 self._start_auth_watch(auth_provider)

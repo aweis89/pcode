@@ -423,3 +423,109 @@ def test_dismiss_auth_retry_cancels_watcher(monkeypatch, tmp_path):
 
     asyncio.run(run())
     assert controller.activity.queued_modes == []
+
+
+def test_auth_provider_matching_rejects_unrelated_providers():
+    assert SessionController._auth_provider_matches("google-cloud", "google-cloud") is True
+    assert SessionController._auth_provider_matches("google-cloud", "claude") is False
+    assert SessionController._auth_provider_matches("google-cloud", "openai-codex") is False
+    assert SessionController._auth_provider_matches("openai-codex@work", "openai-codex") is False
+    assert (
+        SessionController._auth_provider_matches("openai-codex@work", "openai-codex@work") is True
+    )
+    assert SessionController._auth_provider_matches("openai-codex", "openai-codex@work") is True
+
+
+def test_reauth_provider_preserves_codex_profile_on_401():
+    class AuthenticationError(Exception):
+        status_code = 401
+
+    assert (
+        reauth_provider_for_error(AuthenticationError("bad token"), "openai-codex@work:gpt-5")
+        == "openai-codex@work"
+    )
+    assert (
+        reauth_provider_for_error(AuthenticationError("bad token"), "claude:claude-sonnet-4-6")
+        == "claude"
+    )
+
+
+def test_google_cloud_login_rejects_explicit_adc_override(monkeypatch, tmp_path):
+    other = tmp_path / "service-account.json"
+    other.write_text('{"type": "service_account"}')
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(other))
+    with pytest.raises(LoginError, match="GOOGLE_APPLICATION_CREDENTIALS"):
+        asyncio.run(gcl.google_cloud_login(lambda _: None, "/usr/bin/true"))
+
+
+def test_manual_login_command_quotes_config_dir(monkeypatch, tmp_path):
+    spaced = tmp_path / "my gcloud dir"
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(spaced))
+    cmd = gcl.manual_login_command()
+    assert f"CLOUDSDK_CONFIG='{spaced}'" in cmd
+
+
+def test_runtime_clears_credentials_even_after_emitted_output(tmp_path):
+    adc = gcl.adc_credentials_path()
+    _write_adc(adc, '{"v": 1}', mtime_ns=1_000_000_000)
+
+    api_client = FakeApiClient(credentials=object())
+    calls = 0
+
+    async def fake_stream(messages, info):
+        nonlocal calls
+        calls += 1
+        yield "partial output"
+        _write_adc(adc, '{"v": 2}', mtime_ns=2_000_000_000)
+        raise RefreshError("Reauthentication is needed")
+
+    class GoogleCloudFunctionModel(FunctionModel):
+        @property
+        def provider(self):
+            return FakeGoogleCloudProvider(api_client)
+
+    model = GoogleCloudFunctionModel(stream_function=fake_stream)
+    gcl.mark_google_cloud_adc_stamp(model)
+    runtime = AgentRuntime(Agent(model))
+
+    async def run():
+        async for _ in runtime.stream("hello"):
+            pass
+
+    with pytest.raises(RefreshError):
+        asyncio.run(run())
+    # Never replays after emitting output, yet still purges cached credentials for `/continue`.
+    assert calls == 1
+    assert api_client._credentials is None
+
+
+def test_failed_login_restarts_google_cloud_auth_watcher(monkeypatch, tmp_path):
+    adc = gcl.adc_credentials_path()
+    _write_adc(adc, '{"v": 1}', mtime_ns=1_000_000_000)
+    monkeypatch.setattr(ctrl_mod, "AUTH_WATCH_POLL_SECONDS", 10.0)
+
+    controller, _ = _make_controller(tmp_path)
+    controller.activity.turn_outcome = "failed"
+    controller.activity.failed_auth_provider = "google-cloud"
+
+    async def failing_login(notify, executable=None, *, timeout=300.0):
+        raise LoginError("failed")
+
+    monkeypatch.setattr(gcl, "google_cloud_login", failing_login)
+
+    async def run():
+        controller._start_auth_watch("google-cloud")
+        first_watcher = controller._auth_watch_task
+        assert first_watcher is not None
+        controller.login_requested = "google-cloud"
+        await controller.perform_login()
+        assert controller._auth_watch_task is not None
+        assert controller._auth_watch_task is not first_watcher
+        controller._cancel_auth_watch()
+
+    asyncio.run(run())
+
+
+def test_host_intent_dismiss_auth_retry_registered():
+    assert "dismiss_auth_retry" in ctrl_mod.INTENTS
+    assert "failed_auth_provider" in ctrl_mod.SESSION_FIELDS
