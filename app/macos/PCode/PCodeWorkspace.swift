@@ -1163,6 +1163,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let browserStore: PCodeInspectorBrowserStore
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
     var debugActivityTimer: Timer?
+    /// The history the stores above were last rebuilt from (`applyInspectorEvent`).
+    var inspectorHistory = PCodeInspectorHistoryWatermark()
     /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript
     /// to a turn. False when the transcript has no such turn (yet).
     var onScrollToTurn: ((String) -> Bool)?
@@ -1197,6 +1199,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             if rateLimitFallbackFrom != fallbackFrom { rateLimitFallbackFrom = fallbackFrom }
             if modelEffort != effort { modelEffort = effort }
             if contextUsage != context { contextUsage = context }
+            return
+        }
+        guard inspectorHistory.shouldApply(event, sessionID: sessionID) else {
+            // The tree rereads every branch from disk (off the main thread) on `.history`,
+            // which can hold branches the active history doesn't show: keep doing that.
+            treeStore.apply(event)
             return
         }
         changesStore.apply(event)
@@ -7895,6 +7903,7 @@ final class PCodeWorkspace: ObservableObject {
             cancelDwell()
         }
         panes.remove(at: index)
+        PCodeParkedTranscripts.shared.remove(pane)
         let shouldStopHost = stopHost && !restarting
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
         let sessionID = pane.sessionID

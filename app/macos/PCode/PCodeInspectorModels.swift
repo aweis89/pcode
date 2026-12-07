@@ -1110,3 +1110,40 @@ final class PCodeInspectorState: ObservableObject {
         }
     }
 }
+
+/// The whole `.history` a session pane's inspector stores were last rebuilt from, so the
+/// same history arriving again costs nothing. Showing a pane again draws its journal
+/// from disk and then hears the host's welcome, and each used to re-ingest the entire
+/// journal into every store (diff parsing included) though nothing had changed.
+///
+/// Only an identical history is skipped: every store rebuilds `.history` by resetting and
+/// replaying with history semantics (settling whatever it leaves running), which applying
+/// just a new suffix would not reproduce, so a longer history replays in full.
+struct PCodeInspectorHistoryWatermark {
+    private var sessionID: String?
+    private var events: [PCodeHostEvent]?
+
+    /// Whether the stores must ingest `event`, noting what they hold once they have.
+    mutating func shouldApply(_ event: PCodeHostEvent, sessionID: String?) -> Bool {
+        switch event {
+        case .history(let history):
+            // `==` on arrays sharing storage (the cached disk journal) is a pointer check.
+            if let events, self.sessionID == sessionID, events == history { return false }
+            self.sessionID = sessionID
+            events = history
+            return true
+        case .sessionState, .sessionMetadata:
+            // Busy and model details: no store's history rebuild reads or resets them.
+            return true
+        default:
+            // Anything else may change what a store holds beyond that history.
+            events = nil
+            return true
+        }
+    }
+
+    /// Something rebuilt the stores outside `shouldApply` (a debug activity feed).
+    mutating func invalidate() {
+        events = nil
+    }
+}
