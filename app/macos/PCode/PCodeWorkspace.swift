@@ -7862,6 +7862,11 @@ final class PCodeWorkspace: ObservableObject {
                 }
                 return
             }
+            // Likewise an open inspector hidden behind `/btw`: ⌘I brings it back.
+            if pane.inspectorState.isOpen, pane.composer?.btwDrawer.isOpen == true {
+                pane.inspectorState.reveal()
+                return
+            }
             pane.inspectorState.toggle()
         }
     }

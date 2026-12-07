@@ -914,6 +914,15 @@ final class PCodeInspectorState: ObservableObject {
         }
     }
     @Published var isExpanded: Bool = false
+    /// Bumped by every request to show the inspector (`reveal()`), even when it's already
+    /// open, so a panel hiding it (the `/btw` card) can step aside.
+    @Published private(set) var revealToken = 0
+
+    /// Show the inspector. Every open path comes through here rather than setting `isOpen`.
+    func reveal() {
+        isOpen = true
+        revealToken &+= 1
+    }
     @Published var followAgent: Bool = true
     @Published var splitFraction: CGFloat = PCodeInspectorState.defaultSplitFraction
     @Published var focusedFilePath: String?
@@ -976,7 +985,7 @@ final class PCodeInspectorState: ObservableObject {
     /// and the `open…` helpers instead, and leave the default alone.
     func setOpenByUser(_ open: Bool) {
         if open {
-            isOpen = true
+            reveal()
         } else {
             close()
         }
@@ -989,7 +998,7 @@ final class PCodeInspectorState: ObservableObject {
     }
 
     func toggleExpanded() {
-        if !isOpen { isOpen = true }
+        reveal()
         isExpanded.toggle()
     }
 
@@ -1004,7 +1013,7 @@ final class PCodeInspectorState: ObservableObject {
 
     func selectTab(_ tab: PCodeInspectorTab) {
         activeTab = tab
-        isOpen = true
+        reveal()
     }
 
     /// Open the Files tab on the session's changed files as a diff, scrolled to `filePath`
@@ -1028,14 +1037,14 @@ final class PCodeInspectorState: ObservableObject {
         fileListFilter = .changed
         viewerMode = .diff
         activeTab = .files
-        isOpen = true
+        reveal()
     }
 
     /// Open the Files tab's source editor on whichever file the files store has active.
     func openSource() {
         viewerMode = .source
         activeTab = .files
-        isOpen = true
+        reveal()
     }
 
     func openAgent(callID: String? = nil) {
@@ -1046,7 +1055,7 @@ final class PCodeInspectorState: ObservableObject {
         if activityFilter == .commands { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity
-        isOpen = true
+        reveal()
     }
 
     func openCommand(callID: String? = nil) {
@@ -1057,12 +1066,12 @@ final class PCodeInspectorState: ObservableObject {
         if activityFilter == .agents { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity
-        isOpen = true
+        reveal()
     }
 
     func openBrowser() {
         activeTab = .browser
-        isOpen = true
+        reveal()
     }
 
     func toggleCollapsed(filePath: String) {

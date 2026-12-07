@@ -719,6 +719,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         .onChange(of: inspectorState.isOpen) { _ in
             syncChangesStoreGitPolling()
         }
+        .onChange(of: inspectorState.revealToken) { _ in
+            // Asking for the inspector while `/btw` hides it closes `/btw`.
+            if btwDrawer.isOpen { pane.composer?.closeBtw() }
+        }
         .onChange(of: suppressInspector) { _ in
             syncChangesStoreGitPolling()
         }

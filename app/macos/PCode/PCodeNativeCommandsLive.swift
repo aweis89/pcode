@@ -91,7 +91,7 @@ extension PCodeNativeCommands {
                     workspace?.dismissDockedConductorIfNeeded()
                 }
                 pane.inspectorState.restoreTab(rawValue: name)
-                pane.inspectorState.isOpen = true
+                pane.inspectorState.reveal()
             }
         case .tree:
             guard let pane else { return }
