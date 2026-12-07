@@ -5186,6 +5186,8 @@ final class PCodeWorkspace: ObservableObject {
 
     @discardableResult
     func addFolder(_ path: String) -> Bool {
+        // A newly added folder may sit behind a symlink created since we last looked.
+        PCodePathMemos.invalidateAll()
         let normalized = Self.normalizePath(path)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: normalized, isDirectory: &isDir), isDir.boolValue else { return false }
@@ -6279,7 +6281,13 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Path & time helpers
 
+    /// Memoized (see `PCodePathMemo`): `standardizingPath` stats the disk, and the
+    /// sidebar normalizes every folder on each recompute.
     static func normalizePath(_ path: String) -> String {
+        PCodePathMemos.workspacePaths(path)
+    }
+
+    static func uncachedNormalizePath(_ path: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
         let standardized = (expanded as NSString).standardizingPath
         if standardized.count > 1, standardized.hasSuffix("/") {
