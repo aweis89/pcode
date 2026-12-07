@@ -504,11 +504,18 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     var body: some View {
         GeometryReader { geometry in
             let totalWidth = max(1, geometry.size.width)
+            let btwSession = pane.composer
+            let btwOpen = btwSession != nil && btwDrawer.isOpen && !suppressInspector
             let inspectorVisible = inspectorState.isOpen && !suppressInspector
+            // An open `/btw` hides the inspector without closing it (`isOpen` is untouched), so
+            // it comes back as it was when `/btw` closes. A split inspector keeps its column so
+            // the transcript doesn't reflow; `/btw` sits in that column on a plain background
+            // instead of over the panel, whose edges would otherwise show around the card.
+            let panelShown = inspectorVisible && !btwOpen
             let useOverlay = PCodeInspectorState.shouldUseOverlay(containerWidth: totalWidth)
             let isSplit = inspectorVisible && !inspectorState.isExpanded && !useOverlay
-            let isOverlay = inspectorVisible && !inspectorState.isExpanded && useOverlay
-            let isExpanded = inspectorVisible && inspectorState.isExpanded
+            let isOverlay = panelShown && !inspectorState.isExpanded && useOverlay
+            let isExpanded = panelShown && inspectorState.isExpanded
             let inspectorWidth = isSplit
                 ? PCodeInspectorState.clampedWidth(in: totalWidth, fraction: inspectorState.splitFraction)
                 : 0
@@ -517,23 +524,21 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             // Keep `mainContent()` at a single invariant structural position across all states
             // so opening/closing/expanding or crossing the overlay width threshold never tears
             // down the live transcript controller or Ghostty terminal surfaces.
-            let isQuickOpenActive = inspectorVisible
+            let isQuickOpenActive = panelShown
                 && inspectorState.activeTab == .files
                 && inspectorState.isQuickOpenPresented
-            let isFileListDropdownActive = inspectorVisible
+            let isFileListDropdownActive = panelShown
                 && inspectorState.activeTab == .files
                 && inspectorState.isFileListDropdownPresented
             // The panel itself also keeps one structural position for split, overlay, and
             // expanded, changing only its width. Rebuilding it elsewhere pulls hosted AppKit views
             // out of the window; a `WKWebView` (Browser tab) comes back black until it repaints.
             let panelWidth = isExpanded ? totalWidth : (isOverlay ? drawerWidth : inspectorWidth)
-            let btwSession = pane.composer
-            let btwOpen = btwSession != nil && btwDrawer.isOpen && !suppressInspector
             let btwUseOverlay = PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: totalWidth)
-            // Keep `/btw` all the way on the far right: side-by-side when the inspector is
-            // closed and there is room, over the inspector column when the inspector is split
-            // open (leaving the main conversation unblocked), or floating when narrow.
-            let btwIsSplit = btwOpen && !inspectorVisible && !btwUseOverlay
+            // Keep `/btw` all the way on the far right: in the split inspector's column when
+            // there is one (leaving the main conversation unblocked), otherwise side-by-side
+            // when there is room, or floating when narrow.
+            let btwIsSplit = btwOpen && !isSplit && !btwUseOverlay
             let btwCoversInspector = btwOpen && isSplit
             let btwIsFloatingOverlay = btwOpen && !btwIsSplit && !btwCoversInspector
             let btwCardWidth = PCodeBtwSideChatLayout.cardWidth(
@@ -590,7 +595,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             .transition(.opacity)
                     }
 
-                    if inspectorVisible {
+                    if panelShown {
                         inspectorPanel(totalWidth: panelWidth, isOverlay: isOverlay)
                             .frame(width: panelWidth)
                             .frame(maxHeight: .infinity)
@@ -611,8 +616,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 .clipped()
-                .allowsHitTesting(inspectorVisible)
-                .animation(panelAnimation, value: inspectorVisible)
+                .allowsHitTesting(panelShown)
+                .animation(panelAnimation, value: panelShown)
 
                 if (isSplit || isOverlay) && !btwCoversInspector {
                     resizeHandle(
@@ -641,7 +646,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             session: btwSession,
                             drawer: btwDrawer,
                             model: thread,
-                            elevatedShadow: btwIsFloatingOverlay || btwCoversInspector,
+                            elevatedShadow: btwIsFloatingOverlay,
                             usesOverlayClamp: btwIsFloatingOverlay,
                             totalWidth: totalWidth,
                             cardWidth: btwCardWidth,
