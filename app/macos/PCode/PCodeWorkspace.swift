@@ -2534,8 +2534,10 @@ final class PCodeWorkspace: ObservableObject {
 
     /// `defaults write <app id> PCodeHibernateMinutes -float <n>`: how long a
     /// pane may sit idle out of sight before its pcode is stopped (0: never).
+    /// Short because a host and its `claude` children hold 400 MB or more, and
+    /// waking one forks from the spare in about 0.1 s.
     static var hibernateMinutes: Double {
-        UserDefaults.standard.object(forKey: "PCodeHibernateMinutes") as? Double ?? 10
+        UserDefaults.standard.object(forKey: "PCodeHibernateMinutes") as? Double ?? 5
     }
 
     /// `defaults write <app id> PCodeLazyRestore -bool false` starts every

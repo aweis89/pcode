@@ -1043,6 +1043,47 @@ def test_parked_sessions_are_kept_and_finished_ones_capped(saved, kept_finished)
     assert finished[closed:] == [s for s in kept if not s.open_tool_ids]
 
 
+def test_finished_sessions_are_capped_across_the_machine(monkeypatch):
+    """Another host's newer idle processes push this pool's oldest out; its parked one stays."""
+    import os
+
+    from pcode.claude_sdk import idle_ledger
+    from pcode.preferences import save_preferences
+
+    save_preferences(claude_idle_processes="3", claude_idle_total="3")
+    other = os.getppid()  # a live pid that is not ours: another host
+    directory = idle_ledger._directory()
+    directory.mkdir(parents=True)
+    for name in ("a", "b"):
+        path = directory / f"{other}-{name}"
+        path.touch()
+        os.utime(path, (time.time() - 1, time.time() - 1))
+    dead = directory / "999999999-gone"  # a host that exited without cleaning up
+    dead.touch()
+
+    async def main():
+        pool = claude.SessionPool(claude.ResumeIndex())
+        now = time.monotonic()
+        parked = StubSession(True, now - 100)
+        finished = [StubSession(False, now - age) for age in (30, 20, 0.5)]
+        pool.sessions = [parked, *finished]
+        pool.release(finished[-1], ok=True)
+        await asyncio.gather(*pool._closing)
+        return pool, parked, finished
+
+    pool, parked, finished = asyncio.run(main())
+    # Only the newest of ours fits beside the other host's two.
+    assert [s.closed for s in finished] == [True, True, False]
+    assert parked in pool.sessions
+    assert not dead.exists()
+    ours = {p.name for p in directory.iterdir() if p.name.startswith(f"{os.getpid()}-")}
+    assert ours == {f"{os.getpid()}-{claude_pool._key(finished[-1])}"}
+
+    # Reusing or stopping a process takes it off the ledger.
+    asyncio.run(pool.aclose())
+    assert not any(p.name.startswith(f"{os.getpid()}-") for p in directory.iterdir())
+
+
 def test_shutdown_interrupts_a_parked_turn(world):
     model = claude.claude_model(f"claude:{MODEL}")
     world.replies = [[("tool", "lookup", {"key": "a"})]]

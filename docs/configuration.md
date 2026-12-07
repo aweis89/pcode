@@ -220,6 +220,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `default_projects_dir` | `~/Projects` | Absolute directory (or `~/...`) where the Conductor's `create_project` tool clones or creates a project when no `path` is given, as `<dir>/<name>`. User-only |
 | `model_providers` | empty | `,`-separated providers `/model` lists; empty shows every provider you're signed in to or have a key for |
 | `claude_idle_processes` | `1` | Whole number of finished [`claude:`](providers.md#claude-code-provider) CLI processes each session keeps warm (about 120 MB each beyond the first); `0` stops each when its turn ends. None are kept under memory pressure |
+| `claude_idle_total` | `3` | Whole number of finished `claude:` CLI processes kept warm across every session on this machine; past it, the one idle longest stops within a minute. User-only |
 | `claude_idle_minutes` | `10` | Positive integer, minutes a finished `claude:` CLI process is kept warm |
 | `claude_rate_limit_notices` | `on` | `on` or `off`: a notice when your Claude plan usage nears or hits a limit (5-hour, weekly), and when it resets |
 | `first_event_timeout` | `300` | Whole number of seconds a model request may stream nothing (no text, thinking, or tool call) before it is abandoned and retried under `retry_attempts`; `0` disables. Streamed thinking counts, so with `show_thinking off` a high-effort request may need more. Not applied to `claude:` or `antigravity:` |
