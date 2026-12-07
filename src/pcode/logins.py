@@ -29,6 +29,33 @@ class Logins:
     def view(self):
         return self.controller.view
 
+    def resolve_target(self, argument: str) -> str | None:
+        """Resolve a `/login` argument to its canonical target without side effects."""
+        from pcode.accounts import (
+            account_provider,
+            base_provider,
+            supports_named_profiles,
+            validate_profile_name,
+        )
+        from pcode.models import login_sources
+
+        raw = argument.strip()
+        if "@" in raw:
+            provider_raw, _, profile_raw = raw.partition("@")
+            if not supports_named_profiles(provider_raw):
+                return None
+            try:
+                profile = validate_profile_name(profile_raw)
+            except ValueError:
+                return None
+            return f"{account_provider(provider_raw)}@{profile}"
+
+        sources = login_sources()
+        current = base_provider(self.controller.model or "")
+        default = current if current in sources else sources[0]
+        source = raw or default
+        return source if source in sources else None
+
     def login(self, argument: str) -> None:
         # Signing in does not require the conversation to already be on that
         # provider; a session on another provider keeps its own model.

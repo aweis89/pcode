@@ -16,9 +16,11 @@ pcode-written `auth.json` would be unreadable by the CLI.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import tempfile
+import time
 import webbrowser
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -182,7 +184,17 @@ async def login(
         await asyncio.to_thread(_open_browser, url)
     try:
         async with asyncio.timeout(timeout):
-            credentials = await flow.exchange_code_from_callback()
+            # A just-cancelled Codex login releases port 1455 within OAuthFlow's 0.5s
+            # server timeout; retry EADDRINUSE briefly so switching Codex accounts works.
+            bind_deadline = time.monotonic() + 1.5
+            while True:
+                try:
+                    credentials = await flow.exchange_code_from_callback()
+                    break
+                except OSError as error:
+                    if error.errno != errno.EADDRINUSE or time.monotonic() >= bind_deadline:
+                        raise
+                    await asyncio.sleep(0.1)
     except TimeoutError:
         raise LoginError(
             "OpenAI Codex sign-in timed out. Run /login openai-codex to try again."

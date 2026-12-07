@@ -240,16 +240,30 @@ struct PCodeCommandCatalog: Equatable, Sendable {
             ? String(before[before.index(after: before.firstIndex(where: \.isWhitespace)!)...].drop(while: \.isWhitespace))
             : ""
         guard let command = find(name) else { return [] }
-        // Commands whose arguments pcode completes with its own code are skipped
-        // here, except `/btw`'s model words (handled above) and leading flags on
-        // path-completing commands like `/allow-writes --project`.
+        let length = (prefix as NSString).length
+        // Mirrors `SlashCompleter.get_completions` in `src/pcode/commands.py`:
+        // commands with a custom `argument_completer` still complete their fixed
+        // first-word `arguments` (e.g. `/login`, `/chain`, `/accounts`, and leading
+        // flags on `/allow-writes`), plus any completer logic mirrored natively here.
         if let completer = command.completer {
-            guard completer == "path_completions", !prefix.contains(where: \.isWhitespace) else {
+            guard !prefix.contains(where: \.isWhitespace) else {
                 return []
             }
+            var results = command.arguments
+                .filter { $0.hasPrefix(prefix) }
+                .map {
+                    Completion(
+                        text: $0,
+                        replaceLength: length,
+                        display: $0,
+                        meta: command.argumentDescriptions[$0] ?? "")
+                }
+            if completer == "login_completions" {
+                results.append(contentsOf: loginProfileCompletions(prefix))
+            }
+            return results
         }
         let arguments = snapshot.arguments[command.name] ?? command.arguments
-        let length = (prefix as NSString).length
         return arguments.filter { $0.hasPrefix(prefix) }.map {
             Completion(text: $0, replaceLength: length, display: $0, meta: command.argumentDescriptions[$0] ?? "")
         }
@@ -270,6 +284,29 @@ struct PCodeCommandCatalog: Equatable, Sendable {
 
     /// `pcode.preferences.EFFORTS`, which `+effort` words complete from.
     static let efforts = ["low", "medium", "high", "xhigh", "default"]
+
+    /// Providers supporting named profiles (`/login PROVIDER@PROFILE`):
+    /// `sorted({"openai-codex", *API_KEY_PROVIDERS})` in `src/pcode/accounts.py`.
+    static let loginProfileProviders = [
+        "alibaba", "anthropic", "cerebras", "crusoe", "deepseek", "fireworks",
+        "google", "groq", "heroku", "moonshotai", "nebius", "openai", "openai-chat",
+        "openai-codex", "openai-responses", "openrouter", "ovhcloud", "sambanova",
+        "together", "vercel", "xai", "zai",
+    ]
+
+    /// `SessionController.login_completions`: `PROVIDER@` suggestions for `/login PROVIDER@PROFILE`.
+    private func loginProfileCompletions(_ prefix: String) -> [Completion] {
+        guard !prefix.isEmpty, !prefix.contains("@"), !prefix.contains(where: \.isWhitespace) else {
+            return []
+        }
+        let needle = PCodePickMatch.casefold(prefix)
+        let length = (prefix as NSString).length
+        return Self.loginProfileProviders.compactMap { provider in
+            let entry = "\(provider)@"
+            guard PCodePickMatch.casefold(entry).hasPrefix(needle), entry != prefix else { return nil }
+            return Completion(text: entry, replaceLength: length, display: entry, meta: "Add named profile")
+        }
+    }
 
     /// `aside_completions`: after a `+` (bare, or ending a `$model` word) the
     /// effort levels; otherwise models for a `$model` word.

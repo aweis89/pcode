@@ -138,6 +138,55 @@ struct PCodeCommandCatalogTests {
         #expect(try catalog().completions(before: "/model op").isEmpty)
     }
 
+    @Test func loginCompletesFixedProvidersAndNamedProfilePrefixes() {
+        let login = PCodeCommand(
+            "/login", "Sign in",
+            arguments: ["claude", "openai-codex", "antigravity", "google-cloud"],
+            freeArguments: true,
+            group: "Model",
+            argumentDescriptions: [
+                "claude": "Sign in to Claude Code",
+                "openai-codex": "Sign in to OpenAI Codex (ChatGPT account)",
+                "antigravity": "Sign in to Antigravity",
+                "google-cloud": "Sign in to Google Cloud ADC",
+            ],
+            completer: "login_completions")
+        let chain = PCodeCommand(
+            "/chain", "Manage chains",
+            arguments: ["list", "add", "show", "remove", "backup"],
+            freeArguments: true,
+            group: "Model",
+            argumentDescriptions: ["list": "List chains"],
+            completer: "chain_completions")
+        let catalog = PCodeCommandCatalog(snapshot: .init(commands: [login, chain]))
+
+        // Bare `/login ` lists fixed login sources with their descriptions, without `@` profiles yet.
+        let bare = catalog.completions(before: "/login ")
+        #expect(texts(bare) == ["claude", "openai-codex", "antigravity", "google-cloud"])
+        #expect(bare.first == .init(
+            text: "claude", replaceLength: 0, display: "claude", meta: "Sign in to Claude Code"))
+
+        // Prefix filters fixed providers and appends matching `PROVIDER@` suggestions.
+        let ope = catalog.completions(before: "/login ope")
+        #expect(texts(ope) == [
+            "openai-codex",
+            "openai@", "openai-chat@", "openai-codex@", "openai-responses@", "openrouter@",
+        ])
+        #expect(ope.first?.replaceLength == 3)
+        #expect(ope.last == .init(
+            text: "openrouter@", replaceLength: 3, display: "openrouter@", meta: "Add named profile"))
+
+        // Case-insensitive profile prefix, stops once `@` or a trailing space is typed.
+        #expect(texts(catalog.completions(before: "/login ANT")) == ["anthropic@"])
+        #expect(catalog.completions(before: "/login openai@").isEmpty)
+        #expect(catalog.completions(before: "/login openai@work").isEmpty)
+        #expect(catalog.completions(before: "/login claude ").isEmpty)
+
+        // Other custom-completer commands with fixed first-word arguments complete them too.
+        #expect(texts(catalog.completions(before: "/chain l")) == ["list"])
+        #expect(catalog.completions(before: "/chain list ").isEmpty)
+    }
+
     @Test func modelWordsComplete() throws {
         let catalog = try catalog()
         let completions = catalog.completions(before: "/btw $claude")

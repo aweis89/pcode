@@ -264,6 +264,181 @@ def test_a_second_login_is_refused_while_one_waits(monkeypatch):
     assert "A sign-in is already waiting in the browser" in buffer.getvalue()
 
 
+def test_switching_login_provider_cancels_the_waiting_login_beside_a_turn(monkeypatch):
+    from pcode.claude_sdk import login as claude_login_mod
+
+    app, _, buffer = make_app("openai-codex:test-model")
+    codex_started, _ = browser_wait(monkeypatch)
+    claude_started, claude_finish = asyncio.Event(), asyncio.Event()
+
+    async def fake_claude_login(notify, executable, **kwargs):
+        claude_started.set()
+        await claude_finish.wait()
+        return {"loggedIn": True, "subscriptionType": "max"}
+
+    monkeypatch.setattr("pcode.models.claude_sdk_installed", lambda: True)
+    monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "/fake/claude")
+    monkeypatch.setattr(claude_login_mod, "claude_login", fake_claude_login)
+    controller = app.controller
+
+    async def scenario():
+        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        app.handle("/login openai-codex")
+        await controller.perform_login()
+        await codex_started.wait()
+        first = controller.login_task
+        assert first is not None
+
+        # Switching to another provider cancels the waiting Codex login and starts Claude.
+        app.handle("/login claude")
+        await controller.perform_login()
+        await claude_started.wait()
+        assert first.cancelled()
+        second = controller.login_task
+        assert second is not None and second is not first
+        claude_finish.set()
+        await asyncio.wait_for(second, 1)
+        await asyncio.sleep(0)
+        assert controller.login_task is None
+        turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
+
+    asyncio.run(scenario())
+    output = buffer.getvalue()
+    assert "A sign-in is already waiting in the browser" not in output
+    assert "OpenAI Codex sign-in cancelled." in output
+    assert "Signed in to Claude Code" in output
+
+
+def test_switching_login_provider_unblocks_foreground_login_via_command_queue(monkeypatch):
+    from pcode.claude_sdk import login as claude_login_mod
+
+    app, _, buffer = make_app("openai-codex:test-model")
+    codex_started, _ = browser_wait(monkeypatch)
+    claude_calls = []
+
+    async def fake_claude_login(notify, executable, **kwargs):
+        claude_calls.append("claude")
+        return {"loggedIn": True, "subscriptionType": "pro"}
+
+    async def noop_after_command(tag=None):
+        pass
+
+    monkeypatch.setattr(app, "after_command", noop_after_command)
+    monkeypatch.setattr("pcode.models.claude_sdk_installed", lambda: True)
+    monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "/fake/claude")
+    monkeypatch.setattr(claude_login_mod, "claude_login", fake_claude_login)
+    controller = app.controller
+    controller.ready.set()
+
+    async def scenario():
+        loop = asyncio.create_task(controller.consume_commands())
+        try:
+            controller.command("/login openai-codex")
+            await asyncio.wait_for(codex_started.wait(), 1)
+            first = controller.login_task
+            assert first is not None and not first.done()
+
+            # A typo does not cancel the waiting sign-in.
+            assert not controller._should_cancel_blocking_login("/login bogus")
+
+            # Switching to another provider cancels the blocking Codex sign-in and runs Claude.
+            controller.command("/login claude")
+            await asyncio.wait_for(controller.command_idle.wait(), 1)
+            assert first.cancelled()
+            assert controller.login_task is None
+        finally:
+            controller.running = False
+            loop.cancel()
+            await asyncio.gather(loop, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert claude_calls == ["claude"]
+    output = buffer.getvalue()
+    assert "A sign-in is already waiting in the browser" not in output
+    assert "OpenAI Codex sign-in cancelled." in output
+    assert "Signed in to Claude Code" in output
+
+
+def test_switching_model_provider_unblocks_foreground_login(monkeypatch):
+    app, _, _ = make_app("openai-codex:test-model")
+    codex_started, _ = browser_wait(monkeypatch)
+
+    async def noop_after_command(tag=None):
+        pass
+
+    monkeypatch.setattr(app, "after_command", noop_after_command)
+    controller = app.controller
+    controller.ready.set()
+
+    async def scenario():
+        loop = asyncio.create_task(controller.consume_commands())
+        try:
+            controller.command("/login openai-codex")
+            await asyncio.wait_for(codex_started.wait(), 1)
+            first = controller.login_task
+            assert first is not None and not first.done()
+            # Same-provider model switch does not cancel the waiting Codex sign-in.
+            assert not controller._should_cancel_blocking_login("/model openai-codex:other-model")
+            # Different-provider model switch cancels the blocking sign-in.
+            assert controller._should_cancel_blocking_login("/model claude:claude-opus-5-5")
+            assert controller._should_cancel_blocking_login("/model --save claude:claude-opus-5-5")
+            controller.cancel()
+            await asyncio.wait_for(controller.command_idle.wait(), 1)
+        finally:
+            controller.running = False
+            loop.cancel()
+            await asyncio.gather(loop, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_switching_to_secret_prompt_beside_a_turn_preserves_waiting_browser_login(monkeypatch):
+    app, _, buffer = make_app("openai-codex:test-model")
+    codex_started, codex_finish = browser_wait(monkeypatch)
+    controller = app.controller
+
+    async def scenario():
+        turn = controller.live_task = asyncio.create_task(asyncio.Event().wait())
+        app.handle("/login openai-codex")
+        await controller.perform_login()
+        await codex_started.wait()
+        first = controller.login_task
+
+        app.handle("/login antigravity")
+        await controller.perform_login()
+        assert controller.login_task is first and not first.done()
+
+        codex_finish.set()
+        turn.cancel()
+        await asyncio.wait_for(asyncio.gather(turn, first, return_exceptions=True), 1)
+
+    asyncio.run(scenario())
+    assert "it opens an interactive entry prompt" in buffer.getvalue()
+
+
+def test_codex_login_retries_transient_eaddrinuse(tmp_path):
+    import errno
+
+    attempts = 0
+
+    class FlakyPortFlow:
+        def authorization_url(self):
+            return "https://example.test/authorize"
+
+        async def exchange_code_from_callback(self):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise OSError(errno.EADDRINUSE, "Address already in use")
+            return tokens()
+
+    path = tmp_path / "credentials.json"
+    result = asyncio.run(codex_login.login(path=path, flow=FlakyPortFlow(), open_browser=False))
+    assert attempts == 3
+    assert result == tokens()
+
+
 def test_unknown_login_source_shows_usage():
     app, _, buffer = make_app("openai-codex:test-model")
     app.handle("/login gemini")

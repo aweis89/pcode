@@ -875,6 +875,10 @@ class SessionController:
         self.compact_task: asyncio.Task | None = None
         # A browser sign-in: tracked like a turn so Ctrl+C cancels it.
         self.login_task: asyncio.Task | None = None
+        # Target of the active `login_task` (e.g. "claude", "openai-codex@work").
+        self._login_source: str | None = None
+        # True while `perform_login` awaits `login_task` inside `consume_commands`.
+        self._login_blocking = False
         # Background ADC watcher while parked on a Google Cloud RefreshError.
         self._auth_watch_task: asyncio.Task | None = None
         # Commands queued but not started that hold the session busy.
@@ -989,6 +993,12 @@ class SessionController:
                 self.logins.login,
                 login_sources(),
                 free_arguments=True,
+                argument_descriptions={
+                    "claude": "Sign in to Claude Code",
+                    "openai-codex": "Sign in to OpenAI Codex (ChatGPT account)",
+                    "antigravity": "Sign in to Antigravity",
+                    "google-cloud": "Sign in to Google Cloud ADC",
+                },
                 argument_completer=self.login_completions,
                 group="Model",
             ),
@@ -1908,8 +1918,36 @@ class SessionController:
             # next model request carries this message.
             self.release_shell_waits()
 
+    def _should_cancel_blocking_login(self, text: str) -> bool:
+        """Whether an incoming command switches away from a blocking sign-in."""
+        if not self._login_blocking or self.login_task is None or self.login_task.done():
+            return False
+        parts = text.strip().split(maxsplit=1)
+        if not parts:
+            return False
+        name = parts[0]
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if name == "/login":
+            target = self.logins.resolve_target(arg)
+            return target is not None and target != self._login_source
+        if name == "/model" and arg:
+            from pcode.accounts import base_provider
+            from pcode.models import has_provider
+
+            tokens = [tok for tok in arg.split() if tok != SAVE_FLAG]
+            if len(tokens) == 1 and has_provider(tokens[0]):
+                provider = base_provider(tokens[0])
+                return bool(provider) and not self._auth_provider_matches(
+                    provider, self._login_source
+                )
+        return False
+
     def command(self, text: str, tag: object = None) -> None:
         """Queue a slash command; `tag` travels with it back to the terminal."""
+        if self._should_cancel_blocking_login(text):
+            assert self.login_task is not None
+            if not self.login_task.cancelling():
+                self.login_task.cancel()
         idle = not self.activity.busy and not self.activity.queued_prompts
         self.commands.put_nowait((self.prompts.generation, text, idle, tag, _now()))
         self.command_idle.clear()
@@ -2413,22 +2451,48 @@ class SessionController:
         source, self.login_requested = self.login_requested, None
         had_auth_watch = self._auth_watch_task is not None and not self._auth_watch_task.done()
         self._cancel_auth_watch()
-        if self.login_task is not None:
-            # Both flows wait on a browser, and Codex's on a fixed local port.
-            self.view.warning(
-                "A sign-in is already waiting in the browser. "
-                "Finish it, or press Ctrl+C once nothing else runs."
-            )
-            return
+        if self.login_task is not None and self.login_task.done():
+            self.login_task = None
+            self._login_source = None
+        other_working = any(
+            task is not self.login_task and not task.done() for task in self.tasks()
+        )
         # Queued prompts count: the next turn would otherwise wait on the browser.
-        beside = self.working() or bool(self.activity.queued_prompts)
+        beside = other_working or bool(self.activity.queued_prompts)
+        needs_secret_prompt = source == "antigravity" or (
+            bool(source) and "@" in source and not source.startswith("openai-codex@")
+        )
+        if self.login_task is not None:
+            if source == self._login_source:
+                # Both flows wait on a browser, and Codex's on a fixed local port.
+                how = "press Ctrl+C once nothing else runs" if beside else "press Ctrl+C to cancel"
+                self.view.warning(
+                    f"A sign-in is already waiting in the browser. Finish it, or {how}."
+                )
+                return
+            if needs_secret_prompt and beside:
+                self.view.warning(
+                    "Wait for active work and queued messages to finish before running "
+                    f"/login {source} (it opens an interactive entry prompt)."
+                )
+                return
+            # Switching providers/accounts: cancel the previous waiting sign-in so
+            # its browser flow/subprocess cleans up before starting the new one.
+            previous = self.login_task
+            if not previous.cancelling():
+                previous.cancel()
+            await asyncio.gather(previous, return_exceptions=True)
+            if self.login_task is previous:
+                self.login_task = None
+                self._login_source = None
+            other_working = any(
+                task is not self.login_task and not task.done() for task in self.tasks()
+            )
+            beside = other_working or bool(self.activity.queued_prompts)
         should_auto_continue = (
             not beside
             and self.activity.turn_outcome == "failed"
             and self._auth_provider_matches(self.activity.failed_auth_provider, source)
-        )
-        needs_secret_prompt = source == "antigravity" or (
-            bool(source) and "@" in source and not source.startswith("openai-codex@")
         )
         if needs_secret_prompt and beside:
             self.view.warning(
@@ -2438,10 +2502,12 @@ class SessionController:
             return
         task = asyncio.create_task(self.logins.perform_login(source, beside=beside))
         self.login_task = task
+        self._login_source = source
         self.activity.busy = True
         if beside:
             task.add_done_callback(self._login_finished)
             return
+        self._login_blocking = True
         if tag is not None:
             self.view.command_started(tag)
         try:
@@ -2450,9 +2516,12 @@ class SessionController:
             task.cancel()
             raise
         finally:
+            self._login_blocking = False
             if tag is not None:
                 self.view.command_finished()
-            self.login_task = None
+            if self.login_task is task:
+                self.login_task = None
+                self._login_source = None
             self.refresh_busy()
         continued = False
         if not task.cancelled():
@@ -2466,6 +2535,7 @@ class SessionController:
         """A sign-in that ran beside other work ended: nothing awaits it to settle it."""
         if self.login_task is task:
             self.login_task = None
+            self._login_source = None
         self.refresh_busy()
         if not task.cancelled() and (error := task.exception()) is not None:
             self.command_failed("/login", error)
