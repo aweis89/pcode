@@ -1982,6 +1982,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
 
             PCodeClosedSessionComposerTray(
                 seed: currentSeed,
+                title: target.title,
                 plan: currentPlan,
                 showsThinking: effectiveShowThinking,
                 onToggleThinking: {

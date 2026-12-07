@@ -2658,6 +2658,8 @@ enum PCodePeekWakeAction: Equatable {
 struct PCodeClosedSessionComposerTray: View {
     @EnvironmentObject var ghostty: Ghostty.App
     let seed: PCodeSessionSeed
+    /// The session's name, shown on the strip's left as the open editor does when idle.
+    let title: String
     let plan: [PCodePlanItem]
     let showsThinking: Bool
     let onToggleThinking: () -> Void
@@ -2698,6 +2700,9 @@ struct PCodeClosedSessionComposerTray: View {
         VStack(spacing: 6) {
             // Activity strip matching `PCodeNativeActivityStrip`.
             HStack(spacing: 8) {
+                PCodeStripIdleLabel(
+                    idle: title.isEmpty ? .empty : .title(outcome: nil, name: title),
+                    frozen: true)
                 Spacer(minLength: 8)
                 if !plan.isEmpty {
                     PCodeTaskStripSummary(items: plan)
