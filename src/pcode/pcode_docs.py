@@ -51,6 +51,7 @@ CLI_REFERENCE_PATH = "reference/cli.md"
 CLI_HELP_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pcode", ("--help",)),
     ("pcode task", ("task", "--help")),
+    ("pcode schedules", ("schedules", "--help")),
     ("pcode app-ui", ("app-ui", "--help")),
 )
 _HELP_SCRIPT = "import sys; sys.argv[0] = 'pcode'; from pcode.cli import main; main()"

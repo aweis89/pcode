@@ -24,6 +24,7 @@ nav = [
   ] },
   { "Workflows" = [
     { "Manager mode" = "manager.md" },
+    { "Scheduled prompts" = "schedules.md" },
     { "Email remote control" = "email.md" },
     { "Conversation tree" = "conversation-tree.md" },
     { "Side threads" = "side-questions.md" },
