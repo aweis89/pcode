@@ -514,7 +514,7 @@ class PreviewApp:
             ),
             Command(
                 "/todo",
-                "Add a backlog task, or pick one to approve, start, or take here",
+                "Add a backlog task, or browse the task board: start, open, edit, finish",
                 self.todo,
                 free_arguments=True,
                 group="Session",
@@ -1692,9 +1692,9 @@ class PreviewApp:
                     # on the full screen, while this popup still holds the lock.
                     surface.leave_native()
                     async with surface.full_screen():
-                        editor_error = await self._run_link_editor(command, stack)
+                        editor_error = await self._run_popup_editor(command, stack)
                 elif command is not None:
-                    editor_error = await self._run_link_editor(command, stack)
+                    editor_error = await self._run_popup_editor(command, stack)
         if url is None:
             return
         if editor_error is not None:
@@ -1710,8 +1710,8 @@ class PreviewApp:
             return
         self.transcript.flash(f"Opened {url}")
 
-    async def _run_link_editor(self, command: list[str], stack: ExitStack) -> str | None:
-        """Open a link in $EDITOR in the popup's terminal; an error, or None."""
+    async def _run_popup_editor(self, command: list[str], stack: ExitStack) -> str | None:
+        """Open a file in $EDITOR in the popup's terminal; an error, or None."""
         from pcode.popup_surface import terminal_fds
 
         if self._appearance:
@@ -1889,7 +1889,7 @@ class PreviewApp:
         self.session_requested = True
 
     def todo(self, argument: str) -> None:
-        """`/todo TEXT` adds to Backlog immediately; bare `/todo` opens the task picker."""
+        """`/todo TEXT` adds to Backlog immediately; bare `/todo` opens the task board picker."""
         text = argument.strip()
         if not text:
             self.todo_requested = True
@@ -3337,37 +3337,40 @@ class PreviewApp:
                         self.transcript.warning("[Partial output from an interrupted run]")
 
     async def browse_todos(self, output: TerminalOutput, session) -> None:
-        """Pick a Backlog or Ready task and start, take, approve, or finish it."""
-        from pcode import worktree
-        from pcode.pick_ui import PickItem
-        from pcode.tasks import TaskError, TaskStore
+        """The terminal's task board: pick a task from any column and act on it.
+
+        Rows follow Pcode.app's board columns, most in need of attention first:
+        Inbox (a task's session waits, failed, or finished unseen), Running,
+        Ready, Backlog, then the newest Done.
+        """
+        from pcode import todo_ui
+        from pcode.host_protocol import list_hosts, list_stopped
+        from pcode.tasks import TaskError, TaskStore, board_status
 
         self.todo_requested = False
         store = TaskStore(self.workspace)
-        all_tasks = store.list(include_done=True, include_archived=True)
-        pending = [t for t in all_tasks if not t.archived and not t.done and not t.session_id]
-        if not pending:
-            self.transcript.note("No backlog or ready tasks. Add one with `/todo <title>`.")
+        # Archived tasks still block (`active_blockers`), but are not listed.
+        known = store.list(include_done=True, include_archived=True)
+        all_tasks = [task for task in known if not task.archived]
+        if not all_tasks:
+            self.transcript.note("No tasks yet. Add one with `/todo <title>`.")
             return
-        # Ready items first, then Backlog, preserving newest-first within each group.
-        ordered = [t for t in pending if t.ready] + [t for t in pending if not t.ready]
-        items: list[PickItem] = []
-        for task in ordered:
-            blockers = store.active_blockers(task, all_tasks)
-            if blockers:
-                marker = "blocked"
-                detail = f"{task.id} · blocked by {', '.join(b.id for b in blockers)}"
-            elif task.ready:
-                marker = "ready"
-                detail = task.id
-            else:
-                marker = "backlog"
-                detail = task.id
-            if task.body:
-                first_line = task.body.splitlines()[0].strip()
-                if first_line:
-                    detail = f"{detail} · {first_line[:60]}"
-            items.append(PickItem(id=task.id, label=task.title, detail=detail, marker=marker))
+        hosts = {}
+        if any(task.session_id and not task.done for task in all_tasks):
+            # Stopped first, so a session's running host wins over a remembered one.
+            entries = await asyncio.to_thread(
+                lambda: list_stopped(session_dir=self.session_dir) + list_hosts()
+            )
+            hosts = {entry.session_id: entry for entry in entries if entry.session_id}
+        blockers = {task.id: store.active_blockers(task, known) for task in all_tasks}
+        statuses = {
+            task.id: board_status(task, hosts.get(task.session_id), bool(blockers[task.id]))
+            for task in all_tasks
+        }
+        items = [
+            todo_ui.item(task, statuses[task.id], blockers[task.id])
+            for task in todo_ui.order(all_tasks, statuses)
+        ]
 
         try:
             async with self.popup(output, session, title="Tasks") as surface:
@@ -3388,33 +3391,8 @@ class PreviewApp:
             self.transcript.error(str(error))
             return
 
-        blockers = store.active_blockers(task, all_tasks)
-        actions: list[PickItem] = []
-        if not blockers:
-            actions.append(
-                PickItem(
-                    id="start",
-                    label="Start in new worktree session",
-                    detail="Spawns a background host in its own worktree",
-                )
-            )
-            actions.append(
-                PickItem(
-                    id="take",
-                    label="Take in this session",
-                    detail="Binds this session and sends the task as the next prompt",
-                )
-            )
-        actions.append(
-            PickItem(
-                id="toggle_ready",
-                label="Move to Backlog" if task.ready else "Mark Ready",
-                detail="Approve for pickup" if not task.ready else "Return to Backlog",
-            )
-        )
-        actions.append(PickItem(id="done", label="Mark Done", detail="Archive as completed"))
-        actions.append(PickItem(id="delete", label="Delete", detail="Remove the task file"))
-
+        status = statuses.get(task.id, "")
+        actions = todo_ui.actions(task, blocked=bool(store.active_blockers(task, known)))
         try:
             async with self.popup(output, session, title=task.title) as surface:
                 chosen = await surface.pick(
@@ -3429,36 +3407,84 @@ class PreviewApp:
             return
 
         try:
-            if chosen.id == "toggle_ready":
-                updated = store.update(task.id, ready=not task.ready)
-                col = "Ready" if updated.ready else "Backlog"
-                self.transcript.note(f"Moved {updated.id} to {col}: {updated.title}")
-            elif chosen.id == "done":
-                updated = store.update(task.id, done=True)
-                self.transcript.note(f"Marked {updated.id} done: {updated.title}")
-            elif chosen.id == "delete":
-                removed = store.delete(task.id)
-                self.transcript.note(f"Deleted task {removed.id}: {removed.title}")
-            elif chosen.id == "take":
-                claimed = store.claim(task.id)
-                try:
-                    self.controller.bind_task(claimed.id)
-                    self.controller.submit(claimed.prompt_text(), self.send_mode)
-                except BaseException:
-                    store.release_claim(claimed.id)
-                    raise
-            elif chosen.id == "start":
-                if not self.model:
-                    raise ValueError("Starting a task session needs a model.")
-                in_git = worktree.project_checkout(self.workspace) is not None
-                claimed = store.claim(task.id)
-                await self.start_host_session(
-                    claimed.prompt_text(),
-                    task_id=claimed.id,
-                    worktree_flag=in_git,
-                )
+            await self._todo_action(chosen.id, task, status, store, output, session)
         except (OSError, TaskError, ValueError) as error:
             self.transcript.error(str(error))
+
+    async def _todo_action(self, action: str, task, status: str, store, output, session) -> None:
+        """Carry out one `/todo` action on `task` (`todo_ui.actions` lists them)."""
+        from pcode import todo_ui, worktree
+        from pcode.host_protocol import forget_stopped
+
+        if action == "details":
+            self.transcript.note(todo_ui.details(task, status))
+        elif action == "edit":
+            await self._edit_task(task, store, output, session)
+        elif action == "open":
+            if task.session_id != self.active_session_id():
+                self.check_leaving("/todo")
+                # A host that stopped before anyone saw its result is listed until opened.
+                forget_stopped(task.session_id)
+            await self.open_saved_session(task.session_id, self.active_session_id())
+        elif action == "toggle_ready":
+            updated = store.update(task.id, ready=not task.ready)
+            column = "Ready" if updated.ready else "Backlog"
+            self.transcript.note(f"Moved {updated.id} to {column}: {updated.title}")
+        elif action == "done":
+            updated = store.update(task.id, done=True)
+            self.transcript.note(f"Marked {updated.id} done: {updated.title}")
+        elif action == "reopen":
+            updated = store.update(task.id, done=False)
+            self.transcript.note(f"Reopened {updated.id}: {updated.title}")
+        elif action == "delete":
+            removed = store.delete(task.id)
+            self.transcript.note(f"Deleted task {removed.id}: {removed.title}")
+        elif action == "take":
+            claimed = store.claim(task.id)
+            try:
+                self.controller.bind_task(claimed.id)
+                self.controller.submit(claimed.prompt_text(), self.send_mode)
+            except BaseException:
+                store.release_claim(claimed.id)
+                raise
+        elif action == "start":
+            if not self.model:
+                raise ValueError("Starting a task session needs a model.")
+            in_git = worktree.project_checkout(self.workspace) is not None
+            claimed = store.claim(task.id)
+            await self.start_host_session(
+                claimed.prompt_text(),
+                task_id=claimed.id,
+                worktree_flag=in_git,
+            )
+
+    async def _edit_task(self, task, store, output, session) -> None:
+        """Open the task's Markdown file in $EDITOR, then check it still parses."""
+        from pcode.links import editor_command
+        from pcode.tasks import TaskError
+
+        path = store.task_path(task.id)
+        try:
+            command = editor_command(path, None)
+        except RuntimeError as error:
+            self.transcript.error(f"Could not edit {task.id}: {error}")
+            return
+        with ExitStack() as stack:
+            try:
+                async with self.popup(output, session, title=task.title):
+                    error = await self._run_popup_editor(command, stack)
+            except _PopupSuperseded:
+                return
+        if error is not None:
+            self.transcript.error(f"Could not edit {task.id}: {error}")
+            return
+        try:
+            edited = store.get(task.id)
+        except TaskError as error:
+            # `TaskStore.list` skips a file that does not parse: say where it is.
+            self.transcript.error(f"{error} Fix it in {path} or `/todo` will not list it.")
+            return
+        self.transcript.note(f"Saved {edited.id}: {edited.title}")
 
     def quit(self, argument: str) -> None:
         self.running = False
