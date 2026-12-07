@@ -150,7 +150,6 @@ struct PCodeAsideStore: Equatable {
 final class PCodeAsideObserver {
     static let version = 2
     static let reconnectSeconds: TimeInterval = 2
-    private static let maxLineBytes = 64 * 1024 * 1024
     /// What a host on an older observer version answers (`btw_tail.OLD_HOST`).
     static let oldHostMessage = "Unsupported drawer version."
     static let restartMessage = "This session host's pcode predates this drawer: run /restart in pcode."

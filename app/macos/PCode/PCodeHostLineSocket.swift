@@ -106,6 +106,9 @@ struct PCodeLineBuffer {
     /// The index of the next newline at or after `searchFrom`, found with `memchr`
     /// (the generic `Data.firstIndex` walks byte by byte).
     private mutating func nextNewline() -> Int? {
+        // Offsets are absolute indices: an owned `Data` that is only appended to and
+        // trimmed from the front keeps its start index at 0.
+        assert(buffer.startIndex == 0)
         let start = max(searchFrom, scanOffset)
         guard start < buffer.count else { return nil }
         let found: Int? = buffer.withUnsafeBytes { raw in
