@@ -722,6 +722,40 @@ struct PCodeDiffLayoutSnapshot {
         }
         return (headerRowIdx, stickyY)
     }
+
+    // MARK: Content anchoring
+
+    /// A point in the content that survives a rebuild: a file section plus a distance into it.
+    struct ContentAnchor: Equatable {
+        let key: String
+        let offset: CGFloat
+    }
+
+    /// Identity of a diff's section across rebuilds. A streaming edit preview and the finished
+    /// edit that replaces it have different `id`s but share their tool call, so key on that.
+    static func anchorKey(for diff: PCodeFileDiff) -> String {
+        guard let callID = diff.callIDs.first else { return "id:\(diff.id)" }
+        return "call:\(callID)|\(diff.path)"
+    }
+
+    /// The section containing `y` and how far into it `y` lies.
+    func contentAnchor(atY y: CGFloat) -> ContentAnchor? {
+        guard let (rowIndex, _) = stickyHeaderState(for: y),
+              case .fileHeader(let diff, _, _, _, _) = rows[rowIndex] else { return nil }
+        return ContentAnchor(key: Self.anchorKey(for: diff), offset: y - yOffsets[rowIndex])
+    }
+
+    /// Where `anchor` sits in this snapshot, clamped to its section, or `nil` if the section is gone.
+    func y(of anchor: ContentAnchor) -> CGFloat? {
+        for (pos, rowIndex) in fileHeaderIndices.enumerated() {
+            guard case .fileHeader(let diff, _, _, _, _) = rows[rowIndex],
+                  Self.anchorKey(for: diff) == anchor.key else { continue }
+            let top = yOffsets[rowIndex]
+            let end = pos + 1 < fileHeaderIndices.count ? yOffsets[fileHeaderIndices[pos + 1]] : totalHeight
+            return top + min(max(0, anchor.offset), max(0, end - top))
+        }
+        return nil
+    }
 }
 
 // MARK: - CoreText Line Cache
@@ -2091,6 +2125,10 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
             let maxOriginY = max(0, oldHeight - viewportH)
             return previousClipY + smoothGlide.remainingOffset >= maxOriginY - 24
         }()
+        // What the viewport shows now, so a following glide keeps it in place when a section
+        // above it changes height (a parallel edit's preview growing, or a preview swapped
+        // for its finished diff) instead of measuring from the bottom and pushing it down.
+        let viewportAnchor = followBottom ? snapshot.contentAnchor(atY: previousClipY) : nil
 
         snapshot = newSnapshot
         measuredUnifiedCodeWidth = 0
@@ -2111,12 +2149,18 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
         if followBottom, let scrollView = enclosingScrollView {
             let maxOriginY = max(0, targetDocHeight - scrollView.contentView.bounds.height)
             let growth = targetDocHeight - oldHeight
-            if effectiveAllowSmoothGlide && window != nil && wasNearBottom && (growth > 0.5 || smoothGlide.isActive) {
+            // Distance left to glide once the viewport stays on the content it showed; without
+            // an anchor, assume the growth landed below the viewport.
+            let anchoredRemaining = viewportAnchor
+                .flatMap { newSnapshot.y(of: $0) }
+                .map { max(0, maxOriginY - $0) }
+            let glideDelta = anchoredRemaining.map { $0 - smoothGlide.remainingOffset } ?? growth
+            if effectiveAllowSmoothGlide && window != nil && wasNearBottom && (glideDelta > 0.5 || smoothGlide.isActive) {
                 isFollowPinnedToBottom = true
-                if growth > 0.5 {
-                    smoothGlide.addOffset(growth)
-                } else if growth < -0.5 {
-                    smoothGlide.absorbShrink(-growth)
+                if glideDelta > 0.5 {
+                    smoothGlide.addOffset(glideDelta)
+                } else if glideDelta < -0.5 {
+                    smoothGlide.absorbShrink(-glideDelta)
                 }
                 let scale = window?.backingScaleFactor ?? 2.0
                 let rawY = round((maxOriginY - smoothGlide.remainingOffset) * scale) / scale

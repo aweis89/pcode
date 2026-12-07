@@ -128,6 +128,50 @@ struct PCodeInspectorModelsTests {
         #expect(reloaded.wrapDiffLines)
     }
 
+    /// Following the edit stream must keep the viewport on its content when a section above
+    /// changes height (a streaming preview growing, then swapped for its finished diff), not
+    /// stay a fixed distance from the bottom and push what's on screen downward.
+    @Test @MainActor func diffContentAnchorTracksSectionsAboveChangingHeight() throws {
+        func hunk(_ prefix: String, lines count: Int) -> PCodeDiffHunk {
+            PCodeDiffHunk(
+                id: "\(prefix)-h",
+                header: "@@ -1,0 +1,\(count) @@",
+                oldStart: 1, oldCount: 0, newStart: 1, newCount: count,
+                lines: (0..<count).map {
+                    PCodeDiffLine(id: "\(prefix)-\($0)", kind: .added, oldLineNumber: nil, newLineNumber: $0 + 1, text: "line \($0)")
+                }
+            )
+        }
+        func snapshot(_ diffs: [PCodeFileDiff]) -> PCodeDiffLayoutSnapshot {
+            PCodeDiffLayoutSnapshot.build(
+                diffs: diffs, layout: .unified, collapsedFiles: [], expandedGaps: [:],
+                focusedFilePath: nil, updatedUnseenFiles: [], copiedPath: nil,
+                lineRowHeight: 16, charAdvance: 7, bottomPadding: 16
+            )
+        }
+        let preview = PCodeFileDiff(id: "stream-preview:c1", path: "a.swift", hunks: [hunk("p", lines: 3)], isStreaming: true, callIDs: ["c1"])
+        let finished = PCodeFileDiff(id: "stream-edit:1:c1", path: "a.swift", hunks: [hunk("e", lines: 8)], callIDs: ["c1"])
+        let below = PCodeFileDiff(id: "stream-edit:2:c2", path: "b.swift", hunks: [hunk("b", lines: 20)], callIDs: ["c2"])
+
+        let before = snapshot([preview, below])
+        let after = snapshot([finished, below])
+        let belowTop = try #require(before.anchorYByID[below.id])
+        let viewportTop = belowTop + 40
+
+        let anchor = try #require(before.contentAnchor(atY: viewportTop))
+        #expect(anchor.offset == 40)
+        // The preview becoming its finished edit is the same section, five rows taller.
+        #expect(PCodeDiffLayoutSnapshot.anchorKey(for: preview) == PCodeDiffLayoutSnapshot.anchorKey(for: finished))
+        #expect(before.contentAnchor(atY: 30)?.key == PCodeDiffLayoutSnapshot.anchorKey(for: preview))
+        #expect(after.y(of: anchor) == viewportTop + 5 * 16)
+
+        // An offset past a section that shrank is clamped to it, and a vanished section has no anchor.
+        let deep = try #require(after.contentAnchor(atY: 100))
+        let shrunkY = try #require(before.y(of: deep))
+        #expect(shrunkY <= belowTop)
+        #expect(snapshot([below]).y(of: deep) == nil)
+    }
+
     @Test @MainActor func diffLayoutSnapshotWrapsLongLinesAndMatchesCTLineCache() {
         let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         let theme = PCodeDiffTheme.make(
