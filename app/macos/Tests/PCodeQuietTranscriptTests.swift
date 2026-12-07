@@ -708,9 +708,9 @@ extension PCodeTranscriptTests {
             let keyTimes = try #require(anim.keyTimes?.map(\.doubleValue))
             #expect(values == [start, 1, 0])
             #expect(keyTimes.first == 0 && keyTimes.last == 1)
-            // Swelling takes real time, and fading takes longer than swelling.
-            let swell = keyTimes[1] * anim.duration
-            #expect(swell >= PCodeMotion.scaled(0.1))
+            // Swelling takes a real share of the pulse, and fading takes longer than swelling.
+            // Ratios only: another suite changes `PCodeMotion.speedScale` while this runs.
+            #expect(keyTimes[1] >= 0.2)
             #expect(keyTimes[1] < 0.5)
         }
         #expect(PCodeToolGroupCardView().absorbGlowOpacity == 0)
