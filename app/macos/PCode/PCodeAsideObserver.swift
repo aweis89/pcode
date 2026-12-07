@@ -319,8 +319,7 @@ final class PCodeAsideObserver {
     /// socket closes, or a line passes the limit. True if the peer closed or
     /// `handle` stopped; false on a read error or an oversized line.
     private static func readLines(_ sock: Int32, _ handle: ([String: Any]) -> Bool) -> Bool {
-        var buffer = Data()
-        var scanOffset = 0
+        var lines = PCodeLineBuffer()
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
             let count = Darwin.read(sock, &chunk, chunk.count)
@@ -329,29 +328,17 @@ final class PCodeAsideObserver {
                 return false
             }
             if count == 0 { return true }
-            buffer.append(contentsOf: chunk[0..<count])
-            if buffer.count - scanOffset > maxLineBytes { return false }
+            guard lines.append(chunk[0..<count]) else { return false }
             // `JSONSerialization` autoreleases what it parses, and this thread's own pool
             // only drains when the thread ends: without a pool per read, every message
             // stayed alive for as long as the app watched this host.
             let handlerStopped: Bool = autoreleasepool {
-                while scanOffset < buffer.count, let newline = buffer[scanOffset...].firstIndex(of: 0x0A) {
-                    let line = buffer[scanOffset..<newline]
-                    scanOffset = newline + 1
-                    guard !line.isEmpty,
-                          let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+                while let object = lines.nextObject() {
                     if !handle(object) { return true }
                 }
                 return false
             }
             if handlerStopped { return true }
-            if scanOffset >= buffer.count {
-                buffer.removeAll(keepingCapacity: true)
-                scanOffset = 0
-            } else if scanOffset >= 64 * 1024 {
-                buffer.removeSubrange(0..<scanOffset)
-                scanOffset = 0
-            }
         }
     }
 
