@@ -715,6 +715,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         availableWidth: CGFloat
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
+        let span = columnSpan(for: item, column: column)
+        // Collapsible rows hang into the gutter so their chevron sits left of the column and
+        // their text keeps the prose's left edge (`PCodeToolRowHeader`).
+        guard Self.hangsIntoGutter(item) else { return span }
+        let hang = min(PCodeToolRowHeader.hang, max(0, span.x))
+        return (span.x - hang, span.width + hang)
+    }
+
+    /// Rows whose view starts `PCodeToolRowHeader.hang` points left of the column.
+    static func hangsIntoGutter(_ item: PCodeTranscriptItem) -> Bool {
+        switch item.kind {
+        case .tool, .toolGroup, .diff, .narration: return true
+        default: return false
+        }
+    }
+
+    private func columnSpan(for item: PCodeTranscriptItem, column: Column) -> (x: CGFloat, width: CGFloat) {
         let indent = item.leadingIndent(typography: typography)
         guard item.usesWideMeasure else {
             return (column.originX + indent, max(1, column.proseWidth - indent))
@@ -820,7 +837,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let revision: UInt64
         let width: CGFloat
         let appearanceGeneration: UInt64
-        let stackPosition: PCodeToolStackPosition
     }
 
     private(set) var rawItems: [PCodeTranscriptItem] = []
@@ -1025,6 +1041,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var lastMountedRange: Range<Int> = 0..<0
     private var isApplyingDocumentHeight = false
     private var hoveredItemID: String?
+    /// Dwell-to-peek on collapsed rows (`PCodeRowPeek.swift`).
+    lazy var rowPeek: PCodeRowPeekScheduler = {
+        let scheduler = PCodeRowPeekScheduler()
+        scheduler.onShow = { [weak self] id in self?.showRowPeek(for: id) }
+        scheduler.onHide = { [weak self] in self?.hideRowPeek() }
+        return scheduler
+    }()
+    var rowPeekView: PCodeRowPeekView?
     private var liveRunningTimer: Timer?
     private var runningToolIDs: Set<String> = []
     /// Running commands already redrawn with their newest output line (`showDueLiveOutput`).
@@ -1169,6 +1193,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            rowPeek.cancel()
             clearActiveFoldGhostLayers()
             completeAllReveals()
             stopDisplayLink()
@@ -1301,6 +1326,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func updateHover(at point: CGPoint) {
+        // Over the peek itself: the row keeps its hover and the peek stays.
+        if isPointOverRowPeek(point) {
+            rowPeek.hoverChanged(to: nil, overPeek: true)
+            return
+        }
+        defer { updateRowPeekHover() }
         guard let idx = layoutEngine.itemIndex(atY: point.y),
               items.indices.contains(idx)
         else {
@@ -1308,7 +1339,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         let id = items[idx].id
-        guard let rowView = mountedViews[id], rowView.frame.contains(point) else {
+        guard let rowView = mountedViews[id], rowView.frame.contains(point),
+              rowView.hoverRegionContains(rowView.convert(point, from: self))
+        else {
             setHoveredItemID(nil)
             return
         }
@@ -1328,12 +1361,47 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     override func mouseExited(with event: NSEvent) {
         setHoveredItemID(nil)
+        rowPeek.hoverChanged(to: nil)
         NSCursor.arrow.set()
+    }
+
+    /// Tell the peek scheduler what the pointer rests on: a collapsed row with something
+    /// to peek, and never while a mouse button is down (drag-selecting).
+    private func updateRowPeekHover() {
+        guard !isDraggingSelection, NSEvent.pressedMouseButtons == 0,
+              let id = hoveredItemID, mountedViews[id]?.peekAnchorRect != nil
+        else {
+            rowPeek.hoverChanged(to: nil)
+            return
+        }
+        rowPeek.hoverChanged(to: id)
+    }
+
+    func mountedRow(forItemID id: String) -> (any PCodeTranscriptRowHosting)? {
+        mountedViews[id]
+    }
+
+    func item(withID id: String) -> PCodeTranscriptItem? {
+        guard let index = itemIndexByID[id], items.indices.contains(index) else { return nil }
+        return items[index]
+    }
+
+    /// Expand or collapse the row a peek is showing (a click on the peek).
+    func toggleRowFromPeek(id: String) {
+        guard let index = itemIndexByID[id], items.indices.contains(index) else { return }
+        switch items[index].payload {
+        case .tool: toggleToolExpansion(id: id)
+        case .toolGroup: toggleToolGroupExpansion(id: id)
+        case .diff: toggleDiffExpansion(id: id)
+        case .narration: toggleNarrationExpansion(id: id)
+        default: break
+        }
     }
 
     /// Replace all transcript items (e.g. when opening Peek or loading history).
     /// Settled history gets no reveal animation.
     func setItems(_ newItems: [PCodeTranscriptItem], pinToBottom: Bool) {
+        rowPeek.cancel()
         notifySearchContentWillChange()
         lastTurnAnswer = nil
         expandedGroupIDs.removeAll(keepingCapacity: false)
@@ -2506,6 +2574,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
+        defer {
+            // A peek whose row changed shape (expanded, regrouped, gone) is stale.
+            if let shown = rowPeek.shownItemID ?? rowPeek.pendingItemID,
+               mountedViews[shown]?.peekAnchorRect == nil
+            {
+                rowPeek.cancel()
+            }
+        }
         // First projection to discover target group ID for any absorb pulse.
         var projection = projectRawItems()
 
@@ -4289,6 +4365,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func handleBoundsDidChange() {
         guard let scrollView = enclosingScrollView else { return }
         let originY = scrollView.contentView.bounds.origin.y
+        // Anything that moves the content (scrolling, or streaming while pinned) drops a peek.
+        if abs(originY - lastClipOriginY) > 0.5 { rowPeek.cancel() }
         if isApplyingDocumentHeight {
             lastClipOriginY = originY
             return
@@ -4449,13 +4527,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let isFullBleedBand = isFullBleedBand(item)
             let span = rowHorizontalSpan(for: item, column: column, availableWidth: availableWidth)
             let effectiveWidth = span.width
-            let stackPos = toolStackPosition(at: idx)
             let targetState = AppliedRowState(
                 itemID: item.id,
                 revision: item.revision,
                 width: effectiveWidth,
-                appearanceGeneration: appearanceGeneration,
-                stackPosition: stackPos)
+                appearanceGeneration: appearanceGeneration)
 
             let needsConfigure = isFreshMount
                 || appliedStates[item.id] != targetState
@@ -4467,8 +4543,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     item: item,
                     index: idx,
                     width: effectiveWidth,
-                    bandColumn: isFullBleedBand ? (column.originX, column.proseWidth) : nil,
-                    stackPosition: stackPos)
+                    bandColumn: isFullBleedBand ? (column.originX, column.proseWidth) : nil)
                 appliedStates[item.id] = targetState
 
                 let pinned = stickyBottom.shouldProgrammaticallyPin || isSettlingBottom
@@ -4647,8 +4722,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 item: item,
                 index: idx,
                 width: span.width,
-                bandColumn: isFullBleedBand(item) ? (column.originX, column.proseWidth) : nil,
-                stackPosition: toolStackPosition(at: idx))
+                bandColumn: isFullBleedBand(item) ? (column.originX, column.proseWidth) : nil)
             view.resetForTranscriptReuse()
 
             let before = layoutEngine.entries[idx]
@@ -4687,26 +4761,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return view
     }
 
-    private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
+    /// Every collapsed tool, edit and group row (running or settled, sub-agent or job) is
+    /// one quiet line, so a run of them stacks flush into an even list. Being stackable
+    /// never depends on running state, so a call settling in place never shifts spacing.
+    static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
-        case .tool(let call, let isExpanded):
-            // Sub-agent cards and background jobs keep their own standalone silhouette instead
-            // of fusing flush against neighboring regular tool pills (so settling a background
-            // job in place never restores spacing and shifts later scrollback).
-            return !isExpanded && !call.isDelegate && !call.isBackgroundJob
-        case .diff(_, let isExpanded):
+        case .tool(_, let isExpanded), .diff(_, let isExpanded):
             return !isExpanded
         case .toolGroup(let payload):
-            // A quiet pill has no fill to fuse with, so it keeps its gap like prose would.
-            return !payload.isExpanded && !PCodeToolGroupCardView.isQuiet(payload)
+            return !payload.isExpanded
         default:
             return false
         }
     }
 
     /// Collapse vertical gaps between consecutive collapsed tool/group rows at the same
-    /// depth (including running and failed ones) so they render as one continuous rounded
-    /// container and never jump vertically when a running call settles.
+    /// depth so a run of one-line rows reads as one even list.
     private static func normalizeStackedToolSpacings(_ list: inout [PCodeTranscriptItem]) {
         guard list.count > 1 else { return }
         for i in 0..<(list.count - 1) {
@@ -4760,32 +4830,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    private func toolStackPosition(at index: Int) -> PCodeToolStackPosition {
-        guard index >= 0 && index < items.count, Self.isStackableTool(items[index]) else {
-            return .standalone
-        }
-        let depth = items[index].depth
-        let joinsPrev = index > 0
-            && Self.isStackableTool(items[index - 1])
-            && items[index - 1].depth == depth
-        let joinsNext = (index + 1) < items.count
-            && Self.isStackableTool(items[index + 1])
-            && items[index + 1].depth == depth
-        switch (joinsPrev, joinsNext) {
-        case (false, false): return .standalone
-        case (false, true): return .top
-        case (true, true): return .middle
-        case (true, false): return .bottom
-        }
-    }
-
     private func applyRowView(
         _ rowView: any PCodeTranscriptRowHosting,
         item: PCodeTranscriptItem,
         index: Int,
         width: CGFloat,
-        bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
-        stackPosition: PCodeToolStackPosition = .standalone
+        bandColumn: (originX: CGFloat, width: CGFloat)? = nil
     ) -> CGFloat {
         switch (rowView, item.payload) {
         case (let view as PCodePromptRowView, .prompt(let label, let text, let isSide)):
@@ -4896,7 +4946,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 width: width,
                 theme: theme,
                 selectedRange: localSel,
-                stackPosition: stackPosition,
                 onToggle: { [weak self] in
                     self?.toggleToolExpansion(id: item.id)
                 },
@@ -4964,7 +5013,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 lineHeight: PCodeToolGroupCardView.lineHeight(typography),
                 theme: theme,
                 selectedRange: localSel,
-                stackPosition: stackPosition,
                 onToggle: { [weak self] in
                     self?.toggleToolGroupExpansion(id: item.id)
                 },
@@ -4992,7 +5040,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 theme: theme,
                 documentView: self,
                 selectedRange: localSel,
-                stackPosition: stackPosition,
                 onToggle: { [weak self] in
                     self?.toggleDiffExpansion(id: item.id)
                 },
@@ -5113,10 +5160,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let proxy = accessibilityRowProxies[id],
            let updatedIdx = itemIndexByID[id],
            items.indices.contains(updatedIdx),
-           case .toolGroup(let updatedPayload) = items[updatedIdx].payload
+           case .toolGroup = items[updatedIdx].payload
         {
-            let state = updatedPayload.isExpanded ? "expanded" : "collapsed"
-            proxy.setAccessibilityLabel("\(updatedPayload.plainSummaryText) (\(state))")
+            proxy.setAccessibilityLabel(accessibilityMetadata(for: items[updatedIdx]).label)
         }
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
@@ -5645,6 +5691,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     // MARK: - Model-Owned Cross-Item Selection & Copy
 
     override func mouseDown(with event: NSEvent) {
+        rowPeek.cancel()
         let wasDwelling = (stickyBottom.mode == .resumingDwell)
         if focusesOnClick { window?.makeFirstResponder(self) }
         if wasDwelling {
@@ -5695,6 +5742,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     override func keyDown(with event: NSEvent) {
+        rowPeek.cancel()
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         // Let standard copy/select-all/find shortcuts or Escape (or `q` in the /btw drawer) clear
         // selection; forward ordinary typing back to the docked composer so focus never feels stranded.
@@ -6364,14 +6412,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func estimatedHeight(for item: PCodeTranscriptItem) -> CGFloat {
         switch item.payload {
-        case .tool: return 28
+        case .tool: return PCodeToolRowHeader.height
         case .toolGroup(let payload):
             let rows = payload.windowEntries.count
-            guard rows > 0 else {
-                return PCodeToolGroupCardView.usesQuietHeight(payload)
-                    ? PCodeToolGroupCardView.quietRowHeight
-                    : PCodeToolGroupCardView.rowHeight
-            }
+            guard rows > 0 else { return PCodeToolGroupCardView.rowHeight }
             return PCodeToolGroupCardView.windowHeight(rowCount: rows, lineHeight: PCodeToolGroupCardView.lineHeight(typography))
         case .note(let text, _):
             let newlineLines = text.split(separator: "\n", omittingEmptySubsequences: false).count

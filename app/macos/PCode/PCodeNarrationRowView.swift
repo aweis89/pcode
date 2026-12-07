@@ -1,33 +1,31 @@
 import AppKit
 
 /// A demoted assistant message (`.narration`): the message's opening text, dimmed like
-/// thinking and clamped to two lines, with a chevron to expand it in place. Once expanded, the
-/// same row becomes a small "Show less" header above the message's own rows.
+/// thinking and clamped to two lines, with a chevron in the gutter to expand it in place, like
+/// the collapsed tool rows around it (the row hangs into the gutter the same way, so the text
+/// keeps the prose's left edge). Once expanded, the same row becomes a small "Show less"
+/// header above the message's own rows.
 final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
     /// Same scale and muted colours as `PCodeThinkingCardView`, the transcript's other quiet text.
     static let bodyScale: CGFloat = PCodeThinkingCardView.bodyScale
     static let headerScale: CGFloat = 0.8
     static let maxCollapsedLines = 2
     static let verticalPadding: CGFloat = 2
-    /// Matches `PCodeProseRowView`'s left inset so the note lines up with the answer.
-    private static let leadingInset: CGFloat = 4
-    /// Room kept clear at the trailing edge for the chevron, so it never covers text.
-    private static let chevronGutter: CGFloat = 22
-    private static let chevronSize: CGFloat = 16
     /// Width of the fade standing in for an ellipsis at the end of the last visible line.
     private static let fadeWidth: CGFloat = 56
 
     let itemKind: PCodeTranscriptItem.Kind = .narration
     let textView = PCodeTextKit2BlockView()
     private let headerLabel = NSTextField(labelWithString: "Show less")
-    private let chevronContainer = NSView()
-    private let chevronView = NSImageView()
-    private let tapButton = PCodeDisclosureHeaderButton()
+    let glyphView = PCodeRowDisclosureGlyph()
+    let tapButton = PCodeDisclosureHeaderButton()
     private var onToggle: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
     private var lastHovered = false
     private var lastIsExpanded = false
     private var hasConfigured = false
+    /// The hover highlight and click target, hugging the text.
+    private(set) var hugRect: CGRect = .zero
 
     /// The excerpt runs past two lines and is cut off (tests and accessibility).
     private(set) var isClamped = false
@@ -53,12 +51,7 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
         headerLabel.isHidden = true
         addSubview(headerLabel)
 
-        chevronContainer.wantsLayer = true
-        chevronView.imageScaling = .scaleProportionallyDown
-        chevronView.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
-        chevronContainer.addSubview(chevronView)
-        addSubview(chevronContainer)
+        addSubview(glyphView)
 
         tapButton.target = self
         tapButton.action = #selector(togglePressed)
@@ -103,6 +96,12 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
         applyColors(animated: true)
     }
 
+    func hoverRegionContains(_ point: CGPoint) -> Bool {
+        hugRect.contains(point)
+    }
+
+    var peekAnchorRect: CGRect? { (lastIsExpanded || !isExpandable) ? nil : hugRect }
+
     func resetForTranscriptReuse() {
         lastHovered = false
         hasConfigured = false
@@ -113,8 +112,8 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
         textView.inkSweepFrontier = nil
         textView.layer?.mask = nil
         layer?.removeAllAnimations()
-        chevronContainer.layer?.removeAllAnimations()
-        chevronContainer.layer?.transform = CATransform3DIdentity
+        glyphView.reset()
+        hugRect = .zero
         tapButton.setHoverTint(nil)
     }
 
@@ -132,17 +131,18 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
         selectedRange: NSRange?,
         onToggle: @escaping () -> Void
     ) -> CGFloat {
+        let header = PCodeToolRowHeader.self
         let expansionChanged = hasConfigured && lastIsExpanded != payload.isExpanded
         self.onToggle = onToggle
         lastTheme = theme
         lastIsExpanded = payload.isExpanded
         hasConfigured = true
 
-        let inset = Self.leadingInset
+        let textX = header.textX
         let top = Self.verticalPadding
-        let chevSize = Self.chevronSize
         let totalHeight: CGFloat
-        let chevronOrigin: CGPoint
+        let firstLineMidY: CGFloat
+        let contentMaxX: CGFloat
 
         if payload.isExpanded {
             isClamped = false
@@ -156,45 +156,56 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
             headerLabel.font = typography.proseNSFont(scale: Self.headerScale)
             headerLabel.textColor = theme.secondaryForeground
             headerLabel.sizeToFit()
-            let labelX = inset + chevSize + 2
             headerLabel.frame = CGRect(
-                x: labelX,
+                x: textX,
                 y: floor((totalHeight - headerLabel.frame.height) * 0.5),
-                width: min(headerLabel.frame.width, max(1, width - labelX)),
+                width: min(headerLabel.frame.width, max(1, width - textX)),
                 height: headerLabel.frame.height)
-            chevronOrigin = CGPoint(x: inset, y: floor((totalHeight - chevSize) * 0.5))
-            tapButton.frame = CGRect(x: 0, y: 0, width: min(width, headerLabel.frame.maxX + 8), height: totalHeight)
+            firstLineMidY = totalHeight * 0.5
+            contentMaxX = headerLabel.frame.maxX
             tapButton.toolTip = "Collapse this note"
         } else {
             headerLabel.isHidden = true
             textView.isHidden = false
-            let textWidth = max(1, width - inset - Self.chevronGutter)
+            let textWidth = max(1, width - textX - header.trailingInset)
             let fullHeight = textView.configure(attributedText: attributedText, width: textWidth)
             let (lines, hasMoreLines) = textView.lineFrames(limit: Self.maxCollapsedLines)
             isClamped = hasMoreLines
             isExpandable = hasMoreLines || payload.hasMore
             let visibleHeight = (hasMoreLines ? lines.last?.maxY : nil) ?? fullHeight
             textView.selectedRange = selectedRange
-            textView.frame = CGRect(x: inset, y: top, width: textWidth, height: ceil(visibleHeight))
+            textView.frame = CGRect(x: textX, y: top, width: textWidth, height: ceil(visibleHeight))
             totalHeight = ceil(visibleHeight) + top * 2
             applyFadeMask(lastLine: hasMoreLines ? lines.last : nil)
-            let anchorLine = lines.last ?? CGRect(x: 0, y: 0, width: textWidth, height: visibleHeight)
-            chevronOrigin = CGPoint(
-                x: inset + textWidth + 4,
-                y: top + floor(anchorLine.midY - chevSize * 0.5))
-            tapButton.frame = CGRect(x: 0, y: 0, width: width, height: totalHeight)
-            tapButton.toolTip = "Show the whole note"
+            let firstLine = lines.first ?? CGRect(x: 0, y: 0, width: textWidth, height: visibleHeight)
+            firstLineMidY = top + firstLine.midY
+            contentMaxX = textX + min(textWidth, ceil(lines.map(\.maxX).max() ?? textWidth))
+            tapButton.toolTip = nil
         }
 
+        // The chevron hangs in the gutter beside the first line, where tool rows put theirs.
+        glyphView.frame = CGRect(
+            x: header.glyphX,
+            y: floor(firstLineMidY - header.glyphSize * 0.5),
+            width: header.glyphSize,
+            height: header.glyphSize)
+        glyphView.configure(
+            status: .none,
+            canExpand: isExpandable,
+            isExpanded: payload.isExpanded,
+            hovered: lastHovered,
+            theme: theme,
+            animated: expansionChanged)
+        hugRect = isExpandable
+            ? CGRect(
+                x: header.hugMinX,
+                y: max(0, top - 1),
+                width: contentMaxX + header.hugTrailingPad - header.hugMinX,
+                height: max(1, totalHeight - 2 * max(0, top - 1)))
+            : .zero
+        tapButton.frame = hugRect
         tapButton.isHidden = !isExpandable
-        tapButton.setAccessibilityLabel(tapButton.toolTip)
-        chevronContainer.isHidden = !isExpandable
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        chevronContainer.frame = CGRect(origin: chevronOrigin, size: CGSize(width: chevSize, height: chevSize))
-        chevronView.frame = chevronContainer.bounds
-        CATransaction.commit()
-        updateChevronRotation(isExpanded: payload.isExpanded, animated: expansionChanged)
+        tapButton.setAccessibilityLabel(payload.isExpanded ? "Collapse this note" : "Show the whole note")
         applyColors(animated: false)
         return totalHeight
     }
@@ -232,38 +243,21 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
         CATransaction.commit()
     }
 
-    private func updateChevronRotation(isExpanded: Bool, animated: Bool) {
-        guard let chevLayer = chevronContainer.layer else { return }
-        let targetAngle: CGFloat = isExpanded ? (.pi / 2) : 0
-        let oldFrame = chevLayer.frame
-        if chevLayer.anchorPoint != CGPoint(x: 0.5, y: 0.5) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            chevLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            chevLayer.frame = oldFrame
-            CATransaction.commit()
-        }
-        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && window != nil {
-            let anim = CABasicAnimation(keyPath: "transform.rotation.z")
-            anim.fromValue = isExpanded ? 0 : (CGFloat.pi / 2)
-            anim.toValue = targetAngle
-            anim.duration = PCodeMotion.scaled(PCodeMotion.chevronDuration)
-            anim.timingFunction = PCodeMotion.easeOutCubic
-            chevLayer.add(anim, forKey: "pcode.narration.chevron")
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        chevLayer.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
-        CATransaction.commit()
-    }
-
     private func applyColors(animated: Bool) {
         guard let theme = lastTheme else { return }
-        chevronView.contentTintColor = theme.secondaryForeground.withAlphaComponent(lastHovered ? 0.95 : 0.7)
-        let tint: NSColor? = (lastHovered && isExpandable)
-            ? theme.foreground.withAlphaComponent(theme.isDark ? 0.05 : 0.04)
-            : nil
-        tapButton.setHoverTint(tint, cornerRadius: 5, maskedCorners: PCodeToolStackPosition.standalone.maskedCorners, animated: animated)
+        glyphView.configure(
+            status: .none,
+            canExpand: isExpandable,
+            isExpanded: lastIsExpanded,
+            hovered: lastHovered,
+            theme: theme,
+            animated: animated)
+        let tint: NSColor? = (lastHovered && isExpandable) ? PCodeToolRowHeader.hoverColor(theme) : nil
+        tapButton.setHoverTint(
+            tint,
+            cornerRadius: PCodeToolRowHeader.hugCornerRadius,
+            maskedCorners: PCodeToolRowHeader.allCorners,
+            animated: animated)
     }
 
     @objc private func togglePressed() {

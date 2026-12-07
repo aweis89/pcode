@@ -267,14 +267,14 @@ extension PCodeTranscriptTests {
         #expect(collapsed.groupIDByRawItemID["call-c1"] == "call-d1")
         #expect(collapsed.groupIDByRawItemID["call-c2"] == "call-d1")
 
-        // Partial-failure quiet tool pills keep the outline checkmark rather than a filled badge.
+        // Partial-failure groups get the muted attention mark, not the failure cross.
         let mixedPayload = PCodeToolGroupPayload(
             entries: [
                 PCodeToolGroupEntry(id: "a", content: .tool(Self.call(1, "edit_file")), depth: 0),
                 PCodeToolGroupEntry(id: "b", content: .tool(Self.call(2, "shell", failed: true)), depth: 0),
             ],
             isExpanded: false)
-        #expect(PCodeToolGroupCardView.iconSpec(for: mixedPayload, theme: theme).symbol == "checkmark.circle")
+        #expect(PCodeToolGroupCardView.glyphStatus(for: mixedPayload) == .attention)
 
         // Clicking/expanding the sub-agent mounts its nested calls directly underneath at depth 1.
         let doc = PCodeTranscriptDocumentView(typography: snap, theme: theme)
@@ -471,16 +471,15 @@ extension PCodeTranscriptTests {
         let okCall = Self.call(1, "read_file")
         let failCall = Self.call(2, "shell", failed: true)
 
-        // Active nested group (e.g. under `run_workflow`) with a live 1-row window stays card-styled.
+        // Active nested group (e.g. under `run_workflow`) with a live 1-row window is not quiet.
         let windowed = PCodeToolGroupPayload(
             entries: [PCodeToolGroupEntry(id: "c1", content: .tool(okCall), depth: 1)],
             isExpanded: false,
             windowRows: 1)
         #expect(!PCodeToolGroupCardView.isQuiet(windowed))
-        #expect(!PCodeToolGroupCardView.usesQuietHeight(windowed))
 
-        // Settled nested group (windowRows == 0, runningCount == 0) uses quiet styling
-        // while keeping `rowHeight` so card-to-quiet restyling never alters its single-line height.
+        // Settled nested group (windowRows == 0, runningCount == 0) is quiet at the one
+        // summary-line height every group row uses, so settling never alters its height.
         let settled = PCodeToolGroupPayload(
             entries: [
                 PCodeToolGroupEntry(id: "c1", content: .tool(okCall), depth: 1),
@@ -489,8 +488,7 @@ extension PCodeTranscriptTests {
             isExpanded: false,
             windowRows: 0)
         #expect(PCodeToolGroupCardView.isQuiet(settled))
-        #expect(!PCodeToolGroupCardView.usesQuietHeight(settled))
-        #expect(PCodeToolGroupCardView.iconSpec(for: settled, theme: theme).symbol == "checkmark.circle")
+        #expect(PCodeToolGroupCardView.glyphStatus(for: settled) == .attention)
 
         let card = PCodeToolGroupCardView()
         let attr = PCodeToolGroupCardView.attributedText(for: settled, typography: snap, theme: theme)
@@ -523,8 +521,8 @@ extension PCodeTranscriptTests {
             commandsStore.apply(event)
         }
 
-        // 1. Background job adjacent to a lone settled tool never stacks, so settling in place
-        // keeps spacing (and later row yOffsets) 100% constant.
+        // 1. A background job stacks with its collapsed neighbours whether running or settled,
+        // so settling in place keeps spacing (and later row yOffsets) 100% constant.
         applyBoth(.turnStarted(prompt: "Build", isSide: false, runID: "r1"))
         applyBoth(.toolSummary(callID: "r0", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false))
         applyBoth(.toolStarted(callID: "bg1", parentCallID: "", name: "shell", detail: "make build", command: "make build", purpose: "build", isBackgroundJob: true))
@@ -560,8 +558,9 @@ extension PCodeTranscriptTests {
         let bgSpacingBefore = doc.items[2].spacingAfter
         let answerIdx = doc.items.count - 1
         let answerYBefore = doc.layoutEngine.entries[answerIdx].yOffset
-        #expect(r0SpacingBefore > 0)
-        #expect(bgSpacingBefore > 0)
+        // The read, the job and the sub-agent are a run of collapsed rows: flush.
+        #expect(r0SpacingBefore == 0)
+        #expect(bgSpacingBefore == 0)
 
         // 3. Watched-job CommandOutput (`job:j1`) updates `call-bg1` in place and dropOutput
         // does not prematurely settle it; unknown `job:j99` never appends a row.

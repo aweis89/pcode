@@ -3199,10 +3199,13 @@ struct PCodeTranscriptTests {
         // Chunks of one code block share the widest chunk's width.
         #expect(doc.rowSpan(at: 3).width == midWidth)
         #expect(doc.rowSpan(at: 4).width == midWidth)
-        // Tool cards stay on the prose measure even with long output.
-        #expect(doc.rowSpan(at: 5).width == column.proseWidth)
+        // Tool cards stay on the prose measure even with long output; they hang into the
+        // gutter so their text keeps the prose's edge, and end where the column ends.
+        let hang = PCodeToolRowHeader.hang
+        #expect(doc.rowSpan(at: 5).width == column.proseWidth + hang)
+        #expect(doc.rowSpan(at: 5).x == doc.rowSpan(at: 0).x - hang)
         #expect(doc.rowSpan(at: 6).width == column.proseWidth)
-        #expect(Set((0..<7).map { doc.rowSpan(at: $0).x }).count == 1)
+        #expect(Set([0, 1, 2, 3, 4, 6].map { doc.rowSpan(at: $0).x }).count == 1)
         #expect(doc.rowSpan(at: 0).x == floor((doc.bounds.width - column.proseWidth) * 0.5))
 
         // Medium window: prose stays centered; a full-width code row slides left to fit,
@@ -3460,7 +3463,7 @@ struct PCodeTranscriptTests {
         #expect(PCodePeekToolCall.exitCode(from: -9) == -9)
     }
 
-    @Test func settledToolMarkSeparatesNonZeroExitFromFailure() {
+    @Test func settledToolGlyphSeparatesNonZeroExitFromFailureAndShowsNothingOnSuccess() {
         func call(failed: Bool, exitCode: Int?) -> PCodePeekToolCall {
             PCodePeekToolCall(
                 id: 1, name: "shell", detail: "grep x", failed: failed, elapsedSeconds: 0.1,
@@ -3468,20 +3471,34 @@ struct PCodeTranscriptTests {
         }
         let nonzero = call(failed: false, exitCode: 1)
         #expect(nonzero.exitedNonZero)
-        let nonzeroMark = PCodeToolCardView.settledMark(for: nonzero)
-        #expect(nonzeroMark.symbol == "exclamationmark.circle")
-        #expect(nonzeroMark.weight == .regular)
+        #expect(PCodeToolCardView.glyphStatus(for: nonzero) == .attention)
+        #expect(PCodeRowDisclosureGlyph.statusSymbol(.attention)?.name == "exclamationmark.circle")
 
         let hard = call(failed: true, exitCode: 127)
         #expect(!hard.exitedNonZero)
-        let hardMark = PCodeToolCardView.settledMark(for: hard)
-        #expect(hardMark.symbol == "xmark.circle")
-        #expect(hardMark.weight == .regular)
+        #expect(PCodeToolCardView.glyphStatus(for: hard) == .failed)
+        #expect(PCodeRowDisclosureGlyph.statusSymbol(.failed)?.name == "xmark.circle")
 
-        // Older transcripts carry no exit code: `failed` alone decides, as before.
-        #expect(PCodeToolCardView.settledMark(for: call(failed: true, exitCode: nil)).symbol == "xmark.circle")
-        #expect(PCodeToolCardView.settledMark(for: call(failed: false, exitCode: nil)).symbol == "checkmark.circle.fill")
-        #expect(PCodeToolCardView.settledMark(for: call(failed: false, exitCode: 0)).symbol == "checkmark.circle.fill")
+        // Older transcripts carry no exit code: `failed` alone decides, as before. A plain
+        // success carries no news, so it gets no status glyph at all (no checkmark).
+        #expect(PCodeToolCardView.glyphStatus(for: call(failed: true, exitCode: nil)) == .failed)
+        #expect(PCodeToolCardView.glyphStatus(for: call(failed: false, exitCode: nil)) == .none)
+        #expect(PCodeToolCardView.glyphStatus(for: call(failed: false, exitCode: 0)) == .none)
+        #expect(PCodeRowDisclosureGlyph.statusSymbol(.none) == nil)
+    }
+
+    @Test func gutterGlyphShowsStatusAtRestAndTheChevronOnHoverOrExpanded() {
+        typealias G = PCodeRowDisclosureGlyph
+        // A plain row that can expand always shows its chevron.
+        #expect(G.showsChevron(status: .none, canExpand: true, isExpanded: false, hovered: false))
+        // A row with news shows the news at rest...
+        #expect(!G.showsChevron(status: .failed, canExpand: true, isExpanded: false, hovered: false))
+        #expect(!G.showsChevron(status: .running, canExpand: true, isExpanded: false, hovered: false))
+        // ...and the chevron while hovered or expanded, so the click target reads as one.
+        #expect(G.showsChevron(status: .failed, canExpand: true, isExpanded: false, hovered: true))
+        #expect(G.showsChevron(status: .attention, canExpand: true, isExpanded: true, hovered: false))
+        // Nothing to expand: never a chevron.
+        #expect(!G.showsChevron(status: .none, canExpand: false, isExpanded: false, hovered: true))
     }
 
     @Test @MainActor func runningAndFailedCollapsedToolsStackFlushWithoutBorderFlash() {
@@ -3505,18 +3522,21 @@ struct PCodeTranscriptTests {
         #expect(doc.items[1].spacingAfter == 0)
         #expect(doc.items[2].spacingAfter == 4)
 
-        // Collapsed running and failed cards share the borderless soft fill and stacked corners of settled cards.
+        // Collapsed running and failed rows are lines of quiet text, like settled ones: no
+        // fill and no border at rest, so settling never flashes a frame.
         let runningCard = PCodeToolCardView()
         let runningAttr = PCodeToolCardView.attributedText(for: running, isExpanded: false, typography: snap, theme: theme)
-        _ = runningCard.configure(call: running, isExpanded: false, attributedText: runningAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .middle, onToggle: {})
+        _ = runningCard.configure(call: running, isExpanded: false, attributedText: runningAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
         #expect(runningCard.layer?.borderWidth == 0)
-        #expect(runningCard.layer?.maskedCorners == PCodeToolStackPosition.middle.maskedCorners)
+        #expect(runningCard.layer?.backgroundColor == nil)
+        #expect(runningCard.glyphView.status == .running)
 
         let failedCard = PCodeToolCardView()
         let failedAttr = PCodeToolCardView.attributedText(for: failed, isExpanded: false, typography: snap, theme: theme)
-        _ = failedCard.configure(call: failed, isExpanded: false, attributedText: failedAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .bottom, onToggle: {})
+        _ = failedCard.configure(call: failed, isExpanded: false, attributedText: failedAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
         #expect(failedCard.layer?.borderWidth == 0)
-        #expect(failedCard.layer?.maskedCorners == PCodeToolStackPosition.bottom.maskedCorners)
+        #expect(failedCard.layer?.backgroundColor == nil)
+        #expect(failedCard.glyphView.status == .failed)
         #expect(failedAttr.string.contains("exit 1"))
 
         // When detail already includes the exit code (e.g. pcode's shell summary), do not duplicate it.
@@ -3613,10 +3633,10 @@ struct PCodeTranscriptTests {
         reducer.apply(.toolStarted(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
         reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, truncated: false), reveal: true)
 
-        // e1 just settled, so while collapsed it is held open below the quiet 2-tool pill
-        // (quiet pills have no fill to fuse with, so they keep their normal spacing).
+        // e1 just settled, so while collapsed it is held open below the 2-tool row; collapsed
+        // rows are one quiet line each and stack flush into an even list.
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .diff])
-        #expect(doc.items[1].spacingAfter > 0)
+        #expect(doc.items[1].spacingAfter == 0)
 
         // Expanding the group immediately absorbs the held-open settled diff into payload.entries.
         let groupID = doc.items[1].id
@@ -3640,12 +3660,13 @@ struct PCodeTranscriptTests {
         doc.toggleExpansionForAccessibility(id: groupID)
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
 
-        // Collapsed PCodeDiffCardView honors stackPosition corners and borderless fill.
+        // A collapsed PCodeDiffCardView is a quiet line too: no fill, no border.
         let diffCard = PCodeDiffCardView()
         let diffPayload = PCodeDiffPayload(callID: "e1", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, isPreview: false, truncated: false, depth: 1, toolName: "edit_file")
-        _ = diffCard.configure(payload: diffPayload, isExpanded: false, attributedPatch: NSAttributedString(), width: 480, naturalWidth: 0, typography: snap, theme: theme, documentView: nil, selectedRange: nil, stackPosition: .bottom, onToggle: {})
+        _ = diffCard.configure(payload: diffPayload, isExpanded: false, attributedPatch: NSAttributedString(), width: 480, naturalWidth: 0, typography: snap, theme: theme, documentView: nil, selectedRange: nil, onToggle: {})
         #expect(diffCard.layer?.borderWidth == 0)
-        #expect(diffCard.layer?.maskedCorners == PCodeToolStackPosition.bottom.maskedCorners)
+        #expect(diffCard.layer?.backgroundColor == nil)
+        #expect(diffCard.headerText.textContentStorage.attributedString?.string == "edit  a.swift  +1 −1")
     }
 
     @Test func friendlyToolNamesAreConciseAndHumanReadable() {
@@ -3820,7 +3841,7 @@ struct PCodeTranscriptTests {
         #expect(doc.items.count == 3)
     }
 
-    @Test @MainActor func subAgentCardHasDistinctIconRailAndDoesNotStackWithRegularTools() {
+    @Test @MainActor func subAgentRowIsQuietWithGlyphOnlyStatusAndStacksLikeOtherRows() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
 
@@ -3837,27 +3858,36 @@ struct PCodeTranscriptTests {
             id: 3, name: "read_file", detail: "a.swift", failed: false,
             elapsedSeconds: 0.1, command: "", output: "")
 
-        #expect(PCodeToolCardView.settledMark(for: delegateCall).symbol == "checkmark.circle")
-        #expect(PCodeToolCardView.settledMark(for: failedDelegate).symbol == "xmark.circle")
-        #expect(PCodeToolCardView.settledMark(for: regularCall).symbol == "checkmark.circle.fill")
+        // Status lives in the gutter glyph only: no checkmark on success, a cross on failure.
+        #expect(PCodeToolCardView.glyphStatus(for: runningDelegate) == .running)
+        #expect(PCodeToolCardView.glyphStatus(for: delegateCall) == .none)
+        #expect(PCodeToolCardView.glyphStatus(for: failedDelegate) == .failed)
+        #expect(PCodeToolCardView.glyphStatus(for: regularCall) == .none)
+        // The failed sub-agent's label is not tinted: only the glyph carries the failure.
+        let failedAttr = PCodeToolCardView.attributedText(for: failedDelegate, isExpanded: false, typography: snap, theme: theme)
+        let failureTint = theme.toolFailureForeground
+        var tinted = false
+        failedAttr.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: failedAttr.length)) { value, _, _ in
+            if let color = value as? NSColor, color == failureTint { tinted = true }
+        }
+        #expect(!tinted)
 
-        // Running delegate shows the left accent rail, soft fill, and standalone rounded corners.
+        // Collapsed, running or settled, a sub-agent is one quiet line at a constant height:
+        // no fill, no rail; the spinner says it is running.
         let card = PCodeToolCardView()
         let runningAttr = PCodeToolCardView.attributedText(for: runningDelegate, isExpanded: false, typography: snap, theme: theme)
-        let runningH = card.configure(call: runningDelegate, isExpanded: false, attributedText: runningAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .middle, onToggle: {})
-        #expect(!card.delegateAccentRail.isHidden)
-        #expect(card.delegateAccentRail.frame.width > 0)
-        #expect(card.layer?.maskedCorners == PCodeToolStackPosition.standalone.maskedCorners)
+        let runningH = card.configure(call: runningDelegate, isExpanded: false, attributedText: runningAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
+        #expect(card.delegateAccentRail.isHidden)
+        #expect(card.layer?.backgroundColor == nil)
+        #expect(card.glyphView.status == .running)
 
-        // Settled collapsed delegate adopts quiet weight (no fill, hidden rail) at the exact same height.
         let delegateAttr = PCodeToolCardView.attributedText(for: delegateCall, isExpanded: false, typography: snap, theme: theme)
-        let settledH = card.configure(call: delegateCall, isExpanded: false, attributedText: delegateAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .middle, onToggle: {})
+        let settledH = card.configure(call: delegateCall, isExpanded: false, attributedText: delegateAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
         #expect(card.delegateAccentRail.isHidden)
         #expect(card.layer?.backgroundColor == nil)
         #expect(abs(settledH - runningH) < 0.5)
-        #expect(card.layer?.maskedCorners == PCodeToolStackPosition.standalone.maskedCorners)
 
-        // Expanded delegate brings back its rail spanning the full card height and a subtle border.
+        // Expanded, a delegate brings back its rail spanning the full card height and a subtle border.
         let expandedAttr = PCodeToolCardView.attributedText(for: delegateCall, isExpanded: true, typography: snap, theme: theme)
         let expandedH = card.configure(call: delegateCall, isExpanded: true, attributedText: expandedAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
         #expect(!card.delegateAccentRail.isHidden)
@@ -3868,11 +3898,11 @@ struct PCodeTranscriptTests {
         card.resetForTranscriptReuse()
         #expect(card.delegateAccentRail.isHidden)
         let regularAttr = PCodeToolCardView.attributedText(for: regularCall, isExpanded: false, typography: snap, theme: theme)
-        _ = card.configure(call: regularCall, isExpanded: false, attributedText: regularAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .middle, onToggle: {})
+        _ = card.configure(call: regularCall, isExpanded: false, attributedText: regularAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
         #expect(card.delegateAccentRail.isHidden)
-        #expect(card.layer?.maskedCorners == PCodeToolStackPosition.middle.maskedCorners)
 
-        // In the document, a delegate row keeps spacing away from adjacent regular tools instead of fusing.
+        // In the document, a collapsed sub-agent stacks flush with its neighbours like any
+        // other collapsed row, so the run reads as one even list.
         let doc = PCodeTranscriptDocumentView(typography: snap, theme: theme)
         doc.groupTools = false
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
@@ -3881,10 +3911,8 @@ struct PCodeTranscriptTests {
         reducer.apply(.toolSummary(callID: "d1", parentCallID: "", name: "delegate_task", detail: "audit", command: "", failed: false, elapsedSeconds: 2.0, error: "", result: "ok", isBackgroundJob: false), reveal: false)
         reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.toolSummary(callID: "t3", parentCallID: "", name: "read_file", detail: "c.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
-
-        // t1 -> d1 and d1 -> t2 do not collapse to 0; t2 -> t3 still stack seamlessly.
-        #expect(doc.items[1].spacingAfter > 0)
-        #expect(doc.items[2].spacingAfter > 0)
+        #expect(doc.items[1].spacingAfter == 0)
+        #expect(doc.items[2].spacingAfter == 0)
         #expect(doc.items[3].spacingAfter == 0)
 
         // Grouped mode: the finished sub-agent stays its own single line and never merges
@@ -6069,7 +6097,7 @@ struct PCodeTranscriptTests {
         #expect(!doc.revealItem(callID: "nonexistent"))
     }
 
-    @Test @MainActor func settledCollapsedToolRightAlignsDurationInElapsedLabel() {
+    @Test @MainActor func settledCollapsedToolShowsItsDurationInlineAfterTheText() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
         let call = PCodePeekToolCall(
@@ -6083,7 +6111,7 @@ struct PCodeTranscriptTests {
 
         let collapsedText = PCodeToolCardView.attributedText(
             for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(!collapsedText.string.contains("(1.4s)"))
+        #expect(!collapsedText.string.contains("1.4s"))
         #expect(collapsedText.string.contains("· 2 lines"))
 
         let expandedText = PCodeToolCardView.attributedText(
@@ -6091,91 +6119,152 @@ struct PCodeTranscriptTests {
         #expect(!expandedText.string.contains("1.4s"))
 
         let card = PCodeToolCardView()
+        let width: CGFloat = 520
         _ = card.configure(
             call: call,
             isExpanded: false,
             attributedText: collapsedText,
-            width: 520,
+            width: width,
             theme: theme,
             selectedRange: nil,
             onToggle: {})
         #expect(!card.elapsedLabel.isHidden)
         #expect(card.elapsedLabel.stringValue == "1.4s")
-        #expect(card.elapsedLabel.frame.minX >= card.textView.frame.maxX)
-        let collapsedFrame = card.elapsedLabel.frame
+        // Right after the text (not pinned to the right edge), with the highlight hugging it.
+        let used = PCodeToolRowHeader.usedWidth(of: card.textView)
+        let textEnd = card.textView.frame.minX + used
+        #expect(abs(card.elapsedLabel.frame.minX - (textEnd + PCodeToolRowHeader.durationGap)) <= 1)
+        #expect(card.elapsedLabel.frame.maxX < width * 0.75)
+        #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + PCodeToolRowHeader.hugTrailingPad)) < 0.5)
+        // The text shares the prose's left edge; the chevron hangs in the gutter before it.
+        #expect(card.textView.frame.minX == PCodeToolRowHeader.textX)
+        #expect(card.glyphView.frame.maxX <= card.textView.frame.minX)
+        #expect(card.glyphView.showsChevron)
 
-        // Expanded card keeps the duration in the same right-aligned slot (with Copy beside it).
+        // Expanded, the duration stays on the header line, right after it.
         _ = card.configure(
             call: call,
             isExpanded: true,
             attributedText: expandedText,
-            width: 520,
+            width: width,
             theme: theme,
             selectedRange: nil,
             onToggle: {})
         #expect(!card.elapsedLabel.isHidden)
         #expect(card.elapsedLabel.stringValue == "1.4s")
-        #expect(card.elapsedLabel.frame == collapsedFrame)
-        #expect(card.elapsedLabel.frame.minX >= card.textView.frame.maxX)
+        #expect(card.elapsedLabel.frame.maxY <= PCodeToolRowHeader.height)
+        #expect(card.elapsedLabel.frame.maxX < width * 0.75)
     }
 
-    @Test @MainActor func toolAndDiffRowsShareOneDurationColumn() {
+    @Test @MainActor func runningClockTicksInPlaceWithoutMovingAnything() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
-        let width: CGFloat = 520
+        let started = Date(timeIntervalSinceNow: -5)
         let call = PCodePeekToolCall(
-            id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.2,
-            command: "", output: "one\ntwo")
-        let diff = PCodeDiffPayload(
-            callID: "e1", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n",
-            added: 1, removed: 1, isPreview: false, truncated: false, depth: 1,
-            toolName: "edit_file", elapsedSeconds: 0.05)
+            id: 1, name: "shell", detail: "make test", failed: false, elapsedSeconds: nil,
+            command: "make test", isRunning: true, startedAt: started)
+        let card = PCodeToolCardView()
+        _ = card.configure(
+            call: call,
+            isExpanded: false,
+            attributedText: PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme),
+            width: 520,
+            theme: theme,
+            selectedRange: nil,
+            onToggle: {},
+            onInspect: {})
+        let frame = card.elapsedLabel.frame
+        let hug = card.hugRect
+        // The clock's slot is reserved for the widest clock up front...
+        #expect(frame.width >= PCodeToolRowHeader.durationWidth("59m59s"))
+        // ...so ticking from seconds into minutes changes the text and nothing else.
+        card.updateLiveElapsed(now: started.addingTimeInterval(9))
+        let early = card.elapsedLabel.stringValue
+        card.updateLiveElapsed(now: started.addingTimeInterval(754))
+        #expect(card.elapsedLabel.stringValue != early)
+        #expect(card.elapsedLabel.stringValue == "12m34s")
+        #expect(card.elapsedLabel.frame == frame)
+        #expect(card.hugRect == hug)
+    }
 
-        // Summary text no longer carries the duration; the label does.
-        #expect(PCodeDiffCardView.summaryLine(for: diff) == "edit a.swift +1 −1")
+    @Test @MainActor func longSummaryRunsToTheRowEdgeBeforeTruncating() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let longCommand = "python3 -c '" + String(repeating: "print(\"x\"); ", count: 30) + "'"
+        let call = PCodePeekToolCall(
+            id: 1, name: "shell", detail: longCommand, failed: false, elapsedSeconds: 2.5,
+            command: longCommand, output: "x")
+        let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
+        // No character cap where the string is built: truncation is the layout's job.
+        #expect(text.string.contains(longCommand))
+        #expect(!text.string.contains("…"))
 
-        var frames: [CGRect] = []
-        for isExpanded in [false, true] {
-            for withInspect in [false, true] {
-                let toolCard = PCodeToolCardView()
-                _ = toolCard.configure(
-                    call: call,
-                    isExpanded: isExpanded,
-                    attributedText: PCodeToolCardView.attributedText(
-                        for: call, isExpanded: isExpanded, typography: snap, theme: theme),
-                    width: width,
-                    theme: theme,
-                    selectedRange: nil,
-                    onToggle: {},
-                    onInspect: withInspect ? {} : nil)
-                #expect(!toolCard.elapsedLabel.isHidden)
-                frames.append(toolCard.elapsedLabel.frame)
+        let width: CGFloat = 520
+        let card = PCodeToolCardView()
+        _ = card.configure(
+            call: call,
+            isExpanded: false,
+            attributedText: text,
+            width: width,
+            theme: theme,
+            selectedRange: nil,
+            onToggle: {},
+            onInspect: {})
+        // The text gets every point left once the duration, padding and controls fit.
+        let room = PCodeToolRowHeader.maxTextWidth(
+            rowWidth: width,
+            durationWidth: PCodeToolRowHeader.durationWidth("2.5s"),
+            controlsWidth: PCodeToolRowHeader.controlsWidth(count: 1))
+        #expect(card.textView.frame.width == room)
+        #expect(PCodeToolRowHeader.usedWidth(of: card.textView) > room - 24)
+        #expect(card.elapsedLabel.frame.maxX <= width)
+        #expect(card.inspectButton.frame.maxX <= width)
+    }
 
-                let diffCard = PCodeDiffCardView()
-                _ = diffCard.configure(
-                    payload: diff,
-                    isExpanded: isExpanded,
-                    attributedPatch: PCodeDiffCardView.attributedPatch(for: diff, typography: snap, theme: theme),
-                    width: width,
-                    naturalWidth: 0,
-                    typography: snap,
-                    theme: theme,
-                    documentView: nil,
-                    selectedRange: nil,
-                    onToggle: {},
-                    onInspect: withInspect ? {} : nil,
-                    onInspectFile: withInspect ? {} : nil)
-                #expect(!diffCard.elapsedLabel.isHidden)
-                #expect(diffCard.elapsedLabel.stringValue == "0.05s")
-                frames.append(diffCard.elapsedLabel.frame)
-            }
+    @Test @MainActor func groupRowHugsItsContentForHoverAndClicks() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let entries = (0..<3).map { n in
+            PCodeToolGroupEntry(
+                id: "call-\(n)",
+                content: .tool(PCodePeekToolCall(
+                    id: n, name: "shell", detail: "echo \(n)", failed: false, elapsedSeconds: 0.5,
+                    command: "echo \(n)")),
+                depth: 0)
         }
-        // Same right edge and width whatever controls a row shows or whether it is expanded.
-        let expected = PCodeToolRowColumns.elapsedFrame(width: width, headerHeight: 26)
-        for frame in frames {
-            #expect(frame.maxX == expected.maxX)
-            #expect(frame.width == expected.width)
-        }
+        let payload = PCodeToolGroupPayload(entries: entries, isExpanded: false)
+        let width: CGFloat = 600
+        let card = PCodeToolGroupCardView()
+        var toggles = 0
+        let height = card.configure(
+            payload: payload,
+            attributedText: PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme),
+            width: width,
+            lineHeight: PCodeToolGroupCardView.lineHeight(snap),
+            theme: theme,
+            selectedRange: nil,
+            onToggle: { toggles += 1 },
+            onInspect: {})
+        #expect(height == PCodeToolRowHeader.height)
+        #expect(card.elapsedLabel.stringValue == "1.5s")
+        // Chevron through duration, not the row: the click target and highlight hug it.
+        #expect(card.tapButton.frame == card.hugRect)
+        #expect(card.hugRect.maxX < width * 0.5)
+        #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + PCodeToolRowHeader.hugTrailingPad)) < 0.5)
+        #expect(card.hoverRegionContains(CGPoint(x: card.hugRect.midX, y: card.hugRect.midY)))
+        #expect(!card.hoverRegionContains(CGPoint(x: width - 10, y: card.hugRect.midY)))
+        // The hover-only control sits right after the highlight and counts as hovering.
+        #expect(card.inspectButton.isHidden)
+        card.setHovered(true)
+        #expect(!card.inspectButton.isHidden)
+        #expect(abs(card.inspectButton.frame.minX - (card.hugRect.maxX + PCodeToolRowHeader.controlGap)) < 0.5)
+        #expect(card.hoverRegionContains(CGPoint(x: card.inspectButton.frame.midX, y: card.inspectButton.frame.midY)))
+        // No checkmark: a plain success shows just its chevron.
+        #expect(card.glyphView.status == .none)
+        #expect(card.glyphView.showsChevron)
+        _ = card.tapButton.accessibilityPerformPress()
+        #expect(toggles == 1)
+        #expect(card.tapButton.accessibilityLabel()?.contains("3 shells") == true)
     }
 
     @Test @MainActor func disclosureHeaderTogglesOnlyOnStillSingleClick() {
@@ -6184,7 +6273,7 @@ struct PCodeTranscriptTests {
         #expect(!PCodeDisclosureHeaderButton.isToggleClick(from: start, to: NSPoint(x: 30, y: 10), clickCount: 1))
         #expect(!PCodeDisclosureHeaderButton.isToggleClick(from: start, to: start, clickCount: 2))
 
-        // The header hit target covers the full row width and fires the row's toggle.
+        // The header hit target hugs the header's content and fires the row's toggle.
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
         let call = PCodePeekToolCall(
@@ -6201,7 +6290,10 @@ struct PCodeTranscriptTests {
             selectedRange: nil,
             onToggle: { toggles += 1 })
         #expect(!card.headerTapButton.isHidden)
-        #expect(card.headerTapButton.frame.width == 400)
+        #expect(card.headerTapButton.frame == card.hugRect)
+        #expect(card.headerTapButton.frame.minX < card.glyphView.frame.minX)
+        #expect(card.headerTapButton.frame.maxX > card.elapsedLabel.frame.maxX)
+        #expect(card.headerTapButton.frame.maxX < 300)
         #expect(card.headerTapButton.accessibilityLabel()?.hasPrefix("Expand") == true)
         // Outside a window the press reports false, but it still fires the action.
         _ = card.headerTapButton.accessibilityPerformPress()
@@ -6353,7 +6445,7 @@ struct PCodeTranscriptTests {
         #expect(toggles == 1)
     }
 
-    @Test @MainActor func mixedOutcomeToolGroupKeepsNeutralSurfaceAndStackPosition() {
+    @Test @MainActor func mixedOutcomeToolGroupKeepsNeutralLabelAndShowsFailureInItsGlyph() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
         let okCall = PCodePeekToolCall(
@@ -6376,28 +6468,23 @@ struct PCodeTranscriptTests {
             lineHeight: PCodeToolGroupCardView.lineHeight(snap),
             theme: theme,
             selectedRange: nil,
-            stackPosition: .top,
             onToggle: {})
         #expect(mixedCard.layer?.borderWidth == 0)
-        #expect(mixedCard.layer?.maskedCorners == PCodeToolStackPosition.top.maskedCorners)
+        #expect(mixedCard.layer?.backgroundColor == nil)
         #expect(mixedAttr.string == "2 tools · 1 read · 1 shell · 1 failed")
         #expect(!mixedAttr.string.contains("ok"))
-        // Mixed quiet group (e.g. a retried tool) stays calm with a neutral outline check;
-        // expanded mixed groups keep the filled neutral check.
-        let mixedIcon = PCodeToolGroupCardView.iconSpec(for: mixedPayload, theme: theme)
-        #expect(mixedIcon.symbol == "checkmark.circle")
-        #expect(mixedIcon.tint == theme.secondaryForeground.withAlphaComponent(0.65))
+        // A group where only some calls failed (e.g. a retried tool) gets the muted
+        // attention mark, not the failure cross.
+        #expect(PCodeToolGroupCardView.glyphStatus(for: mixedPayload) == .attention)
+        #expect(mixedCard.glyphView.status == .attention)
         let expandedMixed = PCodeToolGroupPayload(entries: mixedPayload.entries, isExpanded: true)
-        let expandedIcon = PCodeToolGroupCardView.iconSpec(for: expandedMixed, theme: theme)
-        #expect(expandedIcon.symbol == "checkmark.circle.fill")
-        #expect(expandedIcon.tint == theme.secondaryForeground.withAlphaComponent(0.72))
+        #expect(PCodeToolGroupCardView.glyphStatus(for: expandedMixed) == .attention)
 
-        // Trailing failure count uses the desaturated tool-failure tint, never raw systemRed.
+        // The failure count is plain metadata: only the glyph is tinted.
         let failedRange = (mixedAttr.string as NSString).range(of: "1 failed")
         #expect(failedRange.location != NSNotFound)
         let failedColor = mixedAttr.attribute(.foregroundColor, at: failedRange.location, effectiveRange: nil) as? NSColor
-        #expect(failedColor == theme.toolFailureForeground)
-        #expect(failedColor != .systemRed)
+        #expect(failedColor == PCodeToolRowHeader.secondaryColor(theme))
 
         // All-failed collapsed group also keeps the calm borderless surface and uses a subtle outline mark.
         let allFailedPayload = PCodeToolGroupPayload(
@@ -6412,15 +6499,13 @@ struct PCodeTranscriptTests {
             lineHeight: PCodeToolGroupCardView.lineHeight(snap),
             theme: theme,
             selectedRange: nil,
-            stackPosition: .top,
             onToggle: {})
         #expect(failCard.layer?.borderWidth == 0)
-        #expect(failCard.layer?.maskedCorners == PCodeToolStackPosition.top.maskedCorners)
+        #expect(failCard.layer?.backgroundColor == nil)
         #expect(failAttr.string == "1 shell · 1 failed")
-        let allFailedIcon = PCodeToolGroupCardView.iconSpec(for: allFailedPayload, theme: theme)
-        #expect(allFailedIcon.symbol == "xmark.circle")
-        #expect(allFailedIcon.weight == .regular)
-        #expect(allFailedIcon.tint == theme.toolFailureForeground)
+        #expect(PCodeToolGroupCardView.glyphStatus(for: allFailedPayload) == .failed)
+        #expect(failCard.glyphView.status == .failed)
+        #expect(!failCard.glyphView.showsChevron)
     }
 
     @Test @MainActor func subtleToolFailureStylingStaysMutedOnLightAndDarkThemes() {
@@ -6446,8 +6531,8 @@ struct PCodeTranscriptTests {
                 #expect(chroma < 0.25)
             }
 
-            // Failed tool card exit tag uses muted toolFailureForeground; non-zero exit stays neutral
-            // in both collapsed and expanded headers.
+            // Exit tags are plain metadata (the gutter glyph carries the failure), in both
+            // collapsed and expanded headers.
             let failedCall = PCodePeekToolCall(
                 id: 1, name: "shell", detail: "pytest", failed: true, elapsedSeconds: 0.3,
                 command: "pytest", exitCode: 2)
@@ -6460,21 +6545,21 @@ struct PCodeTranscriptTests {
                 let failedExitRange = (failedAttr.string as NSString).range(of: "exit 2")
                 #expect(failedExitRange.location != NSNotFound)
                 let failedExitColor = failedAttr.attribute(.foregroundColor, at: failedExitRange.location, effectiveRange: nil) as? NSColor
-                #expect(failedExitColor == theme.toolFailureForeground)
+                #expect(failedExitColor == PCodeToolRowHeader.secondaryColor(theme))
 
                 let nonZeroAttr = PCodeToolCardView.attributedText(
                     for: nonZeroCall, isExpanded: expanded, typography: snap, theme: theme)
                 let nonZeroExitRange = (nonZeroAttr.string as NSString).range(of: "exit 1")
                 #expect(nonZeroExitRange.location != NSNotFound)
                 let nonZeroExitColor = nonZeroAttr.attribute(.foregroundColor, at: nonZeroExitRange.location, effectiveRange: nil) as? NSColor
-                #expect(nonZeroExitColor == theme.secondaryForeground.withAlphaComponent(0.72))
+                #expect(nonZeroExitColor == PCodeToolRowHeader.secondaryColor(theme))
             }
 
-            // Failed diff card uses the same subtle outline cross.
-            let failedDiffIcon = PCodeDiffCardView.settledIconSpec(failed: true, theme: theme)
-            #expect(failedDiffIcon.symbol == "xmark.circle")
-            #expect(failedDiffIcon.weight == .regular)
-            #expect(failedDiffIcon.tint == theme.toolFailureForeground)
+            // A failed edit gets the same gutter cross.
+            let failedDiff = PCodeDiffPayload(
+                callID: "e1", path: "a.swift", operation: "edit", patch: "", added: 0, removed: 0,
+                isPreview: false, truncated: false, depth: 0, toolName: "edit_file", failed: true)
+            #expect(PCodeDiffCardView.glyphStatus(for: failedDiff) == .failed)
 
             // Nested window glyphs match the muted palette.
             let failGlyph = PCodeToolGroupCardView.windowGlyph(

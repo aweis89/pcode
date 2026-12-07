@@ -18,6 +18,12 @@ protocol PCodeTranscriptRowHosting: NSView {
     func linkURL(at point: CGPoint) -> URL?
     /// Update hover state (managed centrally by the document view's single `NSTrackingArea`).
     func setHovered(_ hovered: Bool)
+    /// Whether `point` (this row's coordinates) hovers the row. Collapsible rows count only
+    /// their hugged header and its controls, so hover never lights up empty row width.
+    func hoverRegionContains(_ point: CGPoint) -> Bool
+    /// What a hover peek anchors to (this row's coordinates), or `nil` when the row has
+    /// nothing hidden worth peeking at.
+    var peekAnchorRect: CGRect? { get }
     /// Reset transient state (scroll offsets, in-flight tasks, copy flash, selection) before pooling.
     func resetForTranscriptReuse()
     /// Apply a compositor-only top-to-bottom curtain reveal mask (`nil` = fully revealed, `0...1` = revealing).
@@ -26,6 +32,10 @@ protocol PCodeTranscriptRowHosting: NSView {
 
 extension PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {}
+
+    func hoverRegionContains(_ point: CGPoint) -> Bool { true }
+
+    var peekAnchorRect: CGRect? { nil }
 
     func selectionOffset(at point: CGPoint) -> Int? {
         guard let textView = primaryTextView else { return nil }
@@ -320,30 +330,6 @@ private final class PCodeFlippedContainerView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard !isHidden, alphaValue > 0.01 else { return nil }
         return super.hitTest(point)
-    }
-}
-
-/// Position of a settled, collapsed tool row inside a run of consecutive settled tool rows.
-/// Consecutive settled rows share one continuous outer silhouette instead of stacking
-/// separate rounded pills.
-enum PCodeToolStackPosition: Equatable {
-    case standalone
-    case top
-    case middle
-    case bottom
-
-    /// Corners to round on a flipped (`isFlipped == true`) NSView's backing CALayer.
-    var maskedCorners: CACornerMask {
-        switch self {
-        case .standalone:
-            return [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        case .top:
-            return [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        case .middle:
-            return []
-        case .bottom:
-            return [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-        }
     }
 }
 
@@ -2750,18 +2736,16 @@ final class PCodeRunningSpinnerView: NSView {
     }
 }
 
-// MARK: - Tool Card Row (Compact Pill + Optional Expandable Detail)
+// MARK: - Tool Card Row (One Quiet Line + Optional Expandable Detail)
 
 final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     let itemKind: PCodeTranscriptItem.Kind = .tool
     let textView = PCodeTextKit2BlockView()
-    private let iconView = NSImageView()
-    private let spinnerView = PCodeRunningSpinnerView()
+    let glyphView = PCodeRowDisclosureGlyph()
     let headerTapButton = PCodeDisclosureHeaderButton()
     let elapsedLabel = NSTextField(labelWithString: "")
-    private let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
-    private let inspectButton = NSButton()
-    private let toggleButton = NSButton()
+    let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
+    let inspectButton = NSButton()
     private let bottomCollapseButton = NSButton()
     private let bottomDivider = CALayer()
     let delegateAccentRail = CALayer()
@@ -2769,20 +2753,25 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private var onInspect: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsExpanded = false
+    private var lastCanExpand = false
     private var lastHovered = false
-    private var lastStackPosition: PCodeToolStackPosition = .standalone
     private var currentCall: PCodePeekToolCall?
     private var textToCopy = ""
+    private var showsCopy = false
+    /// The header's hover highlight and click target (chevron through duration).
+    private(set) var hugRect: CGRect = .zero
+    /// The header line's hover-only controls, so the pointer can reach them without
+    /// leaving the row's hover region.
+    private var controlsRect: CGRect = .zero
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
     override var isFlipped: Bool { true }
 
-    private static let headerHeight: CGFloat = 26
-    /// An expanded card's header takes clicks only on its first text line, so line 2 (the
-    /// command) starts selections normally.
-    private static let expandedHeaderHitHeight: CGFloat = 18
     private static let bottomCollapseBarHeight: CGFloat = 24
+    private static let expandedBottomPad: CGFloat = 8
+    /// Right padding of an expanded card's text.
+    private static let expandedTrailingPad: CGFloat = 12
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -2791,21 +2780,17 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         delegateAccentRail.isHidden = true
         delegateAccentRail.zPosition = 5
         layer?.addSublayer(delegateAccentRail)
-        iconView.imageScaling = .scaleProportionallyDown
-        addSubview(iconView)
-        spinnerView.isHidden = true
-        addSubview(spinnerView)
         addSubview(textView)
+        addSubview(glyphView)
 
         elapsedLabel.isEditable = false
         elapsedLabel.isSelectable = false
         elapsedLabel.drawsBackground = false
         elapsedLabel.isBezeled = false
-        elapsedLabel.alignment = .right
         elapsedLabel.isHidden = true
         addSubview(elapsedLabel)
 
-        // Above the text and duration, below the copy/inspect/chevron buttons.
+        // Above the text and duration, below the copy/inspect buttons.
         headerTapButton.target = self
         headerTapButton.action = #selector(togglePressed)
         addSubview(headerTapButton)
@@ -2817,17 +2802,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         inspectButton.isBordered = false
         inspectButton.title = ""
+        inspectButton.imagePosition = .imageOnly
         inspectButton.target = self
         inspectButton.action = #selector(inspectPressed)
         inspectButton.toolTip = "Open in Inspector"
         inspectButton.isHidden = true
         addSubview(inspectButton)
-
-        toggleButton.isBordered = false
-        toggleButton.title = ""
-        toggleButton.target = self
-        toggleButton.action = #selector(togglePressed)
-        addSubview(toggleButton)
 
         layer?.addSublayer(bottomDivider)
         bottomDivider.isHidden = true
@@ -2853,29 +2833,50 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
+        updateHoverControls()
+        if let theme = lastTheme, let call = currentCall {
+            glyphView.configure(
+                status: Self.glyphStatus(for: call),
+                canExpand: lastCanExpand,
+                isExpanded: lastIsExpanded,
+                hovered: hovered,
+                theme: theme,
+                animated: true)
+        }
         applyLayerColors(animated: true)
     }
 
+    /// Collapsed, only the hugged header and its controls count as the row for hover; an
+    /// expanded card is hovered anywhere, so its copy button stays reachable from the body.
+    func hoverRegionContains(_ point: CGPoint) -> Bool {
+        guard !lastIsExpanded else { return bounds.contains(point) }
+        return hugRect.contains(point) || controlsRect.contains(point)
+    }
+
+    var peekAnchorRect: CGRect? { lastIsExpanded || !lastCanExpand ? nil : hugRect }
+
     func resetForTranscriptReuse() {
         lastHovered = false
-        lastStackPosition = .standalone
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
         layer?.removeAllAnimations()
-        spinnerView.stopAnimating()
-        spinnerView.isHidden = true
-        iconView.isHidden = false
+        glyphView.reset()
         elapsedLabel.isHidden = true
         elapsedLabel.stringValue = ""
         copyButton.cancelCopiedFlash()
         copyButton.isHidden = true
         inspectButton.isHidden = true
+        headerTapButton.setHoverTint(nil)
         onToggle = nil
         onInspect = nil
         currentCall = nil
         lastIsExpanded = false
+        lastCanExpand = false
+        showsCopy = false
         textToCopy = ""
+        hugRect = .zero
+        controlsRect = .zero
         bottomCollapseButton.isHidden = true
         bottomDivider.isHidden = true
         delegateAccentRail.removeAllAnimations()
@@ -2890,7 +2891,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         applyLayerColors(animated: false)
     }
 
-    /// Update the live elapsed clock in-place while a command is running (no document relayout).
+    /// Update the live elapsed clock in-place while a command is running (no document
+    /// relayout): its width is reserved for the widest clock, so nothing shifts.
     func updateLiveElapsed(now: Date = Date()) {
         guard let call = currentCall, call.isRunning else { return }
         if let text = call.liveElapsedText(now: now) {
@@ -2927,11 +2929,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         call.isRunning || (call.isDelegate && (call.nestedSummary?.runningCount ?? 0) > 0)
     }
 
-    /// Settled, collapsed sub-agents and background shell jobs share the quiet visual weight
-    /// of collapsed tool pills: no card fill at rest, muted outline mark, lighter regular text,
-    /// while keeping the same single-line height as their running state.
+    /// A collapsed call that has finished: one quiet line of metadata, the same weight as
+    /// every other collapsed tool row.
     static func isQuiet(_ call: PCodePeekToolCall, isExpanded: Bool) -> Bool {
-        !isExpanded && !isEffectivelyRunning(call) && (call.isDelegate || call.isBackgroundJob)
+        !isExpanded && !isEffectivelyRunning(call)
     }
 
     /// The last non-blank line a running shell-like call has printed, bounded for one row;
@@ -2949,16 +2950,21 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return text.count > 200 ? String(text.prefix(200)) + "…" : text
     }
 
-    /// The settled row's mark: a muted outline check for settled sub-agents and background
-    /// jobs (matching quiet tool pills), a filled check for regular tools, a delicate outline
-    /// cross for a tool failure, or an outline exclamation for a non-zero exit.
-    static func settledMark(for call: PCodePeekToolCall) -> (symbol: String, label: String, pointSize: CGFloat, weight: NSFont.Weight) {
-        if call.failed { return ("xmark.circle", "Failed", 10, .regular) }
-        if call.exitedNonZero { return ("exclamationmark.circle", "Exited \(call.exitCode ?? 0)", 10, .regular) }
-        if call.isDelegate || call.isBackgroundJob {
-            return ("checkmark.circle", call.isDelegate ? "Sub-agent completed" : "Succeeded", 9.5, .regular)
-        }
-        return ("checkmark.circle.fill", "Succeeded", 10, .medium)
+    /// The gutter status for a call: only news gets a glyph (running, failed, or exited
+    /// non-zero); a plain success shows just the chevron.
+    static func glyphStatus(for call: PCodePeekToolCall) -> PCodeRowDisclosureGlyph.Status {
+        if isEffectivelyRunning(call) { return .running }
+        if call.failed { return .failed }
+        if call.exitedNonZero { return .attention }
+        return .none
+    }
+
+    /// Spoken status for accessibility.
+    static func statusLabel(for call: PCodePeekToolCall) -> String {
+        if isEffectivelyRunning(call) { return "Running" }
+        if call.failed { return "Failed" }
+        if call.exitedNonZero { return "Exited \(call.exitCode ?? 0)" }
+        return call.isDelegate ? "Sub-agent completed" : "Succeeded"
     }
 
     /// Single source of truth for rendered tool card text (shared by drawing and copy).
@@ -2978,80 +2984,42 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
         let running = Self.isEffectivelyRunning(call)
-        let quiet = Self.isQuiet(call, isExpanded: isExpanded)
+        let font = typography.codeNSFont(scale: 0.80)
+        let small = typography.codeNSFont(scale: 0.78)
+        let primary = PCodeToolRowHeader.primaryColor(theme)
+        let secondary = PCodeToolRowHeader.secondaryColor(theme)
+        let sepAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
+            .paragraphStyle: style,
+        ]
+        func append(_ string: String, _ font: NSFont, _ color: NSColor) {
+            out.append(NSAttributedString(
+                string: string,
+                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
+        }
 
         // Sub-agents render as one steady line when collapsed: live ticker while running,
-        // quiet weight + tool count once settled (duration sits in the right-aligned column).
+        // nested tool count once settled. Failure shows in the gutter glyph only.
         if call.isDelegate && !isExpanded {
-            let bodyFont = typography.codeNSFont(scale: 0.80)
-            let headFont = quiet
-                ? bodyFont
-                : typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight)
-            let headColor: NSColor
-            if running {
-                headColor = theme.accent
-            } else if call.failed {
-                headColor = theme.toolFailureForeground
-            } else {
-                headColor = theme.secondaryForeground.withAlphaComponent(0.92)
-            }
-            let sepAttrs: [NSAttributedString.Key: Any] = [
-                .font: bodyFont,
-                .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.42),
-                .paragraphStyle: style,
-            ]
-            out.append(NSAttributedString(
-                string: call.displayName,
-                attributes: [
-                    .font: headFont,
-                    .foregroundColor: headColor,
-                    .paragraphStyle: style,
-                ]))
+            append(call.displayName, font, primary)
             if !summary.isEmpty {
                 let firstLine = summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? summary
-                let clipped = firstLine.count > 120 ? String(firstLine.prefix(120)) + "…" : firstLine
                 out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                out.append(NSAttributedString(
-                    string: clipped,
-                    attributes: [
-                        .font: quiet ? bodyFont : typography.codeNSFont(scale: 0.84),
-                        .foregroundColor: running
-                            ? theme.foreground.withAlphaComponent(0.92)
-                            : theme.secondaryForeground.withAlphaComponent(0.84),
-                        .paragraphStyle: style,
-                    ]))
+                append(firstLine, font, secondary)
             }
             if let nested = call.nestedSummary, nested.totalCount > 0 {
                 if running {
                     if let ticker = nested.activeTicker, !ticker.isEmpty {
                         out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                        out.append(NSAttributedString(
-                            string: ticker,
-                            attributes: [
-                                .font: bodyFont,
-                                .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
-                                .paragraphStyle: style,
-                            ]))
+                        append(ticker, font, secondary)
                     }
                 } else {
-                    let countLabel = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
                     out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                    out.append(NSAttributedString(
-                        string: countLabel,
-                        attributes: [
-                            .font: bodyFont,
-                            .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.72),
-                            .paragraphStyle: style,
-                        ]))
+                    append(nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools", font, secondary)
                     if nested.failedCount > 0 {
                         out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                        out.append(NSAttributedString(
-                            string: "\(nested.failedCount) failed",
-                            attributes: [
-                                .font: bodyFont,
-                                .foregroundColor: theme.toolFailureForeground,
-                                .paragraphStyle: style,
-                            ]))
+                        append("\(nested.failedCount) failed", font, secondary)
                     }
                 }
             }
@@ -3065,84 +3033,31 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let displayName = (isShellPrompt && (isExpanded || (summary.isEmpty && call.asyncBadgeText == nil)))
             ? "shell"
             : rawDisplayName
-        let nameColor: NSColor
-        if running {
-            nameColor = theme.accent
-        } else if call.isDelegate {
-            nameColor = call.failed
-                ? theme.toolFailureForeground
-                : theme.linkColor.withAlphaComponent(theme.isDark ? 0.92 : 0.88)
-        } else if quiet {
-            nameColor = call.failed
-                ? theme.toolFailureForeground
-                : theme.secondaryForeground.withAlphaComponent(0.92)
-        } else {
-            nameColor = theme.secondaryForeground
-        }
-        let nameFont = quiet
-            ? typography.codeNSFont(scale: 0.80)
-            : typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight)
-        out.append(NSAttributedString(
-            string: displayName,
-            attributes: [
-                .font: nameFont,
-                .foregroundColor: nameColor,
-                .paragraphStyle: style,
-            ]))
+        append(displayName, font, primary)
 
         let leadSeparator = displayName == "$" ? " " : "  "
         if let badge = call.asyncBadgeText {
-            let badgeColor = running
-                ? theme.accent.withAlphaComponent(0.78)
-                : theme.secondaryForeground.withAlphaComponent(0.68)
-            out.append(NSAttributedString(
-                string: leadSeparator + badge,
-                attributes: [
-                    .font: typography.codeNSFont(scale: 0.78, weight: .medium),
-                    .foregroundColor: badgeColor,
-                    .paragraphStyle: style,
-                ]))
+            append(leadSeparator + badge, small, running ? theme.accent.withAlphaComponent(0.78) : secondary)
         }
 
         if isExpanded, call.isDelegate, let nested = call.nestedSummary, nested.totalCount > 0 {
             let countLabel = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
-            out.append(NSAttributedString(
-                string: "  · \(countLabel)",
-                attributes: [
-                    .font: typography.codeNSFont(scale: 0.78),
-                    .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.72),
-                    .paragraphStyle: style,
-                ]))
+            append("  · \(countLabel)", small, secondary)
             if nested.failedCount > 0 {
-                out.append(NSAttributedString(
-                    string: " · \(nested.failedCount) failed",
-                    attributes: [
-                        .font: typography.codeNSFont(scale: 0.78),
-                        .foregroundColor: theme.toolFailureForeground,
-                        .paragraphStyle: style,
-                    ]))
+                append(" · \(nested.failedCount) failed", small, secondary)
             }
         }
 
         if !summary.isEmpty {
-            let displaySummary: String
             if isExpanded {
-                displaySummary = "\n" + summary
+                append("\n" + summary, font, call.isDelegate
+                    ? theme.foreground.withAlphaComponent(0.84)
+                    : theme.secondaryForeground.withAlphaComponent(0.85))
             } else {
                 let firstLine = summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? summary
                 let sep = call.asyncBadgeText != nil ? "  " : leadSeparator
-                displaySummary = sep + (firstLine.count > 120 ? String(firstLine.prefix(120)) + "…" : firstLine)
+                append(sep + firstLine, font, secondary)
             }
-            let summaryColor: NSColor = call.isDelegate
-                ? theme.foreground.withAlphaComponent(running ? 0.92 : 0.84)
-                : theme.secondaryForeground.withAlphaComponent(running ? 0.95 : (quiet ? 0.78 : 0.85))
-            out.append(NSAttributedString(
-                string: displaySummary,
-                attributes: [
-                    .font: typography.codeNSFont(scale: quiet ? 0.80 : 0.84),
-                    .foregroundColor: summaryColor,
-                    .paragraphStyle: style,
-                ]))
         }
 
         let exitTagCode: Int? = {
@@ -3153,26 +3068,23 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             }
             return code
         }()
-
-        if isExpanded, !call.isRunning {
-            if let code = exitTagCode {
-                let exitColor = call.failed
-                    ? theme.toolFailureForeground
-                    : theme.secondaryForeground.withAlphaComponent(0.72)
-                out.append(NSAttributedString(
-                    string: "  · exit \(code)",
-                    attributes: [
-                        .font: typography.codeNSFont(scale: 0.78),
-                        .foregroundColor: exitColor,
-                        .paragraphStyle: style,
-                    ]))
+        if let code = exitTagCode {
+            // Expanded, the tag stays on the header line, before the command.
+            let tag = NSAttributedString(
+                string: "  · exit \(code)",
+                attributes: [.font: small, .foregroundColor: secondary, .paragraphStyle: style])
+            if isExpanded, !summary.isEmpty {
+                let headerEnd = (out.string as NSString).range(of: "\n").location
+                out.insert(tag, at: headerEnd == NSNotFound ? out.length : headerEnd)
+            } else {
+                out.append(tag)
             }
         }
 
         if !isExpanded {
             let lineCount = expandableLineCount(for: call)
+            let lines = lineCount == 1 ? "1 line" : "\(lineCount) lines"
             if call.isRunning {
-                let lines = lineCount == 1 ? "1 line" : "\(lineCount) lines"
                 if let latest = latestOutputLine(for: call, now: now) {
                     // A running command's newest line, on a line of its own so a long
                     // command on the header can't push it (or the count) out of view:
@@ -3183,49 +3095,22 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                     out.append(NSAttributedString(
                         string: "live · \(lines)  ",
                         attributes: [
-                            .font: typography.codeNSFont(scale: 0.78),
-                            .foregroundColor: theme.accent.withAlphaComponent(0.85),
+                            .font: small,
+                            .foregroundColor: theme.accent.withAlphaComponent(0.78),
                             .paragraphStyle: liveStyle,
                         ]))
                     out.append(NSAttributedString(
                         string: latest,
                         attributes: [
-                            .font: typography.codeNSFont(scale: 0.80),
-                            .foregroundColor: theme.foreground.withAlphaComponent(0.84),
+                            .font: font,
+                            .foregroundColor: secondary,
                             .paragraphStyle: liveStyle,
                         ]))
                 } else if lineCount > 0 {
-                    out.append(NSAttributedString(
-                        string: "  · \(lines)",
-                        attributes: [
-                            .font: typography.codeNSFont(scale: 0.78),
-                            .foregroundColor: theme.accent.withAlphaComponent(0.85),
-                            .paragraphStyle: style,
-                        ]))
+                    append("  · \(lines)", small, theme.accent.withAlphaComponent(0.78))
                 }
-            } else {
-                if let code = exitTagCode {
-                    let exitColor = call.failed
-                        ? theme.toolFailureForeground
-                        : theme.secondaryForeground.withAlphaComponent(0.72)
-                    out.append(NSAttributedString(
-                        string: "  · exit \(code)",
-                        attributes: [
-                            .font: typography.codeNSFont(scale: 0.78),
-                            .foregroundColor: exitColor,
-                            .paragraphStyle: style,
-                        ]))
-                }
-                if lineCount > 0 {
-                    let label = lineCount == 1 ? "1 line" : "\(lineCount) lines"
-                    out.append(NSAttributedString(
-                        string: "  · \(label)",
-                        attributes: [
-                            .font: typography.codeNSFont(scale: 0.78),
-                            .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.62),
-                            .paragraphStyle: style,
-                        ]))
-                }
+            } else if lineCount > 0 {
+                append("  · \(lines)", small, PCodeToolRowHeader.durationColor(theme))
             }
         }
 
@@ -3237,21 +3122,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 out.append(PCodeTranscriptMarkdown.attributedString(
                     forProse: call.output, typography: typography, theme: theme, scale: 0.92))
             } else if !call.output.isEmpty {
-                out.append(NSAttributedString(
-                    string: "\n" + call.output,
-                    attributes: [
-                        .font: typography.codeNSFont(scale: 0.80),
-                        .foregroundColor: theme.foreground.withAlphaComponent(0.84),
-                        .paragraphStyle: style,
-                    ]))
+                append("\n" + call.output, font, theme.foreground.withAlphaComponent(0.84))
             } else if call.isRunning {
-                out.append(NSAttributedString(
-                    string: "\nWaiting for output…",
-                    attributes: [
-                        .font: typography.codeNSFont(scale: 0.80),
-                        .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.58),
-                        .paragraphStyle: style,
-                    ]))
+                append("\nWaiting for output…", font, theme.secondaryForeground.withAlphaComponent(0.58))
             }
         }
         return out
@@ -3264,82 +3137,66 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         width: CGFloat,
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
-        stackPosition: PCodeToolStackPosition = .standalone,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil
     ) -> CGFloat {
+        let header = PCodeToolRowHeader.self
+        let expansionChanged = currentCall?.id == call.id && lastIsExpanded != isExpanded
         self.onToggle = onToggle
         self.onInspect = onInspect
         self.lastTheme = theme
         self.lastIsExpanded = isExpanded
-        self.lastStackPosition = stackPosition
         // The same call going from running to settled: fade between the two looks.
         let settlesInPlace = currentCall.map { $0.id == call.id && Self.isEffectivelyRunning($0) } ?? false
         self.currentCall = call
         self.textToCopy = !call.output.isEmpty ? call.output : call.summaryText
 
         let canExpand = call.canExpand
-        let showCopy = isExpanded && !textToCopy.isEmpty
-        let showInspect = onInspect != nil
-
+        lastCanExpand = canExpand
+        showsCopy = isExpanded && !textToCopy.isEmpty
         let running = Self.isEffectivelyRunning(call)
-        let quiet = Self.isQuiet(call, isExpanded: isExpanded)
         if settlesInPlace && !running {
             PCodeMotion.crossfadeSettle(self)
-        }
-        if running {
-            iconView.isHidden = true
-            spinnerView.isHidden = false
-            spinnerView.startAnimating(color: theme.accent)
-        } else {
-            spinnerView.stopAnimating()
-            spinnerView.isHidden = true
-            iconView.isHidden = false
-            let mark = Self.settledMark(for: call)
-            let cfg = NSImage.SymbolConfiguration(pointSize: mark.pointSize, weight: mark.weight)
-            iconView.image = NSImage(systemSymbolName: mark.symbol, accessibilityDescription: mark.label)?
-                .withSymbolConfiguration(cfg)
-            if call.failed {
-                iconView.contentTintColor = theme.toolFailureForeground
-            } else if call.exitedNonZero {
-                iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.72)
-            } else if quiet || call.isDelegate || call.isBackgroundJob {
-                iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.60)
-            } else {
-                iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.8)
-            }
         }
 
         // A call held in its running look after it finished shows the time it took.
         let showLiveElapsed = running && call.startedAt != nil && !call.isClockFrozen
         let settledElapsedText: String? = (running && !call.isClockFrozen) ? nil : call.formattedElapsed
-        let showsElapsed = showLiveElapsed || settledElapsedText != nil
-        let copyWidth: CGFloat = showCopy ? max(64, ceil(copyButton.frame.width)) : 0
-        let inspectWidth: CGFloat = showInspect ? 20 : 0
-        let headerHeight = Self.headerHeight
+        let durationWidth: CGFloat? = showLiveElapsed
+            ? header.durationWidth(header.liveClockTemplate)
+            : settledElapsedText.map(header.durationWidth)
+        let copyWidth: CGFloat = showsCopy ? max(64, ceil(copyButton.frame.width)) : 0
+        let controlCount = onInspect != nil ? 1 : 0
+        let controlsWidth = header.controlsWidth(count: controlCount)
+            + (showsCopy ? copyWidth + header.controlGap : 0)
 
-        // Secondary controls sit left of the shared duration column (see `PCodeToolRowColumns`).
-        // Sub-agent cards reserve room for the 2.5pt left accent rail and wider `person.2` glyph.
-        let leftPad: CGFloat = call.isDelegate ? 29 : 26
-        let controlsMaxX = PCodeToolRowColumns.controlsMaxX(width: width, showsElapsed: showsElapsed)
-        let inspectX = controlsMaxX - inspectWidth
-        let copyX = inspectX - (showInspect ? 2 : 0) - copyWidth
-        let textMaxX = copyX - (showCopy ? 4 : 0)
-        let topPad: CGFloat = 5
-        let bottomPad: CGFloat = 5
-        let textWidth = max(1, textMaxX - leftPad)
+        let textX = header.textX
+        let textWidth = isExpanded
+            ? max(1, width - textX - Self.expandedTrailingPad)
+            : header.maxTextWidth(rowWidth: width, durationWidth: durationWidth, controlsWidth: controlsWidth)
         let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
-        textView.frame = CGRect(x: leftPad, y: topPad, width: textWidth, height: textHeight)
+        let lineHeight = textView.lineFrames(limit: 1).frames.first?.height ?? textHeight
+        let topPad = max(2, floor((header.height - lineHeight) * 0.5))
+        textView.frame = CGRect(x: textX, y: topPad, width: textWidth, height: textHeight)
 
         let showBottomCollapse = canExpand && isExpanded
-        let contentHeight = max(26, textHeight + topPad + bottomPad)
+        let contentHeight = isExpanded
+            ? max(header.height, textHeight + topPad + Self.expandedBottomPad)
+            : max(header.height, textHeight + topPad * 2)
         let totalHeight = contentHeight + (showBottomCollapse ? Self.bottomCollapseBarHeight : 0)
-        let iconX: CGFloat = call.isDelegate ? 10 : 9
-        let iconWidth: CGFloat = call.isDelegate ? 13 : 12
-        iconView.frame = CGRect(x: iconX, y: floor((headerHeight - 12) * 0.5), width: iconWidth, height: 12)
-        spinnerView.frame = CGRect(x: iconX, y: floor((headerHeight - 12) * 0.5), width: 12, height: 12)
-        let showRail = call.isDelegate && (running || isExpanded)
+
+        glyphView.frame = header.glyphFrame(headerHeight: header.height)
+        glyphView.configure(
+            status: Self.glyphStatus(for: call),
+            canExpand: canExpand,
+            isExpanded: isExpanded,
+            hovered: lastHovered,
+            theme: theme,
+            animated: expansionChanged)
+        glyphView.setAccessibilityLabel(Self.statusLabel(for: call))
+
+        let showRail = call.isDelegate && isExpanded
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         delegateAccentRail.isHidden = !showRail
@@ -3348,27 +3205,48 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         }
         CATransaction.commit()
 
-        // Clicking anywhere on a collapsed pill (or the first header line of an expanded card)
-        // toggles it; line 2+ (command & output body) stays plain text. A drag still selects.
+        // The header line hugs its content: chevron, text, then the duration.
+        let usedWidth = header.usedWidth(of: textView)
+        let layout = header.layout(
+            usedTextWidth: usedWidth,
+            durationWidth: durationWidth,
+            baseline: header.firstBaseline(of: textView),
+            headerHeight: header.height)
+        hugRect = layout.hugRect
+
+        // Clicking the hugged header toggles; the rest of the row (and an expanded card's
+        // command and output) stays plain selectable text. A drag still selects.
         headerTapButton.isHidden = !canExpand
         if canExpand {
-            // Expanded: the full 26pt band tints on hover, but only the top line takes clicks.
-            headerTapButton.frame = CGRect(x: 0, y: 0, width: width, height: isExpanded ? headerHeight : contentHeight)
-            headerTapButton.hitHeight = isExpanded ? Self.expandedHeaderHitHeight : nil
-            headerTapButton.setAccessibilityLabel("\(isExpanded ? "Collapse" : "Expand") \(call.displayName)")
+            headerTapButton.frame = layout.hugRect
+            headerTapButton.hitHeight = isExpanded ? max(1, topPad + lineHeight - layout.hugRect.minY - 1) : nil
+            headerTapButton.toolTip = nil
+            headerTapButton.setAccessibilityLabel(
+                "\(isExpanded ? "Collapse" : "Expand") \(call.spokenDisplayName), \(Self.statusLabel(for: call))")
         }
 
-        toggleButton.isHidden = !canExpand
-        if canExpand {
-            let chevron = isExpanded ? "chevron.down" : "chevron.right"
-            toggleButton.image = NSImage(systemSymbolName: chevron, accessibilityDescription: isExpanded ? "Collapse" : "Expand")?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
-            toggleButton.contentTintColor = theme.secondaryForeground
-            toggleButton.frame = CGRect(x: width - 22, y: 3, width: 18, height: 20)
+        if let durationFrame = layout.durationFrame {
+            elapsedLabel.frame = durationFrame
+            if showLiveElapsed {
+                header.styleDuration(elapsedLabel, color: header.runningDurationColor(theme))
+                updateLiveElapsed()
+            } else if let settledElapsedText {
+                elapsedLabel.stringValue = settledElapsedText
+                header.styleDuration(
+                    elapsedLabel,
+                    color: running ? header.runningDurationColor(theme) : header.durationColor(theme))
+                elapsedLabel.isHidden = false
+            }
+        } else {
+            elapsedLabel.isHidden = true
+            elapsedLabel.stringValue = ""
         }
 
-        inspectButton.isHidden = !showInspect
-        if showInspect {
+        // Hover-only controls sit right after the highlight: open in inspector, then copy.
+        // (An expanded card's header can be wider than the room left; keep them inside.)
+        var controlsX = min(layout.controlsX, width - header.trailingInset - max(0, controlsWidth - header.controlGap))
+        controlsRect = .zero
+        if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
             inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Open in Inspector")?
                 .withSymbolConfiguration(symCfg)
@@ -3378,32 +3256,30 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                     ? "Open file in Inspector"
                     : (call.isShellLike ? "Open command in Inspector" : "Open tool in Inspector"))
             inspectButton.contentTintColor = theme.secondaryForeground
-            inspectButton.frame = CGRect(x: max(leftPad, inspectX), y: 3, width: inspectWidth, height: 20)
+            inspectButton.frame = CGRect(
+                x: controlsX,
+                y: layout.hugRect.midY - header.controlSize * 0.5,
+                width: header.controlSize,
+                height: header.controlSize)
+            controlsRect = inspectButton.frame
+            controlsX = inspectButton.frame.maxX + header.controlGap
         }
-        copyButton.isHidden = !showCopy
-        if showCopy {
+        if showsCopy {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 copyButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
             }
-            copyButton.frame = CGRect(x: max(leftPad, copyX), y: 3, width: copyWidth, height: 20)
+            copyButton.frame = CGRect(
+                x: controlsX,
+                y: layout.hugRect.midY - header.controlSize * 0.5,
+                width: copyWidth,
+                height: header.controlSize)
+            controlsRect = controlsRect.isEmpty ? copyButton.frame : controlsRect.union(copyButton.frame)
         }
-
-        let elapsedFrame = PCodeToolRowColumns.elapsedFrame(width: width, headerHeight: headerHeight)
-        if showLiveElapsed {
-            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: theme.accent.withAlphaComponent(0.85))
-            elapsedLabel.frame = elapsedFrame
-            updateLiveElapsed()
-        } else if let settledElapsedText {
-            elapsedLabel.stringValue = settledElapsedText
-            PCodeToolRowColumns.styleElapsedLabel(
-                elapsedLabel,
-                color: running ? theme.accent.withAlphaComponent(0.85) : PCodeToolRowColumns.settledElapsedColor(theme))
-            elapsedLabel.isHidden = false
-            elapsedLabel.frame = elapsedFrame
-        } else {
-            elapsedLabel.isHidden = true
-            elapsedLabel.stringValue = ""
+        if !controlsRect.isEmpty {
+            // Bridge the gap so moving from the highlight to a control never drops hover.
+            controlsRect = controlsRect.union(CGRect(x: layout.hugRect.maxX, y: layout.hugRect.minY, width: 1, height: layout.hugRect.height))
         }
+        updateHoverControls()
 
         bottomCollapseButton.isHidden = !showBottomCollapse
         bottomDivider.isHidden = !showBottomCollapse
@@ -3440,87 +3316,46 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return totalHeight
     }
 
+    private func updateHoverControls() {
+        inspectButton.isHidden = onInspect == nil || !lastHovered
+        copyButton.isHidden = !showsCopy || !lastHovered
+    }
+
     private func applyLayerColors(animated: Bool = false) {
         guard let theme = lastTheme else { return }
         let isDelegate = currentCall?.isDelegate == true
-        let isFailed = currentCall?.failed == true
-        let isRunning = currentCall.map(Self.isEffectivelyRunning) ?? false
-        let isQuietRow = currentCall.map { Self.isQuiet($0, isExpanded: lastIsExpanded) } ?? false
         let bgColor: NSColor?
-        let borderWidth: CGFloat
         let borderColor: NSColor?
         let railColor: NSColor?
-        if isQuietRow {
-            // Settled sub-agents and background shell jobs rest borderless with no card fill,
-            // matching quiet tool pills while still lighting up on hover.
-            railColor = nil
-            bgColor = lastHovered ? theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068) : nil
-            borderWidth = 0
-            borderColor = nil
-        } else if isDelegate {
-            let tintBase = isFailed ? theme.toolFailureForeground : theme.accent
-            railColor = isFailed
-                ? theme.toolFailureForeground.withAlphaComponent(0.82)
-                : theme.accent.withAlphaComponent(isRunning
-                    ? (theme.isDark ? 0.90 : 0.85)
-                    : (theme.isDark ? 0.62 : 0.56))
-            if lastIsExpanded {
-                bgColor = tintBase.withAlphaComponent(theme.isDark ? 0.08 : 0.055)
-                borderWidth = 1
-                borderColor = tintBase.withAlphaComponent(theme.isDark ? 0.22 : 0.18)
-            } else if lastHovered {
-                bgColor = tintBase.withAlphaComponent(theme.isDark ? 0.145 : 0.105)
-                borderWidth = 0
-                borderColor = nil
+        if lastIsExpanded {
+            if isDelegate {
+                let tint = theme.accent
+                railColor = tint.withAlphaComponent(theme.isDark ? 0.62 : 0.56)
+                bgColor = tint.withAlphaComponent(theme.isDark ? 0.07 : 0.05)
+                borderColor = tint.withAlphaComponent(theme.isDark ? 0.20 : 0.16)
             } else {
-                bgColor = tintBase.withAlphaComponent(theme.isDark ? 0.095 : 0.068)
-                borderWidth = 0
-                borderColor = nil
-            }
-        } else {
-            railColor = nil
-            if lastIsExpanded {
+                railColor = nil
                 bgColor = theme.toolBackground
-                borderWidth = 1
                 borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.09 : 0.08)
-            } else if lastHovered {
-                bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068)
-                borderWidth = 0
-                borderColor = nil
-            } else {
-                // Collapsed tool rows (running, settled, non-zero, or failed) share the same
-                // soft borderless fill so transitioning from running to settled causes no border
-                // flash or container shift, and non-zero/failed outcomes stay calm like Activity.
-                bgColor = theme.foreground.withAlphaComponent(0.052)
-                borderWidth = 0
-                borderColor = nil
             }
-        }
-
-        // A collapsed row's whole fill already brightens on hover; an expanded card marks
-        // just its clickable header line.
-        let expandedHoverTint: NSColor?
-        if lastIsExpanded && lastHovered {
-            let tintBase = isFailed ? theme.toolFailureForeground : theme.accent
-            expandedHoverTint = isDelegate
-                ? tintBase.withAlphaComponent(theme.isDark ? 0.09 : 0.065)
-                : theme.foreground.withAlphaComponent(theme.isDark ? 0.05 : 0.04)
         } else {
-            expandedHoverTint = nil
+            // A collapsed row is a line of quiet text at rest, running or settled; only the
+            // hugged header lights up on hover.
+            railColor = nil
+            bgColor = nil
+            borderColor = nil
         }
         headerTapButton.setHoverTint(
-            expandedHoverTint,
-            maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner],
+            lastHovered && lastCanExpand ? PCodeToolRowHeader.hoverColor(theme) : nil,
+            cornerRadius: PCodeToolRowHeader.hugCornerRadius,
+            maskedCorners: PCodeToolRowHeader.allCorners,
             animated: animated)
 
-        let isBackgroundJob = currentCall?.isBackgroundJob == true
-        let effectiveStack: PCodeToolStackPosition = (lastIsExpanded || isDelegate || isBackgroundJob || isQuietRow) ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
                 layer?.backgroundColor = bgColor?.cgColor
                 layer?.cornerRadius = 6
-                layer?.maskedCorners = effectiveStack.maskedCorners
-                layer?.borderWidth = borderWidth
+                layer?.borderWidth = borderColor == nil ? 0 : 1
                 layer?.borderColor = borderColor?.cgColor
                 delegateAccentRail.backgroundColor = railColor?.cgColor
                 bottomDivider.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
@@ -3546,41 +3381,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 }
 
 // MARK: - Tool Group Summary Row (Folded Consecutive Settled Tools & Edits)
-
-/// Shared right-edge geometry for tool, diff and tool-group rows, so stacked rows put
-/// their durations in one straight column whatever other controls a row shows.
-/// The chevron slot is always reserved; the duration sits flush against it, and
-/// secondary controls (copy, inspect, open file) go to the left of the duration.
-enum PCodeToolRowColumns {
-    static let chevronSlotWidth: CGFloat = 26
-    static let elapsedWidth: CGFloat = 54
-    static let elapsedHeight: CGFloat = 15
-    static let elapsedGap: CGFloat = 4
-
-    /// Duration label frame, vertically centred in a header of `headerHeight`.
-    static func elapsedFrame(width: CGFloat, headerHeight: CGFloat) -> CGRect {
-        CGRect(
-            x: width - chevronSlotWidth - elapsedWidth,
-            y: floor((headerHeight - elapsedHeight) * 0.5),
-            width: elapsedWidth,
-            height: elapsedHeight)
-    }
-
-    /// Right edge available to secondary controls (and the leading content beyond them).
-    static func controlsMaxX(width: CGFloat, showsElapsed: Bool) -> CGFloat {
-        width - chevronSlotWidth - (showsElapsed ? elapsedWidth + elapsedGap : 0)
-    }
-
-    static func styleElapsedLabel(_ label: NSTextField, color: NSColor) {
-        label.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-        label.textColor = color
-        label.alignment = .right
-    }
-
-    static func settledElapsedColor(_ theme: PCodeTranscriptTheme) -> NSColor {
-        theme.secondaryForeground.withAlphaComponent(0.58)
-    }
-}
 
 /// Invisible hit target over a disclosure row's header: a click without a drag toggles
 /// the row, as native disclosure rows do; the second click of a double-click doesn't
@@ -3725,44 +3525,34 @@ final class PCodeDisclosureHeaderButton: NSButton {
 final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     let itemKind: PCodeTranscriptItem.Kind = .toolGroup
     let textView = PCodeTextKit2BlockView()
-    private let iconView = NSImageView()
-    private let elapsedLabel = NSTextField(labelWithString: "")
-    private let inspectButton = NSButton()
-    private let chevronContainer = NSView()
-    private let chevronView = NSImageView()
-    private let tapButton = PCodeDisclosureHeaderButton()
+    let glyphView = PCodeRowDisclosureGlyph()
+    let elapsedLabel = NSTextField(labelWithString: "")
+    let inspectButton = NSButton()
+    let tapButton = PCodeDisclosureHeaderButton()
     private let pulseLayer = CALayer()
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
+    private var lastPayload: PCodeToolGroupPayload?
     private var lastIsExpanded = false
     private var lastHovered = false
-    private var lastIsQuiet = false
-    private var lastStackPosition: PCodeToolStackPosition = .standalone
     private var lastConfiguredGroupID: String?
     private var lastAbsorbPulse: UInt64 = 0
     private var hasConfigured = false
+    /// The summary line's hover highlight and click target (chevron through duration).
+    private(set) var hugRect: CGRect = .zero
+    private var controlsRect: CGRect = .zero
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
     override var isFlipped: Bool { true }
 
-    static let rowHeight: CGFloat = 28
-    /// Height of a quiet collapsed pill (`isQuiet`): a faint one-line marker, not a card.
-    static let quietRowHeight: CGFloat = 22
+    /// Height of the summary line, collapsed or expanded, settled or live.
+    static let rowHeight: CGFloat = PCodeToolRowHeader.height
 
-    /// A collapsed group of finished calls (with no live preview row) draws as a faint
-    /// marker: no fill at rest, lighter text and a muted icon. Failures keep their error
-    /// tint, and active, windowed, or expanded groups keep the card look.
+    /// A collapsed group of finished calls with no live preview row.
     static func isQuiet(_ payload: PCodeToolGroupPayload) -> Bool {
         !payload.isExpanded && payload.runningCount == 0 && payload.windowEntries.isEmpty
-    }
-
-    /// Top-level quiet pills compress to `quietRowHeight`. Settled nested groups keep
-    /// `rowHeight` so restyling from card to quiet never alters their single-line height
-    /// beneath already-settled content.
-    static func usesQuietHeight(_ payload: PCodeToolGroupPayload) -> Bool {
-        isQuiet(payload) && !payload.isNestedGroup
     }
 
     override init(frame frameRect: NSRect) {
@@ -3770,24 +3560,15 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         wantsLayer = true
         layer?.masksToBounds = true
 
-        iconView.imageScaling = .scaleProportionallyDown
-        addSubview(iconView)
+        addSubview(glyphView)
         addSubview(textView)
 
         elapsedLabel.isEditable = false
         elapsedLabel.isSelectable = false
         elapsedLabel.drawsBackground = false
         elapsedLabel.isBezeled = false
-        elapsedLabel.alignment = .right
         elapsedLabel.isHidden = true
         addSubview(elapsedLabel)
-
-        chevronContainer.wantsLayer = true
-        chevronView.imageScaling = .scaleProportionallyDown
-        chevronView.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: "Toggle tool group")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
-        chevronContainer.addSubview(chevronView)
-        addSubview(chevronContainer)
 
         tapButton.target = self
         tapButton.action = #selector(togglePressed)
@@ -3803,6 +3584,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         pulseLayer.opacity = 0
         pulseLayer.zPosition = 10
+        pulseLayer.cornerRadius = PCodeToolRowHeader.hugCornerRadius
         layer?.addSublayer(pulseLayer)
     }
 
@@ -3819,29 +3601,47 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
         inspectButton.isHidden = (onInspect == nil) || !hovered
+        if let theme = lastTheme, let payload = lastPayload {
+            glyphView.configure(
+                status: Self.glyphStatus(for: payload),
+                canExpand: true,
+                isExpanded: payload.isExpanded,
+                hovered: hovered,
+                theme: theme,
+                animated: true)
+        }
         applyLayerColors(animated: true)
     }
 
+    func hoverRegionContains(_ point: CGPoint) -> Bool {
+        guard !lastIsExpanded else { return bounds.contains(point) }
+        return hugRect.contains(point) || controlsRect.contains(point)
+    }
+
+    var peekAnchorRect: CGRect? { lastIsExpanded ? nil : hugRect }
+
     func resetForTranscriptReuse() {
         lastHovered = false
-        lastStackPosition = .standalone
         lastConfiguredGroupID = nil
         lastAbsorbPulse = 0
+        lastPayload = nil
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
         layer?.removeAllAnimations()
         pulseLayer.removeAllAnimations()
         pulseLayer.opacity = 0
-        chevronContainer.layer?.removeAllAnimations()
-        chevronContainer.layer?.transform = CATransform3DIdentity
+        glyphView.reset()
         elapsedLabel.isHidden = true
         elapsedLabel.stringValue = ""
         inspectButton.isHidden = true
+        tapButton.setHoverTint(nil)
         onToggle = nil
         onInspect = nil
         lastIsExpanded = false
         hasConfigured = false
+        hugRect = .zero
+        controlsRect = .zero
     }
 
     var hasInspectAction: Bool { onInspect != nil }
@@ -3859,7 +3659,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         applyLayerColors(animated: false)
     }
 
-    /// Single source of truth for rendered tool group summary text (shared by drawing, copy, and Find).
+    /// Single source of truth for rendered tool group summary text (shared by drawing, copy,
+    /// and Find): the capped summary (`PCodeToolGroupPayload.summaryParts`), plus any live
+    /// preview rows below it.
     static func attributedText(
         for payload: PCodeToolGroupPayload,
         typography: PCodeTypographySnapshot,
@@ -3872,131 +3674,50 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         style.maximumLineHeight = lineHeight
         style.lineBreakMode = .byTruncatingTail
 
-        let quiet = Self.isQuiet(payload)
-        let headFont = quiet
-            ? typography.codeNSFont(scale: 0.80)
-            : typography.codeNSFont(scale: 0.82, weight: typography.weight.nsEmphasisWeight)
-        let headColor = quiet
-            ? theme.secondaryForeground.withAlphaComponent(0.92)
-            : theme.foreground.withAlphaComponent(0.74)
-        let categoryColor = theme.secondaryForeground.withAlphaComponent(quiet ? 0.72 : 0.88)
-        let bodyFont = typography.codeNSFont(scale: 0.80)
+        let font = typography.codeNSFont(scale: 0.80)
         let sepAttrs: [NSAttributedString.Key: Any] = [
-            .font: bodyFont,
-            .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.42),
+            .font: font,
+            .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
             .paragraphStyle: style,
         ]
-
-        let categories = payload.categoryCounts
-        if categories.count == 1 {
-            let cat = categories[0]
-            out.append(NSAttributedString(
-                string: "\(cat.count) \(cat.label)",
-                attributes: [
-                    .font: headFont,
-                    .foregroundColor: headColor,
-                    .paragraphStyle: style,
-                ]))
-            if payload.runningCount > 0 {
+        for (idx, part) in payload.summaryParts(capped: true).enumerated() {
+            if idx > 0 {
                 out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                out.append(NSAttributedString(
-                    string: "\(payload.runningCount) running",
-                    attributes: [
-                        .font: headFont,
-                        .foregroundColor: theme.accent,
-                        .paragraphStyle: style,
-                    ]))
             }
-        } else {
-            let head = payload.totalCount == 1 ? "1 tool" : "\(payload.totalCount) tools"
+            let color: NSColor
+            switch part.role {
+            case .head: color = PCodeToolRowHeader.primaryColor(theme)
+            case .running: color = theme.accent.withAlphaComponent(0.85)
+            case .category, .more, .failed: color = PCodeToolRowHeader.secondaryColor(theme)
+            }
             out.append(NSAttributedString(
-                string: head,
-                attributes: [
-                    .font: headFont,
-                    .foregroundColor: headColor,
-                    .paragraphStyle: style,
-                ]))
-            if payload.runningCount > 0 {
-                out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                out.append(NSAttributedString(
-                    string: "\(payload.runningCount) running",
-                    attributes: [
-                        .font: headFont,
-                        .foregroundColor: theme.accent,
-                        .paragraphStyle: style,
-                    ]))
-            }
-
-            if !categories.isEmpty {
-                out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                for (idx, cat) in categories.enumerated() {
-                    if idx > 0 {
-                        out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                    }
-                    out.append(NSAttributedString(
-                        string: "\(cat.count) \(cat.label)",
-                        attributes: [
-                            .font: bodyFont,
-                            .foregroundColor: categoryColor,
-                            .paragraphStyle: style,
-                        ]))
-                }
-            }
-        }
-        if payload.failedCount > 0 {
-            out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-            out.append(NSAttributedString(
-                string: "\(payload.failedCount) failed",
-                attributes: [
-                    .font: bodyFont,
-                    .foregroundColor: theme.toolFailureForeground,
-                    .paragraphStyle: style,
-                ]))
+                string: part.text,
+                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
         }
         for entry in payload.windowEntries {
             out.append(NSAttributedString(string: "\n", attributes: sepAttrs))
-            appendWindowRow(entry, to: out, font: bodyFont, style: style, theme: theme)
+            appendWindowRow(entry, to: out, font: font, style: style, theme: theme)
         }
         return out
     }
 
-    /// Leading status icon for a tool group card: running, all-failed (subtle outline),
-    /// mixed with retried/partial failures (calm neutral check), or all succeeded.
-    static func iconSpec(
-        for payload: PCodeToolGroupPayload,
-        theme: PCodeTranscriptTheme
-    ) -> (symbol: String, label: String, weight: NSFont.Weight, tint: NSColor) {
-        if payload.runningCount > 0 {
-            return ("circle.dotted", "Tools running", .medium, theme.accent)
-        }
+    /// The gutter status for a group: running, every call failed, or some failed (muted);
+    /// a group that simply succeeded shows just its chevron.
+    static func glyphStatus(for payload: PCodeToolGroupPayload) -> PCodeRowDisclosureGlyph.Status {
+        if payload.runningCount > 0 { return .running }
         if payload.failedCount > 0 {
-            if payload.succeededCount == 0 {
-                return ("xmark.circle", "Tools failed", .regular, theme.toolFailureForeground)
-            }
-            if isQuiet(payload) {
-                return (
-                    "checkmark.circle",
-                    "Tools completed with failures",
-                    .regular,
-                    theme.secondaryForeground.withAlphaComponent(0.65)
-                )
-            }
-            return (
-                "checkmark.circle.fill",
-                "Tools completed with failures",
-                .medium,
-                theme.secondaryForeground.withAlphaComponent(0.72)
-            )
+            return payload.succeededCount == 0 ? .failed : .attention
         }
-        if isQuiet(payload) {
-            return ("checkmark.circle", "Tools completed", .regular, theme.secondaryForeground.withAlphaComponent(0.6))
+        return .none
+    }
+
+    static func statusLabel(for payload: PCodeToolGroupPayload) -> String {
+        switch glyphStatus(for: payload) {
+        case .running: return "Tools running"
+        case .failed: return "Tools failed"
+        case .attention: return "Tools completed with failures"
+        case .none: return "Tools completed"
         }
-        return (
-            "checkmark.circle.fill",
-            "Tools completed",
-            .medium,
-            NSColor.systemGreen.withAlphaComponent(theme.isDark ? 0.80 : 0.75)
-        )
     }
 
     /// A window row's status glyph: running, failed, ran but exited non-zero, or ok.
@@ -4005,7 +3726,31 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         if entry.isRunning { return ("◌", theme.accent) }
         if entry.failed { return ("✗", theme.toolFailureForeground) }
         if entry.exitedNonZero { return ("•", theme.secondaryForeground.withAlphaComponent(0.68)) }
-        return ("✓", NSColor.systemGreen.withAlphaComponent(theme.isDark ? 0.80 : 0.75))
+        return ("✓", theme.secondaryForeground.withAlphaComponent(0.55))
+    }
+
+    /// One call as a single line: `name summary  duration`. Window rows (and the hover peek)
+    /// share one text view, so the duration stays inline here.
+    static func entryLine(_ entry: PCodeToolGroupEntry) -> (name: String, detail: String, elapsed: String?) {
+        let name: String
+        var detail: String
+        let elapsed: String?
+        switch entry.content {
+        case .tool(let call):
+            name = call.displayName
+            detail = call.summaryText
+            elapsed = call.formattedElapsed
+        case .diff(let diff):
+            name = diff.displayToolName
+            detail = PCodeDiffCardView.summaryLine(for: diff)
+            if detail.hasPrefix(name) { detail = String(detail.dropFirst(name.count)) }
+            elapsed = diff.formattedElapsed
+        }
+        let oneLine = detail
+            .split(whereSeparator: \.isNewline)
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return (name, oneLine, elapsed)
     }
 
     /// One window row: a status glyph, then the call on a single line. Every row must stay
@@ -4018,43 +3763,19 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme
     ) {
         let (glyph, glyphColor) = windowGlyph(for: entry, theme: theme)
-        let name: String
-        var detail: String
-        switch entry.content {
-        case .tool(let call):
-            name = call.displayName
-            detail = call.summaryText
-            // Durations stay inline here on purpose: window rows share one text view, so
-            // they can't use the right-aligned `PCodeToolRowColumns` label.
-            if let elapsed = call.formattedElapsed { detail += "  \(elapsed)" }
-        case .diff(let diff):
-            name = diff.displayToolName
-            detail = PCodeDiffCardView.summaryLine(for: diff)
-            if detail.hasPrefix(name) { detail = String(detail.dropFirst(name.count)) }
-            if let elapsed = diff.formattedElapsed { detail += "  \(elapsed)" }
-        }
-        let oneLine = detail
-            .split(whereSeparator: \.isNewline)
-            .joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
+        let line = entryLine(entry)
         out.append(NSAttributedString(
             string: "\(glyph) ",
             attributes: [.font: font, .foregroundColor: glyphColor, .paragraphStyle: style]))
         out.append(NSAttributedString(
-            string: name,
-            attributes: [
-                .font: font,
-                .foregroundColor: theme.foreground.withAlphaComponent(0.84),
-                .paragraphStyle: style,
-            ]))
-        if !oneLine.isEmpty {
+            string: line.name,
+            attributes: [.font: font, .foregroundColor: PCodeToolRowHeader.primaryColor(theme), .paragraphStyle: style]))
+        var detail = line.detail
+        if let elapsed = line.elapsed { detail += "  \(elapsed)" }
+        if !detail.isEmpty {
             out.append(NSAttributedString(
-                string: " \(oneLine)",
-                attributes: [
-                    .font: font,
-                    .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
-                    .paragraphStyle: style,
-                ]))
+                string: " \(detail)",
+                attributes: [.font: font, .foregroundColor: PCodeToolRowHeader.secondaryColor(theme), .paragraphStyle: style]))
         }
     }
 
@@ -4079,11 +3800,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         lineHeight: CGFloat,
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
-        stackPosition: PCodeToolStackPosition = .standalone,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
         inspectTooltip: String? = nil
     ) -> CGFloat {
+        let header = PCodeToolRowHeader.self
         let wasConfigured = hasConfigured
         let expansionChanged = wasConfigured && (lastIsExpanded != payload.isExpanded)
         let groupIdentity = groupID.isEmpty ? (payload.entries.first?.id ?? "") : groupID
@@ -4095,30 +3816,16 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         self.onToggle = onToggle
         self.onInspect = onInspect
         self.lastTheme = theme
+        self.lastPayload = payload
         self.lastIsExpanded = payload.isExpanded
-        self.lastStackPosition = stackPosition
         self.lastConfiguredGroupID = groupIdentity
         self.lastAbsorbPulse = payload.absorbPulse
         self.hasConfigured = true
-        let quiet = Self.isQuiet(payload)
-        self.lastIsQuiet = quiet
-
-        let icon = Self.iconSpec(for: payload, theme: theme)
-        let cfg = NSImage.SymbolConfiguration(pointSize: quiet ? 9.5 : 10.5, weight: icon.weight)
-        iconView.image = NSImage(systemSymbolName: icon.symbol, accessibilityDescription: icon.label)?
-            .withSymbolConfiguration(cfg)
-        iconView.contentTintColor = icon.tint
 
         let elapsedText = payload.formattedTotalElapsed
-        let inspectWidth: CGFloat = onInspect != nil ? 20 : 0
-        let controlsMaxX = PCodeToolRowColumns.controlsMaxX(width: width, showsElapsed: elapsedText != nil)
-        let inspectX = controlsMaxX - inspectWidth
-
-        let leftPad: CGFloat = 26
-        let compactHeight = Self.usesQuietHeight(payload)
-        let topPad: CGFloat = compactHeight ? 3 : 5
-        let bottomPad: CGFloat = compactHeight ? 3 : 5
-        let textWidth = max(1, inspectX - (inspectWidth > 0 ? 2 : 0) - leftPad)
+        let durationWidth = elapsedText.map(header.durationWidth)
+        let controlsWidth = header.controlsWidth(count: onInspect != nil ? 1 : 0)
+        let textWidth = header.maxTextWidth(rowWidth: width, durationWidth: durationWidth, controlsWidth: controlsWidth)
         let measuredHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let windowRowCount = payload.windowEntries.count
@@ -4131,56 +3838,66 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             textHeight = CGFloat(windowRowCount + 1) * lineHeight
             textY = floor((Self.rowHeight - lineHeight) * 0.5)
         } else {
-            totalHeight = max(compactHeight ? Self.quietRowHeight : Self.rowHeight, measuredHeight + topPad + bottomPad)
+            totalHeight = max(Self.rowHeight, measuredHeight + 4)
             textHeight = measuredHeight
             textY = floor((totalHeight - textHeight) * 0.5)
         }
-        textView.frame = CGRect(x: leftPad, y: textY, width: textWidth, height: textHeight)
-        // Controls line up with the summary row, which is the whole card unless windowed.
+        textView.frame = CGRect(x: header.textX, y: textY, width: textWidth, height: textHeight)
+        // Controls line up with the summary line, which is the whole row unless windowed.
         let headerHeight = windowRowCount > 0 ? Self.rowHeight : totalHeight
 
-        iconView.frame = CGRect(x: 9, y: floor((headerHeight - 12) * 0.5), width: 12, height: 12)
+        glyphView.frame = header.glyphFrame(headerHeight: headerHeight)
+        glyphView.configure(
+            status: Self.glyphStatus(for: payload),
+            canExpand: true,
+            isExpanded: payload.isExpanded,
+            hovered: lastHovered,
+            theme: theme,
+            animated: expansionChanged)
+        glyphView.setAccessibilityLabel(Self.statusLabel(for: payload))
 
+        let layout = header.layout(
+            usedTextWidth: header.usedWidth(of: textView),
+            durationWidth: durationWidth,
+            baseline: header.firstBaseline(of: textView),
+            headerHeight: headerHeight)
+        hugRect = layout.hugRect
+
+        if let elapsedText, let frame = layout.durationFrame {
+            elapsedLabel.stringValue = elapsedText
+            header.styleDuration(elapsedLabel, color: header.durationColor(theme))
+            elapsedLabel.isHidden = false
+            elapsedLabel.frame = frame
+        } else {
+            elapsedLabel.isHidden = true
+            elapsedLabel.stringValue = ""
+        }
+
+        controlsRect = .zero
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
             inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Show in Activity")?
                 .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = inspectTooltip ?? "Show in Activity"
             inspectButton.contentTintColor = theme.secondaryForeground
-            inspectButton.frame = CGRect(
-                x: max(leftPad, inspectX),
-                y: floor((headerHeight - 20) * 0.5),
-                width: inspectWidth,
-                height: 20)
+            inspectButton.frame = header.controlFrame(index: 0, layout: layout)
             inspectButton.isHidden = !lastHovered
+            controlsRect = inspectButton.frame.union(
+                CGRect(x: layout.hugRect.maxX, y: layout.hugRect.minY, width: 1, height: layout.hugRect.height))
         } else {
             inspectButton.isHidden = true
         }
 
-        if let elapsedText {
-            elapsedLabel.stringValue = elapsedText
-            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: PCodeToolRowColumns.settledElapsedColor(theme))
-            elapsedLabel.isHidden = false
-            elapsedLabel.frame = PCodeToolRowColumns.elapsedFrame(width: width, headerHeight: headerHeight)
-        } else {
-            elapsedLabel.isHidden = true
-            elapsedLabel.stringValue = ""
-        }
-
-        chevronView.contentTintColor = theme.secondaryForeground.withAlphaComponent(quiet ? 0.6 : 0.85)
-        let chevSize: CGFloat = 16
-        let chevOrigin = CGPoint(x: width - 22, y: floor((headerHeight - chevSize) * 0.5))
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        chevronContainer.frame = CGRect(origin: chevOrigin, size: CGSize(width: chevSize, height: chevSize))
-        chevronView.frame = chevronContainer.bounds
-        pulseLayer.frame = CGRect(x: 0, y: 0, width: width, height: totalHeight)
+        pulseLayer.frame = layout.hugRect
         CATransaction.commit()
-        updateChevronRotation(isExpanded: payload.isExpanded, animated: expansionChanged)
 
-        tapButton.frame = CGRect(x: 0, y: 0, width: width, height: totalHeight)
-        tapButton.toolTip = payload.isExpanded ? "Collapse tool group" : "Expand \(payload.totalCount) tool calls"
-        tapButton.setAccessibilityLabel(tapButton.toolTip)
+        tapButton.frame = layout.hugRect
+        tapButton.toolTip = nil
+        tapButton.setAccessibilityLabel(payload.isExpanded
+            ? "Collapse tool group"
+            : "Expand \(payload.totalCount) tool calls: \(payload.fullSummaryText)")
 
         applyLayerColors(animated: false)
         if shouldPulseAbsorb {
@@ -4203,70 +3920,29 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         pulseLayer.add(anim, forKey: "pcode.group.absorbPulse")
     }
 
-    private func updateChevronRotation(isExpanded: Bool, animated: Bool) {
-        guard let chevLayer = chevronContainer.layer else { return }
-        let targetAngle: CGFloat = isExpanded ? (.pi / 2) : 0
-        let targetTransform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-
-        // Keep anchorPoint centered while preserving frame origin.
-        let oldFrame = chevLayer.frame
-        if chevLayer.anchorPoint != CGPoint(x: 0.5, y: 0.5) {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            chevLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            chevLayer.frame = oldFrame
-            CATransaction.commit()
-        }
-
-        if animated && !reduceMotion && window != nil {
-            let anim = CABasicAnimation(keyPath: "transform.rotation.z")
-            anim.fromValue = isExpanded ? 0 : (CGFloat.pi / 2)
-            anim.toValue = targetAngle
-            anim.duration = PCodeMotion.scaled(PCodeMotion.chevronDuration)
-            anim.timingFunction = PCodeMotion.easeOutCubic
-            chevLayer.add(anim, forKey: "pcode.group.chevron")
-        }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        chevLayer.transform = targetTransform
-        CATransaction.commit()
-    }
-
     private func applyLayerColors(animated: Bool) {
         guard let theme = lastTheme else { return }
         let bgColor: NSColor?
-        let borderWidth: CGFloat
         let borderColor: NSColor?
         if lastIsExpanded {
-            bgColor = theme.foreground.withAlphaComponent(
-                lastHovered ? (theme.isDark ? 0.085 : 0.062) : (theme.isDark ? 0.055 : 0.042))
-            borderWidth = 1
+            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.055 : 0.042)
             borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.09)
-        } else if lastHovered {
-            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068)
-            borderWidth = 0
-            borderColor = nil
-        } else if lastIsQuiet {
-            // A quiet pill is just a line of muted text at rest; hover still lights it up.
-            bgColor = nil
-            borderWidth = 0
-            borderColor = nil
         } else {
-            // Collapsed tool groups use a soft borderless fill at rest so they stack
-            // seamlessly with adjacent running or settled tool rows without border flashes.
-            bgColor = theme.foreground.withAlphaComponent(0.052)
-            borderWidth = 0
+            // A collapsed group is a line of quiet text, running or settled; only the hugged
+            // summary lights up on hover.
+            bgColor = nil
             borderColor = nil
         }
-
-        let effectiveStack: PCodeToolStackPosition = lastIsExpanded ? .standalone : lastStackPosition
+        tapButton.setHoverTint(
+            lastHovered ? PCodeToolRowHeader.hoverColor(theme) : nil,
+            cornerRadius: PCodeToolRowHeader.hugCornerRadius,
+            maskedCorners: PCodeToolRowHeader.allCorners,
+            animated: animated)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
                 layer?.backgroundColor = bgColor?.cgColor
                 layer?.cornerRadius = 6
-                layer?.maskedCorners = effectiveStack.maskedCorners
-                layer?.borderWidth = borderWidth
+                layer?.borderWidth = borderColor == nil ? 0 : 1
                 layer?.borderColor = borderColor?.cgColor
             }
         }
@@ -4543,17 +4219,14 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     let itemKind: PCodeTranscriptItem.Kind = .diff
     let scrollView = PCodeHorizontalBlockScrollView()
     let textView = PCodeTextKit2BlockView()
-    private let headerView = NSView()
-    private let iconView = NSImageView()
-    private let spinnerView = PCodeRunningSpinnerView()
-    private let toolLabel = NSTextField(labelWithString: "")
-    private let pathLabel = NSTextField(labelWithString: "")
-    private let statsLabel = NSTextField(labelWithString: "")
+    private let headerView = PCodeFlippedContainerView()
+    let glyphView = PCodeRowDisclosureGlyph()
+    /// `edit path +2 −1`, drawn like every other tool row's text.
+    let headerText = PCodeTextKit2BlockView()
     let elapsedLabel = NSTextField(labelWithString: "")
     private let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
     private let openFileButton = NSButton()
     private let inspectButton = NSButton()
-    private let toggleButton = NSButton()
     let headerTapButton = PCodeDisclosureHeaderButton()
     private let bottomCollapseButton = NSButton()
     private let dividerLayer = CALayer()
@@ -4564,17 +4237,21 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     private var onInspect: (() -> Void)?
     private var onInspectFile: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
+    private var lastPayload: PCodeDiffPayload?
     private var lastIsExpanded: Bool = false
+    private var lastCanExpand: Bool = false
     private var lastHovered: Bool = false
-    private var lastStackPosition: PCodeToolStackPosition = .standalone
     /// The edit this row is previewing, so settling that same edit can fade in place.
     private var previewingCallID: String?
+    /// The header's hover highlight and click target (chevron through duration).
+    private(set) var hugRect: CGRect = .zero
+    private var controlsRect: CGRect = .zero
 
     var primaryTextView: PCodeTextKit2BlockView? { scrollView.isHidden ? nil : textView }
     var selectableTextLength: Int { scrollView.isHidden ? 0 : (textView.textContentStorage.attributedString?.length ?? 0) }
     override var isFlipped: Bool { true }
 
-    static let headerHeight: CGFloat = 28
+    static let headerHeight: CGFloat = PCodeToolRowHeader.height
     private static let bottomCollapseBarHeight: CGFloat = 24
 
     override init(frame frameRect: NSRect) {
@@ -4582,16 +4259,11 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         wantsLayer = true
         headerView.wantsLayer = true
         headerView.layer?.addSublayer(dividerLayer)
-        iconView.imageScaling = .scaleProportionallyDown
 
-        for label in [toolLabel, pathLabel, statsLabel, elapsedLabel] {
-            label.isEditable = false
-            label.isSelectable = false
-            label.drawsBackground = false
-            label.isBezeled = false
-            label.lineBreakMode = .byTruncatingMiddle
-        }
-        elapsedLabel.alignment = .right
+        elapsedLabel.isEditable = false
+        elapsedLabel.isSelectable = false
+        elapsedLabel.drawsBackground = false
+        elapsedLabel.isBezeled = false
         elapsedLabel.isHidden = true
 
         headerTapButton.target = self
@@ -4599,39 +4271,28 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
 
         copyButton.target = self
         copyButton.action = #selector(copyPatchPressed)
+        copyButton.isHidden = true
 
-        openFileButton.isBordered = false
-        openFileButton.title = ""
-        openFileButton.target = self
+        for button in [openFileButton, inspectButton] {
+            button.isBordered = false
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.isHidden = true
+        }
         openFileButton.action = #selector(openFilePressed)
         openFileButton.toolTip = "Open file in Inspector"
-        openFileButton.isHidden = true
-
-        inspectButton.isBordered = false
-        inspectButton.title = ""
-        inspectButton.target = self
         inspectButton.action = #selector(inspectPressed)
         inspectButton.toolTip = "Open diff in Inspector"
-        inspectButton.isHidden = true
 
-        toggleButton.isBordered = false
-        toggleButton.title = ""
-        toggleButton.target = self
-        toggleButton.action = #selector(togglePressed)
-
-        headerView.addSubview(iconView)
-        spinnerView.isHidden = true
-        headerView.addSubview(spinnerView)
-        headerView.addSubview(toolLabel)
-        headerView.addSubview(pathLabel)
-        headerView.addSubview(statsLabel)
+        headerView.addSubview(glyphView)
+        headerView.addSubview(headerText)
         headerView.addSubview(elapsedLabel)
-        // Above the labels so a click anywhere on the header toggles; below the buttons.
+        // Above the labels so a click on the hugged header toggles; below the buttons.
         headerView.addSubview(headerTapButton)
         headerView.addSubview(copyButton)
         headerView.addSubview(openFileButton)
         headerView.addSubview(inspectButton)
-        headerView.addSubview(toggleButton)
         addSubview(headerView)
 
         scrollView.documentView = textView
@@ -4661,25 +4322,45 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
+        updateHoverControls()
+        if let theme = lastTheme, let payload = lastPayload {
+            glyphView.configure(
+                status: Self.glyphStatus(for: payload),
+                canExpand: lastCanExpand,
+                isExpanded: lastIsExpanded,
+                hovered: hovered,
+                theme: theme,
+                animated: true)
+        }
         applyLayerColors(animated: true)
     }
+
+    func hoverRegionContains(_ point: CGPoint) -> Bool {
+        guard !lastIsExpanded else { return bounds.contains(point) }
+        return hugRect.contains(point) || controlsRect.contains(point)
+    }
+
+    var peekAnchorRect: CGRect? { lastIsExpanded || !lastCanExpand ? nil : hugRect }
 
     func resetForTranscriptReuse() {
         lastHovered = false
         lastIsExpanded = false
-        lastStackPosition = .standalone
+        lastCanExpand = false
+        lastPayload = nil
         previewingCallID = nil
+        hugRect = .zero
+        controlsRect = .zero
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         textView.inkSweepFrontier = nil
         layer?.removeAllAnimations()
         scrollView.resetScrollOrigin()
         copyButton.cancelCopiedFlash()
+        copyButton.isHidden = true
         openFileButton.isHidden = true
         inspectButton.isHidden = true
-        spinnerView.stopAnimating()
-        spinnerView.isHidden = true
-        iconView.isHidden = false
+        headerTapButton.setHoverTint(nil)
+        glyphView.reset()
         onToggle = nil
         onInspect = nil
         onInspectFile = nil
@@ -4709,18 +4390,59 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         return parts.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    static func settledIconSpec(
-        failed: Bool,
+    /// The collapsed header's text: tool, path (marked while previewing), and line stats.
+    static func headerText(
+        for payload: PCodeDiffPayload,
+        typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
-    ) -> (symbol: String, label: String, weight: NSFont.Weight, tint: NSColor) {
-        if failed {
-            return ("xmark.circle", "Failed", .regular, theme.toolFailureForeground)
+    ) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        let lineHeight = typography.lineHeight(scale: 0.84)
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        style.lineBreakMode = .byTruncatingMiddle
+        let font = typography.codeNSFont(scale: 0.80)
+        let small = typography.codeNSFont(scale: 0.78)
+        let out = NSMutableAttributedString()
+        func append(_ text: String, _ font: NSFont, _ color: NSColor) {
+            out.append(NSAttributedString(
+                string: text,
+                attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
         }
-        return ("checkmark.circle.fill", "Succeeded", .medium, theme.secondaryForeground.withAlphaComponent(0.8))
+        append(payload.displayToolName, font, PCodeToolRowHeader.primaryColor(theme))
+        let path = payload.isPreview ? "\(payload.path) (preview)" : payload.path
+        if !path.isEmpty {
+            append("  \(path)", font, PCodeToolRowHeader.secondaryColor(theme))
+        }
+        let statsAlpha: CGFloat = theme.isDark ? 0.72 : 0.80
+        if payload.added > 0 {
+            append("  +\(payload.added)", small, NSColor.systemGreen.withAlphaComponent(statsAlpha))
+        }
+        if payload.removed > 0 {
+            append(payload.added > 0 ? " −\(payload.removed)" : "  −\(payload.removed)", small, NSColor.systemRed.withAlphaComponent(statsAlpha))
+        }
+        return out
+    }
+
+    /// The gutter status for an edit: a live preview spins, a failed edit gets the cross,
+    /// and an applied one shows just its chevron.
+    static func glyphStatus(for payload: PCodeDiffPayload) -> PCodeRowDisclosureGlyph.Status {
+        if payload.isPreview { return .running }
+        return payload.failed ? .failed : .none
     }
 
     static func attributedPatch(
         for payload: PCodeDiffPayload,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme
+    ) -> NSAttributedString {
+        attributedPatch(payload.patch, maxLines: 200, typography: typography, theme: theme)
+    }
+
+    /// `patch` coloured line by line, at most `maxLines` of it (the hover peek shows the start).
+    static func attributedPatch(
+        _ patch: String,
+        maxLines: Int,
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
     ) -> NSAttributedString {
@@ -4737,8 +4459,8 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         let delFg = theme.isDark ? NSColor(calibratedRed: 0.98, green: 0.56, blue: 0.56, alpha: 1) : NSColor(calibratedRed: 0.65, green: 0.12, blue: 0.14, alpha: 1)
 
         let out = NSMutableAttributedString()
-        let rawLines = payload.patch.split(separator: "\n", omittingEmptySubsequences: false)
-        let capped = rawLines.prefix(200)
+        let rawLines = patch.split(separator: "\n", omittingEmptySubsequences: false)
+        let capped = rawLines.prefix(maxLines)
         for (idx, lineSub) in capped.enumerated() {
             let line = String(lineSub) + (idx < capped.count - 1 ? "\n" : "")
             var attrs: [NSAttributedString.Key: Any] = [
@@ -4757,9 +4479,9 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             }
             out.append(NSAttributedString(string: line, attributes: attrs))
         }
-        if rawLines.count > 200 {
+        if rawLines.count > maxLines {
             out.append(NSAttributedString(
-                string: "\n… (\(rawLines.count - 200) more diff lines)",
+                string: "\n… (\(rawLines.count - maxLines) more diff lines)",
                 attributes: [.font: font, .foregroundColor: theme.secondaryForeground, .paragraphStyle: para]))
         }
         return out
@@ -4775,177 +4497,131 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme,
         documentView: PCodeTranscriptDocumentView?,
         selectedRange: NSRange?,
-        stackPosition: PCodeToolStackPosition = .standalone,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
         onInspectFile: (() -> Void)? = nil
     ) -> CGFloat {
+        let header = PCodeToolRowHeader.self
+        let expansionChanged = lastPayload?.callID == payload.callID && lastIsExpanded != isExpanded
         scrollView.transcriptDocumentView = documentView
         patchToCopy = payload.patch
         self.onToggle = onToggle
         self.onInspect = onInspect
         self.onInspectFile = onInspectFile
         lastTheme = theme
-        lastStackPosition = stackPosition
+        lastPayload = payload
+        lastIsExpanded = isExpanded
 
         let canExpand = !payload.patch.isEmpty
+        lastCanExpand = canExpand
         let padX = PCodeCodeBlockView.textInsetX
         let padY: CGFloat = 8
+        let headerHeight = Self.headerHeight
 
-        let iconFrame = CGRect(x: 9, y: floor((Self.headerHeight - 12) * 0.5), width: 12, height: 12)
-        iconView.frame = iconFrame
-        spinnerView.frame = iconFrame
         // The same edit going from preview to applied: fade between the two looks.
         if !payload.isPreview, previewingCallID == payload.callID {
             PCodeMotion.crossfadeSettle(self)
         }
         previewingCallID = payload.isPreview ? payload.callID : nil
-        if payload.isPreview {
-            iconView.isHidden = true
-            spinnerView.isHidden = false
-            spinnerView.startAnimating(color: theme.accent)
-        } else {
-            spinnerView.stopAnimating()
-            spinnerView.isHidden = true
-            iconView.isHidden = false
-            let icon = Self.settledIconSpec(failed: payload.failed, theme: theme)
-            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: icon.weight)
-            iconView.image = NSImage(systemSymbolName: icon.symbol, accessibilityDescription: icon.label)?
-                .withSymbolConfiguration(symCfg)
-            iconView.contentTintColor = icon.tint
-        }
 
-        headerView.frame = CGRect(x: 0, y: 0, width: width, height: Self.headerHeight)
-        headerTapButton.isHidden = !canExpand
-        headerTapButton.frame = headerView.bounds
-        headerTapButton.setAccessibilityLabel("\(isExpanded ? "Collapse" : "Expand") \(payload.displayToolName) \(payload.path)")
+        headerView.frame = CGRect(x: 0, y: 0, width: width, height: headerHeight)
+        glyphView.frame = header.glyphFrame(headerHeight: headerHeight)
+        glyphView.configure(
+            status: Self.glyphStatus(for: payload),
+            canExpand: canExpand,
+            isExpanded: isExpanded,
+            hovered: lastHovered,
+            theme: theme,
+            animated: expansionChanged)
 
-        toolLabel.stringValue = payload.displayToolName
-        toolLabel.font = typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight)
-        toolLabel.textColor = payload.isPreview ? theme.accent : theme.secondaryForeground
-        toolLabel.sizeToFit()
-
-        pathLabel.stringValue = payload.isPreview ? "\(payload.path) (preview)" : payload.path
-        pathLabel.font = typography.codeNSFont(scale: 0.82)
-        pathLabel.textColor = isExpanded ? theme.foreground : theme.secondaryForeground.withAlphaComponent(0.88)
-        pathLabel.sizeToFit()
-
-        let statsAttr = NSMutableAttributedString()
-        if payload.added > 0 {
-            statsAttr.append(NSAttributedString(
-                string: "+\(payload.added)",
-                attributes: [.font: typography.codeNSFont(scale: 0.78, weight: .semibold), .foregroundColor: NSColor.systemGreen]))
-        }
-        if payload.removed > 0 {
-            if statsAttr.length > 0 { statsAttr.append(NSAttributedString(string: " ")) }
-            statsAttr.append(NSAttributedString(
-                string: "−\(payload.removed)",
-                attributes: [.font: typography.codeNSFont(scale: 0.78, weight: .semibold), .foregroundColor: NSColor.systemRed]))
-        }
-        statsLabel.attributedStringValue = statsAttr
-        statsLabel.sizeToFit()
-
+        // One quiet line, like every other collapsed tool row: `edit path +2 −1  0.1s`.
+        let headerAttr = Self.headerText(for: payload, typography: typography, theme: theme)
         let elapsedText = payload.formattedElapsed
+        let durationWidth = elapsedText.map(header.durationWidth)
+        let showBody = canExpand && isExpanded
+        let copyW: CGFloat = showBody ? max(54, copyButton.frame.width + 8) : 0
+        let controlCount = (onInspect != nil ? 1 : 0) + (onInspectFile != nil ? 1 : 0)
+        let controlsWidth = header.controlsWidth(count: controlCount) + (showBody ? copyW + header.controlGap : 0)
+        let maxTextWidth = header.maxTextWidth(rowWidth: width, durationWidth: durationWidth, controlsWidth: controlsWidth)
+
+        let headerTextHeight = headerText.configure(attributedText: headerAttr, width: maxTextWidth)
+        headerText.frame = CGRect(
+            x: header.textX,
+            y: floor((headerHeight - headerTextHeight) * 0.5),
+            width: maxTextWidth,
+            height: headerTextHeight)
+        let usedWidth = header.usedWidth(of: headerText)
+
+        let layout = header.layout(
+            usedTextWidth: usedWidth,
+            durationWidth: durationWidth,
+            baseline: header.firstBaseline(of: headerText),
+            headerHeight: headerHeight)
+        hugRect = layout.hugRect
         elapsedLabel.isHidden = elapsedText == nil
         elapsedLabel.stringValue = elapsedText ?? ""
-        if elapsedText != nil {
-            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: PCodeToolRowColumns.settledElapsedColor(theme))
-            elapsedLabel.frame = PCodeToolRowColumns.elapsedFrame(width: width, headerHeight: Self.headerHeight)
+        if let frame = layout.durationFrame {
+            header.styleDuration(elapsedLabel, color: header.durationColor(theme))
+            elapsedLabel.frame = frame
         }
 
-        toggleButton.isHidden = !canExpand
-        if canExpand {
-            let chevron = isExpanded ? "chevron.down" : "chevron.right"
-            toggleButton.image = NSImage(systemSymbolName: chevron, accessibilityDescription: isExpanded ? "Collapse" : "Expand")?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
-            toggleButton.contentTintColor = theme.secondaryForeground
-            toggleButton.frame = CGRect(x: width - 22, y: floor((Self.headerHeight - 20) * 0.5), width: 18, height: 20)
-        }
+        headerTapButton.isHidden = !canExpand
+        headerTapButton.frame = layout.hugRect
+        headerTapButton.setAccessibilityLabel(
+            "\(isExpanded ? "Collapse" : "Expand") \(payload.displayToolName) \(payload.path)"
+                + (payload.failed ? ", Failed" : ""))
 
-        let showBody = canExpand && isExpanded
-        let showInspect = onInspect != nil
-        let showOpenFile = onInspectFile != nil
-        copyButton.isHidden = !showBody
+        // Hover-only controls right after the highlight: inspect, open file, then copy.
+        var controlsX = min(layout.controlsX, width - header.trailingInset - max(0, controlsWidth - header.controlGap))
+        controlsRect = .zero
+        func place(_ view: NSView, width controlWidth: CGFloat) {
+            view.frame = CGRect(
+                x: controlsX,
+                y: layout.hugRect.midY - header.controlSize * 0.5,
+                width: controlWidth,
+                height: header.controlSize)
+            controlsRect = controlsRect.isEmpty ? view.frame : controlsRect.union(view.frame)
+            controlsX = view.frame.maxX + header.controlGap
+        }
+        let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
+        if onInspect != nil {
+            inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Open diff in Inspector")?
+                .withSymbolConfiguration(symCfg)
+            inspectButton.contentTintColor = theme.secondaryForeground
+            place(inspectButton, width: header.controlSize)
+        }
+        if onInspectFile != nil {
+            openFileButton.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: "Open file in Inspector")?
+                .withSymbolConfiguration(symCfg)
+            openFileButton.contentTintColor = theme.secondaryForeground
+            place(openFileButton, width: header.controlSize)
+        }
         if showBody {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 copyButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
             }
+            place(copyButton, width: copyW)
         }
-        // Secondary controls sit left of the shared duration column (see `PCodeToolRowColumns`).
-        let controlsMaxX = PCodeToolRowColumns.controlsMaxX(width: width, showsElapsed: elapsedText != nil)
-        let inspectW: CGFloat = showInspect ? 20 : 0
-        let openFileW: CGFloat = showOpenFile ? 20 : 0
-        let copyW: CGFloat = showBody ? max(54, copyButton.frame.width + 8) : 0
-        let inspectX = controlsMaxX - inspectW
-        let openFileX = inspectX - (showInspect ? 4 : 0) - openFileW
-        let copyX = openFileX - (showOpenFile ? 4 : 0) - copyW
-        let controlsMinX = copyX - (showBody ? 4 : 0)
-        inspectButton.isHidden = !showInspect
-        if showInspect {
-            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
-            inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Open diff in Inspector")?
-                .withSymbolConfiguration(symCfg)
-            inspectButton.contentTintColor = theme.secondaryForeground
-            inspectButton.frame = CGRect(
-                x: max(padX, inspectX),
-                y: floor((Self.headerHeight - 20) * 0.5),
-                width: inspectW,
-                height: 20)
+        if !controlsRect.isEmpty {
+            controlsRect = controlsRect.union(
+                CGRect(x: layout.hugRect.maxX, y: layout.hugRect.minY, width: 1, height: layout.hugRect.height))
         }
-        openFileButton.isHidden = !showOpenFile
-        if showOpenFile {
-            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
-            openFileButton.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: "Open file in Inspector")?
-                .withSymbolConfiguration(symCfg)
-            openFileButton.contentTintColor = theme.secondaryForeground
-            openFileButton.frame = CGRect(
-                x: max(padX, openFileX),
-                y: floor((Self.headerHeight - 20) * 0.5),
-                width: openFileW,
-                height: 20)
-        }
-        if showBody {
-            copyButton.frame = CGRect(
-                x: max(padX, copyX),
-                y: floor((Self.headerHeight - 20) * 0.5),
-                width: copyW,
-                height: 20)
-        }
-
-        let toolX: CGFloat = 26
-        let toolW = min(toolLabel.frame.width, 120)
-        toolLabel.frame = CGRect(
-            x: toolX,
-            y: floor((Self.headerHeight - toolLabel.frame.height) * 0.5),
-            width: toolW,
-            height: toolLabel.frame.height)
-
-        let statsW = statsLabel.frame.width
-        let pathX = toolLabel.frame.maxX + 8
-        let pathMaxW = max(40, controlsMinX - pathX - statsW - 12)
-        pathLabel.frame = CGRect(
-            x: pathX,
-            y: floor((Self.headerHeight - pathLabel.frame.height) * 0.5),
-            width: min(pathLabel.frame.width, pathMaxW),
-            height: pathLabel.frame.height)
-        statsLabel.frame = CGRect(
-            x: pathLabel.frame.maxX + 8,
-            y: floor((Self.headerHeight - statsLabel.frame.height) * 0.5),
-            width: statsW,
-            height: statsLabel.frame.height)
+        updateHoverControls()
 
         dividerLayer.isHidden = !showBody
-        dividerLayer.frame = CGRect(x: 0, y: Self.headerHeight - 1, width: width, height: 1)
+        dividerLayer.frame = CGRect(x: 0, y: headerHeight - 1, width: width, height: 1)
 
         if !showBody {
             scrollView.isHidden = true
             bottomCollapseButton.isHidden = true
             bottomDivider.isHidden = true
-            applyLayerColors(isExpanded: false)
-            return Self.headerHeight
+            applyLayerColors()
+            return headerHeight
         }
 
-        let contentWidth = max(1, width - padX * 2)
+        // The patch starts on the same left edge as the header text (and the prose).
+        let bodyX = header.textX
+        let contentWidth = max(1, width - bodyX - padX)
         // `naturalWidth` is `PCodeCodeBlockView.naturalWidth` of the patch, cached per revision.
         let layoutWidth = max(contentWidth, naturalWidth - padX * 2)
         let textHeight = attributedPatch.length > 0
@@ -4955,9 +4631,9 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         textView.frame = CGRect(x: 0, y: 0, width: layoutWidth, height: textHeight)
 
         scrollView.isHidden = textHeight <= 0
-        scrollView.frame = CGRect(x: padX, y: Self.headerHeight + padY, width: contentWidth, height: textHeight)
+        scrollView.frame = CGRect(x: bodyX, y: headerHeight + padY, width: contentWidth, height: textHeight)
 
-        let contentBottom = Self.headerHeight + (textHeight > 0 ? textHeight + padY * 2 : 0)
+        let contentBottom = headerHeight + (textHeight > 0 ? textHeight + padY * 2 : 0)
         let lineCount = Self.diffLineCount(for: payload)
         let collapseTitle = lineCount > 1 ? " Collapse (\(lineCount) lines)" : " Collapse"
         bottomCollapseButton.isHidden = false
@@ -4981,35 +4657,29 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         bottomDivider.frame = CGRect(x: 8, y: contentBottom, width: max(0, width - 16), height: 1)
         CATransaction.commit()
 
-        applyLayerColors(isExpanded: true)
+        applyLayerColors()
         return contentBottom + Self.bottomCollapseBarHeight
     }
 
-    private func applyLayerColors(isExpanded: Bool? = nil, animated: Bool = false) {
-        if let isExpanded { lastIsExpanded = isExpanded }
+    private func updateHoverControls() {
+        inspectButton.isHidden = onInspect == nil || !lastHovered
+        openFileButton.isHidden = onInspectFile == nil || !lastHovered
+        copyButton.isHidden = !(lastCanExpand && lastIsExpanded) || !lastHovered
+    }
+
+    private func applyLayerColors(animated: Bool = false) {
         guard let theme = lastTheme else { return }
         let expanded = lastIsExpanded
-        let bgColor: NSColor
-        if expanded {
-            bgColor = theme.codeBackground
-        } else if lastHovered {
-            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068)
-        } else {
-            bgColor = theme.foreground.withAlphaComponent(0.052)
-        }
-        // A collapsed row's whole fill already brightens on hover; an expanded card marks
-        // just its clickable header.
         headerTapButton.setHoverTint(
-            expanded && lastHovered ? theme.foreground.withAlphaComponent(theme.isDark ? 0.05 : 0.04) : nil,
-            cornerRadius: 8,
-            maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner],
+            lastHovered && lastCanExpand ? PCodeToolRowHeader.hoverColor(theme) : nil,
+            cornerRadius: PCodeToolRowHeader.hugCornerRadius,
+            maskedCorners: PCodeToolRowHeader.allCorners,
             animated: animated)
-        let effectiveStack: PCodeToolStackPosition = expanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
-                layer?.backgroundColor = bgColor.cgColor
-                layer?.cornerRadius = expanded ? 8 : 6
-                layer?.maskedCorners = effectiveStack.maskedCorners
+                // Collapsed, an edit is a line of quiet text; expanded, a code card.
+                layer?.backgroundColor = expanded ? theme.codeBackground.cgColor : nil
+                layer?.cornerRadius = 8
                 layer?.borderWidth = expanded ? 1 : 0
                 layer?.borderColor = expanded
                     ? theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor

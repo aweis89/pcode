@@ -1,0 +1,338 @@
+import AppKit
+import QuartzCore
+
+/// Shared geometry and styling for the transcript's collapsible rows: single tool calls,
+/// tool groups, sub-agents, edits, background jobs and collapsed notes.
+///
+/// A row's view hangs `hang` points left of the reading column, so its disclosure chevron
+/// (or status glyph) sits in the gutter and its text starts at `textX`, the same left edge
+/// as the prose around it. The duration follows the text inline, and the hover highlight,
+/// the click target and the hover-only controls all hug that content instead of spanning
+/// the row: `› 36 tools · 22 shells · 5 edits  5.4s`.
+enum PCodeToolRowHeader {
+    /// How far a collapsible row's view starts left of the column (its gutter).
+    static let hang: CGFloat = 22
+    /// The text's left edge inside a hung row: the prose rows' own text inset.
+    static let textX: CGFloat = hang + PCodeProseRowView.textInsetX
+    /// A collapsed row's (and an expanded card's header line's) height.
+    static let height: CGFloat = 24
+    /// The gutter glyph's box, centred on the gutter.
+    static let glyphSize: CGFloat = 16
+    static let glyphX: CGFloat = 5
+    /// The hover highlight's inset from the row's left edge, and its padding after the content.
+    static let hugMinX: CGFloat = 1
+    static let hugTrailingPad: CGFloat = 7
+    static let hugCornerRadius: CGFloat = 6
+    static let allCorners: CACornerMask = [
+        .layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
+    ]
+    /// Gap between the text and the inline duration.
+    static let durationGap: CGFloat = 8
+    static let durationHeight: CGFloat = 15
+    /// Hover-only controls (copy, open in inspector) right after the highlight.
+    static let controlGap: CGFloat = 2
+    static let controlSize: CGFloat = 20
+    /// Room kept clear at a row's right edge.
+    static let trailingInset: CGFloat = 4
+
+    /// The widest clock a running row can show, so its live duration never resizes the row.
+    static let liveClockTemplate = "00m00s"
+
+    static var durationFont: NSFont {
+        NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+    }
+
+    // MARK: Colors
+
+    /// A collapsed row's leading words (the tool name, the count): metadata, so quieter than prose.
+    static func primaryColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.74 : 0.80)
+    }
+
+    /// The rest of a collapsed row's text (summaries, breakdowns, counts).
+    static func secondaryColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.58 : 0.64)
+    }
+
+    static func separatorColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.secondaryForeground.withAlphaComponent(0.32)
+    }
+
+    /// A settled duration: dimmer than the text it follows.
+    static func durationColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.42 : 0.50)
+    }
+
+    static func runningDurationColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.accent.withAlphaComponent(0.78)
+    }
+
+    static func hoverColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.06)
+    }
+
+    // MARK: Geometry
+
+    /// The gutter glyph's frame in a row whose header line is `headerHeight` tall.
+    static func glyphFrame(headerHeight: CGFloat) -> CGRect {
+        CGRect(x: glyphX, y: floor((headerHeight - glyphSize) * 0.5), width: glyphSize, height: glyphSize)
+    }
+
+    /// Width that holds `text` and every string with the same digit count, so a ticking
+    /// clock in monospaced digits never changes width.
+    static func durationWidth(_ text: String) -> CGFloat {
+        let zeroed = String(text.map { $0.isNumber ? "0" : $0 })
+        return ceil((zeroed as NSString).size(withAttributes: [.font: durationFont]).width) + 1
+    }
+
+    static func styleDuration(_ label: NSTextField, color: NSColor) {
+        label.font = durationFont
+        label.textColor = color
+        label.alignment = .left
+        label.lineBreakMode = .byClipping
+    }
+
+    /// Room for a row's controls (each `controlSize` wide) after its highlight.
+    static func controlsWidth(count: Int) -> CGFloat {
+        guard count > 0 else { return 0 }
+        return controlGap + CGFloat(count) * controlSize + CGFloat(count - 1) * controlGap
+    }
+
+    /// The most room a row's header text gets: whatever is left of `rowWidth` once the
+    /// duration, the highlight's padding and the controls fit after it. Text truncates only
+    /// at this edge.
+    static func maxTextWidth(rowWidth: CGFloat, durationWidth: CGFloat?, controlsWidth: CGFloat) -> CGFloat {
+        let duration = durationWidth.map { $0 + durationGap } ?? 0
+        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - duration)
+    }
+
+    struct Layout: Equatable {
+        /// The inline duration's frame, when the row shows one.
+        var durationFrame: CGRect?
+        /// The hover highlight and click target: chevron through duration.
+        var hugRect: CGRect
+        /// Where the first hover-only control starts.
+        var controlsX: CGFloat
+    }
+
+    /// How far below a duration label's top its baseline sits.
+    @MainActor private static let durationBaselineOffset: CGFloat = {
+        let label = NSTextField(labelWithString: "0.0s")
+        label.font = durationFont
+        label.sizeToFit()
+        return label.firstBaselineOffsetFromTop
+    }()
+
+    /// The first line's baseline in `textView`'s superview coordinates, so the duration
+    /// can sit on it whatever the text's font and line height.
+    @MainActor static func firstBaseline(of textView: PCodeTextKit2BlockView) -> CGFloat? {
+        guard let line = textView.lineFrames(limit: 1).frames.first,
+              let storage = textView.textContentStorage.attributedString, storage.length > 0,
+              let font = storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        else { return nil }
+        // Extra line height sits above the glyphs, so the baseline is the descent up from the bottom.
+        return textView.frame.minY + line.maxY + font.descender
+    }
+
+    /// Lay out a header line whose text is `usedTextWidth` wide, starting at `textX`.
+    /// With `baseline`, the duration sits on the text's baseline; otherwise it is centred.
+    @MainActor static func layout(
+        usedTextWidth: CGFloat,
+        durationWidth: CGFloat?,
+        baseline: CGFloat? = nil,
+        lineTop: CGFloat = 0,
+        headerHeight: CGFloat
+    ) -> Layout {
+        var contentMaxX = textX + max(0, ceil(usedTextWidth))
+        var durationFrame: CGRect?
+        if let durationWidth {
+            let y = baseline.map { round($0 - durationBaselineOffset) }
+                ?? (lineTop + floor((headerHeight - durationHeight) * 0.5))
+            let frame = CGRect(
+                x: contentMaxX + durationGap,
+                y: y,
+                width: durationWidth,
+                height: durationHeight)
+            durationFrame = frame
+            contentMaxX = frame.maxX
+        }
+        let hug = CGRect(
+            x: hugMinX,
+            y: lineTop + 1,
+            width: contentMaxX + hugTrailingPad - hugMinX,
+            height: max(1, headerHeight - 2))
+        return Layout(durationFrame: durationFrame, hugRect: hug, controlsX: hug.maxX + controlGap)
+    }
+
+    /// Frame of the `index`th hover control (0 is nearest the content).
+    static func controlFrame(index: Int, layout: Layout) -> CGRect {
+        CGRect(
+            x: layout.controlsX + CGFloat(index) * (controlSize + controlGap),
+            y: layout.hugRect.midY - controlSize * 0.5,
+            width: controlSize,
+            height: controlSize)
+    }
+
+    /// The width a laid-out text view's lines actually use (at most `limit` lines).
+    static func usedWidth(of textView: PCodeTextKit2BlockView, lines limit: Int = 1) -> CGFloat {
+        let frames = textView.lineFrames(limit: limit).frames
+        let widest = frames.map(\.maxX).max() ?? 0
+        return min(textView.frame.width, ceil(widest))
+    }
+}
+
+/// The gutter glyph of a collapsible row: a disclosure chevron or, when the row has news
+/// to report, its status (a spinner while running, a tinted cross when it failed, a muted
+/// mark for a non-zero exit or a group with some failures). A plain success shows no
+/// status at all. Status wins at rest; hovering or expanding the row brings the chevron
+/// back, so the click target always reads as one.
+final class PCodeRowDisclosureGlyph: NSView {
+    enum Status: Equatable {
+        case none
+        case running
+        case failed
+        /// Worth a look but not a failure: a non-zero exit, or a group where only some failed.
+        case attention
+    }
+
+    private let chevronContainer = NSView()
+    private let chevronView = NSImageView()
+    private let statusView = NSImageView()
+    private let spinnerView = PCodeRunningSpinnerView()
+    private var lastIsExpanded: Bool?
+    private var lastStatus: Status = .none
+
+    /// Whether the chevron (rather than a status) is showing (tests and accessibility).
+    private(set) var showsChevron = false
+    private(set) var status: Status = .none
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        chevronContainer.wantsLayer = true
+        chevronView.imageScaling = .scaleNone
+        chevronView.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
+        chevronContainer.addSubview(chevronView)
+        addSubview(chevronContainer)
+        statusView.wantsLayer = true
+        statusView.imageScaling = .scaleNone
+        addSubview(statusView)
+        spinnerView.isHidden = true
+        addSubview(spinnerView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Whether the gutter shows the chevron: always for a plain row that expands, and for a
+    /// row with a status only while it is hovered or expanded.
+    static func showsChevron(status: Status, canExpand: Bool, isExpanded: Bool, hovered: Bool) -> Bool {
+        guard canExpand else { return false }
+        return status == .none || isExpanded || hovered
+    }
+
+    static func statusSymbol(_ status: Status) -> (name: String, label: String)? {
+        switch status {
+        case .none, .running: return nil
+        case .failed: return ("xmark.circle", "Failed")
+        case .attention: return ("exclamationmark.circle", "Needs attention")
+        }
+    }
+
+    func configure(
+        status: Status,
+        canExpand: Bool,
+        isExpanded: Bool,
+        hovered: Bool,
+        theme: PCodeTranscriptTheme,
+        animated: Bool = false
+    ) {
+        self.status = status
+        let chevron = Self.showsChevron(status: status, canExpand: canExpand, isExpanded: isExpanded, hovered: hovered)
+        let fade = animated && showsChevron != chevron && window != nil
+        showsChevron = chevron
+
+        let box = bounds
+        let chevSize: CGFloat = 12
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        chevronContainer.frame = CGRect(
+            x: floor((box.width - chevSize) * 0.5), y: floor((box.height - chevSize) * 0.5),
+            width: chevSize, height: chevSize)
+        chevronView.frame = chevronContainer.bounds
+        statusView.frame = box
+        spinnerView.frame = CGRect(x: floor((box.width - 12) * 0.5), y: floor((box.height - 12) * 0.5), width: 12, height: 12)
+        CATransaction.commit()
+
+        chevronView.contentTintColor = theme.secondaryForeground.withAlphaComponent(hovered ? 0.85 : 0.6)
+        if let symbol = Self.statusSymbol(status) {
+            statusView.image = NSImage(systemSymbolName: symbol.name, accessibilityDescription: symbol.label)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .regular))
+            statusView.contentTintColor = status == .failed
+                ? theme.toolFailureForeground
+                : theme.secondaryForeground.withAlphaComponent(0.62)
+        } else {
+            statusView.image = nil
+        }
+        if status == .running {
+            spinnerView.startAnimating(color: theme.accent)
+        } else if lastStatus == .running {
+            spinnerView.stopAnimating()
+        }
+        lastStatus = status
+
+        let statusVisible = !chevron && status != .none
+        PCodeMotion.runLayerTransaction(animated: fade) {
+            chevronContainer.layer?.opacity = chevron ? 1 : 0
+            statusView.layer?.opacity = (statusVisible && status != .running) ? 1 : 0
+            spinnerView.layer?.opacity = (statusVisible && status == .running) ? 1 : 0
+        }
+        chevronContainer.isHidden = !canExpand
+        spinnerView.isHidden = status != .running
+
+        updateChevronRotation(isExpanded: isExpanded, animated: animated && lastIsExpanded != nil && lastIsExpanded != isExpanded)
+        lastIsExpanded = isExpanded
+    }
+
+    func reset() {
+        lastIsExpanded = nil
+        lastStatus = .none
+        status = .none
+        showsChevron = false
+        spinnerView.stopAnimating()
+        spinnerView.isHidden = true
+        chevronContainer.layer?.removeAllAnimations()
+        chevronContainer.layer?.transform = CATransform3DIdentity
+    }
+
+    private func updateChevronRotation(isExpanded: Bool, animated: Bool) {
+        guard let chevLayer = chevronContainer.layer else { return }
+        // Clockwise a quarter turn in this flipped view: the chevron points down.
+        let targetAngle: CGFloat = isExpanded ? (.pi / 2) : 0
+        let oldFrame = chevLayer.frame
+        if chevLayer.anchorPoint != CGPoint(x: 0.5, y: 0.5) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            chevLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            chevLayer.frame = oldFrame
+            CATransaction.commit()
+        }
+        if animated && !PCodeMotion.appKitReduceMotion && window != nil {
+            let anim = CABasicAnimation(keyPath: "transform.rotation.z")
+            anim.fromValue = isExpanded ? 0 : (CGFloat.pi / 2)
+            anim.toValue = targetAngle
+            anim.duration = PCodeMotion.scaled(PCodeMotion.chevronDuration)
+            anim.timingFunction = PCodeMotion.easeOutCubic
+            chevLayer.add(anim, forKey: "pcode.row.chevron")
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        chevLayer.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
+        CATransaction.commit()
+    }
+}

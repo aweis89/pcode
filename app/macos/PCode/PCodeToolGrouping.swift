@@ -376,29 +376,54 @@ struct PCodeToolGroupPayload: Equatable {
             .map(\.1)
     }
 
-    /// Plain-text summary used for accessibility, Find, copy, and height estimates.
-    var plainSummaryText: String {
+    /// Kinds a collapsed summary names before folding the rest into `+N more`.
+    static let summaryKindLimit = 2
+
+    struct SummaryPart: Equatable {
+        enum Role: Equatable { case head, running, category, more, failed }
+        let text: String
+        let role: Role
+    }
+
+    /// The summary's pieces, joined with ` · `: a group of one kind is just `10 shells`;
+    /// otherwise the total, then the biggest kinds (`36 tools · 22 shells · 5 edits`).
+    /// Capped, at most `summaryKindLimit` kinds show and the rest fold into `+N more`.
+    func summaryParts(capped: Bool) -> [SummaryPart] {
         let categories = categoryCounts
-        var parts: [String] = []
+        var parts: [SummaryPart] = []
+        func label(_ cat: CategoryCount) -> String { "\(cat.count) \(cat.label)" }
         if categories.count == 1 {
-            let cat = categories[0]
-            parts.append("\(cat.count) \(cat.label)")
+            parts.append(SummaryPart(text: label(categories[0]), role: .head))
             if runningCount > 0 {
-                parts.append("\(runningCount) running")
+                parts.append(SummaryPart(text: "\(runningCount) running", role: .running))
             }
         } else {
-            parts.append(totalCount == 1 ? "1 tool" : "\(totalCount) tools")
+            parts.append(SummaryPart(text: totalCount == 1 ? "1 tool" : "\(totalCount) tools", role: .head))
             if runningCount > 0 {
-                parts.append("\(runningCount) running")
+                parts.append(SummaryPart(text: "\(runningCount) running", role: .running))
             }
-            for cat in categories {
-                parts.append("\(cat.count) \(cat.label)")
+            let limit = capped ? Self.summaryKindLimit : categories.count
+            for cat in categories.prefix(limit) {
+                parts.append(SummaryPart(text: label(cat), role: .category))
+            }
+            if categories.count > limit {
+                parts.append(SummaryPart(text: "+\(categories.count - limit) more", role: .more))
             }
         }
         if failedCount > 0 {
-            parts.append("\(failedCount) failed")
+            parts.append(SummaryPart(text: "\(failedCount) failed", role: .failed))
         }
-        return parts.joined(separator: " · ")
+        return parts
+    }
+
+    /// The collapsed row's text (capped): used for Find, copy and height estimates.
+    var plainSummaryText: String {
+        summaryParts(capped: true).map(\.text).joined(separator: " · ")
+    }
+
+    /// Every kind, uncapped: for accessibility and the hover peek.
+    var fullSummaryText: String {
+        summaryParts(capped: false).map(\.text).joined(separator: " · ")
     }
 }
 
