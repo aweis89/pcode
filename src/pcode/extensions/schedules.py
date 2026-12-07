@@ -24,7 +24,7 @@ from pydantic_ai.exceptions import ToolFailed
 from pcode import remote_profile, schedules
 from pcode.conversation_ids import base_conversation
 from pcode.schedules import ScheduleStore
-from pcode.tasks import TaskError
+from pcode.tasks import TaskError, normalize_project_path
 
 INSTRUCTIONS = (
     "To run a prompt later or on a repeating schedule, use schedule_create: each run "
@@ -51,14 +51,27 @@ def setup(pcode) -> None:
         if _is_side(ctx):
             raise ToolFailed("Only the main conversation can manage schedules.")
 
-    def store_for(project: str) -> ScheduleStore:
+    def store_for(project: str, *, allow_missing: bool = False) -> ScheduleStore:
         raw = project.strip()
+        if not in_conductor:
+            own_store = ScheduleStore(own)
+            if not raw:
+                return own_store
+            path = Path(raw).expanduser()
+            if path.is_absolute() and ScheduleStore(path).project_str == own_store.project_str:
+                return own_store
+            raise ModelRetry("Only the Conductor can manage schedules for another project.")
         if not raw:
-            if in_conductor:
-                raise ModelRetry("Pass `project` as an absolute path to the project.")
-            return ScheduleStore(own)
+            raise ModelRetry("Pass `project` as an absolute path to the project.")
         path = Path(raw).expanduser()
-        if not path.is_absolute() or not path.is_dir():
+        if not path.is_absolute():
+            raise ModelRetry(f"`project` must be an existing absolute directory, not {raw!r}.")
+        if not path.is_dir():
+            if allow_missing:
+                wanted = normalize_project_path(path)
+                known = {normalize_project_path(p) for p in schedules.known_projects()}
+                if wanted in known:
+                    return ScheduleStore(path)
             raise ModelRetry(f"`project` must be an existing absolute directory, not {raw!r}.")
         return ScheduleStore(path)
 
@@ -87,10 +100,43 @@ def setup(pcode) -> None:
     def split_model(model: str | None) -> dict:
         if model is None:
             return {}
+        raw = model.strip()
+        if not raw:
+            return {"model": "", "effort": ""}
         from pcode.conductor_tools import _parse_model_and_effort
 
-        name, effort = _parse_model_and_effort(model, None)
+        name, effort = _parse_model_and_effort(raw, None)
+        if not name:
+            return {"effort": effort}
         return {"model": name, "effort": effort}
+
+    async def notify_event(me: str, line: str, toast: str = "") -> None:
+        pcode.ui.notify(toast or line, "info")
+        if not me:
+            return
+        from pcode import notifications
+
+        def publish():
+            notifications.publish(
+                session_dir=session_dir,
+                session_id=me,
+                kind="info",
+                message=line,
+                workspace=str(own),
+            )
+
+        try:
+            await asyncio.to_thread(publish)
+        except OSError, ValueError:
+            pass  # The schedule change is already on disk either way.
+
+    def check_agent_cap(store: ScheduleStore) -> None:
+        mine = [s for s in store.list() if s.enabled and s.created_by != "user"]
+        if len(mine) >= schedules.MAX_AGENT_SCHEDULES:
+            raise schedules.ScheduleError(
+                f"This project already has {len(mine)} agent-created schedules, the "
+                "most allowed. Delete one, or ask the user to add this one."
+            )
 
     async def schedule_create(
         ctx: RunContext,
@@ -139,12 +185,7 @@ def setup(pcode) -> None:
         store = store_for(project)
 
         def create():
-            mine = [s for s in store.list() if s.enabled and s.created_by != "user"]
-            if len(mine) >= schedules.MAX_AGENT_SCHEDULES:
-                raise schedules.ScheduleError(
-                    f"This project already has {len(mine)} agent-created schedules, the "
-                    "most allowed. Delete one, or ask the user to add this one."
-                )
+            check_agent_cap(store)
             return store.create(
                 title,
                 prompt,
@@ -162,23 +203,7 @@ def setup(pcode) -> None:
         schedule = await call(create)
         result = summary(schedule, store)
         line = f"Scheduled “{schedule.title}”: {schedule.parsed_rule().describe()}"
-        pcode.ui.notify(f"{line} (next {result.get('next_run_local', '')})", "info")
-        if me:
-            from pcode import notifications
-
-            def publish():
-                notifications.publish(
-                    session_dir=session_dir,
-                    session_id=me,
-                    kind="info",
-                    message=line,
-                    workspace=str(own),
-                )
-
-            try:
-                await asyncio.to_thread(publish)
-            except OSError, ValueError:
-                pass  # The schedule exists and shows in the sidebar either way.
+        await notify_event(me, line, f"{line} (next {result.get('next_run_local', '')})")
         return result
 
     async def schedule_list(ctx: RunContext, project: str = "") -> dict:
@@ -186,14 +211,14 @@ def setup(pcode) -> None:
         every project's.
 
         Args:
-            project: Absolute path of another project; omit for this one.
+            project: Absolute path of another project (Conductor only); omit for this one.
         """
 
         def collect():
             if in_conductor and not project.strip():
                 stores = [ScheduleStore(path) for path in schedules.known_projects()]
             else:
-                stores = [store_for(project)]
+                stores = [store_for(project, allow_missing=True)]
             return [summary(item, store) for store in stores for item in store.list()]
 
         return {"schedules": await call(collect)}
@@ -221,30 +246,44 @@ def setup(pcode) -> None:
             prompt: New prompt.
             rule: New rule, as in schedule_create; the next run is worked out afresh.
             enabled: False pauses it; True resumes it from now.
-            model: New model ('' for the project default).
+            model: New model ('' for the project default, '+effort' for effort only).
             worktree: Whether each new session gets its own worktree.
             sandbox: Whether the shell sandbox is forced on.
             max_runs: New run limit (0 for none).
             expires_at: New last date or time ('' clears it).
             max_minutes: New per-run limit in minutes (0 for none).
-            project: Absolute path of another project; omit for this one.
+            project: Absolute path of another project (Conductor only); omit for this one.
         """
         guard(ctx)
-        store = store_for(project)
-        schedule = await call(
-            store.update,
-            id,
-            title=title,
-            prompt=prompt,
-            rule=rule,
-            enabled=enabled,
-            worktree=worktree,
-            sandbox=sandbox,
-            max_runs=max_runs,
-            expires_at=expires_at,
-            max_minutes=max_minutes,
-            **split_model(model),
-        )
+        me = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+        store = store_for(project, allow_missing=True)
+
+        def update():
+            existing = store.get(id)
+            if enabled is True and not existing.enabled and existing.created_by != "user":
+                check_agent_cap(store)
+            if existing.created_by == "user" and existing.sandbox and sandbox is False:
+                raise schedules.ScheduleError(
+                    "Cannot turn off the shell sandbox on a user-created schedule."
+                )
+            updated = store.update(
+                existing.id,
+                title=title,
+                prompt=prompt,
+                rule=rule,
+                enabled=enabled,
+                worktree=worktree,
+                sandbox=sandbox,
+                max_runs=max_runs,
+                expires_at=expires_at,
+                max_minutes=max_minutes,
+                **split_model(model),
+            )
+            return existing, updated
+
+        existing, schedule = await call(update)
+        if existing.created_by == "user":
+            await notify_event(me, f"Updated user schedule “{schedule.title}”")
         return summary(schedule, store)
 
     async def schedule_delete(ctx: RunContext, id: str, project: str = "") -> dict:
@@ -252,11 +291,14 @@ def setup(pcode) -> None:
 
         Args:
             id: Schedule ID or unique prefix.
-            project: Absolute path of another project; omit for this one.
+            project: Absolute path of another project (Conductor only); omit for this one.
         """
         guard(ctx)
-        store = store_for(project)
+        me = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+        store = store_for(project, allow_missing=True)
         schedule = await call(store.delete, id)
+        if schedule.created_by == "user":
+            await notify_event(me, f"Deleted user schedule “{schedule.title}”")
         return {"deleted": schedule.id, "title": schedule.title}
 
     pcode.bridge_to_acp = True

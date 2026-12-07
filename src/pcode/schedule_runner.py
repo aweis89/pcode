@@ -60,8 +60,8 @@ async def run(
     if not store.claim(schedule.id):
         if due:
             # The last run is still going: this slot is skipped, not stacked.
-            # Its follower writes the outcome; only the timetable moves here.
-            store.record(schedule.id, **_timetable(schedules.advance(schedule, now)))
+            # Its follower writes the outcome; only the timetable moves here, under lock.
+            store.skip_due(schedule.id, now)
             return "skipped"
         raise schedules.ScheduleError(f"Schedule {schedule.id} is already running.")
     try:
@@ -75,12 +75,16 @@ async def run(
             store.record(
                 schedule.id, enabled=False, next_run="", last_status="failed", last_error=str(error)
             )
+            _notify_problem(store, schedule, "failed", str(error))
             return "failed"
         store.save(started)
         if not go:
+            if started.last_status == "missed":
+                _notify_problem(store, started, "missed", started.last_error)
             return started.last_status
+        recorded = ""
         try:
-            status, error = await _dispatch(store, started)
+            status, error, recorded = await _dispatch(store, started)
         except RunFailed as failure:
             status, error = failure.status, str(failure)
             if failure.disable:
@@ -90,16 +94,41 @@ async def run(
 
             status, error = "failed", error_message(failure)
         store.record(schedule.id, last_status=status, last_error=error)
+        if status in ("failed", "timeout"):
+            _notify_problem(store, started, status, error, session_id=recorded)
         return status
     finally:
         store.release_claim(schedule.id)
 
 
-def _timetable(schedule: Schedule) -> dict:
-    return {"next_run": schedule.next_run, "enabled": schedule.enabled}
+def _notify_problem(
+    store: ScheduleStore,
+    schedule: Schedule,
+    status: str,
+    error: str,
+    *,
+    session_id: str = "",
+) -> None:
+    """Surface an unattended failure, timeout, or missed run in Pcode.app."""
+    from pcode import notifications, sessions
+
+    detail = error or f"Run ended with status {status}."
+    message = f"Schedule “{schedule.title}” {status}: {detail}"
+    try:
+        notifications.publish(
+            session_dir=sessions.session_root() if session_id else None,
+            session_id=session_id,
+            kind="incomplete",
+            message=message,
+            workspace=store.project_str,
+            title=schedule.title,
+        )
+    except OSError, ValueError:
+        pass
 
 
-async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str]:
+async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str, str]:
+    from pcode import remote
     from pcode.gateway import send_nowait
     from pcode.gateway import stop as cancel_turn
     from pcode.remote import HostError
@@ -108,10 +137,17 @@ async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str]
     limit = schedule.max_minutes * MINUTE or None
     deadline = time.monotonic() + limit if limit else None
     if schedule.session_id:
-        entry = await _existing_session(schedule.session_id)
+        entry = await _existing_session(schedule)
         await _wait_idle(entry, deadline)
     else:
         entry = await _new_session(store, schedule)
+    if deadline is not None and time.monotonic() > deadline:
+        if schedule.session_id:
+            raise RunFailed("The session stayed busy, so this run was skipped.", status="skipped")
+        raise RunFailed(
+            f"Stopped after {schedule.max_minutes} minutes before the prompt could be sent.",
+            status="timeout",
+        )
     turns = _find(entry.id).turns
     try:
         await send_nowait(entry, schedule.prompt, mode="queue", source="schedule", timeout=15.0)
@@ -124,22 +160,41 @@ async def _dispatch(store: ScheduleStore, schedule: Schedule) -> tuple[str, str]
             current = _find(entry.id)
         except LookupError:
             # An idle host stops itself only after its turn, so this is an early exit.
-            return "failed", "The session host stopped before the run finished."
+            return "failed", "The session host stopped before the run finished.", recorded
         if current.session_id and current.session_id != recorded:
             recorded = current.session_id
             store.record(schedule.id, ran_session=recorded)
         if current.turns > turns and current.state == "idle":
+            if schedule.session_id:
+                # If a user turn slipped in ahead of our queued prompt, wait until the
+                # host has drained its queue and finished our turn too.
+                try:
+                    snapshot = await remote.request_host(current, "peek", timeout=5.0)
+                except HostError, RemoteError, OSError:
+                    snapshot = {}
+                activity = snapshot.get("activity") if isinstance(snapshot, dict) else None
+                if isinstance(activity, dict) and (activity.get("busy") or activity.get("queued")):
+                    await asyncio.sleep(POLL_SECONDS)
+                    continue
             if current.outcome == "failed":
-                return "failed", "The turn failed; see the session."
+                return "failed", "The turn failed; see the session.", recorded
             if current.outcome in ("cancelled", "interrupted"):
-                return "cancelled", ""
-            return "completed", ""
+                return "cancelled", "", recorded
+            return "completed", "", recorded
         if deadline is not None and time.monotonic() > deadline:
             try:
                 await cancel_turn(current)
             except HostError, RemoteError, OSError:
                 pass
-            return "timeout", f"Stopped after {schedule.max_minutes} minutes."
+            settle_by = time.monotonic() + min(5.0, max(POLL_SECONDS * 5, 0.5))
+            while time.monotonic() < settle_by:
+                try:
+                    if _find(entry.id).state == "idle":
+                        break
+                except LookupError:
+                    break
+                await asyncio.sleep(min(0.1, POLL_SECONDS))
+            return "timeout", f"Stopped after {schedule.max_minutes} minutes.", recorded
         await asyncio.sleep(POLL_SECONDS)
 
 
@@ -149,16 +204,11 @@ def _find(host_id: str):
     return find_host(host_id)
 
 
-async def _new_session(store: ScheduleStore, schedule: Schedule):
-    from pcode import worktree
-    from pcode.models import qualify_model
-    from pcode.preferences import load_preferences, set_project_root
+def _prepare_workspace(workspace: Path) -> None:
+    from pcode.preferences import set_project_root
     from pcode.profiles import apply_profile_env
     from pcode.project_trust import is_trusted, project_code
 
-    workspace = store.project
-    if not workspace.is_dir():
-        raise RunFailed(f"The project directory {workspace} no longer exists.", disable=True)
     set_project_root(workspace)
     apply_profile_env(workspace)
     if project_code(workspace) and not is_trusted(workspace):
@@ -166,6 +216,17 @@ async def _new_session(store: ScheduleStore, schedule: Schedule):
             "This project's extensions or setup script are not trusted yet. "
             "Open a session in it and answer the trust question, then run this again."
         )
+
+
+async def _new_session(store: ScheduleStore, schedule: Schedule):
+    from pcode import worktree
+    from pcode.models import qualify_model
+    from pcode.preferences import load_preferences
+
+    workspace = store.project
+    if not workspace.is_dir():
+        raise RunFailed(f"The project directory {workspace} no longer exists.", disable=True)
+    _prepare_workspace(workspace)
     default = (load_preferences(workspace=workspace).get("model") or "").strip()
     model = schedule.model or default
     if not model:
@@ -181,19 +242,38 @@ async def _new_session(store: ScheduleStore, schedule: Schedule):
     )
 
 
-async def _existing_session(session_id: str):
+def _find_running_session(session_id: str):
     from pcode.host_protocol import list_hosts
+
+    needle = session_id.strip().lower()
+    hosts = [e for e in list_hosts() if e.session_id]
+    exact = [e for e in hosts if e.session_id.lower() == needle]
+    if exact:
+        return exact[0]
+    matches = [e for e in hosts if e.session_id.lower().startswith(needle)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        ids = ", ".join(e.session_id for e in matches[:5])
+        raise RunFailed(f"Session prefix {session_id!r} is ambiguous ({ids}).")
+    return None
+
+
+async def _existing_session(schedule: Schedule):
     from pcode.preferences import load_preferences
     from pcode.sessions import SessionError, is_open, read_info, resolve_session
     from pcode.worktree import restore
 
-    if running := next((e for e in list_hosts() if e.session_id == session_id), None):
+    session_id = schedule.session_id
+    if running := _find_running_session(session_id):
         return running
     try:
         path = resolve_session(session_id, None)
         info = read_info(path)
     except SessionError, OSError, ValueError:
         raise RunFailed(f"Session {session_id} no longer exists.", disable=True) from None
+    if running := _find_running_session(info.id):
+        return running
     if is_open(path):
         raise RunFailed(
             f"Session {info.id} is open in a terminal without a host; /detach it to schedule it.",
@@ -205,10 +285,17 @@ async def _existing_session(session_id: str):
         await asyncio.to_thread(restore, workspace, (info.id, info.forked_from or ""))
     if not workspace.is_dir():
         raise RunFailed(f"Session {info.id}'s workspace {workspace} is gone.", disable=True)
+    _prepare_workspace(workspace)
     model = info.model or load_preferences(workspace=workspace).get("model")
     if not model:
         raise RunFailed(f"Session {info.id} has no model recorded and no default is set.")
-    return await _boot(model=model, workspace=workspace, resume=info.id, no_worktree=True)
+    return await _boot(
+        model=model,
+        workspace=workspace,
+        resume=info.id,
+        no_worktree=True,
+        sandbox=True if schedule.sandbox else None,
+    )
 
 
 async def _boot(**spawn):

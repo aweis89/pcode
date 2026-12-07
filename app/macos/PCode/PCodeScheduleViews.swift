@@ -113,7 +113,7 @@ struct PCodeSidebarScheduleSection: View {
         .onTapGesture {
             workspace.presentSchedule(schedule, projectPath: projectPath)
         }
-        .help(PCodeScheduleStore.detail(schedule))
+        .help(PCodeScheduleStore.detail(schedule, now: now))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Schedule: \(schedule.title)")
         .accessibilityValue(Self.accessibilityState(schedule, label: label))
@@ -162,7 +162,7 @@ struct PCodeSidebarScheduleSection: View {
             Button("Pause") {
                 workspace.scheduleAction("pause", schedule: schedule, projectPath: projectPath)
             }
-        } else if !schedule.hasEnded {
+        } else if !schedule.hasEnded(now: now) {
             Button("Resume") {
                 workspace.scheduleAction("resume", schedule: schedule, projectPath: projectPath)
             }
@@ -249,7 +249,7 @@ struct PCodeScheduleSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             header
 
-            TextField("Title (optional)", text: $draft.title)
+            TextField(isNew ? "Title (optional)" : "Title", text: $draft.title)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13, weight: .medium))
                 .padding(.horizontal, 10)
@@ -483,17 +483,19 @@ struct PCodeScheduleSheet: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 10) {
+        let validationProblem = draft.problem(requiresTitle: !isNew)
+        return HStack(spacing: 10) {
             if let schedule = target.schedule {
                 Button("Delete", role: .destructive) {
                     workspace.confirmDeleteSchedule(schedule, projectPath: target.projectPath)
                 }
+                .disabled(saving)
             }
             Spacer()
             if saving {
                 ProgressView()
                     .controlSize(.small)
-            } else if let problem = draft.problem, failure == nil {
+            } else if let problem = validationProblem, failure == nil {
                 Text(problem)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -503,12 +505,12 @@ struct PCodeScheduleSheet: View {
             Button(isNew ? "Add Schedule" : "Save") { save() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(saving || draft.problem != nil || (!isNew && draft == initial))
+                .disabled(saving || validationProblem != nil || (!isNew && !draft.hasChanges(from: initial)))
         }
     }
 
     private func save() {
-        guard !saving, draft.problem == nil else { return }
+        guard !saving, draft.problem(requiresTitle: !isNew) == nil else { return }
         var sending = draft
         sending.maxMinutes = max(0, sending.maxMinutes)
         let arguments = PCodeScheduleStore.saveArguments(

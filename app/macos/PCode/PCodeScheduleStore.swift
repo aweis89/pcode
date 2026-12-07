@@ -47,12 +47,16 @@ struct PCodeSchedule: Identifiable, Equatable, Hashable, Sendable {
 
     /// It will not run again on its own and resuming would not help: it ran its one time,
     /// reached its run limit, or passed its end date.
-    var hasEnded: Bool {
+    func hasEnded(now: Date = Date()) -> Bool {
         guard !enabled else { return false }
         if lastStatus == "expired" || lastStatus == "missed" { return true }
         if maxRuns > 0, runCount >= maxRuns { return true }
-        return rule.hasPrefix("once ") && runCount > 0
+        if rule.hasPrefix("once "), runCount > 0 { return true }
+        if let expires = PCodeScheduleStore.parseStamp(expiresAt), expires <= now { return true }
+        return false
     }
+
+    var hasEnded: Bool { hasEnded(now: Date()) }
 
     /// What the sidebar's status mark shows for the last run.
     enum RunState: Equatable {
@@ -111,15 +115,11 @@ enum PCodeScheduleStore {
 
     // MARK: Parsing
 
-    private static let stampFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
-    }()
-
     /// A stored UTC `yyyy-MM-ddTHH:mm:ssZ` timestamp.
+    /// Uses value-type `Date.ISO8601FormatStyle` (thread-safe across concurrent callers).
     static func parseStamp(_ text: String) -> Date? {
-        text.isEmpty ? nil : stampFormatter.date(from: text)
+        guard !text.isEmpty else { return nil }
+        return try? Date.ISO8601FormatStyle().parse(text)
     }
 
     private static func int(_ text: String?, default fallback: Int) -> Int {
@@ -259,7 +259,7 @@ enum PCodeScheduleStore {
     /// When a schedule next runs, short enough for a sidebar row: "in 20 m", "in 3 h",
     /// "Mon 09:00", "Dec 14"; "Paused" or "Ended" when it will not.
     static func nextRunLabel(_ schedule: PCodeSchedule, now: Date = Date(), zone: TimeZone = .current) -> String {
-        guard schedule.enabled else { return schedule.hasEnded ? "Ended" : "Paused" }
+        guard schedule.enabled else { return schedule.hasEnded(now: now) ? "Ended" : "Paused" }
         guard let next = schedule.nextRunDate else { return "" }
         let seconds = next.timeIntervalSince(now)
         if seconds <= 0 { return "due" }
@@ -272,13 +272,13 @@ enum PCodeScheduleStore {
     }
 
     /// The row's tooltip: the rule in words, the exact next time, and any failure reason.
-    static func detail(_ schedule: PCodeSchedule, zone: TimeZone = .current) -> String {
+    static func detail(_ schedule: PCodeSchedule, now: Date = Date(), zone: TimeZone = .current) -> String {
         var parts = [PCodeScheduleRule(text: schedule.rule)?.summary ?? schedule.rule]
         if let next = schedule.nextRunDate, schedule.enabled {
             let texts = clockTexts(next, zone: zone)
             parts.append("Next: \(texts.monthDay), \(texts.weekdayTime)")
         } else if !schedule.enabled {
-            parts.append(schedule.hasEnded ? "Ended" : "Paused")
+            parts.append(schedule.hasEnded(now: now) ? "Ended" : "Paused")
         }
         if case .problem(let reason) = schedule.runState {
             parts.append(reason)
@@ -334,11 +334,18 @@ enum PCodeScheduleStore {
         // `--key=value` throughout, so text starting with "-" is never read as an option.
         if let (schedule, initial) = original {
             arguments += ["update", schedule.id]
-            if !title.isEmpty, title != initial.title { arguments.append("--title=\(title)") }
-            if draft.rule != initial.rule { arguments.append("--rule=\(rule)") }
-            if prompt != initial.prompt { arguments.append("--prompt=\(prompt)") }
+            let initialTitle = initial.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let initialPrompt = initial.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty, title != initialTitle { arguments.append("--title=\(title)") }
+            if rule != initial.rule.text { arguments.append("--rule=\(rule)") }
+            if prompt != initialPrompt { arguments.append("--prompt=\(prompt)") }
             if schedule.sessionID.isEmpty {
-                if draft.model != initial.model { arguments.append("--model=\(draft.model)") }
+                if draft.model != initial.model {
+                    arguments.append("--model=\(draft.model)")
+                    if !schedule.effort.isEmpty {
+                        arguments.append("--effort=")
+                    }
+                }
                 if draft.worktree != initial.worktree {
                     arguments.append(draft.worktree ? "--worktree" : "--no-worktree")
                 }
@@ -586,9 +593,27 @@ struct PCodeScheduleDraft: Equatable, Sendable {
     }
 
     /// Why this cannot be saved yet, or nil.
-    var problem: String? {
+    func problem(requiresTitle: Bool = false) -> String? {
+        if requiresTitle, title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Enter a title."
+        }
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Write the prompt to send." }
         return rule.problem
+    }
+
+    var problem: String? { problem(requiresTitle: false) }
+
+    /// Whether any saved field differs from `initial` (ignores unused rule subfields).
+    func hasChanges(from initial: PCodeScheduleDraft) -> Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines) != initial.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            || prompt.trimmingCharacters(in: .whitespacesAndNewlines) != initial.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            || rule.text != initial.rule.text
+            || model != initial.model
+            || worktree != initial.worktree
+            || sandbox != initial.sandbox
+            || maxMinutes != initial.maxMinutes
+            || expires != initial.expires
+            || sessionID != initial.sessionID
     }
 }
 
@@ -755,9 +780,11 @@ final class PCodeScheduleTicker {
         let current = now()
         let plan = PCodeScheduleTickPlan.make(schedules: schedules, state: state, now: current, storeKey: storeKey)
         state.attempts = plan.attempts
-        for project in plan.projects {
-            let store = storeKey(project)
+        let planned = plan.projects.map { ($0, storeKey($0)) }
+        for (_, store) in planned {
             state.inFlight.insert(store)
+        }
+        for (project, store) in planned {
             runner(project) { [weak self] in
                 guard let self else { return }
                 self.state.inFlight.remove(store)

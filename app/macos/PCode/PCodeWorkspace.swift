@@ -2041,7 +2041,8 @@ final class PCodeWorkspace: ObservableObject {
     private static let firesSchedules = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
     private lazy var scheduleTicker = PCodeScheduleTicker { project, done in
         DispatchQueue.global(qos: .utility).async {
-            _ = PCodeNativeCommands.runPcode(["schedules", "run-due", "-C", project], directory: project, timeout: 60)
+            let dir = FileManager.default.fileExists(atPath: project) ? project : NSHomeDirectory()
+            _ = PCodeNativeCommands.runPcode(["schedules", "run-due", "-C", project], directory: dir, timeout: 60)
             DispatchQueue.main.async(execute: done)
         }
     }
@@ -5776,7 +5777,8 @@ final class PCodeWorkspace: ObservableObject {
     ) {
         let project = Self.normalizePath(projectPath)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = PCodeNativeCommands.runPcode(arguments, directory: project)
+            let dir = FileManager.default.fileExists(atPath: project) ? project : NSHomeDirectory()
+            let result = PCodeNativeCommands.runPcode(arguments, directory: dir)
             DispatchQueue.main.async {
                 self?.scheduleWatcher.reload(projectPath: project)
                 completion(result.status, result.output)
@@ -5805,11 +5807,15 @@ final class PCodeWorkspace: ObservableObject {
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
-        guard let window = alertWindow else { return }
-        alert.beginSheetModal(for: window) { [weak self] response in
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .alertFirstButtonReturn else { return }
             if self?.editingSchedule?.schedule?.id == schedule.id { self?.editingSchedule = nil }
             self?.scheduleAction("delete", schedule: schedule, projectPath: projectPath)
+        }
+        if let window = alertWindow {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(alert.runModal())
         }
     }
 
@@ -5820,7 +5826,7 @@ final class PCodeWorkspace: ObservableObject {
         let old = PCodeScheduleStore.runsToArchive(Array(schedulesByProject.values.joined())) { id in
             guard !archivedScheduleRuns.contains(id), let info = historyByID[id], !info.isArchived else { return false }
             if panes.contains(where: { $0.sessionID == id }) || dormant.contains(where: { $0.id == id }) { return false }
-            if allHostStatuses[id] != nil || lockedRunningIDs.contains(id) { return false }
+            if allHostStatuses[id] != nil || hostedAtLastLoad.contains(id) || lockedRunningIDs.contains(id) { return false }
             if unseenIDs.contains(id) || sessionAttention[id] != nil || starredSessionIDs.contains(id) { return false }
             let status = statusResolution(for: .recent(info))
             return status.activity == .idle && !status.hasUnderlyingFailure

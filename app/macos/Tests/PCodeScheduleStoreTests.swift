@@ -593,4 +593,64 @@ struct PCodeScheduleStoreTests {
         nightly.runs = ["r1", "r2", "r3", "r4", "r5", "target", "f", "old"]
         #expect(PCodeScheduleStore.runsToArchive([poke, nightly]) { _ in true } == ["old"])
     }
+
+    @Test func expiredSchedulePastEndDateCountsAsEnded() {
+        let now = Self.date("2026-12-10T12:00:00Z")
+        var finished = PCodeSchedule(
+            id: "e1", title: "Ends", rule: "daily 09:00", enabled: false,
+            lastStatus: "completed", expiresAt: "2026-12-09T23:59:59Z")
+        #expect(finished.hasEnded(now: now))
+        #expect(PCodeScheduleStore.nextRunLabel(finished, now: now) == "Ended")
+
+        // Still before its end date: a manually paused schedule stays Paused.
+        finished.expiresAt = "2026-12-20T23:59:59Z"
+        #expect(!finished.hasEnded(now: now))
+        #expect(PCodeScheduleStore.nextRunLabel(finished, now: now) == "Paused")
+    }
+
+    @Test func editDraftComparesRuleTextClearsEffortAndRequiresTitle() {
+        let existing = PCodeSchedule(
+            id: "s1", title: "Morning", prompt: "check", rule: "daily 09:00",
+            model: "anthropic:claude", effort: "high")
+        let initial = PCodeScheduleDraft(existing)
+        var draft = initial
+        // Switching to another rule kind, tweaking an unused field, and returning keeps rule.text equal.
+        draft.rule.kind = .weekly
+        draft.rule.days = [0, 2]
+        draft.rule.kind = .daily
+        #expect(!draft.hasChanges(from: initial))
+        let noOpArgs = PCodeScheduleStore.saveArguments(draft, editing: (existing, initial), projectPath: "/repo")
+        #expect(!noOpArgs.contains(where: { $0.hasPrefix("--rule=") }))
+
+        // Changing model clears stale effort from the prior model.
+        draft.model = "openai:gpt"
+        #expect(draft.hasChanges(from: initial))
+        let modelArgs = PCodeScheduleStore.saveArguments(draft, editing: (existing, initial), projectPath: "/repo")
+        #expect(modelArgs.contains("--model=openai:gpt"))
+        #expect(modelArgs.contains("--effort="))
+
+        // Clearing title when editing produces a validation message.
+        draft.title = "   "
+        #expect(draft.problem(requiresTitle: true) != nil)
+        #expect(draft.problem(requiresTitle: false) == nil)
+    }
+
+    @MainActor
+    @Test func synchronousRunnerCallbackDoesNotDoubleStartLaterProjects() {
+        let now = Self.date("2026-12-06T21:00:00Z")
+        var started: [String] = []
+        let ticker = PCodeScheduleTicker(now: { now }) { project, done in
+            started.append(project)
+            done()
+        }
+        let a = "/nonexistent-\(UUID().uuidString)/a"
+        let b = "/nonexistent-\(UUID().uuidString)/b"
+        ticker.update([
+            a: [schedule("x", next: "2026-12-06T21:00:00Z")],
+            b: [schedule("y", next: "2026-12-06T21:00:00Z")],
+        ])
+        #expect(started.sorted() == [a, b].sorted())
+        #expect(started.count == 2)
+        ticker.update([:])
+    }
 }

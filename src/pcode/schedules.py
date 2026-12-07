@@ -26,14 +26,15 @@ stretch them; a schedule that missed several slots runs once, not once each.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -68,9 +69,6 @@ MAX_AGENT_SCHEDULES = 10
 RUN_ENV = "PCODE_SCHEDULED_RUN"
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-STATUSES = frozenset(
-    {"", "running", "completed", "failed", "cancelled", "timeout", "skipped", "missed", "expired"}
-)
 EFFORTS = ("low", "medium", "high", "xhigh", "default")
 _UNITS = {"m": 60, "h": 3600, "d": 86400}
 _UNIT_NAMES = {
@@ -234,12 +232,17 @@ def parse_rule(text: str, *, now: datetime | None = None, tz: tzinfo | None = No
 
     `now` and `tz` are only needed for the relative form ("in 20m").
     """
-    words = [word for word in text.strip().lower().split() if word not in ("at", "on")]
+    cleaned = re.sub(r"\s*,\s*", ",", text.strip().lower())
+    words = [word for word in cleaned.split() if word not in ("at", "on")]
     if not words:
         raise ScheduleError(f"Provide a rule: {RULE_HELP}.")
     kind, rest = words[0], words[1:]
-    if kind == "every" and rest and rest[0] in ("day", "weekday", "weekdays"):
-        # "every day at 9", "every weekday at 9"
+    if (
+        kind == "every"
+        and rest
+        and rest[0] in ("day", "weekday", "weekdays", "weekend", "weekends")
+    ):
+        # "every day at 9", "every weekday at 9", "every weekend at 9"
         kind, rest = ("daily", rest[1:]) if rest[0] == "day" else ("weekly", rest)
     if kind == "every":
         seconds = _duration(rest)
@@ -256,10 +259,12 @@ def parse_rule(text: str, *, now: datetime | None = None, tz: tzinfo | None = No
         hour, minute = _clock("".join(rest[1:]))
         return Rule("weekly", hour=hour, minute=minute, days=_days(rest[0]))
     if kind == "in":
+        # Rounded up in UTC before converting to local wall clock, so "in 1m" never
+        # lands in the past and crossing a DST boundary keeps the real instant.
         moment = (now or utc_now()) + timedelta(seconds=_duration(rest))
-        local = moment.astimezone(tz or zone("")).replace(tzinfo=None, second=0, microsecond=0)
-        # Rounded up, so "in 1m" never lands in the past.
-        return Rule("once", at=local + timedelta(minutes=1))
+        rounded = moment.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        local = rounded.astimezone(tz or zone("")).replace(tzinfo=None)
+        return Rule("once", at=local)
     stamp = "T".join(rest) if kind == "once" else "T".join(words)
     try:
         at = datetime.fromisoformat(stamp.upper())
@@ -270,10 +275,10 @@ def parse_rule(text: str, *, now: datetime | None = None, tz: tzinfo | None = No
     return Rule("once", at=at.replace(second=0, microsecond=0))
 
 
-def _local(tz: tzinfo, day, hour: int, minute: int) -> datetime:
-    # fold=0: a time that happens twice runs at its first occurrence only; one
-    # that does not exist (spring forward) lands just after the gap.
-    naive = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
+def _local(tz: tzinfo, day, hour: int, minute: int, *, fold: int = 0) -> datetime:
+    # Default fold=0: a repeating time that happens twice runs at its first occurrence only;
+    # one that does not exist (spring forward) lands just after the gap.
+    naive = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz, fold=fold)
     return naive.astimezone(timezone.utc)
 
 
@@ -292,8 +297,11 @@ def next_run(
         return anchor + step * ((after - anchor) // step + 1)
     if rule.kind == "once":
         assert rule.at is not None
-        moment = _local(tz, rule.at, rule.at.hour, rule.at.minute)
-        return moment if moment > after else None
+        for fold in (0, 1):
+            moment = _local(tz, rule.at, rule.at.hour, rule.at.minute, fold=fold)
+            if moment > after:
+                return moment
+        return None
     today = after.astimezone(tz).date()
     for offset in range(9):
         day = today + timedelta(days=offset)
@@ -438,7 +446,10 @@ def format_schedule(schedule: Schedule) -> str:
 def advance(schedule: Schedule, now: datetime) -> Schedule:
     """`schedule` with its next due time after `now`; disabled when there is none."""
     rule = schedule.parsed_rule()
-    moment = next_run(rule, zone(schedule.timezone), now, parse_stamp(schedule.next_run))
+    if rule.kind == "once" and schedule.run_count > 0:
+        moment = None
+    else:
+        moment = next_run(rule, zone(schedule.timezone), now, parse_stamp(schedule.next_run))
     expires = parse_stamp(schedule.expires_at)
     if moment and expires and moment > expires:
         moment = None
@@ -496,8 +507,12 @@ def known_projects(root: Path | None = None) -> list[Path]:
     found = []
     if root.is_dir():
         for marker in sorted(root.glob("*/.project")):
-            with _suppress_oserror():
-                found.append(Path(marker.read_text(encoding="utf-8").strip()))
+            try:
+                text = marker.read_text(encoding="utf-8").strip()
+            except OSError, UnicodeDecodeError:
+                continue
+            if text:
+                found.append(Path(text))
     return found
 
 
@@ -547,7 +562,35 @@ class ScheduleStore:
             raise ScheduleNotFoundError(f"Schedule prefix {selector!r} is ambiguous ({ids}).")
         raise ScheduleNotFoundError(f"Schedule {selector!r} not found in {self.project_str}.")
 
-    def save(self, schedule: Schedule) -> Schedule:
+    @contextmanager
+    def _lock(self, schedule_id: str) -> Iterator[None]:
+        """Short exclusive lock serializing read-modify-write and claim ops for one schedule."""
+        if not TASK_ID_RE.match(schedule_id):
+            raise ScheduleError(f"Invalid schedule id: {schedule_id!r}")
+        self.claims_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.claims_dir / f".{schedule_id}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+    def _read_exact(self, schedule_id: str) -> Schedule:
+        path = self.path(schedule_id)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise ScheduleNotFoundError(
+                f"Schedule {schedule_id!r} not found in {self.project_str}."
+            ) from None
+        except OSError, UnicodeDecodeError:
+            raise ScheduleError(f"Could not read schedule {schedule_id!r}.") from None
+        return parse_schedule(text, fallback_id=schedule_id)
+
+    def _save_locked(self, schedule: Schedule) -> Schedule:
         schedule = replace(schedule, updated_at=format_stamp(utc_now()))
         marker = self.directory / ".project"
         _atomic_write(self.path(schedule.id), format_schedule(schedule))
@@ -555,6 +598,10 @@ class ScheduleStore:
             with _suppress_oserror():
                 _atomic_write(marker, self.project_str + "\n")
         return schedule
+
+    def save(self, schedule: Schedule) -> Schedule:
+        with self._lock(schedule.id):
+            return self._save_locked(schedule)
 
     def create(
         self,
@@ -582,23 +629,53 @@ class ScheduleStore:
 
     def update(self, selector: str, *, now: datetime | None = None, **changes) -> Schedule:
         """Change fields; a new rule, or re-enabling, works out the next run afresh."""
-        return self.save(_revise(self.get(selector), changes, now or utc_now()))
+        schedule_id = self.get(selector).id
+        with self._lock(schedule_id):
+            current = self._read_exact(schedule_id)
+            return self._save_locked(_revise(current, changes, now or utc_now()))
 
     def record(self, schedule_id: str, **changes) -> Schedule | None:
         """Write run bookkeeping onto the file as it is now; None once it is deleted."""
-        try:
-            current = self.get(schedule_id)
-        except ScheduleError:
-            return None
-        if session := changes.pop("ran_session", ""):
-            runs = (session, *(run for run in current.runs if run != session))
-            changes.update(last_session_id=session, runs=runs[:RUNS_KEPT])
-        return self.save(replace(current, **changes))
+        with self._lock(schedule_id):
+            try:
+                current = self._read_exact(schedule_id)
+            except ScheduleError:
+                return None
+            if session := changes.pop("ran_session", ""):
+                runs = (session, *(run for run in current.runs if run != session))
+                changes.update(last_session_id=session, runs=runs[:RUNS_KEPT])
+            return self._save_locked(replace(current, **changes))
+
+    def skip_due(self, schedule_id: str, now: datetime) -> Schedule | None:
+        """Advance an overdue schedule whose slot was skipped by an active run, under lock."""
+        with self._lock(schedule_id):
+            try:
+                current = self._read_exact(schedule_id)
+            except ScheduleError:
+                return None
+            if not is_due(current, now):
+                return None
+            try:
+                moved = advance(current, now)
+            except ScheduleError as error:
+                return self._save_locked(
+                    replace(
+                        current,
+                        enabled=False,
+                        next_run="",
+                        last_status="failed",
+                        last_error=str(error),
+                    )
+                )
+            return self._save_locked(
+                replace(current, next_run=moved.next_run, enabled=moved.enabled)
+            )
 
     def delete(self, selector: str) -> Schedule:
         schedule = self.get(selector)
-        with _suppress_oserror():
-            self.path(schedule.id).unlink()
+        with self._lock(schedule.id):
+            with _suppress_oserror():
+                self.path(schedule.id).unlink()
         return schedule
 
     # A claim is held for a whole run, so an overlapping run sees it and skips.
@@ -616,30 +693,24 @@ class ScheduleStore:
 
     def claim(self, schedule_id: str) -> bool:
         """Take the run claim; False when a live process holds it."""
-        self.claims_dir.mkdir(parents=True, exist_ok=True)
-        path = self._claim_path(schedule_id)
         payload = json.dumps({"pid": os.getpid(), "created": time.time()})
-        for _attempt in range(2):
-            # Written whole, then published with `os.link`, so no one sees it empty.
-            fd, tmp_name = tempfile.mkstemp(prefix=f".{schedule_id}.", dir=self.claims_dir)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as file:
-                    file.write(payload)
-                os.link(tmp_name, path)
-                return True
-            except FileExistsError:
-                if self.claim_holder(schedule_id):
-                    return False
-                with _suppress_oserror():
-                    path.unlink()  # Its holder died: a stale claim.
-            finally:
-                with _suppress_oserror():
-                    os.unlink(tmp_name)
-        return False
+        with self._lock(schedule_id):
+            if self.claim_holder(schedule_id):
+                return False
+            # Published whole via temp file + rename so readers never see an empty file.
+            _atomic_write(self._claim_path(schedule_id), payload)
+            return True
 
     def release_claim(self, schedule_id: str) -> None:
-        with _suppress_oserror():
-            self._claim_path(schedule_id).unlink()
+        path = self._claim_path(schedule_id)
+        with self._lock(schedule_id):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except OSError, ValueError, TypeError:
+                return
+            if isinstance(data, dict) and data.get("pid") == os.getpid():
+                with _suppress_oserror():
+                    path.unlink()
 
 
 def _revise(schedule: Schedule, changes: dict, now: datetime) -> Schedule:
@@ -647,6 +718,9 @@ def _revise(schedule: Schedule, changes: dict, now: datetime) -> Schedule:
     for key in ("title", "model", "effort", "session_id", "created_by"):
         if key in changes:
             changes[key] = _clean_single_line(str(changes[key]))
+    for key in ("max_runs", "max_minutes"):
+        if key in changes:
+            changes[key] = max(0, int(changes[key]))
     if "title" in changes and not changes["title"]:
         raise ScheduleError("Schedule title must not be empty.")
     if changes.get("effort") and changes["effort"] not in EFFORTS:
@@ -654,27 +728,34 @@ def _revise(schedule: Schedule, changes: dict, now: datetime) -> Schedule:
     if "prompt" in changes and not str(changes["prompt"]).strip():
         raise ScheduleError("A schedule needs a prompt.")
     tz = zone(schedule.timezone)
-    if "expires_at" in changes and changes["expires_at"]:
+    if "expires_at" in changes:
         text = str(changes["expires_at"]).strip()
-        moment = parse_stamp(text)
-        if moment is None:
-            try:
-                local = datetime.fromisoformat(text)
-            except ValueError:
-                raise ScheduleError(f"Could not read the end date {text!r}.") from None
-            if local.tzinfo is None:
-                if len(text) <= 10:  # A bare date ends with its day.
-                    local = local.replace(hour=23, minute=59)
-                local = local.replace(tzinfo=tz)
-            moment = local.astimezone(timezone.utc)
-        changes["expires_at"] = format_stamp(moment)
+        if not text:
+            changes["expires_at"] = ""
+        else:
+            moment = parse_stamp(text)
+            if moment is None:
+                try:
+                    local = datetime.fromisoformat(text)
+                except ValueError:
+                    raise ScheduleError(f"Could not read the end date {text!r}.") from None
+                if local.tzinfo is None:
+                    if len(text) <= 10:  # A bare date ends with its day.
+                        local = local.replace(hour=23, minute=59, second=59)
+                    local = local.replace(tzinfo=tz)
+                moment = local.astimezone(timezone.utc)
+            changes["expires_at"] = format_stamp(moment)
     retime = "rule" in changes or (changes.get("enabled") and not schedule.enabled)
     if "rule" in changes:
         changes["rule"] = parse_rule(str(changes["rule"]), now=now, tz=tz).text()
     revised = replace(schedule, **changes)
     if retime or (revised.enabled and ("expires_at" in changes or "max_runs" in changes)):
         rule = revised.parsed_rule()
-        moment = next_run(rule, tz, now)
+        existing_next = None if retime else parse_stamp(revised.next_run)
+        if existing_next is not None:
+            moment = max(existing_next, now)
+        else:
+            moment = next_run(rule, tz, now)
         expires = parse_stamp(revised.expires_at)
         if moment is None or (expires and moment > expires):
             raise ScheduleError(
@@ -703,6 +784,7 @@ def spawn_run(store: ScheduleStore, schedule_id: str, *, due: bool) -> subproces
     argv += ["-C", store.project_str]
     if due:
         argv.append("--due")
+    cwd = store.project if store.project.is_dir() else store.directory
     fd = os.open(
         store.logs_dir / f"{schedule_id}.log", os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600
     )
@@ -712,7 +794,7 @@ def spawn_run(store: ScheduleStore, schedule_id: str, *, due: bool) -> subproces
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=output,
-            cwd=store.project,
+            cwd=cwd,
             env={**os.environ, "PCODE_SCHEDULE_DIR": str(store.root)},
             # Its own session: it outlives the app or shell that ticked.
             start_new_session=True,
@@ -726,12 +808,27 @@ def run_due(stores: Sequence[ScheduleStore], now: datetime | None = None) -> lis
     for store in stores:
         for schedule in store.list():
             if schedule.last_status == "running" and not store.claim_holder(schedule.id):
-                # Its follower died (a reboot, a kill) without saying how it ended.
-                store.record(
-                    schedule.id,
-                    last_status="failed",
-                    last_error="The run was interrupted before it finished.",
-                )
+                # Claim and re-read before marking interrupted, so a run that finished
+                # between list() and claim_holder() is never overwritten.
+                if store.claim(schedule.id):
+                    try:
+                        current = store._read_exact(schedule.id)
+                    except ScheduleError:
+                        current = None
+                    else:
+                        if current.last_status == "running":
+                            updated = store.record(
+                                schedule.id,
+                                last_status="failed",
+                                last_error="The run was interrupted before it finished.",
+                            )
+                            if updated is not None:
+                                current = updated
+                    finally:
+                        store.release_claim(schedule.id)
+                    if current is None:
+                        continue
+                    schedule = current
             if is_due(schedule, now):
                 spawn_run(store, schedule.id, due=True)
                 started.append(

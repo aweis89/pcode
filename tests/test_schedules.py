@@ -37,7 +37,8 @@ NOW = utc(2026, 12, 6, 15, 0)  # Sunday 10:00 in New York
 
 
 @pytest.fixture
-def store(tmp_path):
+def store(tmp_path, monkeypatch):
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(tmp_path / "notifications"))
     return ScheduleStore(tmp_path / "project", root=tmp_path / "schedules")
 
 
@@ -161,7 +162,7 @@ def test_max_runs_and_an_end_date_stop_a_schedule(store):
     assert go and not second.enabled
 
     ending = add(store, expires_at="2026-12-06")
-    assert ending.expires_at == "2026-12-07T04:59:00Z"
+    assert ending.expires_at == "2026-12-07T04:59:59Z"
     assert advance(ending, utc(2026, 12, 7, 4, 30)).enabled is False
     expired, go = begin(ending, utc(2026, 12, 8))
     assert not go and expired.last_status == "expired"
@@ -459,3 +460,210 @@ def test_the_host_a_run_starts_is_marked_and_this_process_is_not(monkeypatch):
     with pytest.raises(OSError):
         asyncio.run(schedule_runner._boot(model="test"))
     assert seen == ["1"] and schedules.RUN_ENV not in os.environ
+
+
+def test_rule_parser_spaces_after_commas_weekends_and_dst_fallback():
+    assert parse_rule("weekly mon, wed, fri 09:00").text() == "weekly mon,wed,fri 09:00"
+    assert parse_rule("every weekend at 9").text() == "weekly sat,sun 09:00"
+
+    # 2026-11-01 01:20 EST (fold=1, UTC-5 = 06:20Z) in America/New_York
+    ambiguous = utc(2026, 11, 1, 6, 20)
+    rule = parse_rule("in 20m", now=ambiguous, tz=NEW_YORK)
+    assert rule.text() == "once 2026-11-01T01:41"
+    # next_run picks fold=1 (06:41Z), not the already-past fold=0 (05:41Z).
+    due = next_run(rule, NEW_YORK, ambiguous)
+    assert due == utc(2026, 11, 1, 6, 41)
+    # Once it has run, advance() disables it rather than scheduling a second pass.
+    ran = replace(
+        schedules.Schedule(
+            id="aaaaaaaa",
+            title="t",
+            rule="once 2026-11-01T01:40",
+            timezone="America/New_York",
+            next_run="2026-11-01T05:40:00Z",
+            run_count=1,
+        )
+    )
+    assert not advance(ran, utc(2026, 11, 1, 5, 40)).enabled
+
+
+def test_revise_expiry_clamping_and_bare_date_end_of_day(store):
+    # A weekly schedule whose next run is 2 days away accepts an end date 3 days out.
+    schedule = store.create("Weekly", "do it", "every 7d", now=NOW, timezone_name="UTC")
+    schedule = store.save(replace(schedule, next_run="2026-12-08T15:00:00Z"))
+    updated = store.update(schedule.id, expires_at="2026-12-09", now=NOW)
+    assert updated.expires_at == "2026-12-09T23:59:59Z"
+    assert updated.next_run == "2026-12-08T15:00:00Z"
+
+    # Bare end date includes a 23:59 run ticking at 23:59:01.
+    late = store.create(
+        "Late", "do it", "daily 23:59", now=NOW, timezone_name="UTC", expires_at="2026-12-06"
+    )
+    started, go = begin(late, utc(2026, 12, 6, 23, 59, 1))
+    assert go and started.last_status == "running"
+
+    # Whitespace clears expires_at; negative limits clamp to 0.
+    cleared = store.update(late.id, expires_at="   ", max_runs=-5, max_minutes=-10, now=NOW)
+    assert (cleared.expires_at, cleared.max_runs, cleared.max_minutes) == ("", 0, 0)
+
+
+def test_known_projects_skips_empty_and_corrupt_markers(tmp_path):
+    root = tmp_path / "schedules"
+    (root / "a").mkdir(parents=True)
+    (root / "a" / ".project").write_text("  \n", encoding="utf-8")
+    (root / "b").mkdir()
+    (root / "b" / ".project").write_bytes(b"\xff\xfe")
+    (root / "c").mkdir()
+    (root / "c" / ".project").write_text("/tmp/valid\n", encoding="utf-8")
+    assert schedules.known_projects(root) == [Path("/tmp/valid")]
+
+
+def test_claim_release_checks_owner_and_run_due_rechecks_completed(store, monkeypatch):
+    schedule = add(store)
+    assert store.claim(schedule.id)
+    # Overwrite the claim file with a different PID: release_claim must not unlink it.
+    claim_path = store._claim_path(schedule.id)
+    claim_path.write_text(json.dumps({"pid": 999999999, "created": 0}), encoding="utf-8")
+    store.release_claim(schedule.id)
+    assert claim_path.exists()
+
+    # Simulate a run completing between list() and claim(): run_due must not mark it failed.
+    stale = replace(schedule, last_status="running")
+    store.save(replace(schedule, last_status="completed"))
+    monkeypatch.setattr(store, "list", lambda: [stale])
+    schedules.run_due([store], NOW)
+    assert store._read_exact(schedule.id).last_status == "completed"
+
+
+def test_skip_due_does_not_unpause_and_disables_unreadable_rule(store):
+    schedule = add(store)
+    due = NOW + timedelta(hours=1)
+    store.update(schedule.id, enabled=False)
+    assert store.skip_due(schedule.id, due) is None
+    assert not store.get(schedule.id).enabled
+
+    bad = add(store)
+    store.save(replace(bad, rule="nonsense"))
+    store.skip_due(bad.id, due)
+    saved = store.get(bad.id)
+    assert not saved.enabled and saved.last_status == "failed"
+
+
+def test_spawn_run_handles_deleted_project_directory(tmp_path, monkeypatch):
+    gone = tmp_path / "deleted-project"
+    gone.mkdir()
+    store = ScheduleStore(gone, root=tmp_path / "schedules")
+    schedule = add(store)
+    gone.rmdir()
+    seen = {}
+
+    def fake_popen(argv, **kwargs):
+        seen["cwd"] = kwargs["cwd"]
+        return object()
+
+    monkeypatch.setattr(schedules.subprocess, "Popen", fake_popen)
+    schedules.spawn_run(store, schedule.id, due=True)
+    assert seen["cwd"] == store.directory
+
+
+def test_existing_session_prefix_trust_and_sandbox(store, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    # Prefix match on a live host.
+    host = SimpleNamespace(id="h1", session_id="abcdef123456")
+    monkeypatch.setattr("pcode.host_protocol.list_hosts", lambda: [host])
+    sched = add(store, session_id="abcdef")
+    assert asyncio.run(schedule_runner._existing_session(sched)) is host
+
+    # Stopped session: checks trust and passes sandbox=True to _boot.
+    monkeypatch.setattr("pcode.host_protocol.list_hosts", lambda: [])
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    info = SimpleNamespace(
+        id="abcdef123456", workspace=str(workspace), model="test:m", forked_from=""
+    )
+    monkeypatch.setattr("pcode.sessions.resolve_session", lambda _sid, _dir: tmp_path / "s.jsonl")
+    monkeypatch.setattr("pcode.sessions.read_info", lambda _p: info)
+    monkeypatch.setattr("pcode.sessions.is_open", lambda _p: False)
+    monkeypatch.setattr("pcode.project_trust.project_code", lambda _w: ["ext.py"])
+    monkeypatch.setattr("pcode.project_trust.is_trusted", lambda _w: False)
+    sched_sb = add(store, session_id="abcdef", sandbox=True)
+    with pytest.raises(schedule_runner.RunFailed, match="not trusted"):
+        asyncio.run(schedule_runner._existing_session(sched_sb))
+
+    monkeypatch.setattr("pcode.project_trust.is_trusted", lambda _w: True)
+    booted = {}
+
+    async def fake_boot(**kwargs):
+        booted.update(kwargs)
+        return host
+
+    monkeypatch.setattr(schedule_runner, "_boot", fake_boot)
+    assert asyncio.run(schedule_runner._existing_session(sched_sb)) is host
+    assert booted["sandbox"] is True and booted["resume"] == "abcdef123456"
+
+
+def test_pre_session_failure_publishes_notification(store, tmp_path):
+    # Deleted project directory fails before a session exists and emits a notification.
+    schedule = add(store)
+    status = asyncio.run(schedule_runner.run(store, schedule.id, due=False))
+    assert status == "failed"
+    events = list((tmp_path / "notifications").glob("*.json"))
+    assert events
+    payload = json.loads(events[0].read_text(encoding="utf-8"))
+    assert payload["kind"] == "incomplete" and "Job" in payload["message"]
+
+
+def test_agent_tool_guardrails_cross_project_cap_effort_and_user_edits(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pydantic_ai import ModelRetry
+
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    tools, notes = schedule_tools(proj_a, monkeypatch, tmp_path)
+    ctx = SimpleNamespace(conversation_id="sess1234")
+
+    # Regular session cannot target another project.
+    with pytest.raises(ModelRetry, match="Only the Conductor"):
+        asyncio.run(tools["schedule_create"](ctx, "x", "every 1h", project=str(proj_b)))
+
+    # "+effort" updates effort without clearing model.
+    created = asyncio.run(tools["schedule_create"](ctx, "x", "every 1h", model="test:m+low"))
+    updated = asyncio.run(tools["schedule_update"](ctx, created["id"], model="+high"))
+    assert (updated["model"], updated["effort"]) == ("test:m", "high")
+
+    # Cap cannot be bypassed by pausing and re-enabling.
+    asyncio.run(tools["schedule_update"](ctx, created["id"], enabled=False))
+    for _ in range(schedules.MAX_AGENT_SCHEDULES):
+        asyncio.run(tools["schedule_create"](ctx, "y", "every 1h"))
+    with pytest.raises(ModelRetry, match="agent-created"):
+        asyncio.run(tools["schedule_update"](ctx, created["id"], enabled=True))
+
+    # User-created schedule: cannot turn off sandbox, and edits notify the user.
+    store_a = ScheduleStore(proj_a, root=tmp_path / "schedules")
+    user_sched = store_a.create("User job", "check", "every 1h", sandbox=True, created_by="user")
+    with pytest.raises(ModelRetry, match="shell sandbox"):
+        asyncio.run(tools["schedule_update"](ctx, user_sched.id, sandbox=False))
+    before_notes = len(notes)
+    asyncio.run(tools["schedule_update"](ctx, user_sched.id, title="User job 2"))
+    assert len(notes) == before_notes + 1 and "User job 2" in notes[-1]
+
+    # Conductor can list and delete schedules for a deleted project directory.
+    conductor_dir = tmp_path / "conductor"
+    conductor_dir.mkdir()
+    monkeypatch.setattr(
+        "pcode.conductor_tools.conductor_state_dir", lambda create=False: conductor_dir
+    )
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    gone_store = ScheduleStore(gone, root=tmp_path / "schedules")
+    orphan = gone_store.create("Orphan", "hi", "every 1h")
+    gone.rmdir()
+    ctools, _ = schedule_tools(conductor_dir, monkeypatch, tmp_path)
+    listed = asyncio.run(ctools["schedule_list"](ctx, project=str(gone)))["schedules"]
+    assert [item["id"] for item in listed] == [orphan.id]
+    deleted = asyncio.run(ctools["schedule_delete"](ctx, orphan.id, project=str(gone)))
+    assert deleted["deleted"] == orphan.id
