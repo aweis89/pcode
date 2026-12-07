@@ -132,6 +132,11 @@ def launch(args: argparse.Namespace) -> int:
     app = Path(args.app).expanduser()
     binary = app / "Contents/MacOS/ghostty" if app.suffix == ".app" or app.is_dir() else app
     env = dict(os.environ, GHOSTTY_DEBUG_SOCKET=path)
+    # Stay behind the user's apps: the harness drives the app over its socket.
+    if args.foreground:
+        env.pop("PCODE_BACKGROUND_LAUNCH", None)
+    else:
+        env["PCODE_BACKGROUND_LAUNCH"] = "1"
     command = [str(binary)]
     if args.command:
         command.append(f"--command={args.command}")
@@ -198,6 +203,11 @@ def main() -> int:
     p.add_argument("--command", help="Ghostty --command for the first terminal")
     p.add_argument("--timeout", type=float, default=30)
     p.add_argument("--log", default="/tmp/gdbg-app.log")
+    p.add_argument(
+        "--foreground",
+        action="store_true",
+        help="bring the app to the front on launch (takes focus from the user)",
+    )
 
     add("ping", "is the app listening", surface=False, window=False)
     add(
