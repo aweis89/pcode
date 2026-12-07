@@ -1397,8 +1397,8 @@ struct PCodeBtwStripPill: View {
     @State private var hovered = false
 
     static func label(running: Int, ready: Int, threadCount: Int) -> String {
-        if running > 0 { return "\(running) side running" }
-        if ready > 0 { return "\(ready) side ready" }
+        if running > 0 { return "Side · \(running) running" }
+        if ready > 0 { return "Side · \(ready) ready" }
         return threadCount > 1 ? "Side · \(threadCount)" : "Side"
     }
 
@@ -1415,7 +1415,7 @@ struct PCodeBtwStripPill: View {
     }
 
     private var fill: Color {
-        if isOpen { return Color.orange.opacity(0.16) }
+        if isOpen { return Color.orange.opacity(hovered ? 0.22 : 0.16) }
         if hovered { return Color.primary.opacity(0.10) }
         return Color.primary.opacity(active || threadCount > 0 ? 0.06 : 0.03)
     }
@@ -1440,7 +1440,8 @@ struct PCodeBtwStripPill: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(isOpen ? "Hide side thread (⌃Q)" : "Open side thread (⌃Q)")
-        .accessibilityLabel(label)
+        .accessibilityLabel(isOpen ? "Hide side thread" : "Open side thread")
+        .accessibilityValue(label)
     }
 }
 
