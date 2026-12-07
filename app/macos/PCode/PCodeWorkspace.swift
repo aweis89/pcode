@@ -3371,6 +3371,11 @@ final class PCodeWorkspace: ObservableObject {
         if showingSessionPane {
             selectedPane?.focusInput()
         }
+        // The docked card stays mounted off-screen while hidden, so never leave typing
+        // going into its invisible composer.
+        if let window, let responder = window.firstResponder, conductorPane?.ownsFocus(responder) == true {
+            window.makeFirstResponder(nil)
+        }
     }
 
     @MainActor

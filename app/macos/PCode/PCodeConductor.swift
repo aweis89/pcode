@@ -2106,6 +2106,9 @@ struct PCodeConductorSidePanel: View {
     let isOverlay: Bool
 
     @State private var dragStart: CGFloat?
+    /// Drives the card's slide, trailing `visible` by one main-queue hop so a freshly
+    /// mounted card gets laid out off-screen before it moves (see `syncCardShown`).
+    @State private var cardShown = false
 
     private var isDark: Bool {
         !NSColor(ghostty.config.backgroundColor).isLightColor
@@ -2113,6 +2116,26 @@ struct PCodeConductorSidePanel: View {
 
     private var colorScheme: ColorScheme {
         isDark ? .dark : .light
+    }
+
+    private var isVisible: Bool {
+        workspace.showingConductor && !workspace.isConductorPoppedOut
+    }
+
+    /// Far enough past the trailing edge that the card and its shadow are fully clipped.
+    private var parkedOffset: CGFloat {
+        cardWidth + PCodeConductorLayout.trailingInset + 40
+    }
+
+    /// Slide toward the current visibility on the next main-queue turn. Deferring lets a
+    /// card mounted in this same update (first open, re-dock after pop-out) pay its
+    /// layout cost while parked, instead of inside the first animation frames.
+    private func syncCardShown() {
+        DispatchQueue.main.async {
+            let target = isVisible
+            guard cardShown != target else { return }
+            cardShown = target
+        }
     }
 
     /// Surface slightly lifted from the main window background (matching `PCodeBtwSideChatCard`),
@@ -2133,19 +2156,27 @@ struct PCodeConductorSidePanel: View {
     }
 
     var body: some View {
-        let visible = workspace.showingConductor && !workspace.isConductorPoppedOut
+        let visible = isVisible
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let panelAnimation = PCodeMotion.panel(reduceMotion: reduceMotion)
 
         ZStack(alignment: .trailing) {
-            if visible && isOverlay {
-                Color.black.opacity(isDark ? 0.24 : 0.10)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { workspace.dismissConductor() }
-                    .transition(.opacity)
+            ZStack {
+                if visible && isOverlay {
+                    Color.black.opacity(isDark ? 0.24 : 0.10)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { workspace.dismissConductor() }
+                        .transition(.opacity)
+                }
             }
+            .animation(panelAnimation, value: visible && isOverlay)
 
-            if visible, let pane = workspace.conductorPane {
+            // Stays mounted (parked off-screen) while hidden, like the `/btw` drawer, so
+            // reopening only moves an already laid-out layer. Only the offset and opacity are
+            // animated; the card's own content never inherits the slide's transaction.
+            // Unmounted while popped out, since the detached window hosts the same pane.
+            if !workspace.isConductorPoppedOut, let pane = workspace.conductorPane {
                 PCodeConductorCardBody(
                     workspace: workspace,
                     pane: pane,
@@ -2184,13 +2215,20 @@ struct PCodeConductorSidePanel: View {
                 .padding(.top, PCodeConductorLayout.verticalTopInset)
                 .padding(.bottom, PCodeConductorLayout.verticalBottomInset)
                 .padding(.trailing, PCodeConductorLayout.trailingInset)
-                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                .animation(panelAnimation) { content in
+                    content
+                        .offset(x: cardShown ? 0 : parkedOffset)
+                        .opacity(cardShown ? 1 : 0)
+                }
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
+                .onAppear { syncCardShown() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         .clipped()
         .allowsHitTesting(visible)
-        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: visible)
+        .onChange(of: visible) { _ in syncCardShown() }
         .background(
             PCodeConductorEscapeMonitor(
                 shouldDismiss: { window in canDismissOnEscape(in: window) },
