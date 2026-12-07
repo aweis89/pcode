@@ -9261,18 +9261,13 @@ private struct PCodeSidebarView: View {
         if rows.isEmpty {
             PCodeUnreadEmptyState { workspace.unreadFilterOn = false }
         } else {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(rows, id: \.row.id) { entry in
-                    PCodeSidebarRowView(
-                        workspace: workspace,
-                        peekTarget: workspace.peekTargetMirror,
-                        row: entry.row,
-                        now: now,
-                        folderName: entry.folder,
-                        menu: { rowMenu($0) }
-                    )
-                }
-            }
+            PCodeUnreadRowsView(
+                workspace: workspace,
+                peekTarget: workspace.peekTargetMirror,
+                rows: rows,
+                now: now,
+                rowMenu: { rowMenu($0) }
+            )
         }
     }
 
@@ -9515,19 +9510,56 @@ private struct PCodeNudge: ViewModifier {
     }
 }
 
-/// One session row of any kind: its title, subtitle, status and unread state, wired to
-/// the workspace. Shared by the folder sections and the flat unread list.
-private struct PCodeSidebarRowView<RowMenu: View>: View {
+/// The unread filter's flat list. Observes Peek itself so a Peek change re-resolves the
+/// rows here, not the whole sidebar.
+private struct PCodeUnreadRowsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
-    let row: PCodeSidebarRow
+    let rows: [(row: PCodeSidebarRow, folder: String)]
     let now: Date
-    /// Named in the subtitle when the row is shown outside its folder (the unread list).
-    var folderName: String? = nil
-    /// Optional fork-tree layout metadata (present inside folder sections).
-    var forkEntry: PCodeSidebarForkTree.Entry? = nil
+    @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
+
+    var body: some View {
+        let selected = workspace.selected
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(rows, id: \.row.id) { entry in
+                PCodeSidebarRowView(
+                    workspace: workspace,
+                    props: .make(
+                        row: entry.row,
+                        source: workspace,
+                        isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
+                        now: now,
+                        folderName: entry.folder
+                    ),
+                    menu: rowMenu
+                )
+                .equatable()
+            }
+        }
+    }
+}
+
+/// One session row of any kind: its title, subtitle, status and unread state, wired to
+/// the workspace. Shared by the folder sections and the flat unread list.
+///
+/// It draws only `props`, which its list resolves, and compares them (`.equatable()`):
+/// it doesn't observe the workspace or Peek, so a selection or Peek change redraws just
+/// the rows it touches. `workspace` is held only for the actions.
+private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
+    let workspace: PCodeWorkspace
+    let props: PCodeSidebarRowProps
     var onToggleForkCollapse: (() -> Void)? = nil
     @ViewBuilder var menu: (PCodeSidebarRow) -> RowMenu
+
+    /// Closures are left out: they act on `props.row` and the workspace, which don't change
+    /// while the props are equal.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.props == rhs.props
+    }
+
+    private var row: PCodeSidebarRow { props.row }
+    private var state: PCodeSidebarRowProps.State { props.state }
 
     var body: some View {
         // Concrete container + identity transitions keep the outer ForEach relocation transition
@@ -9535,34 +9567,47 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
         ZStack {
             switch row {
             case .pane(let pane): paneRow(pane).transition(.identity)
-            case .dormant(let info): dormantRow(info).transition(.identity)
-            case .hosted(let hosted): hostedRow(hosted).transition(.identity)
-            case .recent(let info): recentRow(info).transition(.identity)
+            case .dormant(let info): sessionRow(
+                onSelect: { workspace.wake(info.id) },
+                onTogglePin: { workspace.toggleStar(info.id) },
+                onArchive: { workspace.archive(info: info) },
+                peekTarget: { workspace.peekTarget(for: info) }
+            ).transition(.identity)
+            case .hosted(let hosted): sessionRow(
+                onSelect: { workspace.open(hosted.info) },
+                onTogglePin: { workspace.toggleStar(hosted.id) },
+                onArchive: nil,
+                peekTarget: { workspace.peekTarget(for: hosted) }
+            ).transition(.identity)
+            case .recent(let info): sessionRow(
+                onSelect: { workspace.open(info) },
+                onTogglePin: { workspace.toggleStar(info.id) },
+                onArchive: { workspace.archive(info: info) },
+                peekTarget: { workspace.peekTarget(for: info) }
+            ).transition(.identity)
             }
         }
     }
 
-    private func subtitle(worktreeName: String?, updatedDate: Date?) -> String? {
-        PCodeWorkspace.sessionSubtitle(
-            folderName: folderName, worktreeName: worktreeName, updatedDate: updatedDate, now: now)
-    }
-
     @ViewBuilder
     private func paneRow(_ pane: PCodeSessionPane) -> some View {
-        let sessionID = pane.sessionID
-        let resolution = workspace.statusResolution(for: row)
+        let sessionID = state.sessionID
+        let (info, now): (PCodeSessionInfo?, Date) = {
+            if case .pane(let info, let now) = state.content { return (info, now) }
+            return (nil, Date())
+        }()
         PCodePaneRow(
             pane: pane,
-            info: workspace.info(for: pane),
-            activity: resolution.activity,
-            failureHelp: resolution.failureReason,
+            info: info,
+            activity: state.resolution.activity,
+            failureHelp: state.resolution.failureReason,
             now: now,
-            folderName: folderName,
-            isSelected: pane.id == workspace.selected,
-            isPeeked: peekTarget.isPeeked(paneID: pane.id, sessionID: sessionID, selectedPaneID: workspace.selected),
-            isPinned: workspace.isStarred(sessionID),
-            scheduleTitle: workspace.scheduleTitle(forSession: sessionID),
-            forkEntry: forkEntry,
+            folderName: state.folderName,
+            isSelected: state.isSelected,
+            isPeeked: state.isPeeked,
+            isPinned: state.isPinned,
+            scheduleTitle: state.scheduleTitle,
+            forkEntry: props.forkEntry,
             onSelect: { workspace.select(pane) },
             onTogglePin: sessionID.map { id in { workspace.toggleStar(id) } },
             onToggleForkCollapse: onToggleForkCollapse,
@@ -9577,86 +9622,40 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             .contextMenu { menu(row) }
     }
 
-    /// An open session with no pcode running yet: started in a pane when selected.
+    /// A dormant (open, no pcode running yet: started in a pane when selected), hosted or
+    /// recent session.
     @ViewBuilder
-    private func dormantRow(_ info: PCodeSessionInfo) -> some View {
-        let host = workspace.hostStatus(forSession: info.id)
-        let resolution = workspace.statusResolution(for: row)
+    private func sessionRow(
+        onSelect: @escaping () -> Void,
+        onTogglePin: @escaping () -> Void,
+        onArchive: (() -> Void)?,
+        peekTarget: @escaping () -> PCodePeekTarget
+    ) -> some View {
+        let row = row
+        let (title, subtitle, ageText): (String, String?, String?) = {
+            if case .session(let title, let subtitle, let ageText) = state.content { return (title, subtitle, ageText) }
+            return ("", nil, nil)
+        }()
         PCodeSessionRow(
-            title: PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
-            subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
-            folderName: folderName,
-            ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now),
-            activity: resolution.activity,
-            failureHelp: resolution.failureReason,
-            unread: workspace.isUnread(row),
+            title: title,
+            subtitle: subtitle,
+            folderName: state.folderName,
+            ageText: ageText,
+            activity: state.resolution.activity,
+            failureHelp: state.resolution.failureReason,
+            unread: state.unread,
             isSelected: false,
-            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: info.id, selectedPaneID: workspace.selected),
-            isPinned: workspace.isStarred(info.id),
-            scheduleTitle: workspace.scheduleTitle(forSession: info.id),
-            forkEntry: forkEntry,
-            onSelect: { workspace.wake(info.id) },
-            onTogglePin: { workspace.toggleStar(info.id) },
+            isPeeked: state.isPeeked,
+            isPinned: state.isPinned,
+            scheduleTitle: state.scheduleTitle,
+            forkEntry: props.forkEntry,
+            onSelect: onSelect,
+            onTogglePin: onTogglePin,
             onToggleForkCollapse: onToggleForkCollapse,
-            onMarkRead: { workspace.setUnread(false, row: .dormant(info)) },
-            onArchive: { workspace.archive(info: info) },
+            onMarkRead: { workspace.setUnread(false, row: row) },
+            onArchive: onArchive,
             onHoverChange: { hovering in
-                workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
-            }
-        ) { menu(row) }
-            .contextMenu { menu(row) }
-    }
-
-    @ViewBuilder
-    private func hostedRow(_ hosted: PCodeHostedSession) -> some View {
-        let resolution = workspace.statusResolution(for: row)
-        PCodeSessionRow(
-            title: hosted.title,
-            subtitle: subtitle(worktreeName: hosted.info.worktreeName, updatedDate: hosted.updatedDate),
-            folderName: folderName,
-            ageText: PCodeWorkspace.relativeTime(hosted.updatedDate, now: now),
-            activity: resolution.activity,
-            failureHelp: resolution.failureReason,
-            unread: workspace.isUnread(row),
-            isSelected: false,
-            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: hosted.id, selectedPaneID: workspace.selected),
-            isPinned: workspace.isStarred(hosted.id),
-            scheduleTitle: workspace.scheduleTitle(forSession: hosted.id),
-            forkEntry: forkEntry,
-            onSelect: { workspace.open(hosted.info) },
-            onTogglePin: { workspace.toggleStar(hosted.id) },
-            onToggleForkCollapse: onToggleForkCollapse,
-            onMarkRead: { workspace.setUnread(false, row: .hosted(hosted)) },
-            onHoverChange: { hovering in
-                workspace.peek.rowHoverChanged(workspace.peekTarget(for: hosted), hovering: hovering)
-            }
-        ) { menu(row) }
-            .contextMenu { menu(row) }
-    }
-
-    @ViewBuilder
-    private func recentRow(_ info: PCodeSessionInfo) -> some View {
-        let resolution = workspace.statusResolution(for: row)
-        PCodeSessionRow(
-            title: info.label,
-            subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
-            folderName: folderName,
-            ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now),
-            activity: resolution.activity,
-            failureHelp: resolution.failureReason,
-            unread: workspace.isUnread(row),
-            isSelected: false,
-            isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: info.id, selectedPaneID: workspace.selected),
-            isPinned: workspace.isStarred(info.id),
-            scheduleTitle: workspace.scheduleTitle(forSession: info.id),
-            forkEntry: forkEntry,
-            onSelect: { workspace.open(info) },
-            onTogglePin: { workspace.toggleStar(info.id) },
-            onToggleForkCollapse: onToggleForkCollapse,
-            onMarkRead: { workspace.setUnread(false, row: .recent(info)) },
-            onArchive: { workspace.archive(info: info) },
-            onHoverChange: { hovering in
-                workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
+                workspace.peek.rowHoverChanged(peekTarget(), hovering: hovering)
             }
         ) { menu(row) }
             .contextMenu { menu(row) }
@@ -9738,6 +9737,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     ScrollView(.vertical) {
                         PCodeFolderRowsView(
                             workspace: workspace,
+                            peekTarget: workspace.peekTargetMirror,
                             group: group,
                             displayItems: displayItems,
                             orderKeys: orderKeys,
@@ -9778,6 +9778,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 } else {
                     PCodeFolderRowsView(
                         workspace: workspace,
+                        peekTarget: workspace.peekTargetMirror,
                         group: group,
                         displayItems: displayItems,
                         orderKeys: orderKeys,
@@ -10035,6 +10036,9 @@ private struct PCodeFolderScrollFrameKey: PreferenceKey {
 /// resets cleanly when the folder collapses or switches between auto-fit and custom-height scroll.
 private struct PCodeFolderRowsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
+    /// Observed here, not by each row: a Peek change re-resolves this folder's row props
+    /// and redraws only the rows whose `isPeeked` flipped.
+    @ObservedObject var peekTarget: PCodePeekTargetMirror
     let group: PCodeProjectGroup
     let displayItems: [PCodeSidebarFolderItem]
     let orderKeys: [String]
@@ -10048,6 +10052,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
+        let selected = workspace.selected
         // "Show more…" pages the Idle rows, so it hides along with them.
         let idleCollapsed = renderItems.contains {
             if case .header(.inactive, _, _, true) = $0.item { return true }
@@ -10102,13 +10107,17 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                     }()
                     PCodeSidebarRowView(
                         workspace: workspace,
-                        peekTarget: workspace.peekTargetMirror,
-                        row: entry.row,
-                        now: now,
-                        forkEntry: entry,
+                        props: .make(
+                            row: entry.row,
+                            source: workspace,
+                            isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
+                            now: now,
+                            forkEntry: entry
+                        ),
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu
                     )
+                    .equatable()
                     .padding(.top, topSpacing)
                     .matchedGeometryEffect(
                         id: PCodeSidebarBacklogSection.launchGeometryID(
