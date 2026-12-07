@@ -32,6 +32,10 @@ enum PCodeConductor {
     static let sessionIDsByProfileDefaultsKey = "PCodeConductorSessionIDsByProfile"
     static let windowAutosaveName = "PCodeConductorWindow"
 
+    /// SF Symbol for Conductor itself (titlebar toggle, sidebar button, header badge).
+    static let systemImage = "sparkles"
+    /// SF Symbol for every Summarize Inbox control, kept distinct from Conductor's own.
+    static let summarizeInboxSystemImage = "text.badge.checkmark"
     /// One-line description shown in the empty state and Settings.
     static let summary =
         "Ask what your agents are up to, have sessions opened or started for you, "
@@ -1382,7 +1386,7 @@ struct PCodeConductorHeader: View {
         HStack(spacing: 6) {
             // Subtle accent Conductor badge (sibling to /btw's warm badge)
             HStack(spacing: 4) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
+                Image(systemName: PCodeConductor.systemImage)
                     .font(.system(size: 10, weight: .semibold))
                 Text("Conductor")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
@@ -1498,7 +1502,7 @@ struct PCodeConductorHeader: View {
                     workspace.summarizeInbox(projectName: scopedProjectForInbox)
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: PCodeConductor.summarizeInboxSystemImage)
                             .font(.system(size: 10, weight: .semibold))
                         Text("Summarize Inbox")
                             .font(.system(size: 11, weight: .medium))
@@ -1535,7 +1539,7 @@ struct PCodeConductorHeader: View {
             } else {
                 // Compact side-card controls (matching /btw header density)
                 PCodeConductorCompactIconButton(
-                    systemImage: "sparkles",
+                    systemImage: PCodeConductor.summarizeInboxSystemImage,
                     tint: fleet.needsAttention > 0
                         ? .orange
                         : (fleet.unread > 0 ? .accentColor : foreground.opacity(0.55)),
@@ -1574,7 +1578,7 @@ struct PCodeConductorHeader: View {
             Button {
                 workspace.summarizeInbox(projectName: scopedProjectForInbox)
             } label: {
-                Label("Summarize Inbox", systemImage: "sparkles")
+                Label("Summarize Inbox", systemImage: PCodeConductor.summarizeInboxSystemImage)
             }
             .disabled(isRunning)
 
@@ -1902,7 +1906,7 @@ struct PCodeConductorEmptyView: View {
         list.append(
             QuickAction(
                 id: "summarize-inbox",
-                icon: "sparkles",
+                icon: PCodeConductor.summarizeInboxSystemImage,
                 title: scopedProject.map { "Summarize Inbox for \($0)" } ?? "Summarize Inbox (check what's done)",
                 badge: scopedFleet.inboxCount > 0 ? "\(scopedFleet.inboxCount)" : nil,
                 tint: scopedFleet.needsAttention > 0 ? .orange : .accentColor
@@ -1989,7 +1993,7 @@ struct PCodeConductorEmptyView: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                    Image(systemName: PCodeConductor.systemImage)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(muted)
                     Text("Conductor")

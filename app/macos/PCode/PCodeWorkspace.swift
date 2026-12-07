@@ -10297,7 +10297,7 @@ private struct PCodeFolderHeader: View {
             HStack(spacing: 2) {
                 hoverButton("magnifyingglass", size: 10.5, help: "Search sessions in \(group.name)", action: onSearch)
                 hoverButton(
-                    "point.3.connected.trianglepath.dotted", size: 10.5,
+                    PCodeConductor.systemImage, size: 10.5,
                     help: "Open Conductor for \(group.name)", action: onOpenConductor)
                 hoverButton("plus", size: 11, help: "New session in \(group.name)", action: onNewSession)
             }
@@ -11859,7 +11859,7 @@ private struct PCodeWindowTitleBar: View {
             workspace.toggleConductor()
         } label: {
             ZStack(alignment: .topTrailing) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
+                Image(systemName: PCodeConductor.systemImage)
                     .font(.system(size: 12.5, weight: isOpen || isRunning ? .semibold : .regular))
                     .foregroundStyle((isOpen || isRunning) ? Color.accentColor : Color.secondary)
                     .frame(width: Self.toggleWidth, height: 22)
