@@ -2419,6 +2419,8 @@ private struct PCodeConductorWindowView: View {
                     .keyboardShortcut("p", modifiers: [.command, .option])
                 Button("") { workspace.toggleConductor() }
                     .keyboardShortcut("k", modifiers: [.command, .option])
+                Button("") { workspace.conductorPane?.composer?.togglePlan() }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
             }
             .opacity(0)
             .allowsHitTesting(false)

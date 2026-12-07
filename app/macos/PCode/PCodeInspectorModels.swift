@@ -934,8 +934,6 @@ final class PCodeInspectorState: ObservableObject {
     @Published var activityToolFilter: PCodeActivityToolFilter = .all
     /// Whether the pinned Plan section shows its steps or only its one-line header.
     @Published var isPlanExpanded: Bool = true
-    /// Bumped to bring the Plan section's current step into view (`openPlan`).
-    @Published var planRevealToken: Int = 0
     @Published var focusedAgentID: String?
     @Published var focusedCommandID: String?
 
@@ -1037,15 +1035,6 @@ final class PCodeInspectorState: ObservableObject {
     func openSource() {
         viewerMode = .source
         activeTab = .files
-        isOpen = true
-    }
-
-    /// Open the Activity tab with the Plan section expanded and its current step in view:
-    /// where the composer's plan line leads.
-    func openPlan() {
-        isPlanExpanded = true
-        planRevealToken &+= 1
-        activeTab = .activity
         isOpen = true
     }
 
