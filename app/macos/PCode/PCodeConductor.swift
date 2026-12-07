@@ -1522,8 +1522,8 @@ struct PCodeConductorHeader: View {
                 HStack(spacing: 4) {
                     if canStartNewConversation {
                         headerIconButton(
-                            systemImage: "square.and.pencil",
-                            help: "New Conductor conversation"
+                            systemImage: "eraser",
+                            help: "Clear Conductor conversation"
                         ) {
                             workspace.newConductorConversation()
                         }
@@ -1585,7 +1585,7 @@ struct PCodeConductorHeader: View {
             Button {
                 workspace.newConductorConversation()
             } label: {
-                Label("New conversation", systemImage: "square.and.pencil")
+                Label("Clear conversation", systemImage: "eraser")
             }
             .disabled(!canStartNewConversation)
 

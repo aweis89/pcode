@@ -646,6 +646,8 @@ struct PCodeBtwSideChatCard: View {
 
             Spacer(minLength: 4)
 
+            newThreadButton
+
             actionsMenu
 
             PCodeBtwCloseButton(color: foreground, isDark: isDark) {
@@ -730,17 +732,19 @@ struct PCodeBtwSideChatCard: View {
         }
     }
 
+    /// One click to a fresh side thread; the existing ones stay in the switcher.
+    private var newThreadButton: some View {
+        PCodeBtwNewThreadButton(color: foreground, isDark: isDark) {
+            session.btwCompletion.close()
+            session.startNewBtwThread()
+            focusInput()
+        }
+        .disabled(isNewThread)
+        .opacity(isNewThread ? 0.4 : 1)
+    }
+
     private var actionsMenu: some View {
         Menu {
-            Button {
-                session.startNewBtwThread()
-            } label: {
-                Label("New side thread", systemImage: "plus.bubble")
-            }
-            .disabled(isNewThread)
-
-            Divider()
-
             Button {
                 session.keepBtwThread(model.thread, action: "summary")
             } label: {
@@ -1446,6 +1450,33 @@ struct PCodeBtwStripPill: View {
 }
 
 // MARK: - Subtle button styles
+
+/// Header "new side thread" button, sized and hovered like `PCodeBtwCloseButton`.
+private struct PCodeBtwNewThreadButton: View {
+    let color: Color
+    let isDark: Bool
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "plus.bubble")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(color.opacity(hovered ? 0.85 : 0.5))
+                .frame(width: 22, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(color.opacity(hovered ? (isDark ? 0.10 : 0.07) : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("New side thread")
+        .accessibilityLabel("New side thread")
+    }
+}
 
 private struct PCodeBtwHeaderPill<Label: View>: View {
     let foreground: Color
