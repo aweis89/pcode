@@ -422,7 +422,7 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
 
     private func inkSweepDirtyRect(from oldFrontier: CGFloat?, to newFrontier: CGFloat?) -> CGRect? {
         guard let oldF = oldFrontier, let newF = newFrontier else { return nil }
-        let margin = revealEffectParams.overdrawMargin
+        let margin = PCodeRevealEffectRenderer.overdrawMargin(revealEffect, revealEffectParams)
         let lo = min(oldF, newF) - inkSweepSettleWidth - 4
         let hi = max(oldF, newF) + 4 + margin
         var cursor: CGFloat = 0
@@ -524,8 +524,14 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
             }
         }
 
-        // 2. Draw visible TextKit 2 layout fragments (include 4pt margin for pill/bar overhangs).
-        let expandedDirty = dirtyRect.insetBy(dx: 0, dy: -4)
+        // 2. Draw visible TextKit 2 layout fragments (include margin for pill/bar overhangs and
+        // any active frontier reveal blur halo or vertical rise offset).
+        let verticalMargin = max(
+            4,
+            inkSweepFrontier != nil
+                ? PCodeRevealEffectRenderer.overdrawMargin(revealEffect, revealEffectParams)
+                : 0)
+        let expandedDirty = dirtyRect.insetBy(dx: 0, dy: -verticalMargin)
         textLayoutManager.ensureLayout(for: expandedDirty)
 
         if let frontier = inkSweepFrontier {

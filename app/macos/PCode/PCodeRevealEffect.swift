@@ -42,9 +42,6 @@ struct PCodeRevealEffectParams: Equatable {
     var tintColor: NSColor = .controlAccentColor
     /// Peak tint mix `0...1` at the leading edge (`.edgeTint`).
     var tintStrength: CGFloat = 0.85
-
-    /// Extra margin a frontier line's dirty rect needs so offsets and blur halos are repainted.
-    var overdrawMargin: CGFloat { ceil(blurRadius * 2 + abs(rise)) + 2 }
 }
 
 /// Everything an effect needs to draw the one line the frontier is crossing.
@@ -74,6 +71,17 @@ enum PCodeRevealEffectRenderer {
         let feather = max(8, params.featherWidth)
         guard effect == .edgeTint else { return feather }
         return max(feather, edgeTintBand(params))
+    }
+
+    /// Extra margin a frontier line's dirty rect needs so offsets and blur halos are repainted.
+    /// Returns `0` for effects that stay strictly inside `lineRect` (`.feather`, `.edgeTint`) so
+    /// live sessions never expand their per-frame dirty rects.
+    static func overdrawMargin(_ effect: PCodeRevealEffect, _ params: PCodeRevealEffectParams) -> CGFloat {
+        switch effect {
+        case .feather, .edgeTint: 0
+        case .wordFade: ceil(abs(params.rise)) + 2
+        case .blurRise: ceil(max(0, params.blurRadius) * 2 + abs(params.rise)) + 2
+        }
     }
 
     static func drawFrontierLine(_ effect: PCodeRevealEffect, _ line: PCodeRevealFrontierLine) {

@@ -21,7 +21,7 @@ struct PCodeRevealEffectTests {
         #expect(PCodeRevealEffectRenderer.settleWidth(.edgeTint, params) == 18)
     }
 
-    @Test func overdrawMarginHandlesPositiveAndNegativeRiseSymmetrically() {
+    @Test func overdrawMarginIsEffectAwareAndSymmetricInRise() {
         var positive = PCodeRevealEffectParams()
         positive.blurRadius = 3.5
         positive.rise = 4
@@ -29,8 +29,30 @@ struct PCodeRevealEffectTests {
         var negative = positive
         negative.rise = -4
 
-        #expect(positive.overdrawMargin == negative.overdrawMargin)
-        #expect(positive.overdrawMargin == 13)
+        // Live default `.feather` and `.edgeTint` stay inside lineRect with zero overdraw.
+        #expect(PCodeRevealEffectRenderer.overdrawMargin(.feather, positive) == 0)
+        #expect(PCodeRevealEffectRenderer.overdrawMargin(.edgeTint, positive) == 0)
+
+        // `.wordFade` only needs vertical rise room, ignoring blurRadius.
+        #expect(PCodeRevealEffectRenderer.overdrawMargin(.wordFade, positive) == 6)
+        #expect(PCodeRevealEffectRenderer.overdrawMargin(.wordFade, negative) == 6)
+
+        // `.blurRise` accounts for both blur halo and rise symmetrically, clamping negative blur.
+        #expect(PCodeRevealEffectRenderer.overdrawMargin(.blurRise, positive) == 13)
+        #expect(PCodeRevealEffectRenderer.overdrawMargin(.blurRise, negative) == 13)
+        var negBlur = positive
+        negBlur.blurRadius = -5
+        #expect(PCodeRevealEffectRenderer.overdrawMargin(.blurRise, negBlur) == 6)
+    }
+
+    @Test func revealQueueUpdateFeatherMarginExtendsQueuedInkSweepOnly() {
+        var queue = PCodeRevealQueue()
+        queue.enqueue(itemID: "prose", style: .inkSweep, targetExtent: 100, featherMargin: 48)
+        queue.enqueue(itemID: "code", style: .curtain, targetExtent: 100, featherMargin: 0)
+
+        queue.updateFeatherMargin(108)
+        #expect(queue.entries.first(where: { $0.itemID == "prose" })?.featherMargin == 108)
+        #expect(queue.entries.first(where: { $0.itemID == "code" })?.featherMargin == 0)
     }
 
     @Test @MainActor

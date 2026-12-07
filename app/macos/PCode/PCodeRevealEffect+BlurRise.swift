@@ -52,7 +52,7 @@ extension PCodeRevealEffectRenderer {
         }
 
         // 3. Redraw the band as strips with per-strip blur mix and offset, then fade it.
-        let margin = params.overdrawMargin
+        let margin = overdrawMargin(.blurRise, params)
         let layerRect = CGRect(x: bandStart, y: lineRect.minY - margin,
                                width: clipRight - bandStart, height: lineRect.height + margin * 2)
         let stripCount = max(1, min(16, Int(ceil(layerRect.width / 3))))

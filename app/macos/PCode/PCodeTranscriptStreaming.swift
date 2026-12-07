@@ -182,7 +182,7 @@ struct PCodeRevealQueue {
         /// Current monotonic speed in points/sec.
         var speed: CGFloat
         /// Extra feather distance for `.inkSweep` so the leading feather exits the final line cleanly.
-        let featherMargin: CGFloat
+        var featherMargin: CGFloat
 
         var normalizedProgress: CGFloat {
             let total = max(1, targetExtent)
@@ -209,6 +209,15 @@ struct PCodeRevealQueue {
 
     mutating func reset() {
         entries.removeAll(keepingCapacity: true)
+    }
+
+    /// Update the settle margin on queued `.inkSweep` entries (e.g. when the playground's band
+    /// slider widens mid-stream) so blocks finish animating instead of snapping early.
+    mutating func updateFeatherMargin(_ margin: CGFloat) {
+        let clamped = max(0, margin)
+        for i in entries.indices where entries[i].style == .inkSweep {
+            entries[i].featherMargin = clamped
+        }
     }
 
     mutating func enqueue(itemID: String, style: Style, targetExtent: CGFloat, featherMargin: CGFloat = 48) {

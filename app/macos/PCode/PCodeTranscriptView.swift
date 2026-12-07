@@ -1116,8 +1116,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Speed multiplier applied to both reveal queue and smooth-scroll conveyor (`1.0` live / `4.0` fast replay).
     var streamingSpeedMultiplier: CGFloat = 1.0
     /// How the ink-sweep frontier line is drawn; pushed to each revealing text view.
-    var revealEffect: PCodeRevealEffect = .feather
-    var revealEffectParams = PCodeRevealEffectParams()
+    var revealEffect: PCodeRevealEffect = .feather {
+        didSet {
+            guard revealEffect != oldValue else { return }
+            syncRevealEffectState()
+        }
+    }
+    var revealEffectParams = PCodeRevealEffectParams() {
+        didSet {
+            guard revealEffectParams != oldValue else { return }
+            syncRevealEffectState()
+        }
+    }
+    /// True while at least one settled block is still traversing the reveal queue.
+    var hasActiveReveal: Bool { !revealQueue.isEmpty }
 
     /// True when new streaming content has arrived while the user is scrolled up or away.
     private(set) var hasUnreadStreamingContent: Bool = false
@@ -3767,6 +3779,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard let textView else { return }
         if textView.revealEffect != revealEffect { textView.revealEffect = revealEffect }
         if textView.revealEffectParams != revealEffectParams { textView.revealEffectParams = revealEffectParams }
+    }
+
+    private func syncRevealEffectState() {
+        revealQueue.updateFeatherMargin(PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams))
+        for rowView in mountedViews.values {
+            applyRevealEffect(to: rowView.primaryTextView)
+        }
     }
 
     private func enqueueRevealIfNeeded(for item: PCodeTranscriptItem, estimatedHeight: CGFloat) {

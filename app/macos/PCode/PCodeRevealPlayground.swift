@@ -36,8 +36,14 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
         layout == .compare ? PCodeRevealEffect.allCases : [singleEffect]
     }
 
+    private struct PaneEntry {
+        weak var scrollView: PCodeTranscriptScrollView?
+        weak var doc: PCodeTranscriptDocumentView?
+    }
+
     /// Document views currently on screen, keyed by effect.
-    private var panes: [PCodeRevealEffect: PCodeTranscriptDocumentView] = [:]
+    private var panes: [PCodeRevealEffect: PaneEntry] = [:]
+    private var activeDocs: [PCodeTranscriptDocumentView] { panes.values.compactMap(\.doc) }
     private var tokens: [String] = []
     private var nextToken = 0
     private var tokenCredit: Double = 0
@@ -50,6 +56,10 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
     init() {
         applyEnvironmentOverrides()
         frameMeter.onReport = { [weak self] text in self?.frameStats = text }
+        frameMeter.shouldStayActive = { [weak self] in
+            guard let self else { return false }
+            return self.isStreaming || self.activeDocs.contains(where: \.hasActiveReveal)
+        }
         // Push tunables into every pane as they change.
         Publishers.CombineLatest($params, $revealSpeed)
             .sink { [weak self] params, speed in self?.applySettings(params: params, speed: speed) }
@@ -71,7 +81,11 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
             case "bursty": bursty = value != "0" && value != "false"
             case "speed": if let number { revealSpeed = number }
             case "tps": if let number { tokensPerSecond = number }
-            case "sample": if let number { sampleIndex = Int(number) }
+            case "sample":
+                if let number {
+                    let count = PCodeRevealPlaygroundSamples.all.count
+                    sampleIndex = min(max(0, Int(number)), max(0, count - 1))
+                }
             case "band": if let number { params.featherWidth = CGFloat(number) }
             case "blur": if let number { params.blurRadius = CGFloat(number) }
             case "rise": if let number { params.rise = CGFloat(number) }
@@ -86,8 +100,9 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
         }
     }
 
-    func register(_ doc: PCodeTranscriptDocumentView, for effect: PCodeRevealEffect) {
-        panes[effect] = doc
+    func register(_ scrollView: PCodeTranscriptScrollView, for effect: PCodeRevealEffect) {
+        let doc = scrollView.transcriptDocumentView
+        panes[effect] = PaneEntry(scrollView: scrollView, doc: doc)
         doc.paceMode = .typed
         doc.revealEffect = effect
         doc.revealEffectParams = params
@@ -95,11 +110,17 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
     }
 
     func unregister(_ doc: PCodeTranscriptDocumentView) {
-        panes = panes.filter { $0.value !== doc }
+        panes = panes.filter { $0.value.doc != nil && $0.value.doc !== doc }
+    }
+
+    func refreshPaneActivity() {
+        for entry in panes.values {
+            entry.scrollView?.refreshPaneActiveState()
+        }
     }
 
     private func applySettings(params: PCodeRevealEffectParams, speed: Double) {
-        for doc in panes.values {
+        for doc in activeDocs {
             doc.revealEffectParams = params
             doc.streamingSpeedMultiplier = CGFloat(speed)
         }
@@ -107,13 +128,19 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
 
     func restart() {
         stop()
+        let docs = activeDocs
+        guard !docs.isEmpty else { return }
+        refreshPaneActivity()
+        frameMeter.setPaused(false)
         runID += 1
-        let sample = PCodeRevealPlaygroundSamples.all[sampleIndex % PCodeRevealPlaygroundSamples.all.count]
+        let samples = PCodeRevealPlaygroundSamples.all
+        let clampedIndex = min(max(0, sampleIndex), samples.count - 1)
+        let sample = samples[clampedIndex]
         tokens = Self.tokenize(sample.markdown)
         nextToken = 0
         tokenCredit = 0
         burstHoldUntil = 0
-        for doc in panes.values {
+        for doc in docs {
             doc.setItems([], pinToBottom: true)
             doc.beginStreamingTurn(prompt: sample.prompt, forcePin: true)
             doc.beginStreamingMessage(id: "playground-\(runID)")
@@ -153,11 +180,11 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
         let end = min(tokens.count, nextToken + count)
         let delta = tokens[nextToken..<end].joined()
         nextToken = end
-        for doc in panes.values {
+        for doc in activeDocs {
             doc.appendStreamingDelta(delta)
         }
         if nextToken >= tokens.count {
-            for doc in panes.values {
+            for doc in activeDocs {
                 doc.finishStreamingMessage()
                 doc.finishStreamingTurn(status: .complete)
             }
@@ -201,13 +228,16 @@ final class PCodeRevealPlaygroundModel: ObservableObject {
 @MainActor
 final class PCodeRevealFrameMeter: NSObject {
     var onReport: ((String) -> Void)?
+    /// Queried at the end of each 1s reporting window; when `false`, the display link pauses so
+    /// an idle playground window doesn't spin at 120Hz.
+    var shouldStayActive: (() -> Bool)?
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
     private var intervals: [CFTimeInterval] = []
     private var windowStart: CFTimeInterval = 0
 
     func attach(to view: NSView) {
-        link?.invalidate()
+        detach()
         let l = view.displayLink(target: self, selector: #selector(step(_:)))
         l.add(to: .main, forMode: .common)
         link = l
@@ -216,13 +246,32 @@ final class PCodeRevealFrameMeter: NSObject {
     func detach() {
         link?.invalidate()
         link = nil
+        resetSamples()
+    }
+
+    func setPaused(_ paused: Bool) {
+        if !paused { resetSamples() }
+        link?.isPaused = paused
+    }
+
+    private func resetSamples() {
+        last = 0
+        windowStart = 0
+        intervals.removeAll(keepingCapacity: true)
     }
 
     @objc private func step(_ sender: CADisplayLink) {
         let now = sender.timestamp
         defer { last = now }
         guard last > 0 else { windowStart = now; return }
-        intervals.append(now - last)
+        let dt = now - last
+        // Ignore multi-second pauses (window miniaturized, system sleep, display link resumed).
+        if dt > 1.0 {
+            windowStart = now
+            intervals.removeAll(keepingCapacity: true)
+            return
+        }
+        intervals.append(dt)
         guard now - windowStart >= 1 else { return }
         let avg = intervals.reduce(0, +) / Double(max(1, intervals.count))
         let worst = intervals.max() ?? 0
@@ -231,6 +280,9 @@ final class PCodeRevealFrameMeter: NSObject {
         onReport?(String(format: "%.0f fps · worst %.1f ms · %d long frames/s", 1 / max(avg, 0.0001), worst * 1000, missed))
         intervals.removeAll(keepingCapacity: true)
         windowStart = now
+        if let shouldStayActive, !shouldStayActive() {
+            setPaused(true)
+        }
     }
 }
 
@@ -357,23 +409,33 @@ private struct PCodeRevealPlaygroundPane: NSViewRepresentable {
                 foreground: NSColor(srgbRed: 0.12, green: 0.12, blue: 0.13, alpha: 1))
     }
 
+    final class Coordinator {
+        let model: PCodeRevealPlaygroundModel
+        init(model: PCodeRevealPlaygroundModel) { self.model = model }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(model: model)
+    }
+
     func makeNSView(context: Context) -> PCodeTranscriptScrollView {
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: Self.theme(dark: dark))
         scrollView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        // Every pane follows the bottom regardless of which one has focus.
+        // Every pane follows the bottom regardless of which one has focus (and keeps revealing
+        // when ordered behind other windows during background test launches).
         scrollView.paneActivityProvider = { [weak scrollView] in
-            let onScreen = scrollView?.window?.isVisible ?? false
+            let onScreen = scrollView?.window.map { $0.isVisible && !$0.isMiniaturized } ?? false
             return PCodePaneActivity(isActive: onScreen, isOnScreen: onScreen, isCovered: false)
         }
-        model.register(scrollView.transcriptDocumentView, for: effect)
+        model.register(scrollView, for: effect)
         return scrollView
     }
 
     func updateNSView(_ nsView: PCodeTranscriptScrollView, context: Context) {}
 
-    static func dismantleNSView(_ nsView: PCodeTranscriptScrollView, coordinator: ()) {
+    static func dismantleNSView(_ nsView: PCodeTranscriptScrollView, coordinator: Coordinator) {
         MainActor.assumeIsolated {
-            PCodeRevealPlaygroundWindow.shared.model.unregister(nsView.transcriptDocumentView)
+            coordinator.model.unregister(nsView.transcriptDocumentView)
         }
     }
 }
@@ -397,6 +459,7 @@ final class PCodeRevealPlaygroundWindow: NSObject, NSWindowDelegate {
     func show() {
         if let window {
             present(window)
+            model.refreshPaneActivity()
             return
         }
         let w = NSWindow(
@@ -412,6 +475,7 @@ final class PCodeRevealPlaygroundWindow: NSObject, NSWindowDelegate {
         if let content = w.contentView { model.frameMeter.attach(to: content) }
         window = w
         present(w)
+        model.refreshPaneActivity()
     }
 
     func windowWillClose(_ notification: Notification) {
