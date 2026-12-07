@@ -2935,7 +2935,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     /// The text a collapsed row shows after its name: a shell row's purpose and outcome
     /// (`collapsedShellSubject`), any other call's summary.
     static func collapsedSummary(for call: PCodePeekToolCall) -> String {
-        call.isShellLike && !call.isDelegate ? call.collapsedShellSubject : call.summaryText
+        call.collapsedSummaryText
     }
 
     /// Metadata that rides in the trailing label ahead of the clock, so it never truncates
@@ -2961,23 +2961,31 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     /// Number of lines in the expandable payload (output if present, otherwise multiline summary).
+    /// Excludes a job's trailing `[jN · outcome · elapsed]` status envelope so settled counts
+    /// reflect only what the command printed, and prefers the uncapped `outputLineCount` when
+    /// live command output was clipped for rendering.
     static func expandableLineCount(for call: PCodePeekToolCall) -> Int {
-        func countLines(_ raw: String) -> Int {
-            var s = raw[...]
-            if s.last?.isNewline == true {
-                s = s.dropLast()
-            }
-            guard !s.isEmpty else { return 0 }
-            return s.split(separator: "\n", omittingEmptySubsequences: false).count
+        if let counted = call.outputLineCount {
+            return counted
         }
         if !call.output.isEmpty {
-            return countLines(call.output)
+            let body = call.isShellLike ? PCodePeekToolCall.stripJobEnvelope(call.output) : call.output
+            return Self.countLines(body)
         }
         let summary = call.summaryText
         if summary.contains("\n") {
-            return countLines(summary)
+            return Self.countLines(summary)
         }
         return 0
+    }
+
+    static func countLines(_ raw: String) -> Int {
+        var s = raw[...]
+        if s.last?.isNewline == true {
+            s = s.dropLast()
+        }
+        guard !s.isEmpty else { return 0 }
+        return s.split(separator: "\n", omittingEmptySubsequences: false).count
     }
 
     /// A sub-agent stays visually active while either it or any of its nested calls is running.
@@ -2987,8 +2995,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
     /// The last non-blank line a running shell-like call has printed, bounded for one row;
     /// nil for delegates, background jobs nothing is streaming into (their output is the
-    /// launch result, and their height stays a fixed single line), any other call, before output, or before the call has run long enough to be worth a
-    /// second line (`PCodePeekToolCall.showsLiveOutput`).
+    /// launch result, and their height stays a fixed single line), any other call, before
+    /// output, or before the call has run long enough to be worth a second line
+    /// (`PCodePeekToolCall.showsLiveOutput`).
     static func latestOutputLine(for call: PCodePeekToolCall, now: Date = Date()) -> String? {
         guard call.isRunning, call.isShellLike, !call.isDelegate,
               !call.isBackgroundJob || call.streamsOutput,
@@ -3799,7 +3808,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         switch entry.content {
         case .tool(let call):
             name = call.displayName
-            detail = call.summaryText
+            detail = call.collapsedSummaryText
             elapsed = call.formattedElapsed
         case .diff(let diff):
             name = diff.displayToolName

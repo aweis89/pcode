@@ -295,3 +295,40 @@ def test_result_marker_supersedes_an_earlier_running_event():
     assert job_status("boom\n[j4 · exit 9 · 2.0s]") == ("j4 · exit 9", False)
     assert job_status("[j4 · exit 0 · 2.0s]") == ("", False)
     assert job_status("no marker here") == ("", False)
+
+
+def test_wait_for_job_streams_tail_on_chatty_job(tmp_path):
+    """Waiting on a job that already wrote >16 KB streams its fresh tail instead of freezing."""
+    from types import SimpleNamespace
+
+    from pcode.shell_tools import _EVENT_BUDGET_BYTES, _OutputStream
+
+    log = tmp_path / "out.log"
+    old_lines = [f"old-{i:04d} " + ("x" * 70) for i in range(400)]  # >30 KB
+    log.write_text("\n".join(old_lines) + "\n")
+    job = SimpleNamespace(output_path=log)
+    emitted: list[str] = []
+
+    async def fake_emit(event):
+        emitted.append(event.text)
+
+    ctx = SimpleNamespace(emit=fake_emit)
+
+    async def run():
+        stream = _OutputStream(job, ctx, from_tail=True)
+        assert stream.start_offset > _EVENT_BUDGET_BYTES
+        await stream.drain()
+        # Append fresh live output after wait attaches.
+        with log.open("a") as fh:
+            fh.write("fresh-live-line\n")
+        await stream.drain()
+        joined = "".join(emitted)
+        assert "old-0000" not in joined
+        assert "fresh-live-line" in joined
+        assert not stream.truncated
+
+        # `until_output` (`matching=True`) still starts at byte 0 so it never misses early banners.
+        match_stream = _OutputStream(job, ctx, matching=True, from_tail=True)
+        assert match_stream.start_offset == 0
+
+    asyncio.run(run())

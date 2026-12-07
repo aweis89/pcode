@@ -289,7 +289,7 @@ struct PCodeTranscriptItem: Identifiable {
         case .table(let table):
             return table.plainText
         case .tool(let call, _):
-            let summary = call.summaryText
+            let summary = call.collapsedSummaryText
             return summary.isEmpty ? call.displayName : "\(call.displayName) \(summary)"
         case .toolGroup(let group):
             return group.plainSummaryText

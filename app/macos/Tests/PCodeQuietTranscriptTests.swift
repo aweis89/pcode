@@ -528,7 +528,8 @@ extension PCodeTranscriptTests {
             #expect(!row.isRunning)
             let text = PCodeToolCardView.attributedText(for: row, isExpanded: false, typography: snap, theme: theme)
             #expect(text.string == "$ building app")
-            #expect(PCodeToolCardView.trailingMetaText(for: row, isExpanded: false) == "j13 · 3 lines")
+            // The `[j13 · exit 0 · 4s]` marker line is excluded from the settled count.
+            #expect(PCodeToolCardView.trailingMetaText(for: row, isExpanded: false) == "j13 · 2 lines")
         } else {
             Issue.record("Expected launch row")
         }
@@ -537,6 +538,127 @@ extension PCodeTranscriptTests {
         // A wait on a job with no running row (already settled) keeps its own row.
         reducer.apply(.toolStarted(callID: "w2", parentCallID: "", name: "wait_for_job", detail: "j13", command: "make build", purpose: "building app"), reveal: false)
         #expect(doc.indexOfItem(id: "call-w2") != nil)
+    }
+
+    @Test @MainActor func jobWaitFoldGuardsEdgeCases() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        func launch(callID: String, jobID: String, purpose: String) {
+            reducer.apply(.toolStarted(callID: callID, parentCallID: "", name: "shell", detail: "\(purpose) · cmd", command: "cmd", purpose: purpose), reveal: false)
+            reducer.apply(.toolSummary(
+                callID: callID, parentCallID: "", name: "shell",
+                detail: "\(purpose) · cmd → \(jobID) · still running", command: "cmd",
+                failed: false, elapsedSeconds: 0.01, error: "",
+                result: "[\(jobID) · running · pid 10 · 1ms]", isBackgroundJob: true), reveal: false)
+        }
+        func toolCall(_ id: String) -> PCodePeekToolCall? {
+            guard let idx = doc.indexOfItem(id: "call-\(id)"), case .tool(let call, _) = doc.items[idx].payload else { return nil }
+            return call
+        }
+
+        // 1. Cancelled turn mid-wait clears fold state and resets `streamsOutput` to false.
+        reducer.apply(.turnStarted(prompt: "Turn 1", isSide: false, runID: "r1"), reveal: false)
+        launch(callID: "bg1", jobID: "j1", purpose: "build")
+        // Early `ToolStarted` without job id does not flash a row before the named one folds.
+        reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "wait_for_job", detail: "", command: "", purpose: ""), reveal: false)
+        #expect(doc.indexOfItem(id: "call-w1") == nil)
+        reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "wait_for_job", detail: "j1", command: "cmd", purpose: "build"), reveal: false)
+        #expect(doc.indexOfItem(id: "call-w1") == nil)
+        // More than `maxCommandOutputLines` lines reports the real uncapped count in trailing meta.
+        let bigStream = (1...120).map { "step \($0)" }.joined(separator: "\n")
+        reducer.apply(.commandOutput(callID: "w1", command: "cmd", output: bigStream), reveal: false)
+        #expect(toolCall("bg1")?.streamsOutput == true)
+        #expect(toolCall("bg1").flatMap { PCodeToolCardView.trailingMetaText(for: $0, isExpanded: false) } == "j1 · 120 lines")
+        // Interrupting the turn before w1 gets its summary quiets bg1 back to one line.
+        reducer.apply(.turnEnded(status: .cancelled), reveal: false)
+        #expect(toolCall("bg1")?.isRunning == true)
+        #expect(toolCall("bg1")?.streamsOutput == false)
+
+        // 2. Cross-turn wait does NOT fold into turn 1's launch row; it draws at the tail.
+        reducer.apply(.turnStarted(prompt: "Turn 2", isSide: false, runID: "r2"), reveal: false)
+        reducer.apply(.toolStarted(callID: "w2", parentCallID: "", name: "wait_for_job", detail: "j1", command: "cmd", purpose: "build"), reveal: false)
+        #expect(doc.indexOfItem(id: "call-w2") != nil)
+        #expect(toolCall("bg1")?.streamsOutput == false)
+        reducer.apply(.toolSummary(callID: "w2", parentCallID: "", name: "wait_for_job", detail: "j1 · exit 0", command: "cmd", failed: false, elapsedSeconds: 1, error: "", result: "[j1 · exit 0 · 1s]", isBackgroundJob: false, exitCode: 0, outcome: "success"), reveal: false)
+        reducer.apply(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "build → j1 · exit 0", command: "cmd", failed: false, elapsedSeconds: 5, error: "", result: "[j1 · exit 0 · 5s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+
+        // 3. Exit 127 / signal death (`failed: true`, `outcome: "success"`) does not create a duplicate row;
+        //    an actual helper error (`outcome: "error"`) DOES show its own row.
+        reducer.apply(.turnStarted(prompt: "Turn 3", isSide: false, runID: "r3"), reveal: false)
+        launch(callID: "bg2", jobID: "j2", purpose: "missing bin")
+        reducer.apply(.toolStarted(callID: "w3", parentCallID: "", name: "wait_for_job", detail: "j2", command: "nope", purpose: "missing bin"), reveal: false)
+        reducer.apply(.toolSummary(
+            callID: "w3", parentCallID: "", name: "wait_for_job", detail: "j2 · exit 127", command: "nope",
+            failed: true, elapsedSeconds: 0.2, error: "exit 127", result: "[j2 · exit 127 · 0.2s]",
+            isBackgroundJob: false, exitCode: 127, outcome: "success", purpose: "missing bin"), reveal: false)
+        #expect(doc.indexOfItem(id: "call-w3") == nil)
+        reducer.apply(.toolSummary(
+            callID: "", parentCallID: "", name: "shell", detail: "missing bin → j2 · exit 127", command: "nope",
+            failed: true, elapsedSeconds: 0.2, error: "", result: "[j2 · exit 127 · 0.2s]",
+            isBackgroundJob: true, exitCode: 127, isJobFinished: true), reveal: false)
+        #expect(toolCall("bg2")?.isRunning == false)
+        #expect(toolCall("bg2")?.exitCode == 127)
+
+        // 4. Two concurrent waits keep `streamsOutput` true until both finish, and `job_output`
+        //    on a running job folds without adding a row.
+        launch(callID: "bg3", jobID: "j3", purpose: "concurrent")
+        reducer.apply(.toolStarted(callID: "jo1", parentCallID: "", name: "job_output", detail: "j3", command: "cmd", purpose: "concurrent"), reveal: false)
+        reducer.apply(.toolSummary(callID: "jo1", parentCallID: "", name: "job_output", detail: "j3 · still running", command: "cmd", failed: false, elapsedSeconds: 0.01, error: "", result: "[j3 · running · pid 10 · 1s]", isBackgroundJob: false, outcome: "success"), reveal: false)
+        #expect(doc.indexOfItem(id: "call-jo1") == nil)
+        #expect(toolCall("bg3")?.streamsOutput == false)
+
+        reducer.apply(.toolStarted(callID: "wc1", parentCallID: "", name: "wait_for_job", detail: "j3", command: "cmd", purpose: "concurrent"), reveal: false)
+        reducer.apply(.toolStarted(callID: "wc2", parentCallID: "", name: "wait_for_job", detail: "j3", command: "cmd", purpose: "concurrent"), reveal: false)
+        reducer.apply(.commandOutput(callID: "wc1", command: "cmd", output: "tick 1"), reveal: false)
+        #expect(toolCall("bg3")?.streamsOutput == true)
+        reducer.apply(.toolSummary(callID: "wc1", parentCallID: "", name: "wait_for_job", detail: "j3 · still running", command: "cmd", failed: false, elapsedSeconds: 1, error: "", result: "[j3 · running · pid 10 · 1s]", isBackgroundJob: false, outcome: "success"), reveal: false)
+        #expect(toolCall("bg3")?.streamsOutput == true)
+        // Watched stream (`job:j3`) updates output without disrupting the active wait.
+        reducer.apply(.commandOutput(callID: "job:j3", command: "cmd", output: "tick 2"), reveal: false)
+        #expect(toolCall("bg3")?.streamsOutput == true)
+        // `JobFinished` arriving BEFORE wc2's summary settles bg3 and drops wc2's late stream/summary.
+        reducer.apply(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "concurrent → j3 · exit 0", command: "cmd", failed: false, elapsedSeconds: 2, error: "", result: "tick 2\n[j3 · exit 0 · 2s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true), reveal: false)
+        reducer.apply(.commandOutput(callID: "wc2", command: "cmd", output: "stale"), reveal: false)
+        reducer.apply(.toolSummary(callID: "wc2", parentCallID: "", name: "wait_for_job", detail: "j3 · exit 0", command: "cmd", failed: false, elapsedSeconds: 2, error: "", result: "tick 2\n[j3 · exit 0 · 2s]", isBackgroundJob: false, exitCode: 0, outcome: "success"), reveal: false)
+        #expect(doc.indexOfItem(id: "call-wc1") == nil)
+        #expect(doc.indexOfItem(id: "call-wc2") == nil)
+        #expect(toolCall("bg3")?.isRunning == false)
+        #expect(toolCall("bg3")?.output == "tick 2\n[j3 · exit 0 · 2s]")
+
+        // 5. Nested sub-agent wait (`parentCallID` non-empty) never folds into a main-session job.
+        launch(callID: "bg4", jobID: "j4", purpose: "main job")
+        reducer.apply(.toolStarted(callID: "del1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", purpose: ""), reveal: false)
+        reducer.apply(.toolStarted(callID: "nw1", parentCallID: "del1", name: "wait_for_job", detail: "j4", command: "sub", purpose: "sub wait"), reveal: false)
+        doc.toggleExpansionForAccessibility(id: "call-del1")
+        #expect(doc.indexOfItem(id: "call-nw1") != nil)
+
+        // 6. Wait far below its launch row (> `jobWaitFoldReach` items down) stays unfolded at the tail.
+        for i in 1...(PCodeTranscriptEventReducer.jobWaitFoldReach + 1) {
+            reducer.apply(.toolSummary(callID: "pad\(i)", parentCallID: "", name: "read_file", detail: "f\(i).swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        }
+        reducer.apply(.toolStarted(callID: "wfar", parentCallID: "", name: "wait_for_job", detail: "j4", command: "cmd", purpose: "main job"), reveal: false)
+        #expect(doc.indexOfItem(id: "call-wfar") != nil)
+
+        // 7. History replay folds identically to live events.
+        reducer.apply(.history([
+            .turnStarted(prompt: "Replay", isSide: false, runID: "rh"),
+            .toolStarted(callID: "hbg", parentCallID: "", name: "shell", detail: "build · make", command: "make", purpose: "build"),
+            .toolSummary(callID: "hbg", parentCallID: "", name: "shell", detail: "build · make → j9 · still running", command: "make", failed: false, elapsedSeconds: 0.01, error: "", result: "[j9 · running · pid 99 · 1ms]", isBackgroundJob: true),
+            .toolStarted(callID: "hw", parentCallID: "", name: "wait_for_job", detail: "j9", command: "make", purpose: "build"),
+            .toolSummary(callID: "hw", parentCallID: "", name: "wait_for_job", detail: "j9 · exit 0", command: "make", failed: false, elapsedSeconds: 3, error: "", result: "done\n[j9 · exit 0 · 3s]", isBackgroundJob: false, exitCode: 0, outcome: "success"),
+            .toolSummary(callID: "", parentCallID: "", name: "shell", detail: "build → j9 · exit 0", command: "make", failed: false, elapsedSeconds: 3, error: "", result: "done\n[j9 · exit 0 · 3s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true),
+            .turnEnded(status: .complete),
+        ]), reveal: false)
+        #expect(doc.indexOfItem(id: "call-hw") == nil)
+        #expect(doc.items.filter { $0.kind == .tool }.count == 1)
+        #expect(toolCall("hbg")?.isRunning == false)
     }
 
     @Test @MainActor func settledNestedToolGroupIsQuietWithConstantRowHeight() {

@@ -346,7 +346,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             let isJobFinished,
             let rawToolKind,
             let rawMCPServer,
-            let rawMCPTool
+            let rawMCPTool,
+            _,
+            _
         ):
             let isTracked = !callID.isEmpty && recordsByID[callID] != nil
             let classified = Self.classifyActivityTool(

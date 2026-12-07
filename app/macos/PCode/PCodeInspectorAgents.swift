@@ -437,6 +437,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             _,
             _,
             _,
+            _,
+            _,
             _
         ):
             var changed = false

@@ -50,6 +50,10 @@ _POLL_INTERVAL = 0.05
 # Bounds the events one wait emits into the live preview, matching the
 # model-visible tail so "capped" means the same thing in both places.
 _EVENT_BUDGET_BYTES = OUTPUT_TAIL_BYTES
+# When `wait_for_job` attaches to a job that has already printed a lot, start
+# near the tail instead of byte 0 so the live preview shows fresh output rather
+# than spending its whole budget on old lines and freezing.
+_TAIL_START_BYTES = _EVENT_BUDGET_BYTES // 4
 # `until_output` keeps reading past the preview budget, but not without end.
 _MATCH_READ_BYTES = 1_048_576
 # What it matches against: a readiness banner is a line, not a log.
@@ -205,7 +209,13 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 tool_call_id=ctx.tool_call_id, command=job.command, pid=job.supervisor_pid
             )
         )
-        return await self._wait(ctx, job, timeout=self._wait_seconds(timeout), match=pattern)
+        return await self._wait(
+            ctx,
+            job,
+            timeout=self._wait_seconds(timeout),
+            match=pattern,
+            from_tail=pattern is None,
+        )
 
     @recoverable
     async def job_output(self, job_id: str) -> str:
@@ -258,6 +268,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         *,
         timeout: float,
         match: re.Pattern[str] | None = None,
+        from_tail: bool = False,
     ) -> str:
         """Stream the job's log until it exits, matches, times out, or is abandoned.
 
@@ -267,7 +278,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         policy lives on the registry because the app knows which one happened
         and this coroutine does not.
         """
-        stream = _OutputStream(job, ctx, matching=match is not None)
+        stream = _OutputStream(job, ctx, matching=match is not None, from_tail=from_tail)
         matched = False
         released = False
         generation = self._jobs.release_generation
@@ -401,30 +412,56 @@ class _OutputStream:
     a stream nobody is still watching.
     """
 
-    def __init__(self, job: Job, ctx: RunContext[Any], *, matching: bool = False) -> None:
+    def __init__(
+        self,
+        job: Job,
+        ctx: RunContext[Any],
+        *,
+        matching: bool = False,
+        from_tail: bool = False,
+    ) -> None:
         self.job = job
         self.ctx = ctx
         self.matching = matching
-        self.offset = 0
+        self.start_offset = self._tail_offset(job) if (from_tail and not matching) else 0
+        self.offset = self.start_offset
         self.matchable = ""
         self.truncated = False
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
+    @staticmethod
+    def _tail_offset(job: Job) -> int:
+        try:
+            size = job.output_path.stat().st_size
+            if size <= _TAIL_START_BYTES:
+                return 0
+            start = size - _TAIL_START_BYTES
+            with job.output_path.open("rb") as source:
+                source.seek(start)
+                # Advance past the first newline so we never split a UTF-8 sequence or line.
+                head = source.read(_TAIL_START_BYTES)
+            nl = head.find(b"\n")
+            return start + nl + 1 if nl != -1 else size
+        except OSError:
+            return 0
+
     async def emit(self) -> bool:
         budget = _MATCH_READ_BYTES if self.matching else _EVENT_BUDGET_BYTES
-        if self.offset >= budget:
+        emitted = self.offset - self.start_offset
+        if emitted >= budget:
             self.truncated = True
             return False
         # Never read across the preview boundary, so a chunk is either wholly
         # showable or wholly beyond it and the decoder stays in step.
-        limit = _EVENT_BUDGET_BYTES if self.offset < _EVENT_BUDGET_BYTES else budget
+        cap = _EVENT_BUDGET_BYTES if emitted < _EVENT_BUDGET_BYTES else budget
+        limit = self.start_offset + cap
         try:
             with self.job.output_path.open("rb") as source:
                 source.seek(self.offset)
                 chunk = source.read(limit - self.offset)
         except OSError:
             return False
-        showable = self.offset < _EVENT_BUDGET_BYTES
+        showable = emitted < _EVENT_BUDGET_BYTES
         self.offset += len(chunk)
         if not chunk:
             return False

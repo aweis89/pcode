@@ -365,7 +365,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
         switch event {
         case .toolStarted(_, _, let name, let detail, _, _, _, _, _, _, _, _, _, _):
             handlePossibleReadFileTool(name: name, detail: detail, allowAutoFollow: !isHistoryReplay)
-        case .toolSummary(_, _, let name, let detail, _, _, _, _, _, _, _, _, _, _, _):
+        case .toolSummary(_, _, let name, let detail, _, _, _, _, _, _, _, _, _, _, _, _, _):
             handlePossibleReadFileTool(name: name, detail: detail, allowAutoFollow: false)
             if !isHistoryReplay {
                 recheckActiveFileOnDisk()

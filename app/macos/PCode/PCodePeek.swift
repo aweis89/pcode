@@ -135,6 +135,12 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// rather than the launch call's own result, so its newest line is worth showing under
     /// the header while the model waits on it.
     let streamsOutput: Bool
+    /// The background job id this row refers to (`"j7"`), parsed once at construction so
+    /// layout does not re-run regexes or scan `output`. Nil for non-job calls.
+    let jobID: String?
+    /// Real line count of a live `CommandOutput` snapshot before `capTailLines` clipped
+    /// `output` to the tail window, so the trailing label never stalls at the cap.
+    let outputLineCount: Int?
 
     init(
         id: Int,
@@ -152,7 +158,9 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         purpose: String = "",
         toolKind: String = "",
         nestedSummary: PCodeDelegateNestedSummary? = nil,
-        streamsOutput: Bool = false
+        streamsOutput: Bool = false,
+        jobID: String? = nil,
+        outputLineCount: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -170,6 +178,9 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         self.toolKind = toolKind
         self.nestedSummary = nestedSummary
         self.streamsOutput = streamsOutput
+        self.jobID = jobID ?? Self.resolveJobID(
+            name: name, detail: detail, output: output, isBackgroundJob: isBackgroundJob)
+        self.outputLineCount = outputLineCount
     }
 
     func withNestedSummary(_ summary: PCodeDelegateNestedSummary?) -> PCodePeekToolCall {
@@ -189,7 +200,9 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             purpose: purpose,
             toolKind: toolKind,
             nestedSummary: summary,
-            streamsOutput: streamsOutput)
+            streamsOutput: streamsOutput,
+            jobID: jobID,
+            outputLineCount: outputLineCount)
     }
 
     func withStreamsOutput(_ streams: Bool) -> PCodePeekToolCall {
@@ -209,7 +222,9 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             purpose: purpose,
             toolKind: toolKind,
             nestedSummary: nestedSummary,
-            streamsOutput: streams)
+            streamsOutput: streams,
+            jobID: jobID,
+            outputLineCount: outputLineCount)
     }
 
     /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
@@ -231,7 +246,9 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             purpose: purpose,
             toolKind: toolKind,
             nestedSummary: nestedSummary,
-            streamsOutput: streamsOutput)
+            streamsOutput: streamsOutput,
+            jobID: jobID,
+            outputLineCount: outputLineCount)
     }
 
     /// A running call that already has its final duration: it finished, and is only still
@@ -315,20 +332,6 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         return nil
     }
 
-    /// Short inline tag identifying an async job wait (e.g. `"async · j2"`, `"async · j2 · exit 2"`).
-    /// Sanitized to a single bounded line so multi-line errors cannot break a collapsed pill
-    /// or overflow the expanded header's tap area.
-    var asyncBadgeText: String? {
-        guard isJobWait else { return nil }
-        let firstLine = detail
-            .components(separatedBy: .newlines)
-            .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-        guard !firstLine.isEmpty else { return "async" }
-        let capped = firstLine.count > 48 ? String(firstLine.prefix(48)) + "…" : firstLine
-        return "async · \(capped)"
-    }
-
     /// Purpose and command for a job wait, mirroring foreground `shell` rows (`"<purpose> · <command>"`).
     var jobSubjectText: String {
         if !purpose.isEmpty && !command.isEmpty {
@@ -339,6 +342,9 @@ struct PCodePeekToolCall: Identifiable, Equatable {
 
     private static let detailJobIDRegex = try? NSRegularExpression(pattern: #"→\s*(j\d+)\b"#)
     private static let bareJobIDRegex = try? NSRegularExpression(pattern: #"^(j\d+)\b"#)
+    private static let jobEnvelopeMarkerRegex = try? NSRegularExpression(
+        pattern: #"(?m)^\[j\d+ · (?:running|stopped|exit -?\d+) · [^\]]*\]"#
+    )
 
     private static func firstCapture(_ regex: NSRegularExpression?, in text: String) -> String? {
         guard let regex, !text.isEmpty else { return nil }
@@ -349,15 +355,52 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         return ns.substring(with: match.range(at: 1))
     }
 
-    /// The background job this row is about (`"j7"`): the id a wait names, or the one a
-    /// background launch handed back. Nil for any other call.
-    var jobID: String? {
-        if isJobWait {
-            return Self.firstCapture(Self.bareJobIDRegex, in: detail.trimmingCharacters(in: .whitespaces))
+    /// Extracts a job id (`"j7"`) from a tool detail containing `"→ j7"`.
+    static func extractDetailJobID(_ detail: String) -> String? {
+        firstCapture(detailJobIDRegex, in: detail)
+    }
+
+    /// Strips the trailing `[jN · outcome · elapsed]` control envelope (and any guidance or
+    /// truncation footer lines below it) from a job tool's output so line counts reflect only
+    /// what the command printed.
+    static func stripJobEnvelope(_ output: String) -> String {
+        guard let regex = jobEnvelopeMarkerRegex, !output.isEmpty else { return output }
+        let ns = output as NSString
+        guard let last = regex.matches(in: output, range: NSRange(location: 0, length: ns.length)).last
+        else { return output }
+        var prefix = ns.substring(to: last.range.location)
+        while prefix.last?.isNewline == true {
+            prefix.removeLast()
+        }
+        return prefix
+    }
+
+    private static func resolveJobID(
+        name: String,
+        detail: String,
+        output: String,
+        isBackgroundJob: Bool
+    ) -> String? {
+        if name.lowercased() == "wait_for_job" {
+            return firstCapture(bareJobIDRegex, in: detail.trimmingCharacters(in: .whitespaces))
         }
         guard isBackgroundJob else { return nil }
-        return Self.firstCapture(Self.detailJobIDRegex, in: detail)
+        return extractDetailJobID(detail)
             ?? PCodeInspectorCommandsStore.lastJobMarker(in: output)?.id
+    }
+
+    /// Range of the `" → "` that introduces a shell detail's outcome suffix, ignoring any
+    /// `" → "` inside `command` itself.
+    private func outcomeArrowRange(in detail: String) -> Range<String.Index>? {
+        let arrow = " → "
+        // A running foreground shell's detail is just its subject/command, never an outcome.
+        if isRunning && !isBackgroundJob && !isJobWait {
+            return nil
+        }
+        if !command.isEmpty, let cmdRange = detail.range(of: command) {
+            return detail.range(of: arrow, range: cmdRange.upperBound..<detail.endIndex)
+        }
+        return detail.range(of: arrow, options: .backwards)
     }
 
     /// A collapsed shell row's text: what it is doing (the stated purpose, else the
@@ -371,12 +414,28 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         if isJobWait {
             head = purpose.isEmpty ? command : purpose
             outcome = detail.trimmingCharacters(in: .whitespaces)
-        } else if let split = detail.range(of: arrow, options: .backwards) {
+        } else if let split = outcomeArrowRange(in: detail) {
             head = purpose.isEmpty ? String(detail[..<split.lowerBound]) : purpose
             outcome = String(detail[split.upperBound...])
+        } else if failed && !purpose.isEmpty && !detail.isEmpty
+            && detail != purpose
+            && detail != command
+            && !detail.hasPrefix(purpose + " · ")
+        {
+            // A failed call whose detail was replaced with its bare error (`mergedDetail = error`):
+            // keep both the purpose and the reason visible when collapsed.
+            head = purpose
+            outcome = detail
         } else {
             head = purpose.isEmpty ? (detail.isEmpty ? command : detail) : purpose
             outcome = ""
+        }
+        // Keep outcome to a single bounded line so multi-line errors cannot break collapsed rows.
+        if outcome.contains("\n") || outcome.contains("\r") {
+            outcome = outcome
+                .components(separatedBy: .newlines)
+                .first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })?
+                .trimmingCharacters(in: .whitespaces) ?? ""
         }
         if let id = jobID ?? Self.firstCapture(Self.bareJobIDRegex, in: outcome), outcome.hasPrefix(id) {
             outcome = String(outcome.dropFirst(id.count))
@@ -386,16 +445,31 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         if outcome.hasPrefix("→") {
             outcome = String(outcome.dropFirst()).trimmingCharacters(in: .whitespaces)
         }
-        // A clean exit is the absence of a status glyph; only news reads here.
-        if outcome == "still running" || outcome == "exit 0" { outcome = "" }
+        // A clean exit is the absence of a status glyph, and "still running" is the spinner's
+        // to tell (with or without a "preview capped" note); only news reads here.
+        if outcome == "still running"
+            || outcome == "still running · preview capped"
+            || outcome == "exit 0"
+            || outcome == "exit 0 · preview capped"
+        {
+            outcome = ""
+        }
+        if outcome.count > 80 {
+            outcome = String(outcome.prefix(80)) + "…"
+        }
         if head.isEmpty { return outcome }
         return outcome.isEmpty ? head : head + arrow + outcome
     }
 
+    /// Single collapsed-line summary shared by tool cards, plain-text copy, nested tickers,
+    /// and group window rows.
+    var collapsedSummaryText: String {
+        isShellLike && !isDelegate ? collapsedShellSubject : summaryText
+    }
+
     var summaryText: String {
         if isJobWait {
-            let parts = [asyncBadgeText, jobSubjectText.isEmpty ? nil : jobSubjectText].compactMap { $0 }
-            return parts.joined(separator: " · ")
+            return jobSubjectText.isEmpty ? detail : jobSubjectText
         }
         if !detail.isEmpty { return detail }
         if !command.isEmpty { return command }

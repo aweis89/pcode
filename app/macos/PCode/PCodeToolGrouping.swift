@@ -475,7 +475,7 @@ enum PCodeToolGrouper {
         switch item.payload {
         case .tool(let call, _):
             name = call.displayName
-            detail = call.summaryText
+            detail = call.collapsedSummaryText
         case .diff(let diff, _):
             name = diff.displayToolName
             detail = PCodeDiffCardView.summaryLine(for: diff)

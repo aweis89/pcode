@@ -2041,7 +2041,9 @@ struct PCodeTranscriptTests {
         reducer.apply(.commandOutput(callID: "w1", command: "pytest", output: "1 passed"), reveal: true)
         if let idx = doc.indexOfItem(id: "call-w1"), case .tool(let streaming, _) = doc.items[idx].payload {
             #expect(streaming.purpose == "run suite")
-            #expect(streaming.summaryText == "async · j4 · run suite · pytest")
+            #expect(streaming.summaryText == "run suite · pytest")
+            #expect(streaming.collapsedSummaryText == "run suite")
+            #expect(streaming.jobID == "j4")
         } else {
             Issue.record("Expected streaming wait_for_job item")
         }
@@ -2053,24 +2055,88 @@ struct PCodeTranscriptTests {
             #expect(!settled.isRunning)
             #expect(settled.purpose == "run suite")
             #expect(settled.command == "pytest")
-            #expect(settled.summaryText == "async · j4 · exit 2 · run suite · pytest")
+            #expect(settled.summaryText == "run suite · pytest")
+            #expect(settled.collapsedSummaryText == "run suite → exit 2")
         } else {
             Issue.record("Expected settled wait_for_job item")
         }
 
-        // Multi-line or very long error details stay single-line and bounded in the inline badge.
+        // Multi-line or very long error details stay single-line and bounded when collapsed.
         let multilineErr = PCodePeekToolCall(
             id: 3, name: "wait_for_job",
-            detail: "j5 → Failed · " + String(repeating: "x", count: 60) + "\nsecond line",
+            detail: "j5 → Failed · " + String(repeating: "x", count: 100) + "\nsecond line",
             failed: true, elapsedSeconds: 1.0, command: "make test")
-        #expect(multilineErr.asyncBadgeText?.contains("\n") == false)
-        #expect((multilineErr.asyncBadgeText?.count ?? 0) <= "async · ".count + 49)
+        #expect(!multilineErr.collapsedShellSubject.contains("\n"))
         #expect(multilineErr.collapsedShellSubject.hasPrefix("make test → Failed · xxx"))
+        #expect(multilineErr.collapsedShellSubject.hasSuffix("…"))
 
-        // A job the runtime could not name still says which one is waited on.
+        // A job the runtime could not name still exposes its job id in the trailing column.
         let unknown = PCodePeekToolCall(
             id: 2, name: "wait_for_job", detail: "j9", failed: false, elapsedSeconds: nil, command: "")
-        #expect(unknown.summaryText == "async · j9")
+        #expect(unknown.summaryText == "j9")
+        #expect(unknown.jobID == "j9")
+    }
+
+    @Test @MainActor func collapsedShellSubjectAndSurfacesHandleEdgeCases() {
+        // 1. "still running · preview capped" drops the redundant running/cap status.
+        let capped = PCodePeekToolCall(
+            id: 1, name: "shell",
+            detail: "compile app · make app → j7 · still running · preview capped",
+            failed: false, elapsedSeconds: nil, command: "make app",
+            isRunning: true, isBackgroundJob: true, purpose: "compile app")
+        #expect(capped.collapsedShellSubject == "compile app")
+        #expect(capped.jobID == "j7")
+
+        // 2. A command containing " → " with a purpose is not mis-split as an outcome.
+        let arrowCmd = PCodePeekToolCall(
+            id: 2, name: "shell",
+            detail: "echo 'a → b'",
+            failed: false, elapsedSeconds: 0.4, command: "echo 'a → b'",
+            purpose: "print arrow")
+        #expect(arrowCmd.collapsedShellSubject == "print arrow")
+
+        let arrowCmdWithOutcome = PCodePeekToolCall(
+            id: 3, name: "shell",
+            detail: "print arrow · echo 'a → b' → exit 1",
+            failed: false, elapsedSeconds: 0.4, command: "echo 'a → b'",
+            exitCode: 1, purpose: "print arrow")
+        #expect(arrowCmdWithOutcome.collapsedShellSubject == "print arrow → exit 1")
+
+        // 3. A failed row whose detail was replaced with a bare error keeps both purpose and reason.
+        let bareError = PCodePeekToolCall(
+            id: 4, name: "shell",
+            detail: "Permission denied",
+            failed: true, elapsedSeconds: 0.1, command: "sudo rm -rf /tmp/x",
+            purpose: "clean temp")
+        #expect(bareError.collapsedShellSubject == "clean temp → Permission denied")
+
+        // 4. Settled line count excludes the `[jN · exit ...]` status marker envelope.
+        let silentExit = PCodePeekToolCall(
+            id: 5, name: "shell",
+            detail: "build → j8 · exit 0",
+            failed: false, elapsedSeconds: 2.0, command: "make build",
+            output: "[j8 · exit 0 · 2.0s]",
+            isBackgroundJob: true, exitCode: 0, purpose: "build")
+        #expect(PCodeToolCardView.expandableLineCount(for: silentExit) == 0)
+        #expect(PCodeToolCardView.trailingMetaText(for: silentExit, isExpanded: false) == "j8")
+
+        let twoLinesWithMarker = PCodePeekToolCall(
+            id: 6, name: "shell",
+            detail: "build → j8 · exit 0",
+            failed: false, elapsedSeconds: 2.0, command: "make build",
+            output: "line 1\nline 2\n[j8 · exit 0 · 2.0s]\nEarlier output was dropped; the full log is at /tmp/j8.log",
+            isBackgroundJob: true, exitCode: 0, purpose: "build")
+        #expect(PCodeToolCardView.expandableLineCount(for: twoLinesWithMarker) == 2)
+        #expect(PCodeToolCardView.trailingMetaText(for: twoLinesWithMarker, isExpanded: false) == "j8 · 2 lines")
+
+        // 5. Secondary renderers (plainText, nestedTicker, entryLine) share `collapsedSummaryText`.
+        let item = PCodeTranscriptItem(id: "c1", payload: .tool(capped, isExpanded: false))
+        #expect(item.plainText == "$ compile app")
+        #expect(PCodeToolGrouper.nestedTicker(for: item) == "$ compile app")
+        let entry = PCodeToolGroupEntry(id: "c1", content: .tool(capped), depth: 1)
+        let line = PCodeToolGroupCardView.entryLine(entry)
+        #expect(line.name == "$")
+        #expect(line.detail == "compile app")
     }
 
     @Test @MainActor func toolCardShowsCompactLineCountAndBottomCollapseWhenExpanded() {
@@ -3460,7 +3526,7 @@ struct PCodeTranscriptTests {
         let records = try #require(
             JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: Any]])
         func decoded(_ key: String, kind: String = "ToolSummary") -> (failed: Bool, exitCode: Int?)? {
-            guard case .toolSummary(_, _, _, _, _, let failed, _, _, _, _, let exitCode, _, _, _, _)? =
+            guard case .toolSummary(_, _, _, _, _, let failed, _, _, _, _, let exitCode, _, _, _, _, _, _)? =
                 PCodeHostEventDecoder.decodeRuntimeEvent(kind: kind, fields: records[key] ?? [:])
             else { return nil }
             return (failed, exitCode)
@@ -6250,6 +6316,24 @@ struct PCodeTranscriptTests {
         let needed = ceil(("100m5s" as NSString).size(withAttributes: [.font: header.durationFont]).width)
         #expect(card.elapsedLabel.frame.width >= needed)
         #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + header.hugTrailingPad)) < 0.5)
+
+        // Trailing metadata (`j7 · 5 lines`) survives live clock ticks and width growth.
+        let jobCall = PCodePeekToolCall(
+            id: 2, name: "shell", detail: "build · make → j7 · still running",
+            failed: false, elapsedSeconds: nil, command: "make",
+            output: "a\nb\nc\nd\ne", isRunning: true, startedAt: started,
+            isBackgroundJob: true, purpose: "build", streamsOutput: true)
+        let jobCard = PCodeToolCardView()
+        _ = jobCard.configure(
+            call: jobCall, isExpanded: false,
+            attributedText: PCodeToolCardView.attributedText(for: jobCall, isExpanded: false, typography: snap, theme: theme),
+            width: 520, theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
+        jobCard.updateLiveElapsed(now: started.addingTimeInterval(7))
+        #expect(jobCard.elapsedLabel.stringValue == "j7 · 5 lines · 7.0s")
+        let narrowWidth = jobCard.elapsedLabel.frame.width
+        jobCard.updateLiveElapsed(now: started.addingTimeInterval(754))
+        #expect(jobCard.elapsedLabel.stringValue == "j7 · 5 lines · 12m34s")
+        #expect(jobCard.elapsedLabel.frame.width > narrowWidth)
     }
 
     @Test @MainActor func runningRowWithALiveLineHighlightsBothLines() {
