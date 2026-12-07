@@ -9321,6 +9321,10 @@ private struct PCodeSidebarView: View {
     }
 
     /// The context and … menu of any session row.
+    ///
+    /// The right-click menu is built with the row body, which is skipped while the row's
+    /// `PCodeSidebarRowProps` are equal: any workspace state read here to decide what the
+    /// menu shows must also be in `PCodeSidebarRowProps.State`, or the menu goes stale.
     @ViewBuilder private func rowMenu(_ row: PCodeSidebarRow) -> some View {
         switch row {
         case .pane(let pane): openMenu(pane)

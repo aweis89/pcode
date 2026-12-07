@@ -113,6 +113,17 @@ struct PCodeSidebarRowPropsTests {
             subtitle: PCodeWorkspace.sessionSubtitle(
                 folderName: nil, worktreeName: info.worktreeName, updatedDate: hosted.updatedDate, now: now),
             ageText: PCodeWorkspace.relativeTime(hosted.updatedDate, now: now)))
+
+        // A new live title or heartbeat time is a change.
+        let retitled = PCodeHostedSession(info: info, host: PCodeHostStatus(
+            hostID: "h1", pid: 1, sessionID: "h1", state: "working",
+            title: "Renamed", outcome: "", turns: 1, unseen: false, updated: 1_799_999_000))
+        #expect(make(.hosted(retitled), FakeSource()) != props)
+        let later = PCodeHostedSession(info: info, host: PCodeHostStatus(
+            hostID: "h1", pid: 1, sessionID: "h1", state: "working",
+            title: "Hosted title", outcome: "", turns: 1, unseen: false, updated: 1_799_999_600))
+        #expect(make(.hosted(later), FakeSource()) != props)
+        #expect(make(.hosted(hosted), FakeSource()) == props)
     }
 
     @Test func paneRowCarriesSelectionInfoAndClock() throws {
@@ -139,6 +150,14 @@ struct PCodeSidebarRowPropsTests {
         source.selected = nil
         #expect(make(.pane(twin), source) != unselected)
         #expect(make(.pane(pane), source) == unselected)
+
+        // New saved info or an age-clock tick is a change.
+        source.paneInfo = try makeInfo("p1", label: "Renamed")
+        #expect(make(.pane(pane), source) != unselected)
+        source.paneInfo = try makeInfo("p1")
+        let tick = PCodeSidebarRowProps.make(
+            row: .pane(pane), source: source, isPeeked: { _, _ in false }, now: now.addingTimeInterval(60))
+        #expect(tick != unselected)
     }
 
     @Test func equalityCatchesEveryStateChangeButNotRebuilds() throws {
