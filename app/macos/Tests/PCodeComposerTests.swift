@@ -1395,4 +1395,45 @@ struct PCodeComposerTests {
         #expect(session.requestRelaunch(isManual: false) == .failed("The pane closed."))
         #expect(session.requestRelaunch(isManual: true) == .failed("The pane closed."))
     }
+
+    @Test func authFailurePresentationAndActivityStateFolding() {
+        #expect(PCodeAuthFailurePresentation.title(for: "google-cloud") == "Google Cloud sign-in expired")
+        #expect(PCodeAuthFailurePresentation.loginCommand(for: "google-cloud") == "/login google-cloud")
+        #expect(PCodeAuthFailurePresentation.detail(for: "google-cloud").contains("Google Cloud"))
+        #expect(PCodeAuthFailurePresentation.title(for: "openai-codex@work") == "OpenAI Codex sign-in expired")
+        #expect(PCodeAuthFailurePresentation.loginCommand(for: "openai-codex@work") == "/login openai-codex@work")
+        #expect(PCodeAuthFailurePresentation.title(for: "claude") == "Claude Code sign-in expired")
+        #expect(PCodeAuthFailurePresentation.title(for: "antigravity") == "Antigravity sign-in expired")
+
+        var state = PCodeHostClientState()
+        state.applyActivity(["turn_outcome": "failed", "failed_auth_provider": "google-cloud"])
+        #expect(state.turnOutcome == "failed")
+        #expect(state.failedAuthProvider == "google-cloud")
+
+        state.applyActivity(["failed_auth_provider": ""])
+        #expect(state.failedAuthProvider.isEmpty)
+    }
+
+    @MainActor
+    @Test func sessionPaneSurfacesAuthFailureReasonAndClearsOnConversationReset() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(
+            directory: dir,
+            resumeSessionID: nil,
+            launchHostID: "test-auth-failure",
+            existingHostID: "test-auth-failure")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+
+        session.receive("state", [[
+            "busy": false,
+            "turn_outcome": "failed",
+            "failed_auth_provider": "google-cloud",
+        ]], [:])
+        #expect(session.state.failedAuthProvider == "google-cloud")
+        #expect(pane.liveFailureReason == "Google Cloud sign-in expired")
+
+        session.receive("conversation_reset", [], [:])
+        #expect(session.state.failedAuthProvider.isEmpty)
+    }
 }

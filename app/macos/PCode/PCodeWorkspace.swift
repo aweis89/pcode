@@ -1409,7 +1409,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     return ComposerSignal(activity: .failed, failureReason: "Agent startup failed")
                 }
                 if state.turnOutcome == "failed" || state.turnOutcome == "interrupted" {
-                    return ComposerSignal(activity: .failed, failureReason: nil)
+                    let reason = state.failedAuthProvider.isEmpty
+                        ? nil
+                        : PCodeAuthFailurePresentation.title(for: state.failedAuthProvider)
+                    return ComposerSignal(activity: .failed, failureReason: reason)
                 }
                 return ComposerSignal(activity: .idle, failureReason: nil)
             }

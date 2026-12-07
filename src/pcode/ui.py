@@ -1053,6 +1053,9 @@ class Activity:
     # `/compact` or slow slash command never touches it, and a switch of
     # conversation clears it.
     turn_outcome: str = ""
+    # When `turn_outcome == "failed"` because provider credentials need
+    # reauthentication, the `/login` target (e.g. `"google-cloud"`).
+    failed_auth_provider: str = ""
     # True while a `!command` typed at the prompt is running.
     user_command: bool = False
     # "user" echoes what was typed; "system" marks work pcode runs on its own
@@ -1338,6 +1341,7 @@ class Activity:
         self.prompt = ""
         self.prompt_state = ""
         self.turn_outcome = ""
+        self.failed_auth_provider = ""
         self.prompt_kind = "user"
         self.prompt_detail = ""
         self.status = ""
@@ -1430,6 +1434,7 @@ class Activity:
         self.prompt_kind = kind
         self.prompt_detail = detail
         self.prompt_state = "running"
+        self.failed_auth_provider = ""
 
     @property
     def displayed_plan(self) -> list[dict]:

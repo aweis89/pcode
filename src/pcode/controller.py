@@ -170,6 +170,7 @@ SESSION_FIELDS = (
     "prompt",
     "prompt_state",
     "turn_outcome",
+    "failed_auth_provider",
     "prompt_kind",
     "prompt_detail",
     "user_command",
@@ -199,6 +200,7 @@ INTENTS = frozenset(
         "stop_jobs",
         "watch_job",
         "cancel_asides",
+        "dismiss_auth_retry",
         "bind_task",
         "set_conductor_context",
     }
@@ -212,6 +214,57 @@ QUERIES = frozenset(
         "navigate_tree",
     }
 )
+
+# Poll interval and lifetime for auto-continuing a turn parked on expired
+# Google Cloud ADC once fresh credentials land on disk.
+AUTH_WATCH_POLL_SECONDS = 2.0
+AUTH_WATCH_SETTLE_SECONDS = 0.5
+AUTH_WATCH_MAX_SECONDS = 1800.0
+
+
+def reauth_provider_for_error(error: BaseException, model_spec: str | None) -> str | None:
+    """Return the `/login` target that can resolve `error`, or `None`."""
+    from pcode.accounts import _is_mcp_error, base_provider, parse_model_spec
+    from pcode.auth import LoginError
+    from pcode.claude_sdk import failure_hint
+    from pcode.diagnostics import error_details
+    from pcode.google_cloud_login import is_google_refresh_error
+    from pcode.models import login_sources
+
+    if _is_mcp_error(error):
+        return None
+    if is_google_refresh_error(error):
+        return "google-cloud"
+    hint = failure_hint(error)
+    if hint and "/login claude" in hint:
+        return "claude"
+    name = type(error).__name__
+    if name == "CredentialsRefreshError" or (
+        name == "UserError" and "Codex CLI credentials" in str(error)
+    ):
+        if model_spec:
+            parsed = parse_model_spec(model_spec)
+            if parsed.provider == "openai-codex" and parsed.profile and not parsed.is_wildcard:
+                return f"openai-codex@{parsed.profile}"
+        return "openai-codex"
+    sources = set(login_sources())
+    current = base_provider(model_spec or "")
+    if current not in sources:
+        return None
+    if isinstance(error, LoginError):
+        return current
+    detail = error_details(error)
+    while detail:
+        if detail.get("status") == 401:
+            return current
+        dtype = detail.get("type", "")
+        if dtype in {"AuthenticationError", "LoginError"} or (
+            "Credential" in dtype or "Authentication" in dtype
+        ):
+            return current
+        detail = detail.get("cause", detail.get("context", {}))
+    return None
+
 
 # Commands that change the conversation itself, refused while a turn runs or
 # prompts wait (bar /compact and /continue sent while idle, which go first).
@@ -808,6 +861,8 @@ class SessionController:
         self.compact_task: asyncio.Task | None = None
         # A browser sign-in: tracked like a turn so Ctrl+C cancels it.
         self.login_task: asyncio.Task | None = None
+        # Background ADC watcher while parked on a Google Cloud RefreshError.
+        self._auth_watch_task: asyncio.Task | None = None
         # Commands queued but not started that hold the session busy.
         self.pending_mcp = 0
         self.pending_model_command = 0
@@ -870,7 +925,7 @@ class SessionController:
         """Commands for the model, its sign-ins, and the extensions it runs with."""
         from pcode.models import login_sources, logout_sources
 
-        login_targets = "Claude Code, OpenAI Codex, or Antigravity"
+        login_targets = "Claude Code, OpenAI Codex, Antigravity, or Google Cloud"
         return (
             Command(
                 "/model",
@@ -1816,6 +1871,7 @@ class SessionController:
         than being spliced into a running one. `owner` hears when it starts
         (for steering, when it joins a running turn), or that it was dropped.
         """
+        self._cancel_auth_watch()
         if mode == "steering" and prompt_target(text)[0] is not None:
             # A turn cannot change models mid-request: a prompt naming one gets
             # its own turn on it, never spliced into one that starts first.
@@ -1946,11 +2002,115 @@ class SessionController:
 
     def cancel_all(self) -> None:
         """The session is ending: stop what Ctrl+C would, and a sign-in it spares."""
+        self._cancel_auth_watch()
         if not self.running and self.runtime is not None:
             self.runtime.interrupt_cancel = True
         self.cancel()
         if self.login_task is not None:
             self.login_task.cancel()
+
+    def _cancel_auth_watch(self) -> None:
+        task, self._auth_watch_task = self._auth_watch_task, None
+        if task is not None and not task.done():
+            try:
+                current = asyncio.current_task()
+            except RuntimeError:
+                current = None
+            if task is not current:
+                task.cancel()
+
+    def dismiss_auth_retry(self) -> None:
+        """Stop auto-continuing after the user dismisses an auth failure notice."""
+        self._cancel_auth_watch()
+
+    @staticmethod
+    def _auth_provider_matches(failed_provider: str, login_source: str | None) -> bool:
+        if not failed_provider or not login_source:
+            return False
+        if failed_provider == login_source:
+            return True
+        from pcode.accounts import base_provider
+
+        return "@" not in failed_provider and base_provider(failed_provider) == base_provider(
+            login_source
+        )
+
+    def _start_auth_watch(self, provider: str) -> None:
+        """Watch Google Cloud ADC on disk while parked on a RefreshError."""
+        self._cancel_auth_watch()
+        if (
+            provider != "google-cloud"
+            or not self.running
+            or self.closing()
+            or not self.model
+            or not hasattr(self.runtime, "resend_prompt")
+        ):
+            return
+        from pcode.google_cloud_login import adc_file_stamp
+
+        initial_stamp = adc_file_stamp()
+        self._auth_watch_task = asyncio.create_task(self._watch_google_cloud_adc(initial_stamp))
+
+    async def _watch_google_cloud_adc(self, initial_stamp: tuple[int, int] | None) -> None:
+        from pcode.google_cloud_login import adc_file_stamp, reset_google_cloud_credentials
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + AUTH_WATCH_MAX_SECONDS
+        try:
+            while loop.time() < deadline:
+                await asyncio.sleep(AUTH_WATCH_POLL_SECONDS)
+                if (
+                    self.closing()
+                    or not self.running
+                    or self.activity.turn_outcome != "failed"
+                    or self.activity.failed_auth_provider != "google-cloud"
+                    or self.working()
+                    or self.activity.queued_prompts
+                    or self.login_task is not None
+                ):
+                    return
+                current = adc_file_stamp()
+                if current is None or current == initial_stamp:
+                    continue
+                if AUTH_WATCH_SETTLE_SECONDS > 0:
+                    await asyncio.sleep(AUTH_WATCH_SETTLE_SECONDS)
+                if (
+                    self.closing()
+                    or not self.running
+                    or self.activity.turn_outcome != "failed"
+                    or self.activity.failed_auth_provider != "google-cloud"
+                    or self.working()
+                    or self.activity.queued_prompts
+                    or self.login_task is not None
+                    or adc_file_stamp() is None
+                ):
+                    return
+                agent = getattr(self.runtime, "agent", None)
+                if agent is not None:
+                    reset_google_cloud_credentials(agent.model)
+                await self.refresh_live_model_async(changed_provider="google-cloud")
+                self._auto_continue_after_auth(
+                    "Google Cloud credentials refreshed; continuing from the last checkpoint…"
+                )
+                return
+        except asyncio.CancelledError:
+            raise
+        finally:
+            if self._auth_watch_task is asyncio.current_task():
+                self._auth_watch_task = None
+
+    def _auto_continue_after_auth(
+        self, message: str = "Continuing from the last checkpoint…"
+    ) -> bool:
+        if not self.model or not hasattr(self.runtime, "resend_prompt"):
+            return False
+        try:
+            self.continue_turn("", before_queue=True)
+        except ValueError:
+            return False
+        self.activity.failed_auth_provider = ""
+        self.view.note(message)
+        return True
 
     def cancel_asides(self) -> int:
         """Stop the running side questions and summaries alone; a running turn carries on."""
@@ -2236,6 +2396,7 @@ class SessionController:
         # Taken here, not in the task: a Ctrl+C landing before the task's first
         # step must still consume the request, or the next command would rerun it.
         source, self.login_requested = self.login_requested, None
+        self._cancel_auth_watch()
         if self.login_task is not None:
             # Both flows wait on a browser, and Codex's on a fixed local port.
             self.view.warning(
@@ -2245,6 +2406,11 @@ class SessionController:
             return
         # Queued prompts count: the next turn would otherwise wait on the browser.
         beside = self.working() or bool(self.activity.queued_prompts)
+        should_auto_continue = (
+            not beside
+            and self.activity.turn_outcome == "failed"
+            and self._auth_provider_matches(self.activity.failed_auth_provider, source)
+        )
         needs_secret_prompt = source == "antigravity" or (
             bool(source) and "@" in source and not source.startswith("openai-codex@")
         )
@@ -2273,7 +2439,15 @@ class SessionController:
             self.login_task = None
             self.refresh_busy()
         if not task.cancelled():
-            task.result()
+            succeeded = bool(task.result())
+            if (
+                succeeded
+                and should_auto_continue
+                and self.activity.turn_outcome == "failed"
+                and not self.working()
+                and not self.activity.queued_prompts
+            ):
+                self._auto_continue_after_auth()
 
     def _login_finished(self, task: asyncio.Task) -> None:
         """A sign-in that ran beside other work ended: nothing awaits it to settle it."""
@@ -2415,6 +2589,12 @@ class SessionController:
                 workspace_gone(self.workspace) or error_message(error), title="Agent failed"
             )
             self.activity.turn_outcome = "failed"
+            auth_provider = reauth_provider_for_error(error, self.model) or ""
+            self.activity.failed_auth_provider = auth_provider
+            if auth_provider == "google-cloud":
+                self._start_auth_watch(auth_provider)
+            else:
+                self._cancel_auth_watch()
             success = False
         finally:
             self.live_task = None
@@ -2626,6 +2806,16 @@ class SessionController:
         outcome = "cancelled" if cancelled else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
         self.activity.turn_outcome = outcome
+        if failure is not None:
+            auth_provider = reauth_provider_for_error(failure, self.model) or ""
+            self.activity.failed_auth_provider = auth_provider
+            if auth_provider == "google-cloud":
+                self._start_auth_watch(auth_provider)
+            else:
+                self._cancel_auth_watch()
+        else:
+            self.activity.failed_auth_provider = ""
+            self._cancel_auth_watch()
         self._persist_session_context()
         self.report_finished_jobs()
         self.view.redraw()
@@ -3763,6 +3953,7 @@ class SessionController:
         if not before_queue and (self.activity.busy or self.activity.queued_prompts):
             raise ValueError("/continue is unavailable while working. Cancel or wait, then retry.")
         previous = self.runtime.resend_prompt()
+        self._cancel_auth_watch()
         # Sent idle, before any prompts now queued behind it: keep that order.
         self.prompts.put(previous, "continue", first=True)
         self.activity.start_prompt(previous)
@@ -4451,6 +4642,8 @@ class SessionController:
         self._model_generation += 1
         self._pending_failover_model = None
         self.rate_limit_fallback_from = None
+        self.activity.failed_auth_provider = ""
+        self._cancel_auth_watch()
         self.model = model
         await self.runtime.refresh_context()
         self._persist_session_context()
@@ -5102,6 +5295,8 @@ class SessionController:
                 apply_thinking(agent, self.model, self.activity.thinking_mode)
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
+        self.activity.failed_auth_provider = ""
+        self._cancel_auth_watch()
         self.view.conversation_reset("New conversation")
         if not self.conductor_mode:
             self.view.note(
@@ -5138,6 +5333,8 @@ class SessionController:
             forget_stopped(identity)
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
+        self.activity.failed_auth_provider = ""
+        self._cancel_auth_watch()
         self.view.conversation_reset("New conversation")
         if error is not None:
             self.view.warning(f"Could not delete session {identity[:8]}: {error}")
@@ -5823,6 +6020,8 @@ class SessionController:
         self.activity.prompt_kind = "user"
         self.activity.prompt_detail = ""
         self.activity.turn_outcome = ""
+        self.activity.failed_auth_provider = ""
+        self._cancel_auth_watch()
         self.view.replay_conversation()
         if retired is not None:
             try:
@@ -6497,6 +6696,8 @@ class SessionController:
         draft = await self.runtime.navigate(identity, edit=edit)
         self._persist_session_context()
         self.activity.turn_outcome = ""
+        self.activity.failed_auth_provider = ""
+        self._cancel_auth_watch()
         self.view.show_branch()
         self.view.note(
             "Context switched; previous branches are kept. File changes and tool effects "

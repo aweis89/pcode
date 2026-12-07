@@ -598,6 +598,7 @@ struct PCodeHostClientState: Equatable {
     var prompt = ""
     var promptState = ""
     var turnOutcome = ""
+    var failedAuthProvider = ""
     var promptKind = "user"
     var userCommand = false
     var jobCount = 0
@@ -635,6 +636,7 @@ struct PCodeHostClientState: Equatable {
             case "prompt": prompt = (value as? String) ?? ""
             case "prompt_state": promptState = (value as? String) ?? ""
             case "turn_outcome": turnOutcome = (value as? String) ?? ""
+            case "failed_auth_provider": failedAuthProvider = (value as? String) ?? ""
             case "prompt_kind": promptKind = (value as? String) ?? "user"
             case "user_command": userCommand = (value as? Bool) ?? false
             case "job_count": jobCount = (value as? Int) ?? 0

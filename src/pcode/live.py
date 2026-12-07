@@ -1276,6 +1276,7 @@ class AgentRuntime:
         orphans_checked = False
         undeferred = False
         rehosted = False
+        reloaded_auth = False
         self._images_reported.clear()
         chosen = None
         failover: FailoverModel | None = None
@@ -1354,6 +1355,7 @@ class AgentRuntime:
                             )
                             candidate_index = next_idx
                             attempt = 0
+                            reloaded_auth = False
                             continue
                         raise
                 turn_had_events = False
@@ -1461,6 +1463,36 @@ class AgentRuntime:
                                     "call was compacted away, and retrying…"
                                 )
                                 continue
+                    # Google Cloud ADC credentials cached in memory go stale once
+                    # the user reauthenticates on disk (`gcloud auth application-default login`).
+                    # Always clear cached credentials on `RefreshError` so a later
+                    # `/continue` reads fresh ADC, and retry immediately once when
+                    # disk credentials changed since the client loaded them.
+                    if (
+                        not reloaded_auth
+                        and not self.recovery_blocked
+                        and not self.context.checkpoint.emitted_output
+                    ):
+                        from pcode.google_cloud_login import (
+                            is_google_refresh_error,
+                            reset_google_cloud_credentials,
+                        )
+
+                        if is_google_refresh_error(error):
+                            targets: list[object] = [self.agent.model]
+                            if chosen and chosen.model:
+                                targets.append(chosen.model.model)
+                            found_gc, should_retry_gc = reset_google_cloud_credentials(targets)
+                            reloaded_auth = True
+                            if found_gc and should_retry_gc:
+                                if self.context.checkpoint.messages is not None:
+                                    send = None
+                                continue_kind = "checkpoint" if send is None else "retry"
+                                self.retry_notice(
+                                    "Google Cloud credentials updated on disk; "
+                                    "reloading and retrying…"
+                                )
+                                continue
                     # Failover across explicit fallback chains, wildcard account
                     # profiles, or the active profile's rate-limit backups before
                     # partial output is emitted (or on stream-start/auth errors).
@@ -1522,6 +1554,7 @@ class AgentRuntime:
                             continue_kind = "checkpoint" if send is None else "retry"
                             candidate_index = next_idx
                             attempt = 0
+                            reloaded_auth = False
                             self.retry_notice(
                                 failover_notice(failed_spec, next_spec, error, kind=kind)
                             )
@@ -2320,6 +2353,12 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
             if code in str(error):
                 return f"Provider login is no longer valid ({code}). {CODEX_LOGIN_HINT}"
         return f"Provider token refresh failed. {CODEX_LOGIN_HINT}"
+    from pcode.google_cloud_login import GOOGLE_CLOUD_LOGIN_HINT, is_google_refresh_error
+
+    if is_google_refresh_error(error):
+        return (
+            f"Google Cloud credentials expired and need reauthentication. {GOOGLE_CLOUD_LOGIN_HINT}"
+        )
     if "Credential" in name or "Authentication" in name:
         return f"Authentication failed ({name}). Refresh your provider login and restart."
     if (quota := quota_message(error)) is not None:

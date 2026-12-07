@@ -95,7 +95,7 @@ def runs_own_loop(model) -> bool:
 
 def login_sources() -> tuple[str, ...]:
     """What `/login` accepts; bare `/login` prefers the current model's provider, else the first."""
-    return ("claude", "openai-codex", "antigravity")
+    return ("claude", "openai-codex", "antigravity", "google-cloud")
 
 
 def logout_sources() -> tuple[str, ...]:

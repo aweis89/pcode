@@ -70,7 +70,7 @@ def test_login_signs_in_to_claude_code():
     app.controller.login_requested = None
     app.handle("/login anthropic")
     assert app.controller.login_requested is None
-    assert "Usage: /login [claude|openai-codex|antigravity]" in buffer.getvalue()
+    assert "Usage: /login [claude|openai-codex|antigravity|google-cloud]" in buffer.getvalue()
 
 
 def test_bare_login_defaults_to_current_provider():

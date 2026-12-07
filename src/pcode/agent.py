@@ -726,11 +726,15 @@ def google_cloud_model(model: str) -> Model | str:
     from pydantic_ai.models.google import GoogleModel
     from pydantic_ai.providers.google_cloud import GoogleCloudProvider
 
+    from pcode.google_cloud_login import mark_google_cloud_adc_stamp
+
     location = os.environ.get("GOOGLE_CLOUD_LOCATION", "").strip() or "us-central1"
-    return GoogleModel(
+    resolved = GoogleModel(
         model.removeprefix("google-cloud:"),
         provider=GoogleCloudProvider(project=project, location=location),
     )
+    mark_google_cloud_adc_stamp(resolved)
+    return resolved
 
 
 def _api_key_provider(provider_name: str, api_key: str):
@@ -1162,7 +1166,7 @@ def create_agent(
     if conductor_mode:
         from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS
 
-        return Agent(
+        agent = Agent(
             resolved,
             defer_model_check=defer_model_check,
             model_settings=model_settings(model),
@@ -1175,12 +1179,17 @@ def create_agent(
                 *extras,
             ],
         )
-    return Agent(
-        resolved,
-        defer_model_check=defer_model_check,
-        model_settings=model_settings(model),
-        name="pcode",
-        retries=tool_retries(),
-        instructions=AGENT_INSTRUCTIONS,
-        capabilities=[create_coder(workspace, subagents, extensions), *extensions, *extras],
-    )
+    else:
+        agent = Agent(
+            resolved,
+            defer_model_check=defer_model_check,
+            model_settings=model_settings(model),
+            name="pcode",
+            retries=tool_retries(),
+            instructions=AGENT_INSTRUCTIONS,
+            capabilities=[create_coder(workspace, subagents, extensions), *extensions, *extras],
+        )
+    from pcode.google_cloud_login import mark_google_cloud_adc_stamp
+
+    mark_google_cloud_adc_stamp(agent.model)
+    return agent

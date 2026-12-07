@@ -1353,6 +1353,37 @@ struct PCodeNativeSessionPaneContent: View {
     }
 }
 
+/// Copy and command helpers for inline composer notices when a turn fails because
+/// provider credentials need reauthentication.
+enum PCodeAuthFailurePresentation {
+    static func displayName(for provider: String) -> String {
+        let base = provider.split(separator: "@", maxSplits: 1).first.map(String.init) ?? provider
+        switch base {
+        case "google-cloud": return "Google Cloud"
+        case "openai-codex": return "OpenAI Codex"
+        case "claude": return "Claude Code"
+        case "antigravity": return "Antigravity"
+        default: return base.isEmpty ? "Provider" : base
+        }
+    }
+
+    static func title(for provider: String) -> String {
+        "\(displayName(for: provider)) sign-in expired"
+    }
+
+    static func detail(for provider: String) -> String {
+        let base = provider.split(separator: "@", maxSplits: 1).first.map(String.init) ?? provider
+        if base == "google-cloud" {
+            return "Sign in to refresh Google Cloud credentials and continue automatically, or reauthenticate in a terminal."
+        }
+        return "Sign in again to refresh \(displayName(for: provider)) credentials and continue from the last checkpoint."
+    }
+
+    static func loginCommand(for provider: String) -> String {
+        "/login \(provider)"
+    }
+}
+
 /// Inline notice shown above the composer when a session's last turn failed or was interrupted,
 /// letting the user continue from the last checkpoint or dismiss the error state in one click.
 private struct PCodeTurnFailureNotice: View {
@@ -1363,14 +1394,33 @@ private struct PCodeTurnFailureNotice: View {
     var body: some View {
         let resolution = workspace.statusResolution(for: .pane(pane))
         if resolution.activity == .failed {
-            PCodeComposerNotice(
-                title: resolution.failureReason ?? "Last turn failed",
-                detail: "Continue from the last checkpoint, send a new message, or dismiss this alert.",
-                isError: true,
-                actions: [
-                    ("Continue", { session.sendSessionCommand("/continue") }),
-                    ("Dismiss", { workspace.setErrorAcknowledged(true, row: .pane(pane)) }),
-                ])
+            let authProvider = session.state.failedAuthProvider
+            if !authProvider.isEmpty {
+                PCodeComposerNotice(
+                    title: PCodeAuthFailurePresentation.title(for: authProvider),
+                    detail: PCodeAuthFailurePresentation.detail(for: authProvider),
+                    isError: true,
+                    actions: [
+                        ("Sign in & Continue", {
+                            session.sendSessionCommand(
+                                PCodeAuthFailurePresentation.loginCommand(for: authProvider))
+                        }),
+                        ("Continue", { session.sendSessionCommand("/continue") }),
+                        ("Dismiss", {
+                            session.dismissAuthRetry()
+                            workspace.setErrorAcknowledged(true, row: .pane(pane))
+                        }),
+                    ])
+            } else {
+                PCodeComposerNotice(
+                    title: resolution.failureReason ?? "Last turn failed",
+                    detail: "Continue from the last checkpoint, send a new message, or dismiss this alert.",
+                    isError: true,
+                    actions: [
+                        ("Continue", { session.sendSessionCommand("/continue") }),
+                        ("Dismiss", { workspace.setErrorAcknowledged(true, row: .pane(pane)) }),
+                    ])
+            }
         }
     }
 }

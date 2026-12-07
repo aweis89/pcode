@@ -517,6 +517,9 @@ class _Client:
     def cancel_asides(self) -> None:
         self.host.controller.cancel_asides()
 
+    def dismiss_auth_retry(self) -> None:
+        self.host.controller.dismiss_auth_retry()
+
     def watch_job(self, job_id) -> None:
         self.host.controller.watch_job(job_id)
 
@@ -1381,6 +1384,7 @@ class SessionHost:
                 "prompt": self.activity.prompt,
                 "prompt_state": self.activity.prompt_state,
                 "turn_outcome": self.activity.turn_outcome,
+                "failed_auth_provider": self.activity.failed_auth_provider,
                 "job_count": self.activity.job_count,
             },
             "plan": plan,

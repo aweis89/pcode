@@ -576,6 +576,7 @@ def should_rotate_account(error: BaseException) -> bool:
         name = detail.get("type", "")
         if name in {
             "CredentialsRefreshError",
+            "RefreshError",
             "AuthenticationError",
             "PermissionDeniedError",
             "RateLimitError",

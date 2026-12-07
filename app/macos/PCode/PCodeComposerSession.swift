@@ -1091,6 +1091,7 @@ final class PCodeComposerSession: ObservableObject {
             planCardPinned = false
             var next = state
             next.sessionID = ""
+            next.failedAuthProvider = ""
             next.plan = []
             next.context = ""
             setState(next)
@@ -1615,6 +1616,12 @@ final class PCodeComposerSession: ObservableObject {
     func cancelMCP() {
         guard let client, connection == .attached else { return }
         client.notify("cancel_mcp", [])
+    }
+
+    /// Stop background auto-continue after the user dismisses an auth-failure notice.
+    func dismissAuthRetry() {
+        guard let client, connection == .attached else { return }
+        client.notify("dismiss_auth_retry", [])
     }
 
     /// Toggle the filesystem/credential sandbox for this session only.

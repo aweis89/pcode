@@ -98,43 +98,43 @@ class Logins:
             return
         self.controller.logout_requested = source
 
-    async def perform_login(self, source: str | None, *, beside: bool = False) -> None:
+    async def perform_login(self, source: str | None, *, beside: bool = False) -> bool:
         """Sign in; `beside` says a turn or queued prompt carries on meanwhile.
 
         Either way the conversation's next model request uses the new login,
         mid-turn included: a `claude:` model's CLI rereads its keychain item
         at least every 30 seconds (checked against Claude Code 2.1.300), and
-        the Codex model is rebuilt here, which `FollowAgent` reads per request.
+        the Codex and Google Cloud models are rebuilt here, which `FollowAgent`
+        reads per request. Returns whether sign-in succeeded.
         """
         # Ctrl+C stops the work in front first; see `SessionController.cancel`.
         cancel = "Ctrl+C cancels once nothing else runs" if beside else "Ctrl+C cancels"
         if source and "@" in source:
             provider, _, profile = source.partition("@")
             if provider == "openai-codex":
-                await self.login_codex(cancel, profile=profile)
-                return
+                return await self.login_codex(cancel, profile=profile)
             if beside:
                 self.view.warning(
                     "Wait for active work and queued messages to finish before running "
                     f"/login {source} (it opens a secret-entry prompt)."
                 )
-                return
-            await self.login_api_key(provider, profile)
-            return
+                return False
+            return await self.login_api_key(provider, profile)
         if source == "openai-codex":
-            await self.login_codex(cancel)
-        elif source == "antigravity":
+            return await self.login_codex(cancel)
+        if source == "google-cloud":
+            return await self.login_google_cloud(cancel)
+        if source == "antigravity":
             if beside:
                 self.view.warning(
                     "Wait for active work and queued messages to finish before running "
                     "/login antigravity (it opens a code-entry prompt)."
                 )
-                return
-            await self.login_antigravity(cancel)
-        else:
-            await self.login_claude(cancel)
+                return False
+            return await self.login_antigravity(cancel)
+        return await self.login_claude(cancel)
 
-    async def login_api_key(self, provider: str, profile: str) -> None:
+    async def login_api_key(self, provider: str, profile: str) -> bool:
         """Prompt for an API key and store it as `provider@profile` (owner-only)."""
         from pcode.accounts import save_api_key_profile
         from pcode.models import PROVIDERS
@@ -151,15 +151,15 @@ class Logins:
             raise
         if key is None:
             self.view.note(f"{shown} ({profile}) sign-in cancelled.")
-            return
+            return False
         try:
             path = await asyncio.to_thread(save_api_key_profile, provider, profile, key)
         except ValueError as error:
             self.view.error(str(error))
-            return
+            return False
         except OSError:
             self.view.error(f"Could not save credentials for {provider}@{profile}.")
-            return
+            return False
         await self.controller.refresh_live_model_async(
             changed_provider=provider, changed_profile=profile
         )
@@ -168,8 +168,9 @@ class Logins:
             f"Use {provider}@{profile}:MODEL or {provider}@*:MODEL; "
             f"/logout {provider}@{profile} removes it."
         )
+        return True
 
-    async def login_claude(self, cancel: str = "Ctrl+C cancels") -> None:
+    async def login_claude(self, cancel: str = "Ctrl+C cancels") -> bool:
         """Run Claude Code's own sign-in for `claude:` models, with the CLI they run."""
         import os
         from pathlib import Path
@@ -182,7 +183,7 @@ class Logins:
 
         if not claude_sdk_installed():
             self.view.error(MISSING_SDK)
-            return
+            return False
         profile_name = active_profile_name()
         profile_tag = f" (profile: {profile_name})" if profile_name else ""
         cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
@@ -202,17 +203,53 @@ class Logins:
                 + ". claude: models switch to it within about 30 seconds, mid-turn included; "
                 "pcode stores nothing."
             )
+            return True
         except asyncio.CancelledError:
             self.view.note("Claude sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))
+            return False
         except Exception:
             self.view.error("Claude sign-in failed. No credential details were logged.")
+            return False
+
+    async def login_google_cloud(self, cancel: str = "Ctrl+C cancels") -> bool:
+        """Run `gcloud auth application-default login` and reload live Google Cloud clients."""
+        from pcode.auth import LoginError
+        from pcode.google_cloud_login import (
+            google_cloud_login,
+            reset_google_cloud_credentials,
+        )
+
+        try:
+            self.view.note(
+                "Signing in to Google Cloud with `gcloud auth application-default login`. "
+                f"Finish in the browser ({cancel})."
+            )
+            await google_cloud_login(self.view.note)
+            agent = getattr(self.controller.runtime, "agent", None)
+            if agent is not None:
+                reset_google_cloud_credentials(agent.model)
+            await self.controller.refresh_live_model_async(changed_provider="google-cloud")
+            self.view.note(
+                "Signed in to Google Cloud ADC. Next turn uses the new credentials; "
+                "pcode stores nothing."
+            )
+            return True
+        except asyncio.CancelledError:
+            self.view.note("Google Cloud sign-in cancelled.")
+            raise
+        except LoginError as error:
+            self.view.error(str(error))
+            return False
+        except Exception:
+            self.view.error("Google Cloud sign-in failed. No credential details were logged.")
+            return False
 
     async def login_codex(
         self, cancel: str = "Ctrl+C cancels", *, profile: str | None = None
-    ) -> None:
+    ) -> bool:
         from pcode.accounts import profile_credentials_path, register_profile
         from pcode.auth import LoginError
         from pcode.codex_login import credentials_path, login
@@ -254,15 +291,18 @@ class Logins:
                     f"Signed in to OpenAI Codex. Credentials are stored in {target_path} "
                     "(owner-only) and refreshed automatically; /logout openai-codex removes them."
                 )
+            return True
         except asyncio.CancelledError:
             self.view.note("OpenAI Codex sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))
+            return False
         except Exception:
             self.view.error("OpenAI Codex sign-in failed. No credential details were logged.")
+            return False
 
-    async def login_antigravity(self, cancel: str = "Ctrl+C cancels") -> None:
+    async def login_antigravity(self, cancel: str = "Ctrl+C cancels") -> bool:
         """Run `agy acp --login` and feed the pasted authorization code to it."""
         import os
         from pathlib import Path
@@ -313,13 +353,16 @@ class Logins:
             self.view.note(
                 "Signed in to Antigravity. Next turn uses the new login; pcode stores nothing."
             )
+            return True
         except asyncio.CancelledError:
             self.view.note("Antigravity sign-in cancelled.")
             raise
         except LoginError as error:
             self.view.error(str(error))
+            return False
         except Exception:
             self.view.error("Antigravity sign-in failed. No credential details were logged.")
+            return False
 
     async def perform_logout(self) -> None:
         from pcode.accounts import remove_profile
