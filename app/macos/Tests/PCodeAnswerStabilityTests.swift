@@ -377,4 +377,78 @@ extension PCodeTranscriptTests {
         scrollView.reflectScrolledClipView(clip)
         #expect(doc.coveredMountRequestCounts.mounted == beforeMove.mounted + 1)
     }
+
+    /// A row too big for the cache budget still keeps its parsed text in the oversized slot, so
+    /// a giant answer isn't parsed again on every remount and rewrap; the next giant replaces it.
+    @Test @MainActor func oversizedRowKeepsItsParsedTextAcrossRewraps() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        let words = "lorem ipsum dolor sit amet "
+        let giantCount = PCodeTranscriptDocumentView.attributedCacheCostLimit / 4 / words.count + 200
+        let giant = String(repeating: words, count: giantCount)
+        doc.setItems([
+            Self.prose("before", "A short paragraph."),
+            Self.prose("giant", giant),
+        ], pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        let parsed = try #require(doc.cachedAttributedString(for: "giant"))
+        #expect(parsed.length > PCodeTranscriptDocumentView.attributedCacheCostLimit / 4)
+        // Outside the budget: the normal cache isn't emptied for it.
+        #expect(doc.attributedCacheCost < PCodeTranscriptDocumentView.attributedCacheCostLimit / 4)
+        #expect(doc.cachedAttributedString(for: "before") != nil)
+
+        scrollView.frame.size.width = 560
+        scrollView.layoutSubtreeIfNeeded()
+        doc.finishWidthSettling()
+        #expect(doc.cachedAttributedString(for: "giant") === parsed)
+
+        doc.upsertItem(Self.prose("giant2", giant + "more"))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.cachedAttributedString(for: "giant2") != nil)
+        #expect(doc.cachedAttributedString(for: "giant") == nil)
+    }
+
+    /// A programmatic jump while a rewrap settles (a tree click as the inspector animates open)
+    /// ends the settle window, so the rows around where it lands mount with their overscan band
+    /// and later measuring never moves the text on screen.
+    @Test @MainActor func jumpingToATurnWhileARewrapSettlesKeepsVisibleTextStill() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        let items = Self.longTranscript().map { item in
+            item.id == "p-40"
+                ? PCodeTranscriptItem(id: item.id, payload: item.payload, spacingAfter: item.spacingAfter, turnID: "t40")
+                : item
+        }
+        doc.setItems(items, pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+        doc.measureOffscreenRows(budget: 10)
+        doc.unpinFromBottom()
+        let clip = scrollView.contentView
+        clip.scroll(to: CGPoint(x: 0, y: doc.layoutEngine.totalHeight * 0.8))
+        scrollView.reflectScrolledClipView(clip)
+        // Wider: rows re-wrap shorter, the case that would pull text up.
+        scrollView.frame.size.width = 1000
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.isWidthSettling)
+
+        #expect(doc.scrollToTurn("t40"))
+        #expect(!doc.isWidthSettling)
+        // The band above the viewport is mounted and measured at the new width.
+        let above = CGRect(x: 0, y: max(0, doc.visibleRect.minY - 300), width: 1000, height: 300)
+        for i in doc.layoutEngine.visibleRange(in: above) where above.height > 0 {
+            #expect(doc.layoutEngine.entries[i].isMeasured, "row \(i) above the viewport unmeasured")
+        }
+
+        let range = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let trackedID = doc.items[range.upperBound - 1].id
+        let before = try #require(Self.screenY(trackedID, doc, scrollView))
+        doc.measureOffscreenRows(budget: 10)
+        #expect(!doc.layoutEngine.entries.contains { !$0.isMeasured })
+        #expect(abs(try #require(Self.screenY(trackedID, doc, scrollView)) - before) <= 0.5)
+        for step in 0..<8 {
+            let tracked = try #require(Self.screenY(trackedID, doc, scrollView))
+            clip.scroll(to: CGPoint(x: 0, y: clip.bounds.origin.y - 60))
+            scrollView.reflectScrolledClipView(clip)
+            let after = try #require(Self.screenY(trackedID, doc, scrollView))
+            #expect(abs(after - (tracked + 60)) <= 0.5, "content shifted at step \(step)")
+        }
+    }
 }

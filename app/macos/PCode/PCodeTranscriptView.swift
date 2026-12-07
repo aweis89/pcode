@@ -1045,6 +1045,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var attributedCacheOrderHead = 0
     private var attributedCacheSeq: UInt64 = 0
     private(set) var attributedCacheCost = 0
+    /// The newest row too big for the budget (`attributedCacheCost`), held outside it so a giant
+    /// answer on screen is parsed once rather than on every remount and rewrap. The next
+    /// oversized row replaces it.
+    private var oversizedAttributed: (id: String, value: NSAttributedString)?
     /// Collapsed tool rows' trailing metadata (`"j7 · 12 lines"`) by item ID and revision, so
     /// remounting skips the output line count and summary regex.
     private var toolTrailingMetaCache: [String: (revision: UInt64, isExpanded: Bool, meta: String?)] = [:]
@@ -4104,6 +4108,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             bottomInset: scrollView.contentInsets.bottom)
         let minOriginY = -scrollView.contentInsets.top
         let clampedY = min(max(minOriginY, targetY), maxOriginY)
+        finishWidthSettling()
         isApplyingDocumentHeight = true
         scrollView.contentView.scroll(to: CGPoint(x: scrollView.contentView.bounds.origin.x, y: clampedY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -4121,6 +4126,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               layoutEngine.entries.indices.contains(match.index)
         else { return false }
 
+        // A jump lands on rows the settle window would mount without their overscan band.
+        finishWidthSettling()
         cancelResumingDwellTimer()
         resetSmoothGlide()
         unpinFromBottom()
@@ -4567,6 +4574,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var isWidthSettling = false
     private var widthSettleWorkItem: DispatchWorkItem?
     static let widthSettleDelay: TimeInterval = 0.25
+    private static let settleEndingEventTypes: Set<NSEvent.EventType> = [
+        .scrollWheel, .keyDown, .leftMouseDown, .leftMouseDragged,
+    ]
 
     private func noteWidthChanged() {
         isWidthSettling = true
@@ -4656,7 +4666,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         let delta = originY - lastClipOriginY
         if abs(delta) > 0.5 {
-            if NSApp?.currentEvent?.type == .scrollWheel { finishWidthSettling() }
+            // The reader moving the view (wheel, page keys, a drag or scroller click) ends the
+            // settle window, so rows entering at the top mount in the overscan band where the
+            // origin can absorb their new height. Clamping from the resize itself doesn't.
+            if let type = NSApp?.currentEvent?.type, Self.settleEndingEventTypes.contains(type) {
+                finishWidthSettling()
+            }
             let dist = distanceFromBottom(in: scrollView)
             // dist + delta is the distance before this move. Moving up from past the bottom
             // (negative distance) is the elastic bounce-back of an overshoot, not the user
@@ -5602,6 +5617,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let entry = layoutEngine.entries[updatedIndex]
             let vis = scrollView.documentVisibleRect
             if entry.yOffset < vis.minY {
+                finishWidthSettling()
                 unpinFromBottom()
                 let targetY = max(-scrollView.contentInsets.top, entry.yOffset - 12)
                 isApplyingDocumentHeight = true
@@ -5647,6 +5663,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let entry = layoutEngine.entries[index]
             let vis = scrollView.documentVisibleRect
             if entry.yOffset < vis.minY {
+                finishWidthSettling()
                 unpinFromBottom()
                 let targetY = max(-scrollView.contentInsets.top, entry.yOffset - 12)
                 isApplyingDocumentHeight = true
@@ -6259,6 +6276,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard layoutEngine.entries.indices.contains(index),
               let scrollView = enclosingScrollView
         else { return }
+        finishWidthSettling()
         unpinFromBottom()
 
         let scrollToY: (CGFloat) -> Void = { targetY in
@@ -6811,16 +6829,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     func cachedAttributedString(for id: String) -> NSAttributedString? {
-        attributedCache[id]?.value
+        if let oversized = oversizedAttributed, oversized.id == id { return oversized.value }
+        return attributedCache[id]?.value
     }
 
     private func storeAttributedCache(_ value: NSAttributedString, for id: String) {
         let cost = Self.attributedCacheCost(of: value)
-        // One string bigger than the whole budget would evict everything else, then itself.
+        // One string bigger than the whole budget would evict everything else, then itself:
+        // it gets the single oversized slot instead.
         guard cost <= Self.attributedCacheCostLimit / 4 else {
             removeCachedAttributedValue(for: id)
+            // A sweep over rows nobody sees doesn't take the slot from one being read.
+            if !isMeasuringOffscreen || oversizedAttributed == nil { oversizedAttributed = (id, value) }
             return
         }
+        if oversizedAttributed?.id == id { oversizedAttributed = nil }
         if let old = attributedCache[id] {
             attributedCacheCost -= Self.attributedCacheCost(of: old.value)
         } else if isMeasuringOffscreen, attributedCacheCost + cost > Self.attributedCacheCostLimit {
@@ -6859,6 +6882,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func removeCachedAttributedValue(for id: String) {
+        if oversizedAttributed?.id == id { oversizedAttributed = nil }
         if let old = attributedCache.removeValue(forKey: id) {
             attributedCacheCost -= Self.attributedCacheCost(of: old.value)
             compactAttributedCacheOrderIfNeeded()
@@ -6870,6 +6894,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         attributedCacheOrder.removeAll(keepingCapacity: keepingCapacity)
         attributedCacheOrderHead = 0
         attributedCacheCost = 0
+        oversizedAttributed = nil
         naturalWidthCache.removeAll(keepingCapacity: keepingCapacity)
         toolTrailingMetaCache.removeAll(keepingCapacity: keepingCapacity)
     }
@@ -6943,7 +6968,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         referenceDefinitions: String,
         indent: PCodeMarkdownIndent
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeTranscriptMarkdown.attributedString(
@@ -6963,7 +6988,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isSide: Bool,
         promptSource: String = ""
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let usesMarkdown = PCodeTranscriptItem.usesMarkdown(forSource: promptSource)
@@ -7025,7 +7050,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         call: PCodePeekToolCall,
         isExpanded: Bool
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeToolCardView.attributedText(
@@ -7041,7 +7066,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeToolGroupPayload
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeToolGroupCardView.attributedText(
@@ -7057,7 +7082,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         text: String,
         tone: PCodeNoteTone
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeNoteRowView.attributedText(
@@ -7073,7 +7098,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         status: PCodePeekTurn.Status
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeStatusRowView.attributedText(
@@ -7088,7 +7113,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         kind: PCodeContinuationKind
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeContinuationRowView.attributedText(
@@ -7103,7 +7128,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeDiffPayload
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeDiffCardView.attributedPatch(
@@ -7118,7 +7143,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         thinking: PCodeThinkingPayload
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeThinkingCardView.attributedText(
@@ -7133,7 +7158,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeNarrationPayload
     ) -> NSAttributedString {
-        if let cached = attributedCache[id]?.value {
+        if let cached = cachedAttributedString(for: id) {
             return cached
         }
         let built = PCodeNarrationRowView.attributedText(
