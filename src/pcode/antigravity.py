@@ -488,7 +488,8 @@ class Connection:
         # in_progress), and when it last launched a native sub-agent, which it
         # marks completed at once and reports on much later.
         self.last_update = time.monotonic()
-        self.open_tools: dict[str, str] = {}  # call ID -> name or title
+        # call ID -> (name or title, when first seen)
+        self.open_tools: dict[str, tuple[str, float]] = {}
         self.subagent_launched: float | None = None
 
     @property
@@ -617,7 +618,8 @@ class Connection:
         if not call_id:
             return
         # Updates after the first often carry neither name nor title.
-        name = update.get("name") or update.get("title") or self.open_tools.get(call_id, "")
+        seen = self.open_tools.get(call_id)
+        name = update.get("name") or update.get("title") or (seen[0] if seen else "")
         if update.get("status") in {"completed", "failed"}:
             self.open_tools.pop(call_id, None)
             if update["status"] == "completed" and (
@@ -625,13 +627,16 @@ class Connection:
             ):
                 self.subagent_launched = time.monotonic()
         else:
-            self.open_tools[call_id] = str(name)
+            self.open_tools[call_id] = (str(name), seen[1] if seen else self.last_update)
 
     def working(self) -> bool:
         """Whether `agy` may still be doing something, though no turn is running."""
+        # A call agy never finishes (abandoned, or cancelled with no final
+        # status) stops counting after as long as a sub-agent is waited for.
+        since = time.monotonic() - SUBAGENT_WAIT_LIMIT
         launched = self.subagent_launched
-        return bool(self.open_tools) or (
-            launched is not None and time.monotonic() - launched < SUBAGENT_WAIT_LIMIT
+        return any(seen > since for _, seen in self.open_tools.values()) or (
+            launched is not None and launched > since
         )
 
     async def _answer(self, message: dict) -> None:
@@ -1041,8 +1046,12 @@ class AntigravityModel(Model):
             self._expiry.cancel()
             self._expiry = None
         if not (self._side or self._worker):
+            from pcode.memory_pressure import CHECK_SECONDS
+
             self._idle_since = time.monotonic()
-            self._arm_main_expiry(0.0)
+            # Not at once even when memory is short, so going back and forth
+            # with it doesn't restart `agy` after every turn.
+            self._arm_main_expiry(CHECK_SECONDS)
             return
 
         def expire() -> None:
@@ -1056,14 +1065,28 @@ class AntigravityModel(Model):
             self._expiry = asyncio.get_running_loop().call_later(SIDE_IDLE, expire)
 
     def _arm_main_expiry(self, delay: float) -> None:
+        if self._expiry is not None:
+            return
         with contextlib.suppress(RuntimeError):
             self._expiry = asyncio.get_running_loop().call_later(delay, self._check_idle)
+
+    def _still_needed(self, session: _Session) -> bool:
+        """Whether `agy` may still be working, or holds what pcode hasn't shown or resumed."""
+        return bool(
+            session.connection.working()
+            # The ledger is ahead of the history by these turns, so a new
+            # process could only replay; keep this one until the next turn.
+            or session.interrupted
+            or self._wake_pending
+            or self._wake_buffer
+            or self._after_turn
+            or (self.tools is not None and self.tools.busy())
+        )
 
     def _check_idle(self) -> None:
         """Stop the conversation's `agy` once idle long enough, or sooner when memory is short.
 
-        Never while `agy` may still be working (a background sub-agent, a
-        schedule) or pcode has its output to show: the next check comes later.
+        Never while `_still_needed`: the next check comes later.
         """
         from pcode.memory_pressure import CHECK_SECONDS, memory_low
 
@@ -1071,18 +1094,10 @@ class AntigravityModel(Model):
         session = self._session
         if session is None or not session.connection.alive:
             return
-        if self._lock.locked() or self._waiters:
-            return  # A turn is starting or running; it arms this again when it ends.
-        connection = session.connection
         delay = CHECK_SECONDS
-        if not (
-            connection.working()
-            or self._wake_pending
-            or self._wake_buffer
-            or self._after_turn
-            or (self.tools is not None and self.tools.busy())
-        ):
-            since = max(self._idle_since, connection.last_update)
+        # A turn re-arms this when it ends; `/compact` holding the lock doesn't.
+        if not (self._lock.locked() or self._waiters or self._still_needed(session)):
+            since = max(self._idle_since, session.connection.last_update)
             left = since + _main_idle_seconds() - time.monotonic()
             if left <= 0 or memory_low():
                 _spawn(self._retire_idle(session))
@@ -1091,13 +1106,20 @@ class AntigravityModel(Model):
         self._arm_main_expiry(delay)
 
     async def _retire_idle(self, session: _Session) -> None:
+        from pcode.memory_pressure import CHECK_SECONDS
+
         if self._lock.locked() or self._waiters:
+            self._arm_main_expiry(CHECK_SECONDS)
             return
         async with self._lock:
             # Holding the lock, a turn arriving now waits for `agy` to exit and
             # save the session before it resumes it.
-            if self._session is session:
-                await self._drop()
+            if self._session is not session:
+                return
+            if self._still_needed(session):  # Something arrived since the check.
+                self._arm_main_expiry(CHECK_SECONDS)
+                return
+            await self._drop()
 
     def _detach_session(self) -> None:
         """Detach `self._session` synchronously and close its connection in the background.

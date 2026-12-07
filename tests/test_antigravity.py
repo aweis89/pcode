@@ -28,12 +28,11 @@ from pcode.antigravity import AntigravityError, AntigravityModel, cached_models,
 from pcode.claude_sdk.workspace import CWD_SETTING
 
 
-@pytest.fixture(autouse=True)
-def plenty_of_memory(monkeypatch):
-    """A busy test machine must not stop each conversation's `agy` after every turn."""
-    from pcode import memory_pressure
-
-    monkeypatch.setattr(memory_pressure, "memory_low", lambda: False)
+@pytest.fixture
+def quick_idle(monkeypatch):
+    """An idle conversation's `agy` stops after half a second, checked every 50 ms."""
+    monkeypatch.setattr(antigravity, "_main_idle_seconds", lambda: 0.5)
+    monkeypatch.setattr("pcode.memory_pressure.CHECK_SECONDS", 0.05)
 
 
 @pytest.fixture
@@ -156,10 +155,8 @@ async def stopped(connection, timeout: float = 5.0) -> bool:
 
 
 def test_an_idle_conversation_process_stops_and_the_next_turn_resumes(
-    fake_agy, tmp_path, monkeypatch
+    fake_agy, tmp_path, quick_idle
 ):
-    monkeypatch.setattr(antigravity, "_main_idle_seconds", lambda: 0.1)
-
     async def go():
         model = AntigravityModel("fake-neon")
         first = await agent_for(model, tmp_path).run("one")
@@ -176,13 +173,10 @@ def test_an_idle_conversation_process_stops_and_the_next_turn_resumes(
     assert second.all_messages()[-1].provider_response_id == "s-1#2"
 
 
-@pytest.mark.parametrize("work", ["tool", "subagent", "bridged"])
+@pytest.mark.parametrize("work", ["tool", "subagent", "bridged", "interrupted"])
 def test_an_idle_conversation_process_is_kept_while_agy_still_works(
-    fake_agy, tmp_path, monkeypatch, work
+    fake_agy, tmp_path, quick_idle, work
 ):
-    monkeypatch.setattr(antigravity, "_main_idle_seconds", lambda: 0.1)
-    monkeypatch.setattr("pcode.memory_pressure.CHECK_SECONDS", 0.05)
-
     async def go():
         model = AntigravityModel("fake-neon")
         await agent_for(model, tmp_path).run("one")
@@ -198,15 +192,19 @@ def test_an_idle_conversation_process_is_kept_while_agy_still_works(
             connection._track(
                 {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}
             )
+        elif work == "interrupted":  # the ledger is a turn ahead of the history
+            model._session.interrupted.append("one more")
         else:
             model.tools._calls.add(asyncio.get_running_loop().create_future())
-        kept = not await stopped(connection, timeout=0.5)
+        kept = not await stopped(connection, timeout=1.0)
         if work == "tool":
             connection._track(
                 {"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "completed"}
             )
         elif work == "subagent":
             connection.subagent_launched = None
+        elif work == "interrupted":
+            model._session.interrupted.clear()
         else:
             model.tools._calls.clear()
         return kept, await stopped(connection)
@@ -214,12 +212,22 @@ def test_an_idle_conversation_process_is_kept_while_agy_still_works(
     assert run(go()) == (True, True)
 
 
-def test_an_idle_conversation_process_stops_at_once_when_memory_is_short(
+def test_a_tool_call_agy_never_finishes_stops_holding_its_process(fake_agy, tmp_path):
+    connection = antigravity.Connection(str(tmp_path))
+    connection._track({"sessionUpdate": "tool_call", "toolCallId": "t", "status": "pending"})
+    assert connection.working()
+    name, _ = connection.open_tools["t"]
+    connection.open_tools["t"] = (name, connection.last_update - antigravity.SUBAGENT_WAIT_LIMIT)
+    assert not connection.working()
+
+
+def test_an_idle_conversation_process_stops_soon_when_memory_is_short(
     fake_agy, tmp_path, monkeypatch
 ):
     from pcode import memory_pressure
 
     monkeypatch.setattr(memory_pressure, "memory_low", lambda: True)
+    monkeypatch.setattr(memory_pressure, "CHECK_SECONDS", 0.05)
 
     async def go():
         model = AntigravityModel("fake-neon")

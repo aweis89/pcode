@@ -183,6 +183,14 @@ def no_first_event_timeout(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def plenty_of_memory(monkeypatch):
+    """A busy test machine must not make pools stop idle processes (`agy`) after each turn."""
+    from pcode import memory_pressure
+
+    monkeypatch.setattr(memory_pressure, "memory_low", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def isolated_preferences(monkeypatch, tmp_path, request):
     """Tests must neither consume nor overwrite the user's saved defaults."""
     monkeypatch.delenv("PCODE_CONFIG_DIR", raising=False)
