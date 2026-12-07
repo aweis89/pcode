@@ -49,6 +49,38 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     }
 }
 
+/// Whether any `NSMenu` is open. A sidebar row mounts its hover controls (and their
+/// … `Menu`) only while hovered, and an open menu takes the hover away from the row,
+/// so the row waits for the menu to close before tearing the controls down.
+@MainActor
+final class PCodeMenuTracking {
+    static let shared = PCodeMenuTracking()
+    private var depth = 0
+    private var waiters: [() -> Void] = []
+
+    private init() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { PCodeMenuTracking.shared.depth += 1 }
+        }
+        center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                let tracking = PCodeMenuTracking.shared
+                tracking.depth = max(0, tracking.depth - 1)
+                guard tracking.depth == 0 else { return }
+                let waiters = tracking.waiters
+                tracking.waiters.removeAll()
+                waiters.forEach { $0() }
+            }
+        }
+    }
+
+    /// Runs `block` now if no menu is open, otherwise once the last one closes.
+    func whenNoMenuOpen(_ block: @escaping () -> Void) {
+        if depth == 0 { block() } else { waiters.append(block) }
+    }
+}
+
 /// Pure layout helpers for single-line sidebar session rows.
 enum PCodeSidebarRowLayout {
     /// Width of the soft alpha-fade ramp leading into the trailing hover buttons.
@@ -79,6 +111,19 @@ enum PCodeSidebarRowLayout {
     /// turn shows its activity icon, otherwise an unread response shows the blue dot.
     static func showsUnreadDot(activity: PCodeSessionPane.Activity?, unread: Bool) -> Bool {
         unread && (activity == nil || activity == .idle)
+    }
+
+    /// Width of the trailing hover controls before they have been measured: the fixed
+    /// buttons only (Mark as Read, Pin, Archive, …). A fork pill or browser globe is
+    /// picked up by the measurement a frame later.
+    static func estimatedHoverControlsWidth(
+        compact: Bool, showsMarkRead: Bool, showsPin: Bool, showsArchive: Bool
+    ) -> CGFloat {
+        let button: CGFloat = compact ? 15 : 16
+        let menu: CGFloat = compact ? 14 : 15
+        let spacing: CGFloat = compact ? 2 : 3
+        let buttons = [showsMarkRead, showsPin, showsArchive].filter { $0 }.count
+        return menu + CGFloat(buttons) * (button + spacing)
     }
 
     /// SF Symbol for the unread row's quick Mark as Read hover button.

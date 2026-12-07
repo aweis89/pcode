@@ -1385,6 +1385,85 @@ struct PCodeSidebarTests {
         #expect(!PCodeSidebarRowLayout.showsMarkReadButton(unread: false, hasAction: false))
     }
 
+    @Test func estimatedHoverControlsWidthScalesWithVisibleButtons() {
+        let menuOnly = PCodeSidebarRowLayout.estimatedHoverControlsWidth(
+            compact: false, showsMarkRead: false, showsPin: false, showsArchive: false)
+        let twoButtons = PCodeSidebarRowLayout.estimatedHoverControlsWidth(
+            compact: false, showsMarkRead: false, showsPin: true, showsArchive: true)
+        let threeButtons = PCodeSidebarRowLayout.estimatedHoverControlsWidth(
+            compact: false, showsMarkRead: true, showsPin: true, showsArchive: true)
+        let compactThree = PCodeSidebarRowLayout.estimatedHoverControlsWidth(
+            compact: true, showsMarkRead: true, showsPin: true, showsArchive: true)
+
+        #expect(menuOnly == 15)
+        #expect(twoButtons == 53)
+        #expect(threeButtons == 72)
+        #expect(compactThree == 65)
+        #expect(compactThree < threeButtons)
+    }
+
+    @Test func countUnreadMatchesBuiltGroupsAcrossVisibilityRules() throws {
+        let proj = "/tmp/unread-proj"
+        let hidden = "/tmp/unread-hidden"
+        let hiddenActive = "/tmp/unread-hidden-active"
+
+        let dormantRow = try makeInfo("dormant-unread", workspace: proj, updated: "2026-11-26T05:00:00+00:00")
+        let hostedRow = try makeInfo("hosted-unread", workspace: hiddenActive, updated: "2026-11-26T04:00:00+00:00")
+        let recentVisible = try makeInfo("recent-visible", workspace: proj, updated: "2026-11-26T03:00:00+00:00")
+        let recentHiddenUnstarred = try makeInfo("recent-hidden", workspace: hidden, updated: "2026-11-26T02:00:00+00:00")
+        let recentHiddenStarred = try makeInfo("recent-hidden-starred", workspace: hidden, updated: "2026-11-26T01:00:00+00:00")
+        let recentInHiddenActive = try makeInfo("recent-hidden-active", workspace: hiddenActive, updated: "2026-11-26T00:30:00+00:00")
+
+        let history = [
+            dormantRow, hostedRow, recentVisible,
+            recentHiddenUnstarred, recentHiddenStarred, recentInHiddenActive,
+        ]
+        let hosts: [String: PCodeHostStatus] = [
+            "hosted-unread": PCodeHostStatus(
+                hostID: "h1", pid: 1, sessionID: "hosted-unread",
+                state: "idle", title: "", outcome: "", turns: 1, unseen: true, updated: 100),
+        ]
+        let hiddenFolders: Set<String> = [hidden, hiddenActive]
+        let starred: Set<String> = ["recent-hidden-starred"]
+        let unseen: Set<String> = [
+            "dormant-unread", "hosted-unread", "recent-visible",
+            "recent-hidden", "recent-hidden-starred", "recent-hidden-active",
+        ]
+
+        let groups = PCodeWorkspace.buildProjectGroups(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            history: history,
+            detachedHostStatuses: hosts,
+            pinnedFolders: [],
+            hiddenFolders: hiddenFolders,
+            starredSessionIDs: starred,
+            dormant: [dormantRow])
+        let expected = groups.reduce(0) { $0 + $1.unreadCount(unseen) }
+        let fast = PCodeWorkspace.countUnread(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            dormant: [dormantRow],
+            history: history,
+            detachedHostStatuses: hosts,
+            hiddenFolders: hiddenFolders,
+            starredSessionIDs: starred,
+            unseenIDs: unseen)
+
+        // Every unseen row except `recent-hidden` (unstarred in an inactive hidden folder) counts.
+        #expect(expected == 5)
+        #expect(fast == expected)
+        #expect(PCodeWorkspace.countUnread(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            dormant: [dormantRow],
+            history: history,
+            detachedHostStatuses: hosts,
+            hiddenFolders: hiddenFolders,
+            starredSessionIDs: starred,
+            unseenIDs: []) == 0)
+    }
+
     @Test func activityTrackerKeepsStartOrderAcrossHeartbeatsWaitingAndRemap() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
