@@ -2486,7 +2486,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 rawItemIndexByID[item.id] = targetIdx
             } else {
                 rawItems.insert(item, at: targetIdx)
-                rebuildRawItemIndexMap()
+                // Only rows at or after the insert point move. Nested calls land inside their
+                // parent's window near the tail, so this stays cheap where a full rebuild per
+                // insert made replaying a sub-agent-heavy history quadratic.
+                for idx in targetIdx..<rawItems.count {
+                    rawItemIndexByID[rawItems[idx].id] = idx
+                }
             }
             finalRawIdx = targetIdx
         }

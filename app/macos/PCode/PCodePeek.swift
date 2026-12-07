@@ -300,11 +300,8 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     static func inferredExitCode(fromOutput output: String?) -> Int? {
         guard let output, !output.isEmpty else { return nil }
 
-        let nonEmptyLines = output
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        let candidates = Array(nonEmptyLines.prefix(6)) + Array(nonEmptyLines.suffix(6))
+        let edges = edgeNonEmptyLines(of: output, count: 6)
+        let candidates = edges.head + edges.tail
 
         if let regex = commandExitedRegex {
             for line in candidates {
@@ -330,6 +327,53 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             }
         }
         return nil
+    }
+
+    /// The first and last `count` non-empty lines of `text`, each trimmed of `.whitespaces`:
+    /// the same as `prefix(count)` / `suffix(count)` of
+    /// `text.split(whereSeparator: \.isNewline).map { trim }.filter { !$0.isEmpty }`, but walking
+    /// in from each end so a multi-MB tool output costs only its edge lines. The two windows
+    /// overlap when `text` has fewer than `2 * count` such lines, exactly as prefix/suffix do.
+    static func edgeNonEmptyLines(of text: String, count: Int) -> (head: [String], tail: [String]) {
+        guard count > 0, !text.isEmpty else { return ([], []) }
+
+        var head: [String] = []
+        var lineStart = text.startIndex
+        var index = text.startIndex
+        while index < text.endIndex && head.count < count {
+            let next = text.index(after: index)
+            if text[index].isNewline {
+                appendTrimmedIfNonEmpty(text[lineStart..<index], to: &head)
+                lineStart = next
+            }
+            index = next
+        }
+        if head.count < count && lineStart < text.endIndex {
+            appendTrimmedIfNonEmpty(text[lineStart..<text.endIndex], to: &head)
+        }
+
+        var tail: [String] = []
+        var lineEnd = text.endIndex
+        index = text.endIndex
+        while index > text.startIndex && tail.count < count {
+            let previous = text.index(before: index)
+            if text[previous].isNewline {
+                appendTrimmedIfNonEmpty(text[index..<lineEnd], to: &tail)
+                lineEnd = previous
+            }
+            index = previous
+        }
+        if tail.count < count && text.startIndex < lineEnd {
+            appendTrimmedIfNonEmpty(text[text.startIndex..<lineEnd], to: &tail)
+        }
+        tail.reverse()
+        return (head, tail)
+    }
+
+    private static func appendTrimmedIfNonEmpty(_ line: Substring, to lines: inout [String]) {
+        guard !line.isEmpty else { return }
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty { lines.append(trimmed) }
     }
 
     /// Purpose and command for a job wait, mirroring foreground `shell` rows (`"<purpose> · <command>"`).
