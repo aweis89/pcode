@@ -1,25 +1,34 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Aaron Weisberg <aaronweisberg@gmail.com>
 Date: Mon, 30 Nov 2026 21:02:10 -0700
-Subject: [PATCH 6/6] pcode: keep the XCTest host app in the background
+Subject: [PATCH 6/6] pcode: keep test and harness launches in the background
 
 ---
- macos/Sources/App/AppDelegate.swift | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ macos/Sources/App/AppDelegate.swift | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
 
 diff --git a/macos/Sources/App/AppDelegate.swift b/macos/Sources/App/AppDelegate.swift
-index 3c66a7f3a..634712103 100644
+index 3c66a7f3a..3e8caeb4b 100644
 --- a/macos/Sources/App/AppDelegate.swift
 +++ b/macos/Sources/App/AppDelegate.swift
-@@ -360,6 +360,14 @@ class AppDelegate: NSObject,
+@@ -360,6 +360,23 @@ class AppDelegate: NSObject,
          // Setup signal handlers
          setupSignals()
  
 +        // As the unit tests' host app, xcodebuild starts us outside launch
 +        // services, which reads as a CLI launch below. Stay in the background
 +        // instead: no forced activation and no first window to steal focus.
-+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
++        let env = ProcessInfo.processInfo.environment
++        if env["XCTestConfigurationFilePath"] != nil {
 +            applicationHasBecomeActive = true
++            return
++        }
++
++        // A harness launch (pcode's scripts/gdbg.py) wants its first window
++        // but must not take focus from the app the user is working in.
++        if env["PCODE_BACKGROUND_LAUNCH"] != nil {
++            NSApp.setActivationPolicy(.regular)
++            applicationDidBecomeActive(.init(name: NSApplication.didBecomeActiveNotification))
 +            return
 +        }
 +

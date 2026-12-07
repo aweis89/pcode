@@ -18,7 +18,6 @@ struct PCodeTaskStoreTests {
         let id: String
         let title: String
         let body: String
-        let ready: Bool
         let done: Bool
         let created_at: String
         let updated_at: String
@@ -77,7 +76,7 @@ struct PCodeTaskStoreTests {
         #expect(parsed.id == testCase.expected.id)
         #expect(parsed.title == testCase.expected.title)
         #expect(parsed.body == testCase.expected.body)
-        #expect(parsed.ready == testCase.expected.ready)
+        #expect(!parsed.extra.contains { $0.key == "ready" })
         #expect(parsed.done == testCase.expected.done)
         #expect(parsed.createdAt == testCase.expected.created_at)
         #expect(parsed.updatedAt == testCase.expected.updated_at)
@@ -161,14 +160,11 @@ struct PCodeTaskStoreTests {
 
         let first = try PCodeTaskStore.create(projectPath: project.path, title: "First card", body: "Some details", root: root)
         let second = try PCodeTaskStore.create(
-            projectPath: project.path, title: "Second card", ready: true, blockedBy: [first.id], root: root
+            projectPath: project.path, title: "Second card", blockedBy: [first.id], root: root
         )
 
         let listed = PCodeTaskStore.list(projectPath: project.path, root: root)
         #expect(Set(listed.map(\.id)) == [first.id, second.id])
-
-        let readied = try PCodeTaskStore.setReady(true, id: first.id, projectPath: project.path, root: root)
-        #expect(readied.ready == true)
 
         let bound = try PCodeTaskStore.bindSession("sess1234", id: first.id, projectPath: project.path, root: root)
         #expect(bound.sessionID == "sess1234")
@@ -198,13 +194,13 @@ struct PCodeTaskStoreTests {
 
     @Test func boardDerivesColumnsBlockersAndNeedsYouPriority() {
         let now = Date()
-        let blocker = PCodeTask(id: "blk00001", title: "Prerequisite", ready: false, done: false)
-        let readyBlocked = PCodeTask(id: "rdy00001", title: "Blocked card", ready: true, done: false, blockedBy: ["blk00001"])
-        let readyFree = PCodeTask(id: "rdy00002", title: "Free card", ready: true, done: false)
-        let runningTask = PCodeTask(id: "run00001", title: "Running task", ready: true, done: false, sessionID: "s-run")
-        let waitingTask = PCodeTask(id: "wtn00001", title: "Waiting task", ready: true, done: false, sessionID: "s-wait")
-        let reviewTask = PCodeTask(id: "rev00001", title: "Review task", ready: true, done: false, sessionID: "s-rev")
-        let doneTask = PCodeTask(id: "don00001", title: "Merged task", ready: true, done: true, sessionID: "s-done")
+        let blocker = PCodeTask(id: "blk00001", title: "Prerequisite", done: false)
+        let blockedTask = PCodeTask(id: "rdy00001", title: "Blocked card", done: false, blockedBy: ["blk00001"])
+        let freeTask = PCodeTask(id: "rdy00002", title: "Free card", done: false)
+        let runningTask = PCodeTask(id: "run00001", title: "Running task", done: false, sessionID: "s-run")
+        let waitingTask = PCodeTask(id: "wtn00001", title: "Waiting task", done: false, sessionID: "s-wait")
+        let reviewTask = PCodeTask(id: "rev00001", title: "Review task", done: false, sessionID: "s-rev")
+        let doneTask = PCodeTask(id: "don00001", title: "Merged task", done: true, sessionID: "s-done")
 
         let sessions: [PCodeBoardSessionSnapshot] = [
             PCodeBoardSessionSnapshot(
@@ -242,15 +238,14 @@ struct PCodeTaskStoreTests {
         ]
 
         let columns = PCodeTaskBoard.buildColumns(
-            tasks: [blocker, readyBlocked, readyFree, runningTask, waitingTask, reviewTask, doneTask],
+            tasks: [blocker, blockedTask, freeTask, runningTask, waitingTask, reviewTask, doneTask],
             sessions: sessions
         )
 
-        #expect(columns[.backlog]?.map(\.task?.id) == ["blk00001"])
-        // Free ready cards sort ahead of blocked ones.
-        #expect(columns[.ready]?.map(\.task?.id) == ["rdy00002", "rdy00001"])
-        #expect(columns[.ready]?.last?.isBlocked == true)
-        #expect(columns[.ready]?.last?.blockerTitles == ["Prerequisite"])
+        #expect(Set(columns[.backlog]?.compactMap(\.task?.id) ?? []) == ["blk00001", "rdy00001", "rdy00002"])
+        let blockedCard = columns[.backlog]?.first { $0.task?.id == "rdy00001" }
+        #expect(blockedCard?.isBlocked == true)
+        #expect(blockedCard?.blockerTitles == ["Prerequisite"])
 
         #expect(columns[.running]?.map(\.task?.id) == ["run00001"])
         #expect(columns[.running]?.first?.planLabel == "2/5")
@@ -262,14 +257,14 @@ struct PCodeTaskStoreTests {
 
         #expect(columns[.done]?.map(\.task?.id) == ["don00001"])
 
-        // Starting a Ready card moves it into Running immediately while the host boots.
+        // Starting a Backlog card moves it into Running immediately while the host boots.
         let starting = PCodeTaskBoard.buildColumns(
-            tasks: [readyFree],
+            tasks: [freeTask],
             sessions: [],
             startingTaskIDs: ["rdy00002"]
         )
         #expect(starting[.running]?.map(\.task?.id) == ["rdy00002"])
-        #expect(starting[.ready]?.isEmpty == true)
+        #expect(starting[.backlog]?.isEmpty == true)
     }
 
     @Test func duplicateIDsBlockedByInjectionAndCaseInsensitiveLookup() throws {
@@ -304,10 +299,11 @@ struct PCodeTaskStoreTests {
         // Case-insensitive exact lookup works.
         #expect(PCodeTaskStore.get(id: "ABCD1234", projectPath: project.path, root: root)?.id == "abcd1234")
 
-        // Moving a Done card back to Backlog clears done.
-        let reopened = try PCodeTaskStore.setReady(false, id: "abcd1234", projectPath: project.path, root: root)
+        // Reopening a Done card clears done, and the retired `ready:` key is not written back.
+        let reopened = try PCodeTaskStore.setDone(false, id: "abcd1234", projectPath: project.path, root: root)
         #expect(reopened.done == false)
-        #expect(reopened.ready == false)
+        let saved = try String(contentsOf: dir.appendingPathComponent("abcd1234.md"), encoding: .utf8)
+        #expect(!saved.contains("ready:"))
     }
 
     @Test func taskDateFormatterParsesAndSummarizes() {
