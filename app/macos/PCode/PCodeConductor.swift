@@ -454,8 +454,21 @@ struct PCodeConductorFleetSummary: Equatable {
         projectPath: String? = nil,
         profileStore: PCodeProfileStore = .shared
     ) -> PCodeConductorFleetSummary {
+        capture(
+            from: workspace,
+            groups: workspace.conductorProjectGroups(profileStore: profileStore),
+            projectPath: projectPath
+        )
+    }
+
+    /// Counts over already-built Conductor project `groups` (see `PCodeConductorScopeSnapshot`).
+    @MainActor
+    static func capture(
+        from workspace: PCodeWorkspace,
+        groups: [PCodeProjectGroup],
+        projectPath: String? = nil
+    ) -> PCodeConductorFleetSummary {
         let filterPath = projectPath.map(PCodeWorkspace.normalizePath)
-        let groups = workspace.conductorProjectGroups(profileStore: profileStore)
         var seen = Set<String>()
         var unread = 0
         var running = 0
@@ -495,6 +508,25 @@ struct PCodeConductorFleetSummary: Equatable {
             totalProjects: groups.count
         )
     }
+}
+
+/// What Conductor's header, fleet sub-bar and empty state show about its scope,
+/// derived from one `conductorProjectGroups` build. Each build regroups and
+/// re-sorts the whole sidebar, and these views re-evaluate on every workspace
+/// change, so they take one snapshot per body instead of asking for the
+/// focused project, its name and the fleet counts separately.
+struct PCodeConductorScopeSnapshot {
+    /// Sidebar project groups in Conductor's active profile.
+    let projects: [PCodeProjectGroup]
+    let focusedProjectPath: String?
+    let focusedProjectName: String?
+    /// Scope is `.currentProject` (it still falls back to all projects with no focused project).
+    let isProjectScope: Bool
+    /// Fleet counts within `scopedProjectPath` (all projects when nil).
+    let fleet: PCodeConductorFleetSummary
+
+    var scopedProjectPath: String? { isProjectScope ? focusedProjectPath : nil }
+    var scopedProjectName: String? { isProjectScope ? focusedProjectName : nil }
 }
 
 // MARK: - Workspace Control RPC Bridge
@@ -1348,42 +1380,13 @@ struct PCodeConductorHeader: View {
         pane.activity == .running || pane.composer?.isBusy == true
     }
 
-    private var profileProjects: [PCodeProjectGroup] {
-        workspace.conductorProjectGroups(profileStore: profileStore)
-    }
-
-    private var activeProjectPath: String? {
-        workspace.conductorFocusedProjectPath(profileStore: profileStore)
-    }
-
-    private var activeProjectName: String? {
-        workspace.conductorFocusedProjectName(profileStore: profileStore)
-    }
-
-    private var scopedProjectPath: String? {
-        workspace.conductorScope == .currentProject ? activeProjectPath : nil
-    }
-
-    private var fleet: PCodeConductorFleetSummary {
-        PCodeConductorFleetSummary.capture(
-            from: workspace,
-            projectPath: scopedProjectPath,
-            profileStore: profileStore
-        )
-    }
-
-    private var scopeLabel: String {
-        if workspace.conductorScope == .currentProject, let name = activeProjectName {
-            return name
-        }
-        return "All projects"
-    }
-
-    private var scopedProjectForInbox: String? {
-        workspace.conductorScope == .currentProject ? activeProjectName : nil
-    }
-
     var body: some View {
+        let scope = workspace.conductorScopeSnapshot(profileStore: profileStore)
+        let profileProjects = scope.projects
+        let activeProjectPath = scope.focusedProjectPath
+        let fleet = scope.fleet
+        let scopedProjectForInbox = scope.scopedProjectName
+        let scopeLabel = scope.scopedProjectName ?? "All projects"
         HStack(spacing: 6) {
             // Subtle accent Conductor badge (sibling to /btw's warm badge)
             HStack(spacing: 4) {
@@ -1429,7 +1432,7 @@ struct PCodeConductorHeader: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: workspace.conductorScope == .currentProject && activeProjectName != nil
+                    Image(systemName: scope.scopedProjectName != nil
                         ? "folder"
                         : "square.grid.2x2")
                         .font(.system(size: 10, weight: .medium))
@@ -1553,7 +1556,7 @@ struct PCodeConductorHeader: View {
                 .disabled(isRunning)
                 .opacity(isRunning ? 0.4 : 1)
 
-                sideCardActionsMenu
+                sideCardActionsMenu(scopedProjectForInbox: scopedProjectForInbox)
 
                 PCodeConductorCollapseButton(color: foreground, isDark: isDark) {
                     workspace.dismissConductor()
@@ -1574,7 +1577,7 @@ struct PCodeConductorHeader: View {
         return (!pane.isBlank || isFailed) && (!isRunning || isFailed)
     }
 
-    private var sideCardActionsMenu: some View {
+    private func sideCardActionsMenu(scopedProjectForInbox: String?) -> some View {
         Menu {
             Button {
                 workspace.summarizeInbox(projectName: scopedProjectForInbox)
@@ -1799,38 +1802,16 @@ private struct PCodeConductorFleetSubBar: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let dividerColor: Color
 
-    private var scopedProjectPath: String? {
-        workspace.conductorScope == .currentProject
-            ? workspace.conductorFocusedProjectPath(profileStore: profileStore)
-            : nil
-    }
-
-    private var scopedProjectName: String? {
-        workspace.conductorScope == .currentProject
-            ? workspace.conductorFocusedProjectName(profileStore: profileStore)
-            : nil
-    }
-
-    private var fleet: PCodeConductorFleetSummary {
-        PCodeConductorFleetSummary.capture(
-            from: workspace,
-            projectPath: scopedProjectPath,
-            profileStore: profileStore
-        )
-    }
-
-    private var hasCounts: Bool {
-        fleet.unread > 0 || fleet.running > 0 || fleet.needsAttention > 0
-    }
-
     var body: some View {
-        if hasCounts {
+        let scope = workspace.conductorScopeSnapshot(profileStore: profileStore)
+        let fleet = scope.fleet
+        if fleet.unread > 0 || fleet.running > 0 || fleet.needsAttention > 0 {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     PCodeConductorFleetStrip(
                         workspace: workspace,
                         fleet: fleet,
-                        scopedProjectName: scopedProjectName
+                        scopedProjectName: scope.scopedProjectName
                     )
                     Spacer(minLength: 4)
                 }
@@ -1880,10 +1861,6 @@ struct PCodeConductorEmptyView: View {
         Color(nsColor: theme.foreground).opacity(theme.isDark ? 0.11 : 0.09)
     }
 
-    private var fleet: PCodeConductorFleetSummary {
-        PCodeConductorFleetSummary.capture(from: workspace, profileStore: profileStore)
-    }
-
     private struct QuickAction: Identifiable {
         let id: String
         let icon: String
@@ -1895,15 +1872,11 @@ struct PCodeConductorEmptyView: View {
 
     private var actions: [QuickAction] {
         var list: [QuickAction] = []
-        let focusedProjectPath = workspace.conductorFocusedProjectPath(profileStore: profileStore)
-        let focusedProjectName = workspace.conductorFocusedProjectName(profileStore: profileStore)
-        let scopedProjectPath = workspace.conductorScope == .currentProject ? focusedProjectPath : nil
-        let scopedProject = workspace.conductorScope == .currentProject ? focusedProjectName : nil
-        let scopedFleet = PCodeConductorFleetSummary.capture(
-            from: workspace,
-            projectPath: scopedProjectPath,
-            profileStore: profileStore
-        )
+        let scope = workspace.conductorScopeSnapshot(profileStore: profileStore)
+        let focusedProjectName = scope.focusedProjectName
+        let scopedProjectPath = scope.scopedProjectPath
+        let scopedProject = scope.scopedProjectName
+        let scopedFleet = scope.fleet
         list.append(
             QuickAction(
                 id: "summarize-inbox",
@@ -1981,16 +1954,18 @@ struct PCodeConductorEmptyView: View {
 
     var body: some View {
         if !transcript.connectionState.showsAction {
+            // Once per body: `actions` builds the sidebar's project groups.
+            let actions = actions
             ViewThatFits(in: .vertical) {
-                column(showChips: true)
-                column(showChips: false)
+                column(actions: actions)
+                column(actions: [])
                 Color.clear.frame(width: 0, height: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func column(showChips: Bool) -> some View {
+    private func column(actions: [QuickAction]) -> some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -2008,7 +1983,7 @@ struct PCodeConductorEmptyView: View {
             }
             .allowsHitTesting(false)
 
-            if showChips && !actions.isEmpty {
+            if !actions.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(actions) { item in
                         PCodeConductorQuickActionRow(
