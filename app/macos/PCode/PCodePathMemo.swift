@@ -8,8 +8,10 @@ import Foundation
 /// within a session, so results are kept until the TTL lapses (the whole memo is
 /// flushed at once) or `PCodePathMemos.invalidateAll()` runs on a coarse event
 /// (profile config reload, adding a folder). Bounded: the memo flushes itself when
-/// it outgrows `capacity`.
-final class PCodePathMemo<Value>: @unchecked Sendable {
+/// it outgrows `capacity`. Results for paths that don't exist yet are memoized too, so
+/// a path normalized before its directory appears keeps its old form until a flush;
+/// app code that creates a folder and then normalizes it should invalidate first.
+final class PCodePathMemo<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private let ttl: TimeInterval
     private let capacity: Int
@@ -21,7 +23,7 @@ final class PCodePathMemo<Value>: @unchecked Sendable {
 
     init(
         ttl: TimeInterval = 60,
-        capacity: Int = 4096,
+        capacity: Int = 16384,
         now: @escaping @Sendable () -> Date = { Date() },
         compute: @escaping @Sendable (String) -> Value
     ) {
@@ -54,12 +56,16 @@ final class PCodePathMemo<Value>: @unchecked Sendable {
             lock.unlock()
             return cached
         }
+        let startedAt = flushCount
         lock.unlock()
         // Compute outside the lock: it does file-system work and may re-enter other memos.
         let value = compute(key)
         lock.lock()
-        if entries.count >= capacity { flush() }
-        entries[key] = value
+        // A flush mid-compute means `value` may predate an invalidation; return it, don't keep it.
+        if flushCount == startedAt {
+            if entries.count >= capacity { flush() }
+            entries[key] = value
+        }
         lock.unlock()
         return value
     }

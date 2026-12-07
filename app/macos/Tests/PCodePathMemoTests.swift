@@ -33,7 +33,7 @@ struct PCodePathMemoTests {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         for path in representativePaths(fixture) {
             let expected = PCodeWorkspace.uncachedNormalizePath(path)
-            // Twice: the first call fills the memo, the second must be served from it.
+            // Twice: a miss, then (barring a concurrent flush) a hit; both must match.
             #expect(PCodeWorkspace.normalizePath(path) == expected, "\(path)")
             #expect(PCodeWorkspace.normalizePath(path) == expected, "\(path)")
         }
@@ -89,6 +89,22 @@ struct PCodePathMemoTests {
         #expect(memo.count == 1)
     }
 
+    @Test func flushDuringComputeDoesNotStoreStaleValue() {
+        let calls = Counter()
+        let holder = MemoHolder()
+        let memo = PCodePathMemo<String> { key in
+            calls.increment()
+            if calls.value == 1 { holder.memo?.invalidate() }
+            return key
+        }
+        holder.memo = memo
+        #expect(memo("a") == "a")
+        #expect(memo.count == 0)
+        #expect(memo("a") == "a")
+        #expect(memo.count == 1)
+        #expect(calls.value == 2)
+    }
+
     @Test func invalidateAllPicksUpRetargetedSymlink() throws {
         let fixture = try makeSymlinkFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -123,6 +139,10 @@ struct PCodePathMemoTests {
         #expect(store.resolvedProfile(forProject: project).source == .override)
         #expect(store.tag(forProject: project) == nil)
     }
+}
+
+private final class MemoHolder: @unchecked Sendable {
+    var memo: PCodePathMemo<String>?
 }
 
 private final class Counter: @unchecked Sendable {
