@@ -1,0 +1,99 @@
+{
+  "parse_cases": [
+    {
+      "name": "minimal_daily",
+      "fallback_id": "",
+      "markdown": "---\nid: a1b2c3d4\ntitle: Check dependency updates\nrule: daily 09:00\ntimezone: America/New_York\nenabled: true\nworktree: true\nsandbox: false\nmax_minutes: 60\nnext_run: 2026-12-07T14:00:00Z\ncreated_by: user\ncreated_at: 2026-12-06T21:00:00Z\nupdated_at: 2026-12-06T21:00:00Z\n---\n\nLook for outdated dependencies and open a PR.\n",
+      "canonical": "---\nid: a1b2c3d4\ntitle: Check dependency updates\nrule: daily 09:00\ntimezone: America/New_York\nenabled: true\nworktree: true\nsandbox: false\nmax_minutes: 60\nnext_run: 2026-12-07T14:00:00Z\ncreated_by: user\ncreated_at: 2026-12-06T21:00:00Z\nupdated_at: 2026-12-06T21:00:00Z\n---\n\nLook for outdated dependencies and open a PR.\n",
+      "expected": {
+        "id": "a1b2c3d4",
+        "title": "Check dependency updates",
+        "prompt": "Look for outdated dependencies and open a PR.",
+        "rule": "daily 09:00",
+        "timezone": "America/New_York",
+        "enabled": true,
+        "model": "",
+        "effort": "",
+        "worktree": true,
+        "sandbox": false,
+        "max_minutes": 60,
+        "session_id": "",
+        "next_run": "2026-12-07T14:00:00Z",
+        "last_run": "",
+        "last_status": "",
+        "last_error": "",
+        "last_session_id": "",
+        "runs": [],
+        "run_count": 0,
+        "max_runs": 0,
+        "expires_at": "",
+        "created_by": "user"
+      }
+    },
+    {
+      "name": "full_weekly_with_history",
+      "fallback_id": "",
+      "markdown": "---\nid: nightly-ci\ntitle: Triage red CI\nrule: weekly mon,wed,fri 08:30\ntimezone: Europe/Berlin\nenabled: false\nworktree: false\nsandbox: true\nmax_minutes: 0\nrun_count: 7\nmax_runs: 7\nmodel: claude:claude-sonnet-5-5\neffort: low\nsession_id: 3f9c2a10\nlast_run: 2026-12-04T07:30:00Z\nlast_status: failed\nlast_error: The turn failed; see the session.\nlast_session_id: 3f9c2a10\nexpires_at: 2027-01-01T22:59:00Z\ncreated_by: 77aa88bb\ncreated_at: 2026-11-01T10:00:00Z\nupdated_at: 2026-12-04T07:41:00Z\nruns: 3f9c2a10, 11112222\ncolor: blue\n---\n\nFirst line.\n\n- a list item\n",
+      "canonical": "---\nid: nightly-ci\ntitle: Triage red CI\nrule: weekly mon,wed,fri 08:30\ntimezone: Europe/Berlin\nenabled: false\nworktree: false\nsandbox: true\nmax_minutes: 0\nrun_count: 7\nmax_runs: 7\nmodel: claude:claude-sonnet-5-5\neffort: low\nsession_id: 3f9c2a10\nlast_run: 2026-12-04T07:30:00Z\nlast_status: failed\nlast_error: The turn failed; see the session.\nlast_session_id: 3f9c2a10\nexpires_at: 2027-01-01T22:59:00Z\ncreated_by: 77aa88bb\ncreated_at: 2026-11-01T10:00:00Z\nupdated_at: 2026-12-04T07:41:00Z\nruns: 3f9c2a10, 11112222\ncolor: blue\n---\n\nFirst line.\n\n- a list item\n",
+      "expected": {
+        "id": "nightly-ci",
+        "title": "Triage red CI",
+        "prompt": "First line.\n\n- a list item",
+        "rule": "weekly mon,wed,fri 08:30",
+        "timezone": "Europe/Berlin",
+        "enabled": false,
+        "model": "claude:claude-sonnet-5-5",
+        "effort": "low",
+        "worktree": false,
+        "sandbox": true,
+        "max_minutes": 0,
+        "session_id": "3f9c2a10",
+        "next_run": "",
+        "last_run": "2026-12-04T07:30:00Z",
+        "last_status": "failed",
+        "last_error": "The turn failed; see the session.",
+        "last_session_id": "3f9c2a10",
+        "runs": ["3f9c2a10", "11112222"],
+        "run_count": 7,
+        "max_runs": 7,
+        "expires_at": "2027-01-01T22:59:00Z",
+        "created_by": "77aa88bb"
+      }
+    },
+    {
+      "name": "defaults_and_fallback_id",
+      "fallback_id": "from-file",
+      "markdown": "---\ntitle:   Ping   \nrule: every 2h\n# a comment\nMax_Minutes: nonsense\n---\nSay hi.\n",
+      "canonical": "---\nid: from-file\ntitle: Ping\nrule: every 2h\nenabled: true\nworktree: true\nsandbox: false\nmax_minutes: 60\ncreated_by: user\n---\n\nSay hi.\n",
+      "expected": {
+        "id": "from-file",
+        "title": "Ping",
+        "prompt": "Say hi.",
+        "rule": "every 2h",
+        "timezone": "",
+        "enabled": true,
+        "model": "",
+        "effort": "",
+        "worktree": true,
+        "sandbox": false,
+        "max_minutes": 60,
+        "session_id": "",
+        "next_run": "",
+        "last_run": "",
+        "last_status": "",
+        "last_error": "",
+        "last_session_id": "",
+        "runs": [],
+        "run_count": 0,
+        "max_runs": 0,
+        "expires_at": "",
+        "created_by": "user"
+      }
+    }
+  ],
+  "invalid_cases": [
+    {"name": "no_frontmatter", "markdown": "title: x\n"},
+    {"name": "missing_title", "markdown": "---\nid: a1b2c3d4\nrule: every 1h\n---\n"},
+    {"name": "bad_id", "markdown": "---\nid: Not Valid\ntitle: x\n---\n"}
+  ]
+}

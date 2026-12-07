@@ -93,6 +93,11 @@ def main() -> None:
         from pcode.tasks import main as task_main
 
         sys.exit(task_main(sys.argv[2:]))
+    if sys.argv[1:2] in (["schedules"], ["schedule"]):
+        # Scheduled prompts: the store's CLI, and what a ticker runs.
+        from pcode.schedules import main as schedules_main
+
+        sys.exit(schedules_main(sys.argv[2:]))
     # First, before the slow imports: the default action would kill the process.
     signal.signal(signal.SIGUSR2, remember_app_restart)
     from pcode.proctitle import rename

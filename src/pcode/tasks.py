@@ -193,12 +193,16 @@ def _parse_id_list(value: str, *, strict: bool = False) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def parse_task(text: str, *, fallback_id: str = "") -> Task:
-    """Parse flat `key: value` frontmatter plus Markdown body."""
+def split_frontmatter(text: str, what: str = "Task") -> tuple[list[tuple[str, str]], str]:
+    """Split flat `key: value` frontmatter from its Markdown body.
+
+    Returns the pairs in file order (keys lowercased, values stripped) and the
+    body. Shared with `pcode.schedules`, whose files use the same format.
+    """
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = normalized.split("\n")
     if not lines or lines[0] != "---":
-        raise TaskError("Task file must start with '---' frontmatter delimiter.")
+        raise TaskError(f"{what} file must start with '---' frontmatter delimiter.")
 
     closing: int | None = None
     for idx in range(1, len(lines)):
@@ -206,10 +210,9 @@ def parse_task(text: str, *, fallback_id: str = "") -> Task:
             closing = idx
             break
     if closing is None:
-        raise TaskError("Task file frontmatter is missing closing '---' delimiter.")
+        raise TaskError(f"{what} file frontmatter is missing closing '---' delimiter.")
 
-    fields: dict[str, str] = {}
-    extra: list[tuple[str, str]] = []
+    pairs: list[tuple[str, str]] = []
     for raw_line in lines[1:closing]:
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
@@ -220,18 +223,26 @@ def parse_task(text: str, *, fallback_id: str = "") -> Task:
         key = raw_key.strip().lower()
         if not KEY_RE.match(key):
             raise TaskError(f"Invalid frontmatter key: {raw_key!r}")
-        value = raw_val.strip()
-        if key in KNOWN_KEYS:
-            fields[key] = value
-        else:
-            extra.append((key, value))
+        pairs.append((key, raw_val.strip()))
 
     rest = lines[closing + 1 :]
     if rest and rest[-1] == "":
         rest.pop()
     if rest and rest[0] == "":
         rest.pop(0)
-    body = "\n".join(rest)
+    return pairs, "\n".join(rest)
+
+
+def parse_task(text: str, *, fallback_id: str = "") -> Task:
+    """Parse flat `key: value` frontmatter plus Markdown body."""
+    pairs, body = split_frontmatter(text)
+    fields: dict[str, str] = {}
+    extra: list[tuple[str, str]] = []
+    for key, value in pairs:
+        if key in KNOWN_KEYS:
+            fields[key] = value
+        else:
+            extra.append((key, value))
 
     task_id = fields.get("id", "").strip() or fallback_id.strip()
     if not task_id or not TASK_ID_RE.match(task_id):
