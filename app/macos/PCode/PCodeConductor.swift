@@ -434,8 +434,9 @@ enum PCodeConductorEscapePolicy {
 }
 
 /// Docked Conductor and a pane's `/btw` side card share the right edge, so only one shows:
-/// opening the side card yourself closes docked Conductor, while an auto-opened answer
-/// waits on the Side pill rather than pulling Conductor away from someone using it.
+/// opening the side card yourself on the visible pane closes docked Conductor, while an
+/// auto-opened answer (or a hidden pane's open) waits unread on the Side pill rather than
+/// pulling Conductor away or marking the answer read unseen.
 enum PCodeConductorBtwPolicy {
     enum Decision: Equatable {
         case open
@@ -443,9 +444,9 @@ enum PCodeConductorBtwPolicy {
         case skip
     }
 
-    static func decision(conductorDocked: Bool, paneSelected: Bool, explicit: Bool) -> Decision {
-        guard conductorDocked, paneSelected else { return .open }
-        return explicit ? .dismissConductorThenOpen : .skip
+    static func decision(conductorDocked: Bool, paneVisible: Bool, explicit: Bool) -> Decision {
+        guard conductorDocked else { return .open }
+        return (paneVisible && explicit) ? .dismissConductorThenOpen : .skip
     }
 }
 
@@ -951,10 +952,10 @@ enum PCodeConductorWorkspaceRPC {
             && workspace.showingConductor
             && !workspace.isConductorPoppedOut
         if let pane = resolveOpenPane(selector: selector, in: workspace) {
+            if dismissConductor { workspace.dismissConductor() }
             workspace.withSelectFocusSuppressed(when: preserveConductorFocus) {
                 workspace.select(pane)
             }
-            if dismissConductor { workspace.dismissConductor() }
             return [
                 "ok": true,
                 "session_id": pane.sessionID ?? pane.id.uuidString,

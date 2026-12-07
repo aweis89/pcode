@@ -407,14 +407,17 @@ struct PCodeConductorTests {
 
     @Test
     func btwSideCardAndDockedConductorNeverShowTogether() {
-        // No docked Conductor over this pane: the side card opens as before.
-        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneSelected: true, explicit: true) == .open)
-        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneSelected: true, explicit: false) == .open)
-        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneSelected: false, explicit: false) == .open)
-        // Asking for /btw closes docked Conductor; an auto-opened answer waits instead.
-        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneSelected: true, explicit: true)
+        // No docked Conductor: the side card opens as before.
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneVisible: true, explicit: true) == .open)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneVisible: true, explicit: false) == .open)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: false, paneVisible: false, explicit: false) == .open)
+        // Asking for /btw on the visible pane closes docked Conductor; auto-opened answers
+        // and hidden/background panes skip so unread state waits on the Side pill.
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneVisible: true, explicit: true)
             == .dismissConductorThenOpen)
-        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneSelected: true, explicit: false) == .skip)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneVisible: true, explicit: false) == .skip)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneVisible: false, explicit: false) == .skip)
+        #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneVisible: false, explicit: true) == .skip)
     }
 
     @Test @MainActor
@@ -432,7 +435,7 @@ struct PCodeConductorTests {
         session.onBtwWillOpen = { explicit in
             receivedExplicit.append(explicit)
             switch PCodeConductorBtwPolicy.decision(
-                conductorDocked: conductorDocked, paneSelected: true, explicit: explicit
+                conductorDocked: conductorDocked, paneVisible: true, explicit: explicit
             ) {
             case .open:
                 return true

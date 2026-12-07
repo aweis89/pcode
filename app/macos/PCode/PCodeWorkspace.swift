@@ -3401,9 +3401,10 @@ final class PCodeWorkspace: ObservableObject {
     /// `PCodeConductorBtwPolicy`: whether `pane`'s `/btw` side card may open now.
     @MainActor
     func btwWillOpen(in pane: PCodeSessionPane, explicit: Bool) -> Bool {
+        let paneVisible = !showingBoard && !isGlobalBrowserFullWidth && selectedPane === pane
         switch PCodeConductorBtwPolicy.decision(
             conductorDocked: showingConductor && !isConductorPoppedOut,
-            paneSelected: selectedPane === pane,
+            paneVisible: paneVisible,
             explicit: explicit
         ) {
         case .open:
