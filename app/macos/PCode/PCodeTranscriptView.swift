@@ -853,6 +853,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var items: [PCodeTranscriptItem] = [] {
         // No `oldValue`, so element edits stay in place.
         didSet {
+            lastMountedState = nil
             if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
         }
     }
@@ -860,7 +861,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private(set) var reportedHasItems = false
     /// Called when the transcript goes from no rows to some, or back.
     var onHasItemsChange: ((Bool) -> Void)?
-    private(set) var layoutEngine = PCodeTranscriptLayoutEngine()
+    private(set) var layoutEngine = PCodeTranscriptLayoutEngine() {
+        didSet { lastMountedState = nil }
+    }
     private(set) var stickyBottom = PCodeStickyBottomState()
     private(set) var selection: PCodeTranscriptSelection? {
         didSet {
@@ -963,8 +966,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var theme: PCodeTranscriptTheme
     var highlighter: any PCodeSyntaxHighlighter
 
-    private var mountedViews: [String: any PCodeTranscriptRowHosting] = [:]
-    private var appliedStates: [String: AppliedRowState] = [:]
+    private var mountedViews: [String: any PCodeTranscriptRowHosting] = [:] {
+        didSet { lastMountedState = nil }
+    }
+    private var appliedStates: [String: AppliedRowState] = [:] {
+        didSet { lastMountedState = nil }
+    }
     private var rawItemIndexByID: [String: Int] = [:]
     private var itemIndexByID: [String: Int] = [:]
     private var expandedGroupIDs: Set<String> = []
@@ -1029,15 +1036,29 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var userResizedIDs: Set<String> = []
     private var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
-    private var attributedCache: [String: NSAttributedString] = [:]
-    private var attributedCacheOrder: [String] = []
+    /// Width-independent row text (parsed Markdown, tool and note strings) by item ID, so
+    /// remounting a row or rewrapping at a new width only re-runs layout. Entries are dropped
+    /// when their item changes (`removeAttributedCache`) or the look does (`clearAttributedCache`).
+    private var attributedCache: [String: (value: NSAttributedString, seq: UInt64)] = [:]
+    /// Insertion order for eviction; an entry whose `seq` no longer matches the cache is stale.
+    private var attributedCacheOrder: [(id: String, seq: UInt64)] = []
+    private var attributedCacheOrderHead = 0
+    private var attributedCacheSeq: UInt64 = 0
+    private(set) var attributedCacheCost = 0
+    /// Collapsed tool rows' trailing metadata (`"j7 · 12 lines"`) by item ID and revision, so
+    /// remounting skips the output line count and summary regex.
+    private var toolTrailingMetaCache: [String: (revision: UInt64, isExpanded: Bool, meta: String?)] = [:]
     private struct NaturalMeasure {
         let width: CGFloat
         var tableMetrics: PCodeTableMetrics?
     }
     /// `naturalMeasure` per item ID, valid for that revision and typography; invalidated with the attributed cache.
     private var naturalWidthCache: [String: (revision: UInt64, typography: PCodeTypographySnapshot, measure: NaturalMeasure)] = [:]
-    private static let maxAttributedCacheEntries = 256
+    /// What the attributed cache may hold, in UTF-16 units plus a per-entry overhead
+    /// (`attributedCacheEntryOverhead`): room for every row of a long transcript, so a width
+    /// change re-lays out text without re-parsing it, while bounding a huge one.
+    static let attributedCacheCostLimit = 3_000_000
+    static let attributedCacheEntryOverhead = 64
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
     private var lastClipOriginY: CGFloat = 0
@@ -4482,7 +4503,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     override func prepareContent(in rect: NSRect) {
         super.prepareContent(in: rect)
         if isGlideScrolling { return }
-        mountViews(in: pcodeEffectivePrepareRect(for: rect))
+        mountViewsUnlessCovered(in: pcodeEffectivePrepareRect(for: rect))
     }
 
     func reconcileVirtualizedViewport() {
@@ -4507,6 +4528,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if widthChanged {
             // Rows move sideways on a width change; a peek would be left behind.
             rowPeek.cancel()
+            // The first width is a layout, not a rewrap: nothing was measured at another width.
+            if lastContentWidth > 1, !items.isEmpty { noteWidthChanged() }
             lastContentWidth = newSize.width
             // Rewrapping is a resize, not streaming: let a pinned view settle at the true bottom
             // without yanking a scrolled-up or paused reader away from their position.
@@ -4521,6 +4544,34 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 remountVisibleViews()
             }
         }
+    }
+
+    /// True from a width change until `widthSettleDelay` after the last one. A panel opening or
+    /// closing resizes the transcript on every animation frame; until it stops, only the visible
+    /// rows are re-laid out (like a live resize) and the overscan band and the background
+    /// re-measure of the whole transcript wait, so the animation's frames stay cheap.
+    private(set) var isWidthSettling = false
+    private var widthSettleWorkItem: DispatchWorkItem?
+    static let widthSettleDelay: TimeInterval = 0.25
+
+    private func noteWidthChanged() {
+        isWidthSettling = true
+        widthSettleWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.finishWidthSettling() }
+        widthSettleWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.widthSettleDelay, execute: work)
+    }
+
+    /// End the settle window now (normally `widthSettleDelay` after the last width change).
+    func finishWidthSettling() {
+        widthSettleWorkItem?.cancel()
+        widthSettleWorkItem = nil
+        guard isWidthSettling else { return }
+        isWidthSettling = false
+        // Mount the overscan band held back meanwhile. Those rows are off screen, so their new
+        // heights move the scroll origin with them (or the bottom, when pinned), and the
+        // background measurer starts on the rest.
+        mountViews(in: pcodeClipViewportRect)
     }
 
     /// Drop the slack and forget the last content height, so the next pinned apply lands on the
@@ -4623,7 +4674,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // Ordinary (non-streaming) scrolling also shows/hides the pill by distance.
             refreshJumpToBottomVisibility()
         }
-        mountViews(in: pcodeClipViewportRect)
+        mountViewsUnlessCovered(in: pcodeClipViewportRect)
         updateVisibleTurnIfNeeded()
         if !revealQueue.isEmpty, window != nil {
             ensureDisplayLinkRunning()
@@ -4657,26 +4708,104 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func mountingRect(including rect: NSRect) -> NSRect {
         let visible = pcodeClipViewportRect
         guard visible.height > 0 else { return rect }
-        // Live resize remeasures every mounted row per frame, so keep the band tight then.
-        let overscan = inLiveResize ? 0 : Self.mountingOverscan(forViewportHeight: visible.height)
+        // Live resize remeasures every mounted row per frame, so keep the band tight then, and
+        // while a width change settles (`isWidthSettling`).
+        let tight = inLiveResize || isWidthSettling
+        let overscan = tight ? 0 : Self.mountingOverscan(forViewportHeight: visible.height)
         var band = visible.insetBy(dx: 0, dy: -overscan)
-        if !rect.isEmpty {
+        if !rect.isEmpty, !isWidthSettling {
             band = band.union(rect)
         }
         // AppKit's prepared rect is only refreshed by `prepareContent` and can be large or stale
         // after programmatic scrolls, so cap how far beyond the viewport it can reach.
         let prepared = preparedContentRect.intersection(
             visible.insetBy(dx: 0, dy: -max(overscan, visible.height)))
-        if !inLiveResize, !prepared.isEmpty {
+        if !tight, !prepared.isEmpty {
             band = band.union(prepared)
         }
         let clamped = band.intersection(bounds)
         return clamped.isNull ? .zero : clamped
     }
 
+    /// Everything a finished `mountViews` depends on besides the rows themselves (which
+    /// invalidate it directly: see the `didSet`s on `items`, `layoutEngine`, `mountedViews`
+    /// and `appliedStates`).
+    private struct MountedState: Equatable {
+        let range: Range<Int>
+        let viewport: CGRect
+        let boundsSize: CGSize
+        let appearanceGeneration: UInt64
+        let selection: PCodeTranscriptSelection?
+        let hoveredItemID: String?
+        let bottomSlack: CGFloat
+        let stickyMode: PCodeStickyBottomState.Mode
+        let inLiveResize: Bool
+        let isWidthSettling: Bool
+
+        /// Whether a mount in `self` already did everything a mount in `next` would.
+        func covers(_ next: MountedState) -> Bool {
+            range.lowerBound <= next.range.lowerBound && next.range.upperBound <= range.upperBound
+                && viewport == next.viewport && boundsSize == next.boundsSize
+                && appearanceGeneration == next.appearanceGeneration && selection == next.selection
+                && hoveredItemID == next.hoveredItemID && bottomSlack == next.bottomSlack
+                && stickyMode == next.stickyMode && inLiveResize == next.inLiveResize
+                && isWidthSettling == next.isWidthSettling
+        }
+    }
+
+    /// The state the last top-level `mountViews` left, valid until the run loop turns or a row,
+    /// the layout or the mounted set changes. AppKit's responsive scrolling calls both
+    /// `prepareContent` and `boundsDidChange` for one scroll tick; the second finds this and
+    /// skips walking every mounted row again.
+    private var lastMountedState: MountedState?
+    private var isMountedStateResetScheduled = false
+    /// Top-level mounts `mountViewsUnlessCovered` ran and skipped (for tests).
+    private(set) var coveredMountRequestCounts = (mounted: 0, skipped: 0)
+
+    private func mountedState(for requestedRect: NSRect) -> MountedState? {
+        // Animating rows change on their own between calls; always walk them.
+        guard !items.isEmpty, revealQueue.isEmpty, heldShrinkIDs.isEmpty, !isSettlingBottom,
+              !smoothGlide.isActive, !isReloadingHistory
+        else { return nil }
+        return MountedState(
+            range: layoutEngine.visibleRange(in: mountingRect(including: requestedRect)),
+            viewport: pcodeClipViewportRect,
+            boundsSize: bounds.size,
+            appearanceGeneration: appearanceGeneration,
+            selection: selection,
+            hoveredItemID: hoveredItemID,
+            bottomSlack: bottomSlack,
+            stickyMode: stickyBottom.mode,
+            inLiveResize: inLiveResize,
+            isWidthSettling: isWidthSettling)
+    }
+
+    /// `mountViews` for scroll notifications, skipped when this run-loop turn already mounted
+    /// these rows in this state.
+    private func mountViewsUnlessCovered(in requestedRect: NSRect) {
+        if let last = lastMountedState, let next = mountedState(for: requestedRect), last.covers(next) {
+            coveredMountRequestCounts.skipped += 1
+            return
+        }
+        coveredMountRequestCounts.mounted += 1
+        mountViews(in: requestedRect)
+    }
+
+    private func recordMountedState(for requestedRect: NSRect) {
+        lastMountedState = mountedState(for: requestedRect)
+        guard lastMountedState != nil, !isMountedStateResetScheduled else { return }
+        isMountedStateResetScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.isMountedStateResetScheduled = false
+            self?.lastMountedState = nil
+        }
+    }
+
     private func mountViews(in requestedRect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
         guard !isReloadingHistory else { return }
+        // Recorded last, after every nested pass and deferred fix-up below.
+        defer { if pass == 0 { recordMountedState(for: requestedRect) } }
         // Rows may have moved or been re-configured: a peek must not outlive its row's look.
         defer { if pass == 0 { validateRowPeek() } }
         let rect = mountingRect(including: requestedRect)
@@ -4879,7 +5008,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             guard self.window != nil, !self.isHiddenOrHasHiddenAncestor else { return }
             // Stay out of the way of frames that are animating; rows near the viewport are
             // measured by mounting anyway.
-            if self.stickyBottom.isLiveScrolling || self.inLiveResize || self.isReloadingHistory
+            if self.stickyBottom.isLiveScrolling || self.inLiveResize || self.isWidthSettling || self.isReloadingHistory
                 || self.isSettlingBottom || self.smoothGlide.isActive || self.displayLink != nil
             {
                 self.scheduleOffscreenMeasuring(after: 0.15)
@@ -5231,6 +5360,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 width: width,
                 theme: theme,
                 selectedRange: localSel,
+                trailingMeta: .some(cachedToolTrailingMeta(for: item, call: call, isExpanded: isExpanded)),
                 onToggle: { [weak self] in
                     self?.toggleToolExpansion(id: item.id)
                 },
@@ -6638,30 +6768,73 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     // MARK: - Attributed String Cache & Height Estimates
 
+    private static func attributedCacheCost(of value: NSAttributedString) -> Int {
+        value.length + attributedCacheEntryOverhead
+    }
+
+    func cachedAttributedString(for id: String) -> NSAttributedString? {
+        attributedCache[id]?.value
+    }
+
     private func storeAttributedCache(_ value: NSAttributedString, for id: String) {
-        // A sweep over the whole transcript would evict the rows near the viewport.
-        if isMeasuringOffscreen && attributedCache[id] == nil { return }
-        if attributedCache[id] == nil {
-            attributedCacheOrder.append(id)
+        let cost = Self.attributedCacheCost(of: value)
+        if let old = attributedCache[id] {
+            attributedCacheCost -= Self.attributedCacheCost(of: old.value)
+        } else if isMeasuringOffscreen, attributedCacheCost + cost > Self.attributedCacheCostLimit {
+            // A sweep over the whole transcript fills free room only; evicting would drop the
+            // rows near the viewport for rows nobody is looking at.
+            return
         }
-        attributedCache[id] = value
-        while attributedCacheOrder.count > Self.maxAttributedCacheEntries {
-            let evicted = attributedCacheOrder.removeFirst()
-            attributedCache.removeValue(forKey: evicted)
+        attributedCacheSeq &+= 1
+        attributedCache[id] = (value, attributedCacheSeq)
+        attributedCacheOrder.append((id, attributedCacheSeq))
+        attributedCacheCost += cost
+        while attributedCacheCost > Self.attributedCacheCostLimit, attributedCacheOrderHead < attributedCacheOrder.count {
+            let oldest = attributedCacheOrder[attributedCacheOrderHead]
+            attributedCacheOrderHead += 1
+            guard let entry = attributedCache[oldest.id], entry.seq == oldest.seq else { continue }
+            attributedCache.removeValue(forKey: oldest.id)
+            attributedCacheCost -= Self.attributedCacheCost(of: entry.value)
         }
+        compactAttributedCacheOrderIfNeeded()
+    }
+
+    /// Drop stale order entries once they outnumber live ones, keeping the order list linear in the cache.
+    private func compactAttributedCacheOrderIfNeeded() {
+        let stale = attributedCacheOrder.count - attributedCache.count
+        guard stale > 1024, stale > attributedCache.count else { return }
+        attributedCacheOrder = attributedCacheOrder[attributedCacheOrderHead...].filter { entry in
+            attributedCache[entry.id]?.seq == entry.seq
+        }
+        attributedCacheOrderHead = 0
     }
 
     private func removeAttributedCache(for id: String) {
         naturalWidthCache.removeValue(forKey: id)
-        if attributedCache.removeValue(forKey: id) != nil {
-            attributedCacheOrder.removeAll { $0 == id }
+        toolTrailingMetaCache.removeValue(forKey: id)
+        if let old = attributedCache.removeValue(forKey: id) {
+            attributedCacheCost -= Self.attributedCacheCost(of: old.value)
+            compactAttributedCacheOrderIfNeeded()
         }
     }
 
     private func clearAttributedCache() {
         attributedCache.removeAll(keepingCapacity: true)
         attributedCacheOrder.removeAll(keepingCapacity: true)
+        attributedCacheOrderHead = 0
+        attributedCacheCost = 0
         naturalWidthCache.removeAll(keepingCapacity: true)
+        toolTrailingMetaCache.removeAll(keepingCapacity: true)
+    }
+
+    /// `PCodeToolCardView.trailingMetaText`, memoized per item revision.
+    private func cachedToolTrailingMeta(for item: PCodeTranscriptItem, call: PCodePeekToolCall, isExpanded: Bool) -> String? {
+        if let cached = toolTrailingMetaCache[item.id], cached.revision == item.revision, cached.isExpanded == isExpanded {
+            return cached.meta
+        }
+        let meta = PCodeToolCardView.trailingMetaText(for: call, isExpanded: isExpanded)
+        toolTrailingMetaCache[item.id] = (item.revision, isExpanded, meta)
+        return meta
     }
 
     private func estimatedHeight(for item: PCodeTranscriptItem) -> CGFloat {
@@ -6714,7 +6887,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         referenceDefinitions: String,
         indent: PCodeMarkdownIndent
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeTranscriptMarkdown.attributedString(
@@ -6734,7 +6907,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isSide: Bool,
         promptSource: String = ""
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let usesMarkdown = PCodeTranscriptItem.usesMarkdown(forSource: promptSource)
@@ -6796,7 +6969,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         call: PCodePeekToolCall,
         isExpanded: Bool
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeToolCardView.attributedText(
@@ -6812,7 +6985,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeToolGroupPayload
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeToolGroupCardView.attributedText(
@@ -6828,7 +7001,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         text: String,
         tone: PCodeNoteTone
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeNoteRowView.attributedText(
@@ -6844,7 +7017,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         status: PCodePeekTurn.Status
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeStatusRowView.attributedText(
@@ -6859,7 +7032,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         kind: PCodeContinuationKind
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeContinuationRowView.attributedText(
@@ -6874,7 +7047,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeDiffPayload
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeDiffCardView.attributedPatch(
@@ -6889,7 +7062,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         thinking: PCodeThinkingPayload
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeThinkingCardView.attributedText(
@@ -6904,7 +7077,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         for id: String,
         payload: PCodeNarrationPayload
     ) -> NSAttributedString {
-        if let cached = attributedCache[id] {
+        if let cached = attributedCache[id]?.value {
             return cached
         }
         let built = PCodeNarrationRowView.attributedText(

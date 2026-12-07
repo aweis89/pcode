@@ -202,4 +202,149 @@ extension PCodeTranscriptTests {
         doc.layoutSubtreeIfNeeded()
         #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerY - 0.5)
     }
+
+    /// A long transcript of wrapped paragraphs with a few settled tool rows between them.
+    private static func longTranscript(_ count: Int = 160) -> [PCodeTranscriptItem] {
+        (0..<count).map { n in
+            if n % 7 == 3 {
+                let call = PCodePeekToolCall(
+                    id: n, name: "shell", detail: "make step-\(n)", failed: false, elapsedSeconds: 2,
+                    command: "make step-\(n)", output: (1...(n % 5 + 2)).map { "out \($0)" }.joined(separator: "\n"))
+                return PCodeTranscriptItem(id: "tool-\(n)", payload: .tool(call, isExpanded: false), spacingAfter: 4)
+            }
+            let words = String(repeating: "word\(n) and **more** text with `code` ", count: n % 9 + 2)
+            return prose("p-\(n)", "Paragraph \(n): \(words)")
+        }
+    }
+
+    /// Opening or closing a panel resizes the transcript on every animation frame. Until the
+    /// width stops changing only the visible rows re-lay out; the rest are measured afterwards,
+    /// and none of it moves the rows the reader is looking at.
+    @Test @MainActor func rewrapDefersOffscreenMeasuringAndKeepsVisibleTextStill() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        doc.setItems(Self.longTranscript(), pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+        doc.measureOffscreenRows(budget: 10)
+        doc.unpinFromBottom()
+        let clip = scrollView.contentView
+        clip.scroll(to: CGPoint(x: 0, y: doc.layoutEngine.totalHeight / 2))
+        scrollView.reflectScrolledClipView(clip)
+        let range = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let trackedID = doc.items[range.lowerBound + 1].id
+        let before = try #require(Self.screenY(trackedID, doc, scrollView))
+
+        // Several frames of a panel animation.
+        for width in stride(from: 700, through: 520, by: -45) {
+            scrollView.frame.size.width = CGFloat(width)
+            scrollView.layoutSubtreeIfNeeded()
+            #expect(doc.isWidthSettling)
+            #expect(abs(try #require(Self.screenY(trackedID, doc, scrollView)) - before) <= 0.5, "frame at \(width)")
+        }
+        // Rows outside the viewport wait for the width to settle.
+        #expect(doc.layoutEngine.entries.contains { !$0.isMeasured })
+        let visible = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        for i in visible { #expect(doc.layoutEngine.entries[i].isMeasured, "visible row \(i)") }
+
+        doc.finishWidthSettling()
+        #expect(!doc.isWidthSettling)
+        #expect(abs(try #require(Self.screenY(trackedID, doc, scrollView)) - before) <= 0.5)
+        doc.measureOffscreenRows(budget: 10)
+        #expect(!doc.layoutEngine.entries.contains { !$0.isMeasured })
+        #expect(abs(try #require(Self.screenY(trackedID, doc, scrollView)) - before) <= 0.5)
+    }
+
+    /// Pinned to the bottom, a rewrap and the deferred measuring of everything above keep the
+    /// last answer at the bottom of the viewport.
+    @Test @MainActor func pinnedRewrapStaysAtTheBottomThroughDeferredMeasuring() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        var items = Self.longTranscript()
+        items.append(Self.prose("answer", "The final answer sits at the bottom."))
+        doc.setItems(items, pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+        func distanceFromBottom() -> CGFloat {
+            PCodeStickyBottomState.bottomOriginY(
+                documentHeight: doc.frame.height,
+                clipHeight: clip.bounds.height,
+                topInset: scrollView.contentInsets.top,
+                bottomInset: scrollView.contentInsets.bottom) - clip.bounds.origin.y
+        }
+        #expect(abs(distanceFromBottom()) <= 0.5)
+        let answerY = try #require(Self.screenY("answer", doc, scrollView))
+
+        scrollView.frame.size.width = 560
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.isWidthSettling)
+        #expect(abs(distanceFromBottom()) <= 0.5)
+        doc.finishWidthSettling()
+        doc.measureOffscreenRows(budget: 10)
+        #expect(!doc.layoutEngine.entries.contains { !$0.isMeasured })
+        #expect(abs(distanceFromBottom()) <= 0.5)
+        // Narrower text wraps taller, so the answer may only move down, never up.
+        #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerY - 0.5)
+    }
+
+    /// A width change re-lays out cached text instead of parsing the Markdown again, including
+    /// rows only ever measured off screen.
+    @Test @MainActor func rewrapReusesParsedTextForEveryRow() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        doc.setItems(Self.longTranscript(), pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        doc.measureOffscreenRows(budget: 10)
+        let first = try #require(doc.cachedAttributedString(for: "p-0"))  // never mounted
+        let last = try #require(doc.cachedAttributedString(for: "p-159"))  // mounted
+        #expect(doc.cachedAttributedString(for: "tool-3") != nil)
+
+        scrollView.frame.size.width = 540
+        scrollView.layoutSubtreeIfNeeded()
+        doc.finishWidthSettling()
+        doc.measureOffscreenRows(budget: 10)
+        #expect(doc.cachedAttributedString(for: "p-0") === first)
+        #expect(doc.cachedAttributedString(for: "p-159") === last)
+        #expect(doc.attributedCacheCost <= PCodeTranscriptDocumentView.attributedCacheCostLimit)
+
+        // A changed row is parsed again.
+        doc.upsertItem(Self.prose("p-159", "Rewritten."))
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.cachedAttributedString(for: "p-159")?.string.contains("Rewritten") == true)
+    }
+
+    /// AppKit's responsive scrolling sends `prepareContent` and `boundsDidChange` for the same
+    /// scroll tick; only the first walks the mounted rows.
+    @Test @MainActor func oneScrollTickMountsOnce() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        doc.setItems(Self.longTranscript(), pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+        doc.measureOffscreenRows(budget: 10)
+        doc.unpinFromBottom()
+        let clip = scrollView.contentView
+        clip.scroll(to: CGPoint(x: 0, y: doc.layoutEngine.totalHeight / 2))
+        scrollView.reflectScrolledClipView(clip)
+
+        let start = doc.coveredMountRequestCounts
+        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.origin.y - 40))  // boundsDidChange mounts
+        scrollView.reflectScrolledClipView(clip)
+        doc.prepareContent(in: doc.visibleRect)  // same tick: covered
+        #expect(doc.coveredMountRequestCounts.mounted == start.mounted + 1)
+        #expect(doc.coveredMountRequestCounts.skipped == start.skipped + 1)
+
+        // A request reaching rows the last mount didn't cover mounts them.
+        let visible = doc.visibleRect
+        let beforeWider = doc.coveredMountRequestCounts
+        doc.prepareContent(in: visible.insetBy(dx: 0, dy: -visible.height * 3))
+        #expect(doc.coveredMountRequestCounts.mounted == beforeWider.mounted + 1)
+
+        // Editing a row remounts it (and leaves the next request nothing to do).
+        let range = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let editedID = doc.items[range.lowerBound].id
+        doc.upsertItem(Self.prose(editedID, "Edited in place."))
+        doc.handleBoundsDidChange()
+        #expect(doc.cachedAttributedString(for: editedID)?.string.contains("Edited in place.") == true)
+
+        // A tick that moves the viewport mounts again.
+        let beforeMove = doc.coveredMountRequestCounts
+        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.origin.y - 40))
+        scrollView.reflectScrolledClipView(clip)
+        #expect(doc.coveredMountRequestCounts.mounted == beforeMove.mounted + 1)
+    }
 }

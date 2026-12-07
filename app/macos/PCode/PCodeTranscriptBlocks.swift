@@ -3494,6 +3494,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         width: CGFloat,
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
+        trailingMeta precomputedMeta: String?? = nil,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil
     ) -> CGFloat {
@@ -3524,7 +3525,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         // (`updateLiveElapsed`), and never clips (100m0s and beyond).
         let liveClockText = showLiveElapsed ? call.liveElapsedText(now: clockNow ?? Date()) : nil
         liveClockCharCount = liveClockText?.count ?? 0
-        trailingMeta = Self.trailingMetaText(for: call, isExpanded: isExpanded)
+        // `precomputedMeta` is `.some(nil)` for a row known to have no metadata.
+        trailingMeta = precomputedMeta ?? Self.trailingMetaText(for: call, isExpanded: isExpanded)
         let trailingText = Self.trailingLabel(
             meta: trailingMeta, clock: showLiveElapsed ? liveClockText : settledElapsedText)
         let durationWidth: CGFloat? = trailingText.map(header.durationWidth)
