@@ -245,7 +245,26 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     }
 
     /// Width of the soft alpha feather at the leading edge of the ink-sweep reveal (~6 chars).
-    var inkSweepFeatherWidth: CGFloat = 48
+    var inkSweepFeatherWidth: CGFloat {
+        get { revealEffectParams.featherWidth }
+        set { revealEffectParams.featherWidth = newValue }
+    }
+
+    /// How the ink-sweep frontier line is drawn (see `PCodeRevealEffect`).
+    var revealEffect: PCodeRevealEffect = .feather {
+        didSet { if revealEffect != oldValue, inkSweepFrontier != nil { needsDisplay = true } }
+    }
+
+    var revealEffectParams = PCodeRevealEffectParams() {
+        didSet { if revealEffectParams != oldValue, inkSweepFrontier != nil { needsDisplay = true } }
+    }
+
+    /// How far behind the frontier a line still changes as the frontier moves: the feather, or
+    /// the wider `.edgeTint` band. Lines closer than this go through the effect renderer (and are
+    /// repainted each frame) so a wrapped line's tail never snaps to its settled look.
+    private var inkSweepSettleWidth: CGFloat {
+        PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams)
+    }
 
     /// Active selection range in this item's local UTF-16 coordinates, owned by the transcript model.
     var selectedRange: NSRange? {
@@ -403,8 +422,9 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
 
     private func inkSweepDirtyRect(from oldFrontier: CGFloat?, to newFrontier: CGFloat?) -> CGRect? {
         guard let oldF = oldFrontier, let newF = newFrontier else { return nil }
-        let lo = min(oldF, newF) - inkSweepFeatherWidth - 4
-        let hi = max(oldF, newF) + 4
+        let margin = revealEffectParams.overdrawMargin
+        let lo = min(oldF, newF) - inkSweepSettleWidth - 4
+        let hi = max(oldF, newF) + 4 + margin
         var cursor: CGFloat = 0
         var union: CGRect?
         textLayoutManager.enumerateTextLayoutFragments(
@@ -420,10 +440,10 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
                 if lineEnd >= lo && lineStart <= hi {
                     let b = line.typographicBounds
                     let rect = CGRect(
-                        x: fragOrigin.x + b.origin.x - 8,
-                        y: fragOrigin.y + b.origin.y - 4,
-                        width: b.width + 16,
-                        height: b.height + 8)
+                        x: fragOrigin.x + b.origin.x - 8 - margin,
+                        y: fragOrigin.y + b.origin.y - 4 - margin,
+                        width: b.width + 16 + margin * 2,
+                        height: b.height + 8 + margin * 2)
                     union = union.map { $0.union(rect) } ?? rect
                 }
                 if lineStart > hi { return false }
@@ -534,7 +554,7 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     /// Lines before the frontier draw normally; lines after are skipped; the single frontier
     /// line is masked with a soft horizontal feather.
     private func drawInkSweepFragments(frontier: CGFloat, in expandedDirty: CGRect, context: CGContext) {
-        let feather = max(8, inkSweepFeatherWidth)
+        let settleWidth = inkSweepSettleWidth
         var cursor: CGFloat = 0
 
         textLayoutManager.enumerateTextLayoutFragments(
@@ -557,7 +577,7 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
                 return false
             }
 
-            if fragEnd + feather <= frontier {
+            if fragEnd + settleWidth <= frontier {
                 // Entire fragment is completely revealed.
                 cursor = fragEnd
                 if fragFrame.maxY >= expandedDirty.minY && fragFrame.minY <= expandedDirty.maxY {
@@ -591,49 +611,22 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
 
                 guard lineRect.intersects(expandedDirty) else { continue }
 
-                if lineEnd + feather <= frontier {
+                if lineEnd + settleWidth <= frontier {
                     context.saveGState()
                     context.clip(to: lineRect)
                     fragment.draw(at: fragFrame.origin, in: context)
                     context.restoreGState()
                 } else {
                     let revealX = fragFrame.origin.x + lb.origin.x + (frontier - lineStart)
-                    let clipRight = min(lineRect.maxX, revealX)
-                    guard clipRight > lineRect.minX else { continue }
-
-                    let clippedRect = CGRect(
-                        x: lineRect.minX,
-                        y: lineRect.minY,
-                        width: clipRight - lineRect.minX,
-                        height: lineRect.height)
-
-                    context.saveGState()
-                    context.clip(to: clippedRect)
-                    context.beginTransparencyLayer(in: clippedRect, auxiliaryInfo: nil)
-                    fragment.draw(at: fragFrame.origin, in: context)
-
-                    // Soft right-edge alpha dissolve via `.destinationIn` gradient.
-                    let gradStartX = max(lineRect.minX, revealX - feather)
-                    let gradEndX = revealX
-                    if gradEndX > gradStartX,
-                       let space = CGColorSpace(name: CGColorSpace.sRGB),
-                       let gradient = CGGradient(
-                           colorsSpace: space,
-                           colors: [
-                               NSColor.white.withAlphaComponent(1.0).cgColor,
-                               NSColor.white.withAlphaComponent(0.0).cgColor,
-                           ] as CFArray,
-                           locations: [0.0, 1.0])
-                    {
-                        context.setBlendMode(.destinationIn)
-                        context.drawLinearGradient(
-                            gradient,
-                            start: CGPoint(x: gradStartX, y: clippedRect.midY),
-                            end: CGPoint(x: gradEndX, y: clippedRect.midY),
-                            options: [.drawsBeforeStartLocation])
-                    }
-                    context.endTransparencyLayer()
-                    context.restoreGState()
+                    PCodeRevealEffectRenderer.drawFrontierLine(revealEffect, PCodeRevealFrontierLine(
+                        context: context,
+                        fragment: fragment,
+                        fragmentFrame: fragFrame,
+                        line: line,
+                        lineRect: lineRect,
+                        revealX: revealX,
+                        lineStart: lineStart,
+                        params: revealEffectParams))
                 }
             }
             return true

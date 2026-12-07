@@ -1,0 +1,128 @@
+import AppKit
+import CoreGraphics
+
+/// How the single frontier line of a `.inkSweep` reveal is drawn.
+///
+/// Lines fully behind the frontier always draw normally and lines past it are skipped; only
+/// the line the frontier is crossing goes through `PCodeRevealEffectRenderer`. Every effect is
+/// a pure function of the frontier position (no per-glyph clocks), so it costs nothing once a
+/// block has settled and never changes layout: any vertical "rise" is a draw-time offset that
+/// stays inside the line's own rect.
+enum PCodeRevealEffect: String, CaseIterable, Identifiable {
+    /// Soft alpha feather at the leading edge (the shipped default).
+    case feather
+    /// Glyphs in the feather band start blurred and slightly low, sharpening and lifting into place.
+    case blurRise
+    /// Glyphs in the feather band carry an accent tint that cools to the normal text colour.
+    case edgeTint
+    /// Whole words fade (and lift slightly) in one after another instead of a continuous sweep.
+    case wordFade
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .feather: "Feather (current)"
+        case .blurRise: "Blur + rise"
+        case .edgeTint: "Edge tint"
+        case .wordFade: "Word fade"
+        }
+    }
+}
+
+/// Tunables shared by every effect; the playground exposes them as sliders.
+struct PCodeRevealEffectParams: Equatable {
+    /// Width of the leading-edge band in sweep points (also the classic alpha feather width).
+    var featherWidth: CGFloat = 48
+    /// Maximum blur radius at the very leading edge (`.blurRise`).
+    var blurRadius: CGFloat = 3.5
+    /// Maximum downward draw offset at the leading edge (`.blurRise`, `.wordFade`).
+    var rise: CGFloat = 3
+    /// Accent colour for `.edgeTint`.
+    var tintColor: NSColor = .controlAccentColor
+    /// Peak tint mix `0...1` at the leading edge (`.edgeTint`).
+    var tintStrength: CGFloat = 0.85
+
+    /// Extra margin a frontier line's dirty rect needs so offsets and blur halos are repainted.
+    var overdrawMargin: CGFloat { ceil(blurRadius * 2 + abs(rise)) + 2 }
+}
+
+/// Everything an effect needs to draw the one line the frontier is crossing.
+struct PCodeRevealFrontierLine {
+    let context: CGContext
+    let fragment: NSTextLayoutFragment
+    /// The fragment's frame in view coordinates (flipped).
+    let fragmentFrame: CGRect
+    let line: NSTextLineFragment
+    /// The full line rect in view coordinates, already widened to keep quote bars visible.
+    let lineRect: CGRect
+    /// View-space x of the reveal frontier on this line; nothing right of it may show.
+    let revealX: CGFloat
+    /// Sweep-space offset where this line starts (the frontier is `revealX - lineOriginX + lineStart`).
+    let lineStart: CGFloat
+    let params: PCodeRevealEffectParams
+
+    /// View-space x where this line's glyphs start.
+    var lineOriginX: CGFloat { fragmentFrame.origin.x + line.typographicBounds.origin.x }
+}
+
+enum PCodeRevealEffectRenderer {
+    /// How far (sweep points) the frontier must pass a line before it draws as plain text. Also
+    /// how far past the end the reveal queue runs, so the last glyphs finish animating instead
+    /// of snapping when the block completes.
+    static func settleWidth(_ effect: PCodeRevealEffect, _ params: PCodeRevealEffectParams) -> CGFloat {
+        let feather = max(8, params.featherWidth)
+        guard effect == .edgeTint else { return feather }
+        return max(feather, edgeTintBand(params))
+    }
+
+    static func drawFrontierLine(_ effect: PCodeRevealEffect, _ line: PCodeRevealFrontierLine) {
+        switch effect {
+        case .feather: drawFeather(line)
+        case .blurRise: drawBlurRise(line)
+        case .edgeTint: drawEdgeTint(line)
+        case .wordFade: drawWordFade(line)
+        }
+    }
+
+    /// The classic alpha feather: draw the line clipped at the frontier, then fade its last
+    /// `featherWidth` points to transparent with a `.destinationIn` gradient.
+    static func drawFeather(_ l: PCodeRevealFrontierLine) {
+        let context = l.context
+        let lineRect = l.lineRect
+        let clipRight = min(lineRect.maxX, l.revealX)
+        guard clipRight > lineRect.minX else { return }
+        let clippedRect = CGRect(x: lineRect.minX, y: lineRect.minY, width: clipRight - lineRect.minX, height: lineRect.height)
+
+        context.saveGState()
+        context.clip(to: clippedRect)
+        context.beginTransparencyLayer(in: clippedRect, auxiliaryInfo: nil)
+        l.fragment.draw(at: l.fragmentFrame.origin, in: context)
+        applyTrailingFade(l, in: clippedRect)
+        context.endTransparencyLayer()
+        context.restoreGState()
+    }
+
+    /// Fade the current transparency layer to clear over the `featherWidth` points before the
+    /// frontier. Effects can reuse this so their band ends in the same soft edge.
+    static func applyTrailingFade(_ l: PCodeRevealFrontierLine, in rect: CGRect) {
+        let feather = max(8, l.params.featherWidth)
+        let gradStartX = max(rect.minX, l.revealX - feather)
+        let gradEndX = l.revealX
+        guard gradEndX > gradStartX,
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let gradient = CGGradient(
+                  colorsSpace: space,
+                  colors: [CGColor(gray: 1, alpha: 1), CGColor(gray: 1, alpha: 0)] as CFArray,
+                  locations: [0.0, 1.0])
+        else { return }
+        l.context.saveGState()
+        l.context.setBlendMode(.destinationIn)
+        l.context.drawLinearGradient(
+            gradient,
+            start: CGPoint(x: gradStartX, y: rect.midY),
+            end: CGPoint(x: gradEndX, y: rect.midY),
+            options: [.drawsBeforeStartLocation])
+        l.context.restoreGState()
+    }
+}

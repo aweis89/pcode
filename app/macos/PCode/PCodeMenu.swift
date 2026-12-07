@@ -107,6 +107,7 @@ enum PCodeMenu {
                     submenuTitles: windowWorkspaceRemovedSubmenus
                 )
                 PCodeUnreadMenu.shared.install(in: windowMenu)
+                PCodeRevealPlaygroundMenu.shared.install(in: windowMenu)
             }
         }
 

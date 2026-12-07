@@ -1109,6 +1109,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var paceMode: PCodeStreamingPaceMode = PCodeStreamingPaceMode.loadDefaultFromPreferences()
     /// Speed multiplier applied to both reveal queue and smooth-scroll conveyor (`1.0` live / `4.0` fast replay).
     var streamingSpeedMultiplier: CGFloat = 1.0
+    /// How the ink-sweep frontier line is drawn; pushed to each revealing text view.
+    var revealEffect: PCodeRevealEffect = .feather
+    var revealEffectParams = PCodeRevealEffectParams()
 
     /// True when new streaming content has arrived while the user is scrolled up or away.
     private(set) var hasUnreadStreamingContent: Bool = false
@@ -3737,6 +3740,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         markUnreadIfOverflowedWhilePaused()
     }
 
+    private func applyRevealEffect(to textView: PCodeTextKit2BlockView?) {
+        guard let textView else { return }
+        if textView.revealEffect != revealEffect { textView.revealEffect = revealEffect }
+        if textView.revealEffectParams != revealEffectParams { textView.revealEffectParams = revealEffectParams }
+    }
+
     private func enqueueRevealIfNeeded(for item: PCodeTranscriptItem, estimatedHeight: CGFloat) {
         guard window != nil,
               isPaneActive,
@@ -3757,7 +3766,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let initialExtent: CGFloat = (style == .inkSweep)
             ? max(120, CGFloat(item.plainText.count) * 7.5)
             : max(20, estimatedHeight)
-        revealQueue.enqueue(itemID: item.id, style: style, targetExtent: initialExtent)
+        revealQueue.enqueue(
+            itemID: item.id,
+            style: style,
+            targetExtent: initialExtent,
+            featherMargin: PCodeRevealEffectRenderer.settleWidth(revealEffect, revealEffectParams))
         ensureDisplayLinkRunning()
     }
 
@@ -4759,6 +4772,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if let revealState = revealQueue.state(for: item.id) {
                 switch revealState.style {
                 case .inkSweep:
+                    applyRevealEffect(to: rowView.primaryTextView)
                     rowView.primaryTextView?.inkSweepFrontier = revealState.frontier
                     rowView.setCurtainRevealProgress(nil)
                 case .curtain:
@@ -5765,6 +5779,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 guard let rowView = mountedViews[update.itemID] else { continue }
                 switch update.style {
                 case .inkSweep:
+                    applyRevealEffect(to: rowView.primaryTextView)
                     rowView.primaryTextView?.inkSweepFrontier = update.frontier
                 case .curtain:
                     rowView.setCurtainRevealProgress(update.curtainProgress)

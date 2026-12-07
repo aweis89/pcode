@@ -276,7 +276,8 @@ struct PCodeRevealQueue {
     ) -> [StepUpdate] {
         guard !entries.isEmpty else { return [] }
         let clampedDt = CGFloat(min(max(dt, 1.0 / 240.0), 0.05))
-        let mult = max(0.25, speedMultiplier)
+        // Down to 0.05x so the reveal playground can slow the sweep enough to study effects.
+        let mult = max(0.05, speedMultiplier)
         var updates: [StepUpdate] = []
         var remainingDt = clampedDt
 
