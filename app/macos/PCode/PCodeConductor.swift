@@ -1089,9 +1089,6 @@ enum PCodeConductorWorkspaceRPC {
         if let done = params["done"] as? Bool {
             workspace.setTaskDone(done, id: taskID, projectPath: projectPath)
         }
-        if let ready = params["ready"] as? Bool {
-            workspace.setTaskReady(ready, id: taskID, projectPath: projectPath)
-        }
         return [
             "ok": true,
             "project_path": projectPath,
@@ -1334,7 +1331,6 @@ enum PCodeConductorWorkspaceRPC {
             "body_preview": task.bodyPreview ?? "",
             "project_name": projectName,
             "project_path": projectPath,
-            "ready": task.ready,
             "done": task.done,
             "session_id": task.sessionID,
         ]

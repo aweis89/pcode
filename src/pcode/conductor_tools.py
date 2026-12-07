@@ -350,7 +350,6 @@ def _fallback_tasks(project: str | None = None, include_done: bool = False) -> d
             {
                 "id": t.id,
                 "title": t.title,
-                "ready": t.ready,
                 "done": t.done,
                 "session_id": t.session_id,
             }
@@ -1238,26 +1237,22 @@ class WorkspaceControlCapability(Capability):
             ctx: RunContext,
             project: str,
             task_id: str,
-            done: bool | None = None,
-            ready: bool | None = None,
+            done: bool,
         ) -> dict[str, Any]:
-            """Mark a Kanban board task done/reopened or ready/backlog.
+            """Mark a Kanban board task done or reopen it.
 
             Args:
                 project: Project name or directory path owning the task.
                 task_id: Task ID.
-                done: Set True to mark done, False to reopen, or omit to leave unchanged.
-                ready: Set True to move to Ready, False for Backlog, or omit to leave unchanged.
+                done: True to mark done, False to reopen.
             """
             if _in_worker(ctx):
                 raise ToolFailed("update_task is only available to Conductor, not workers.")
-            if done is None and ready is None:
-                raise ModelRetry("Specify at least one of done or ready.")
-            params: dict[str, Any] = {"project": project.strip(), "task_id": task_id.strip()}
-            if done is not None:
-                params["done"] = bool(done)
-            if ready is not None:
-                params["ready"] = bool(ready)
+            params: dict[str, Any] = {
+                "project": project.strip(),
+                "task_id": task_id.strip(),
+                "done": bool(done),
+            }
             reply = await _call_app("update_task", params)
             if reply.get("ok") is False:
                 raise ToolFailed(str(reply.get("error") or "Could not update task."))

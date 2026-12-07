@@ -35,7 +35,7 @@ def test_shared_parse_and_format_fixtures(case):
     assert task.id == expected["id"]
     assert task.title == expected["title"]
     assert task.body == expected["body"]
-    assert task.ready is expected["ready"]
+    assert "ready" not in dict(task.extra)
     assert task.done is expected["done"]
     assert task.created_at == expected["created_at"]
     assert task.updated_at == expected["updated_at"]
@@ -60,7 +60,7 @@ def test_store_crud_and_prefix_lookup(tmp_path):
     store = TaskStore(project, root=root)
 
     t1 = store.create("First card", body="Details here")
-    t2 = store.create("Second card", ready=True, blocked_by=[t1.id])
+    t2 = store.create("Second card", blocked_by=[t1.id])
 
     assert [t.id for t in store.list()] == sorted([t1.id, t2.id], reverse=True) or set(
         t.id for t in store.list()
@@ -117,7 +117,7 @@ def test_claim_prevents_race_and_evicts_stale_pid(tmp_path):
     project = tmp_path / "repo"
     project.mkdir()
     store = TaskStore(project, root=tmp_path / "tasks")
-    task = store.create("Race card", ready=True)
+    task = store.create("Race card")
 
     claimed = store.claim(task.id, owner_pid=os.getpid())
     assert claimed.id == task.id
@@ -149,12 +149,9 @@ def test_cli_lifecycle(tmp_path, monkeypatch, capsys):
     created = json.loads(capsys.readouterr().out)
     tid = created["id"]
     assert created["title"] == "Fix flaky test"
-    assert created["ready"] is False
+    assert "ready" not in created
 
-    assert main(["-C", str(project), "ready", tid[:5]]) == 0
-    assert "[ready]" in capsys.readouterr().out
-
-    assert main(["list", "-C", str(project), "--ready", "--json"]) == 0
+    assert main(["list", "-C", str(project), "--backlog", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert [t["id"] for t in listed] == [tid]
 
@@ -210,7 +207,6 @@ def test_tasks_extension_files_to_backlog_with_discovered_from(tmp_path, monkeyp
 
     store = TaskStore(project)
     saved = store.get(result["id"])
-    assert saved.ready is False
     assert saved.done is False
     assert saved.discovered_from == "sess9876543210"
     assert saved.body == "Saw intermittent failure in resize loop."
@@ -229,7 +225,7 @@ def test_app_spawn_claims_task_and_respects_trust_order(tmp_path, monkeypatch):
     with tempfile.TemporaryDirectory(dir="/tmp") as short_hosts:
         monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
         store = TaskStore(project)
-        task = store.create("Build kanban", ready=True)
+        task = store.create("Build kanban")
 
         # Untrusted project code must return trust prompt WITHOUT leaving a claim behind.
         (project / ".pcode" / "extensions").mkdir(parents=True)
@@ -387,7 +383,6 @@ def test_todo_command_adds_to_backlog(tmp_path, monkeypatch):
     tasks = TaskStore(project).list()
     assert len(tasks) == 1
     assert tasks[0].title == "Add quick-add hotkey"
-    assert tasks[0].ready is False
     assert app.todo_requested is False
 
     app.todo("")
@@ -405,7 +400,7 @@ def test_controller_binds_task_on_session_create_and_marks_done(tmp_path, monkey
     monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
 
     store = TaskStore(project)
-    task = store.create("Ship it", ready=True)
+    task = store.create("Ship it")
     store.claim(task.id)
 
     class DummyView:
@@ -448,7 +443,7 @@ def test_empty_claim_not_evicted_early_and_update_claim_does_not_recreate(tmp_pa
     project = tmp_path / "proj"
     project.mkdir()
     store = TaskStore(project, root=tmp_path / "tasks")
-    task = store.create("Atomic card", ready=True)
+    task = store.create("Atomic card")
 
     # Fresh empty claim file must NOT be evicted before STALE_CLAIM_SECONDS.
     claim_path = store._claim_path(task.id)

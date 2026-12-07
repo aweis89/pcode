@@ -2595,6 +2595,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 if isInUse(rawItem: rawItems[rawIdx]) {
                     continue
                 }
+                // Folding rows away above answer text on screen would pull it up; the card
+                // waits, and folds on a later check once it has scrolled out of view.
+                if foldWouldMoveVisibleAnswer(rawItemID) {
+                    continue
+                }
             }
             heldOpenIDs.remove(rawItemID)
             foldingIDs.append(rawItemID)
@@ -2616,6 +2621,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             foldSnapshot: captureFoldSnapshot(forRawItemIDs: foldingIDs),
             pulseForRawItemID: foldingIDs.last,
             animateShift: true)
+    }
+
+    /// Whether the row drawing `rawItemID` is on screen with answer text visible below it.
+    private func foldWouldMoveVisibleAnswer(_ rawItemID: String) -> Bool {
+        guard let scrollView = enclosingScrollView,
+              let idx = itemIndexByID[rawItemID],
+              layoutEngine.entries.indices.contains(idx)
+        else { return false }
+        let viewport = scrollView.contentView.bounds
+        let entry = layoutEngine.entries[idx]
+        guard entry.yOffset + entry.height > viewport.minY + 0.5 else { return false }
+        return answerTextVisible(below: idx, viewportTop: viewport.minY, viewportHeight: viewport.height)
     }
 
     private func isInUse(rawItem: PCodeTranscriptItem) -> Bool {
@@ -5278,7 +5295,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .narration(let note) = items[index].payload
         else { return }
-        userResizedIDs.insert(id)
         if !note.isExpanded, let mounted = mountedViews[id] as? PCodeNarrationRowView, !mounted.isExpandable {
             return
         }

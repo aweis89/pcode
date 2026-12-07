@@ -3341,7 +3341,7 @@ class PreviewApp:
 
         Rows follow Pcode.app's board columns, most in need of attention first:
         Inbox (a task's session waits, failed, or finished unseen), Running,
-        Ready, Backlog, then the newest Done.
+        Backlog, then the newest Done.
         """
         from pcode import todo_ui
         from pcode.host_protocol import list_hosts, list_stopped
@@ -3426,10 +3426,6 @@ class PreviewApp:
                 # A host that stopped before anyone saw its result is listed until opened.
                 forget_stopped(task.session_id)
             await self.open_saved_session(task.session_id, self.active_session_id())
-        elif action == "toggle_ready":
-            updated = store.update(task.id, ready=not task.ready)
-            column = "Ready" if updated.ready else "Backlog"
-            self.transcript.note(f"Moved {updated.id} to {column}: {updated.title}")
         elif action == "done":
             updated = store.update(task.id, done=True)
             self.transcript.note(f"Marked {updated.id} done: {updated.title}")
