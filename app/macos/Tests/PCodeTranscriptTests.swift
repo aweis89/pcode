@@ -7621,7 +7621,7 @@ struct PCodeTranscriptTests {
         }
     }
 
-    @Test @MainActor func proseArrivingRespectsMinimumRunningLookThenFoldsBatchOnce() async throws {
+    @Test @MainActor func proseArrivingSettlesAndFoldsTheBatchFirstSoTheAnswerNeverJumps() async throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
@@ -7650,20 +7650,15 @@ struct PCodeTranscriptTests {
         doc.beginStreamingMessage(id: "m1")
         doc.appendStreamingDelta("Here is what I found.\n\n")
 
-        // Prose does NOT cut short the running look.
-        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .prose])
-        if case .tool(let c1, _) = doc.items[1].payload, case .tool(let c2, _) = doc.items[2].payload {
-            #expect(c1.isRunning == true)
-            #expect(c2.isRunning == true)
-        } else {
-            Issue.record("Expected both tools still showing running look above prose")
-        }
-
-        // Once both running looks expire, both fold in ONE pulse right away (no extra 1.5s wait).
-        try await waitForMainCondition {
-            doc.items.map(\.kind) == [.prompt, .toolGroup, .prose]
-        }
+        // Prose cuts the running look short: both rows settle and fold in ONE pulse before the
+        // answer is drawn, so nothing above it changes height once it is on screen.
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .prose])
+        doc.layoutSubtreeIfNeeded()
+        let answerY = doc.layoutEngine.entries[2].yOffset - scrollView.contentView.bounds.origin.y
+        try await Task.sleep(nanoseconds: 600_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .prose])
+        #expect(doc.layoutEngine.entries[2].yOffset - scrollView.contentView.bounds.origin.y >= answerY - 0.5)
         if case .toolGroup(let payload) = doc.items[1].payload {
             #expect(payload.totalCount == 2)
             #expect(payload.absorbPulse == 1)

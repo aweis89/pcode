@@ -975,7 +975,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// The gate is `upsertItem`, which every live row passes through, so top-level cards,
     /// nested calls and the rows of an expanded group all get it without knowing about it.
     /// It applies to live updates of a transcript on screen: replayed history, and a
-    /// document in no window, settle at once.
+    /// document in no window, settle at once. Prose arriving below cuts it short too: a row
+    /// settling (and folding) above an answer already on screen would pull the answer up.
     var minimumRunningLookSeconds: CFTimeInterval = 0.6
     private struct DeferredSettle {
         var item: PCodeTranscriptItem
@@ -1011,6 +1012,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// How long after its last call settles a run waits before its settled cards fold.
     static let foldQuietSeconds: CFTimeInterval = 1.5
     private var groupIDByRawItemID: [String: String] = [:]
+    /// Rows kept taller than their content so answer text below never moves up (see
+    /// "Answers never jump upward").
+    private var heldShrinkIDs: Set<String> = []
+    /// Rows the reader just expanded or collapsed: their next height change is theirs.
+    private var userResizedIDs: Set<String> = []
     private var activeFoldGhostLayers: [CALayer] = []
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
     private var attributedCache: [String: NSAttributedString] = [:]
@@ -1555,6 +1561,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         tickerDwellByRowID.removeAll(keepingCapacity: false)
         tickerRefreshToken &+= 1
         liveOutputShownIDs.removeAll(keepingCapacity: false)
+        heldShrinkIDs.removeAll(keepingCapacity: false)
+        userResizedIDs.removeAll(keepingCapacity: false)
         let loadNow = CACurrentMediaTime()
         for item in newItems where PCodeToolGrouper.isActive(item) {
             activeSinceByRawID[item.id] = loadNow
@@ -3675,6 +3683,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], reveal: Bool) {
         guard var stream = activeStream, !blocks.isEmpty else { return }
+        // Rows above settle into their final height before prose lands below them: a row
+        // still held in its running look (with a live output line) or a held-open fold
+        // would otherwise shrink under the answer moments later and pull it upward.
+        flushDeferredSettles()
         flushHeldOpenToolFolds()
         var appended: [PCodeTranscriptItem] = []
         appended.reserveCapacity(blocks.count)
@@ -4641,6 +4653,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        let viewportHeight = enclosingScrollView?.contentView.bounds.height ?? 0
+        releaseShrinkHolds(viewportTop: viewportTop, viewportHeight: viewportHeight)
         var accumulatedScrollDelta: CGFloat = 0
         // While pinned, how far rows wholly above the viewport moved what is on screen
         // (estimates corrected as rows scroll into the overscan band, mostly).
@@ -4690,9 +4704,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
                 let pinned = stickyBottom.shouldProgrammaticallyPin || isSettlingBottom
                 let before = layoutEngine.entries[idx]
+                let holdsShrink = shouldHoldShrink(
+                    of: item, at: idx, measured: measured,
+                    viewportTop: viewportTop + accumulatedScrollDelta, viewportHeight: viewportHeight)
+                userResizedIDs.remove(item.id)
+                if holdsShrink {
+                    heldShrinkIDs.insert(item.id)
+                } else {
+                    heldShrinkIDs.remove(item.id)
+                }
                 let delta = layoutEngine.updateHeight(
                     at: idx,
-                    measuredHeight: measured,
+                    measuredHeight: holdsShrink ? before.height : measured,
                     viewportTop: viewportTop + accumulatedScrollDelta,
                     isPinnedToBottom: pinned)
                 accumulatedScrollDelta += delta.scrollOriginDelta
@@ -4895,6 +4918,83 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         updateVisibleTurnIfNeeded()
         return measuredCount
     }
+
+    // MARK: Answers never jump upward
+    //
+    // Hard rule: answer text on screen never moves up because a row above it got shorter
+    // on its own (a tool settling, a live output line going away, thinking folding). Pinned
+    // to the bottom the view holds its origin on a shrink (it never scrolls backward), so a
+    // visible row shrinking would pull everything below it up. Instead the row keeps its
+    // height, with the difference as space below its content, until it is off screen or no
+    // answer text below it is in view; then it shrinks where nobody sees it, under the usual
+    // scroll compensation. The reader expanding or collapsing a row is exempt.
+
+    /// Row kinds whose height changes on their own (state, not reading) and may be held.
+    private static func mayHoldShrink(_ kind: PCodeTranscriptItem.Kind) -> Bool {
+        switch kind {
+        case .tool, .toolGroup, .diff, .thinking, .status, .note: return true
+        default: return false
+        }
+    }
+
+    /// Row kinds that make up an answer the reader may be reading.
+    private static func isAnswerText(_ kind: PCodeTranscriptItem.Kind) -> Bool {
+        switch kind {
+        case .prose, .codeBlock, .table, .narration: return true
+        default: return false
+        }
+    }
+
+    /// Whether answer text below row `index` is in the viewport.
+    private func answerTextVisible(below index: Int, viewportTop: CGFloat, viewportHeight: CGFloat) -> Bool {
+        let viewportBottom = viewportTop + viewportHeight
+        var j = index + 1
+        while j < items.count, j < layoutEngine.entries.count {
+            let entry = layoutEngine.entries[j]
+            if entry.yOffset >= viewportBottom { return false }
+            if entry.yOffset + entry.height > viewportTop, Self.isAnswerText(items[j].kind) { return true }
+            j += 1
+        }
+        return false
+    }
+
+    /// Whether row `index` stays at its height rather than shrinking to `measured` now.
+    private func shouldHoldShrink(
+        of item: PCodeTranscriptItem, at index: Int, measured: CGFloat,
+        viewportTop: CGFloat, viewportHeight: CGFloat
+    ) -> Bool {
+        guard viewportHeight > 0, layoutEngine.entries.indices.contains(index) else { return false }
+        let before = layoutEngine.entries[index]
+        // A first measurement only corrects an estimate; it was never shown at that height.
+        guard before.isMeasured, measured < before.height - 0.5,
+              Self.mayHoldShrink(item.kind), !userResizedIDs.contains(item.id),
+              before.yOffset + before.height > viewportTop + 0.5
+        else { return false }
+        return answerTextVisible(below: index, viewportTop: viewportTop, viewportHeight: viewportHeight)
+    }
+
+    /// Let held rows shrink once that can no longer move answer text on screen.
+    private func releaseShrinkHolds(viewportTop: CGFloat, viewportHeight: CGFloat) {
+        guard !heldShrinkIDs.isEmpty else { return }
+        for id in heldShrinkIDs {
+            guard let idx = itemIndexByID[id], layoutEngine.entries.indices.contains(idx) else {
+                heldShrinkIDs.remove(id)
+                continue
+            }
+            let entry = layoutEngine.entries[idx]
+            if entry.yOffset + entry.height > viewportTop + 0.5,
+               answerTextVisible(below: idx, viewportTop: viewportTop, viewportHeight: viewportHeight)
+            {
+                continue
+            }
+            heldShrinkIDs.remove(id)
+            appliedStates.removeValue(forKey: id)
+            layoutEngine.markUnmeasured(at: idx)
+        }
+    }
+
+    /// True while a row is kept taller than its content by the rule above (for tests).
+    func isHoldingShrink(id: String) -> Bool { heldShrinkIDs.contains(id) }
 
     private func measuringView(for kind: PCodeTranscriptItem.Kind) -> any PCodeTranscriptRowHosting {
         if let view = measuringViews[kind] { return view }
@@ -5178,6 +5278,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .narration(let note) = items[index].payload
         else { return }
+        userResizedIDs.insert(id)
         if !note.isExpanded, let mounted = mountedViews[id] as? PCodeNarrationRowView, !mounted.isExpandable {
             return
         }
@@ -5207,6 +5308,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .toolGroup(let payload) = items[index].payload
         else { return }
+        userResizedIDs.insert(id)
         let willExpand = !payload.isExpanded
         let collapseSnapshot: FoldSnapshot?
         if willExpand {
@@ -5243,6 +5345,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .tool(let call, let isExpanded) = items[index].payload
         else { return }
+        userResizedIDs.insert(id)
         // Keep sticky-bottom pinned when expanding a live running command so streaming
         // output stays in view; unpin for historical settled cards.
         if !isExpanded && !call.isRunning {
@@ -5304,6 +5407,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               items.indices.contains(index),
               case .diff(let payload, let isExpanded) = items[index].payload
         else { return }
+        userResizedIDs.insert(id)
         if !isExpanded {
             unpinFromBottom()
         }
