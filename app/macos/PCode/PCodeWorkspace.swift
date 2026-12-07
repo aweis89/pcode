@@ -2927,7 +2927,7 @@ final class PCodeWorkspace: ObservableObject {
         PCodeConductor.filterProjects(
             projectGroups,
             forProfile: conductorProfileID,
-            config: profileStore.config
+            profileStore: profileStore
         )
     }
 
@@ -2940,8 +2940,14 @@ final class PCodeWorkspace: ObservableObject {
     /// Normalized path of the active project for Conductor within its selected profile, if any.
     @MainActor
     func conductorFocusedProjectPath(profileStore: PCodeProfileStore = .shared) -> String? {
+        conductorFocusedProjectPath(in: conductorProjectGroups(profileStore: profileStore))
+    }
+
+    /// `conductorFocusedProjectPath` among already-built Conductor project `groups`.
+    @MainActor
+    private func conductorFocusedProjectPath(in groups: [PCodeProjectGroup]) -> String? {
         PCodeConductor.resolveFocusedProject(
-            eligible: conductorProjectGroups(profileStore: profileStore),
+            eligible: groups,
             explicitPath: conductorSelectedProjectPath,
             selectedPanePath: selectedPane.map { projectPath(for: $0) },
             boardPath: showingBoard ? effectiveBoardProjectPath : nil
@@ -2957,15 +2963,35 @@ final class PCodeWorkspace: ObservableObject {
     /// Display name of the currently focused project in Conductor's active profile, if any.
     @MainActor
     func conductorFocusedProjectName(profileStore: PCodeProfileStore = .shared) -> String? {
-        guard let path = conductorFocusedProjectPath(profileStore: profileStore), !path.isEmpty else {
-            return nil
-        }
-        if let group = conductorProjectGroups(profileStore: profileStore).first(where: { $0.path == path }) {
+        let groups = conductorProjectGroups(profileStore: profileStore)
+        return Self.conductorProjectName(path: conductorFocusedProjectPath(in: groups), in: groups)
+    }
+
+    /// Display name for a Conductor project `path`: its group's name, else `~` or its last component.
+    static func conductorProjectName(path: String?, in groups: [PCodeProjectGroup]) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        if let group = groups.first(where: { $0.path == path }) {
             return group.name
         }
-        if path == Self.normalizePath(NSHomeDirectory()) { return "~" }
+        if path == normalizePath(NSHomeDirectory()) { return "~" }
         let name = (path as NSString).lastPathComponent
         return name.isEmpty ? path : name
+    }
+
+    /// Conductor's projects, focused project and scoped fleet counts from a single
+    /// `conductorProjectGroups` build, for views that would otherwise build it repeatedly.
+    @MainActor
+    func conductorScopeSnapshot(profileStore: PCodeProfileStore = .shared) -> PCodeConductorScopeSnapshot {
+        let groups = conductorProjectGroups(profileStore: profileStore)
+        let path = conductorFocusedProjectPath(in: groups)
+        let isProjectScope = conductorScope == .currentProject
+        return PCodeConductorScopeSnapshot(
+            projects: groups,
+            focusedProjectPath: path,
+            focusedProjectName: Self.conductorProjectName(path: path, in: groups),
+            isProjectScope: isProjectScope,
+            fleet: .capture(from: self, groups: groups, projectPath: isProjectScope ? path : nil)
+        )
     }
 
     /// Display name of the currently focused project in Conductor's active profile, if any.
@@ -3930,8 +3956,11 @@ final class PCodeWorkspace: ObservableObject {
             let stoppedEntries = PCodeHostStatus.stoppedUnseenEntries()
             let attentionMap = PCodeSessionAttention.loadBatch(sessionIDs: all.map(\.id))
             // Sessions deleted outside the app (no directory left at all).
+            // String paths: `URL.appendingPathComponent` stats each one to guess a directory hint.
+            let rootPath = PCodeSessionInfo.root.path
+            let base = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
             let gone = tracked.filter {
-                !FileManager.default.fileExists(atPath: PCodeSessionInfo.root.appendingPathComponent($0).path)
+                !FileManager.default.fileExists(atPath: base + $0)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, generation == self.historyGeneration else { return }
@@ -5184,6 +5213,8 @@ final class PCodeWorkspace: ObservableObject {
 
     @discardableResult
     func addFolder(_ path: String) -> Bool {
+        // A newly added folder may sit behind a symlink created since we last looked.
+        PCodePathMemos.invalidateAll()
         let normalized = Self.normalizePath(path)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: normalized, isDirectory: &isDir), isDir.boolValue else { return false }
@@ -6277,7 +6308,13 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Path & time helpers
 
+    /// Memoized (see `PCodePathMemo`): `standardizingPath` stats the disk, and the
+    /// sidebar normalizes every folder on each recompute.
     static func normalizePath(_ path: String) -> String {
+        PCodePathMemos.workspacePaths(path)
+    }
+
+    static func uncachedNormalizePath(_ path: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
         let standardized = (expanded as NSString).standardizingPath
         if standardized.count > 1, standardized.hasSuffix("/") {
@@ -13102,11 +13139,14 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             controller.workspace.reloadHistory()
             controller.workspace.launcherFocusTrigger += 1
         }
-        controller.showWindow(nil)
-        controller.window?.makeKeyAndOrderFront(nil)
         // A harness launch (scripts/gdbg.py) is driven over the debug socket and
-        // must never pull focus from the app the user is working in.
-        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] == nil {
+        // must never pull focus from, or cover, the app the user is working in.
+        // If the user activates the app themselves later, show it normally.
+        if ProcessInfo.processInfo.environment["PCODE_BACKGROUND_LAUNCH"] != nil && !NSApp.isActive {
+            controller.window?.orderBack(nil)
+        } else {
+            controller.showWindow(nil)
+            controller.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
         PCodeStartupTrace.mark("window shown", once: true)

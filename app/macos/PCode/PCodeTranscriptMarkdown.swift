@@ -11,6 +11,8 @@ struct PCodeMarkdownTableCell: Equatable {
 /// Structured GFM table extracted from Markdown AST.
 struct PCodeMarkdownTable: Equatable {
     enum Alignment: Equatable {
+        /// No alignment given in the Markdown: left, or right for a column of numbers.
+        case natural
         case left
         case center
         case right
@@ -780,7 +782,8 @@ enum PCodeTranscriptMarkdown {
             switch align {
             case .center: return .center
             case .right: return .right
-            case .left, .none: return .left
+            case .left: return .left
+            case .none: return .natural
             }
         }
         let headers = Array(table.head.cells).map(extractCell)

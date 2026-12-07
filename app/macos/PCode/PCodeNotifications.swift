@@ -177,8 +177,19 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         root: URL = PCodeSessionInfo.root
     ) -> [String: PCodeSessionAttention] {
         var result: [String: PCodeSessionAttention] = [:]
+        let rootPath = root.path
+        let base = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
         for sid in sessionIDs where result[sid] == nil {
-            if let attn = load(sessionID: sid, root: root) {
+            let trimmed = sid.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isSafeSessionID(trimmed) else { continue }
+            // Almost no session has an attention file: one lstat rules it out, where
+            // `load` spends two symlink checks and a failed open on each of them.
+            // An intermediate symlinked session dir is still rejected by `load`.
+            var st = stat()
+            guard lstat(base + trimmed + "/" + attentionFilename, &st) == 0,
+                  (st.st_mode & S_IFMT) != S_IFLNK
+            else { continue }
+            if let attn = load(sessionID: trimmed, root: root) {
                 result[sid] = attn
             }
         }

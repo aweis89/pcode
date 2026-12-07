@@ -817,8 +817,7 @@ struct PCodeMarkdownReaderView: View {
                     PCodeMarkdownReaderTableBlock(
                         table: table,
                         typography: typography,
-                        theme: resolvedTheme,
-                        isDark: isDark
+                        theme: resolvedTheme
                     )
                 }
             }
@@ -1357,7 +1356,6 @@ private struct PCodeMarkdownReaderTableBlock: View {
     let table: PCodeMarkdownTable
     let typography: PCodeTypographySnapshot
     let theme: PCodeTranscriptTheme
-    let isDark: Bool
 
     var body: some View {
         let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
@@ -1371,29 +1369,20 @@ private struct PCodeMarkdownReaderTableBlock: View {
                                 tableCell(cell, isHeader: true, alignment: alignment(for: col))
                             }
                         }
-                        .background(Color.primary.opacity(isDark ? 0.08 : 0.055))
                     }
 
+                    // Same look as transcript tables: no box, a firmer rule under the
+                    // header and hairlines between rows.
                     ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIdx, row in
-                        Divider().opacity(0.35)
+                        Divider().opacity(rowIdx == 0 && !table.headers.isEmpty ? 0.9 : 0.35)
                         GridRow {
                             ForEach(0..<colCount, id: \.self) { col in
                                 let cell = col < row.count ? row[col].markdown : ""
                                 tableCell(cell, isHeader: false, alignment: alignment(for: col))
                             }
                         }
-                        .background(
-                            rowIdx.isMultiple(of: 2)
-                                ? Color.clear
-                                : Color.primary.opacity(isDark ? 0.03 : 0.025)
-                        )
                     }
                 }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(isDark ? 0.12 : 0.10), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
         }
     }
@@ -1401,7 +1390,7 @@ private struct PCodeMarkdownReaderTableBlock: View {
     private func alignment(for col: Int) -> Alignment {
         guard col < table.alignments.count else { return .leading }
         switch table.alignments[col] {
-        case .left: return .leading
+        case .left, .natural: return .leading
         case .center: return .center
         case .right: return .trailing
         }
@@ -1413,7 +1402,7 @@ private struct PCodeMarkdownReaderTableBlock: View {
             forInlineCell: markdown,
             typography: typography,
             theme: theme,
-            scale: 0.92,
+            scale: isHeader ? PCodeTableBlockView.headerScale : PCodeTableBlockView.bodyScale,
             weight: isHeader ? .semibold : nil
         ))
         Group {
@@ -1424,7 +1413,8 @@ private struct PCodeMarkdownReaderTableBlock: View {
                     .font(.system(size: CGFloat(typography.size) * 0.92, weight: isHeader ? .semibold : .regular))
             }
         }
-        .padding(.horizontal, 10)
+        .opacity(isHeader ? 0.72 : 1)
+        .padding(.trailing, 20)
         .padding(.vertical, 6)
         .frame(maxWidth: 320, alignment: alignment)
     }
