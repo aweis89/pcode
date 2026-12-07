@@ -6011,6 +6011,59 @@ struct PCodeTranscriptTests {
         window.contentView = nil
     }
 
+    @Test @MainActor func revealWaitsWhileRowIsHiddenUnderBottomInset() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 500)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.bottomContentInset = 200
+        scrollView.layoutSubtreeIfNeeded()
+
+        let doc = scrollView.transcriptDocumentView
+        doc.paceMode = .rows
+        doc.setPaneActive(true)
+        let filler = (0..<25).map { idx in
+            PCodeTranscriptItem(
+                id: "pad-\(idx)",
+                payload: .prose(markdown: "Padding line \(idx) above the queued table.", referenceDefinitions: "", copyMarkdown: nil),
+                spacingAfter: 16)
+        }
+        doc.setItems(filler, pinToBottom: true)
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        doc.beginStreamingMessage(id: "msg-inset")
+        doc.appendStreamingDelta("| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n", reveal: true)
+        doc.finishStreamingMessage(reveal: true)
+        guard let tableIdx = doc.items.firstIndex(where: { $0.kind == .table }) else {
+            Issue.record("expected table item")
+            window.contentView = nil
+            return
+        }
+        let tableID = doc.items[tableIdx].id
+        let tableY = doc.layoutEngine.entries[tableIdx].yOffset
+        let clipH = scrollView.contentView.bounds.height
+
+        // Table top sits 100pt above the clip bottom: inside the 200pt band under the dock.
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: tableY - clipH + 100))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        for _ in 0..<5 { doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0) }
+        #expect(doc.revealProgressForTesting(itemID: tableID) == 0)
+
+        // Table top now 60pt above the dock's top edge: the reader can see it, so it reveals.
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: tableY - clipH + 260))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
+        #expect((doc.revealProgressForTesting(itemID: tableID) ?? .infinity) > 0)
+        window.contentView = nil
+    }
+
     @Test @MainActor func detachingFromWindowCompletesInFlightReveals() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
