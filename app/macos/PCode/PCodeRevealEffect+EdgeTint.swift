@@ -34,7 +34,28 @@ extension PCodeRevealEffectRenderer {
         context.restoreGState()
     }
 
-    private static func applyEdgeTint(_ l: PCodeRevealFrontierLine, in rect: CGRect) {
+    /// `.blurRise` drawn into one transparency layer, then the edge tint composited `.sourceAtop`
+    /// so it colours the blurred, offset glyphs (and the plain run behind the blur band) exactly
+    /// where they land. Costs one extra layer and gradient over `.blurRise`.
+    static func drawBlurRiseTint(_ l: PCodeRevealFrontierLine) {
+        let lineRect = l.lineRect
+        let clipRight = min(lineRect.maxX, l.revealX)
+        guard clipRight > lineRect.minX else { return }
+        let margin = overdrawMargin(.blurRiseTint, l.params)
+        let layerRect = CGRect(
+            x: lineRect.minX, y: lineRect.minY - margin,
+            width: clipRight - lineRect.minX, height: lineRect.height + margin * 2)
+        let context = l.context
+        context.saveGState()
+        context.clip(to: layerRect)
+        context.beginTransparencyLayer(in: layerRect, auxiliaryInfo: nil)
+        drawBlurRise(l)
+        applyEdgeTint(l, in: layerRect)
+        context.endTransparencyLayer()
+        context.restoreGState()
+    }
+
+    static func applyEdgeTint(_ l: PCodeRevealFrontierLine, in rect: CGRect) {
         let strength = min(1, max(0, l.params.tintStrength))
         let bandStartX = l.revealX - edgeTintBand(l.params)
         // Nothing of the band is on this line (only possible for a line the caller still routes here).

@@ -420,6 +420,7 @@ private struct PCodeRevealPlaygroundPane: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PCodeTranscriptScrollView {
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: Self.theme(dark: dark))
+        scrollView.followsRevealEffectPreference = false
         scrollView.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         // Every pane follows the bottom regardless of which one has focus (and keeps revealing
         // when ordered behind other windows during background test launches).

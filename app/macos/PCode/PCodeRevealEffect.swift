@@ -17,8 +17,22 @@ enum PCodeRevealEffect: String, CaseIterable, Identifiable {
     case edgeTint
     /// Whole words fade (and lift slightly) in one after another instead of a continuous sweep.
     case wordFade
+    /// `.blurRise` with the `.edgeTint` accent on top (the two only touch shape vs. colour).
+    case blurRiseTint
 
     var id: String { rawValue }
+
+    /// The effect for the Settings toggles: each on its own, both combined, or neither.
+    static func from(blurRise: Bool, edgeTint: Bool) -> PCodeRevealEffect {
+        switch (blurRise, edgeTint) {
+        case (true, true): .blurRiseTint
+        case (true, false): .blurRise
+        case (false, true): .edgeTint
+        case (false, false): .feather
+        }
+    }
+
+    var usesTint: Bool { self == .edgeTint || self == .blurRiseTint }
 
     var title: String {
         switch self {
@@ -26,6 +40,7 @@ enum PCodeRevealEffect: String, CaseIterable, Identifiable {
         case .blurRise: "Blur + rise"
         case .edgeTint: "Edge tint"
         case .wordFade: "Word fade"
+        case .blurRiseTint: "Blur + rise + tint"
         }
     }
 }
@@ -69,7 +84,7 @@ enum PCodeRevealEffectRenderer {
     /// of snapping when the block completes.
     static func settleWidth(_ effect: PCodeRevealEffect, _ params: PCodeRevealEffectParams) -> CGFloat {
         let feather = max(8, params.featherWidth)
-        guard effect == .edgeTint else { return feather }
+        guard effect.usesTint else { return feather }
         return max(feather, edgeTintBand(params))
     }
 
@@ -80,7 +95,7 @@ enum PCodeRevealEffectRenderer {
         switch effect {
         case .feather, .edgeTint: 0
         case .wordFade: ceil(abs(params.rise)) + 2
-        case .blurRise: ceil(max(0, params.blurRadius) * 2 + abs(params.rise)) + 2
+        case .blurRise, .blurRiseTint: ceil(max(0, params.blurRadius) * 2 + abs(params.rise)) + 2
         }
     }
 
@@ -90,6 +105,7 @@ enum PCodeRevealEffectRenderer {
         case .blurRise: drawBlurRise(line)
         case .edgeTint: drawEdgeTint(line)
         case .wordFade: drawWordFade(line)
+        case .blurRiseTint: drawBlurRiseTint(line)
         }
     }
 

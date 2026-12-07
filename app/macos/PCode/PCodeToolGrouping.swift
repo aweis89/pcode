@@ -88,6 +88,8 @@ final class PCodeTranscriptPreferences: ObservableObject {
         static let groupTools = "PCodeTranscriptGroupTools"
         static let demoteNotes = "PCodeTranscriptDemoteNotes"
         static let promptStyle = "PCodeTranscriptPromptStyle"
+        static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
+        static let revealEdgeTint = "PCodeTranscriptRevealEdgeTint"
     }
 
     private let defaults: UserDefaults
@@ -118,8 +120,31 @@ final class PCodeTranscriptPreferences: ObservableObject {
         }
     }
 
+    /// Streaming prose sharpens out of a blur and lifts into place at the reveal edge.
+    @Published var revealBlurRise: Bool {
+        didSet {
+            guard revealBlurRise != oldValue else { return }
+            defaults.set(revealBlurRise, forKey: Keys.revealBlurRise)
+        }
+    }
+
+    /// Streaming prose carries an accent-coloured glow at the reveal edge.
+    @Published var revealEdgeTint: Bool {
+        didSet {
+            guard revealEdgeTint != oldValue else { return }
+            defaults.set(revealEdgeTint, forKey: Keys.revealEdgeTint)
+        }
+    }
+
+    /// The reveal effect the two toggles select (both on combine).
+    var revealEffect: PCodeRevealEffect {
+        PCodeRevealEffect.from(blurRise: revealBlurRise, edgeTint: revealEdgeTint)
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.revealBlurRise = defaults.bool(forKey: Keys.revealBlurRise)
+        self.revealEdgeTint = defaults.bool(forKey: Keys.revealEdgeTint)
         if defaults.object(forKey: Keys.groupTools) == nil {
             self.groupTools = true
         } else {

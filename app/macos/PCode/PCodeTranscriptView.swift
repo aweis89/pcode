@@ -1120,7 +1120,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Speed multiplier applied to both reveal queue and smooth-scroll conveyor (`1.0` live / `4.0` fast replay).
     var streamingSpeedMultiplier: CGFloat = 1.0
     /// How the ink-sweep frontier line is drawn; pushed to each revealing text view.
-    var revealEffect: PCodeRevealEffect = .feather {
+    var revealEffect: PCodeRevealEffect = PCodeTranscriptPreferences.shared.revealEffect {
         didSet {
             guard revealEffect != oldValue else { return }
             syncRevealEffectState()
@@ -7035,6 +7035,9 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     private var preferencesCancellable: AnyCancellable?
     private var demoteNotesCancellable: AnyCancellable?
     private var promptStyleCancellable: AnyCancellable?
+    private var revealEffectCancellable: AnyCancellable?
+    /// Whether Settings' Text Reveal toggles drive this transcript (the playground pins its own).
+    var followsRevealEffectPreference = true
     private var bottomContentInsetValue: CGFloat = 0
     private var extraBottomScrollPaddingValue: CGFloat = 0
     private var lastClipHeight: CGFloat = 0
@@ -7219,6 +7222,15 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] style in
                 self?.transcriptDocumentView.promptStyle = style
+            }
+        let prefs = PCodeTranscriptPreferences.shared
+        revealEffectCancellable = prefs.$revealBlurRise
+            .combineLatest(prefs.$revealEdgeTint)
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] blur, tint in
+                guard let self, self.followsRevealEffectPreference else { return }
+                self.transcriptDocumentView.revealEffect = PCodeRevealEffect.from(blurRise: blur, edgeTint: tint)
             }
     }
 

@@ -91,6 +91,7 @@ struct PCodeSettingsView: View {
     private var proseFamilies: [String] {
         [PCodeTypography.systemProseFamily] + allFamilies
     }
+    @State private var streamingPace: PCodeStreamingPaceMode = PCodeStreamingPaceMode.loadDefaultFromPreferences()
     @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
     @State private var conductorModel: String = PCodeConductor.loadModel()
     @State private var conductorEffort: String = PCodeConductor.loadEffort()
@@ -245,6 +246,10 @@ struct PCodeSettingsView: View {
                     Toggle("Dim and shorten notes between tool calls", isOn: $transcriptPrefs.demoteNotes)
                         .toggleStyle(.switch)
                         .controlSize(.small)
+                }
+
+                settingRow("Streaming") {
+                    revealSettings
                 }
 
                 Divider()
@@ -545,6 +550,50 @@ struct PCodeSettingsView: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
             )
+        }
+    }
+
+    /// Streaming pace plus the reveal-edge effects, which only draw on prose in Typed pace.
+    private var revealSettings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("", selection: Binding(
+                get: { streamingPace },
+                set: { next in
+                    streamingPace = next
+                    PCodePreferences.set("paced_scrollback", value: next.rawValue)
+                }
+            )) {
+                Text("Rows").tag(PCodeStreamingPaceMode.rows)
+                Text("Typed").tag(PCodeStreamingPaceMode.typed)
+                Text("Off").tag(PCodeStreamingPaceMode.off)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+
+            let effectsEnabled = streamingPace == .typed
+            Toggle("Blur and rise", isOn: $transcriptPrefs.revealBlurRise)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(!effectsEnabled)
+            Toggle("Accent tint", isOn: $transcriptPrefs.revealEdgeTint)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(!effectsEnabled)
+
+            HStack(spacing: 8) {
+                Text(effectsEnabled
+                    ? "New prose sharpens and lifts into place, or glows in your accent colour, as it types out. Turn both on to combine them."
+                    : "The effects need Typed pace, which types prose out instead of rolling whole blocks in. Pace changes apply to sessions opened afterwards.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Preview…") {
+                    PCodeRevealPlaygroundWindow.shared.show()
+                }
+                .controlSize(.small)
+                .help(PCodeRevealPlaygroundMenu.title)
+            }
         }
     }
 

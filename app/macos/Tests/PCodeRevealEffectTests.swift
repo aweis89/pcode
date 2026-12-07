@@ -6,6 +6,31 @@ import Testing
 
 @Suite
 struct PCodeRevealEffectTests {
+    @Test func settingsTogglesMapToEffects() {
+        #expect(PCodeRevealEffect.from(blurRise: false, edgeTint: false) == .feather)
+        #expect(PCodeRevealEffect.from(blurRise: true, edgeTint: false) == .blurRise)
+        #expect(PCodeRevealEffect.from(blurRise: false, edgeTint: true) == .edgeTint)
+        #expect(PCodeRevealEffect.from(blurRise: true, edgeTint: true) == .blurRiseTint)
+    }
+
+    @Test func combinedEffectTakesTintSettleAndBlurOverdraw() {
+        let params = PCodeRevealEffectParams()
+        #expect(PCodeRevealEffectRenderer.settleWidth(.blurRiseTint, params)
+            == PCodeRevealEffectRenderer.settleWidth(.edgeTint, params))
+        #expect(PCodeRevealEffectRenderer.overdrawMargin(.blurRiseTint, params)
+            == PCodeRevealEffectRenderer.overdrawMargin(.blurRise, params))
+    }
+
+    @Test func revealTogglesPersistAndDefaultOff() {
+        let defaults = UserDefaults(suiteName: "pcode-reveal-prefs-\(UUID().uuidString)")!
+        let prefs = PCodeTranscriptPreferences(defaults: defaults)
+        #expect(prefs.revealEffect == .feather)
+        prefs.revealBlurRise = true
+        prefs.revealEdgeTint = true
+        let reloaded = PCodeTranscriptPreferences(defaults: defaults)
+        #expect(reloaded.revealEffect == .blurRiseTint)
+    }
+
     @Test func settleWidthRespectsMinimumAndExtendsForEdgeTint() {
         var params = PCodeRevealEffectParams()
         params.featherWidth = 48
