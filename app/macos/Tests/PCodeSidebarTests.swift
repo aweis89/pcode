@@ -1462,6 +1462,20 @@ struct PCodeSidebarTests {
             hiddenFolders: hiddenFolders,
             starredSessionIDs: starred,
             unseenIDs: []) == 0)
+
+        // Resolved dormant project path overrides a stale cached dormant path for hidden-folder activity.
+        let staleDormant = try makeInfo("dormant-stale", workspace: "/tmp/old-path", updated: "2026-11-26T05:00:00+00:00")
+        let hiddenDormantRecent = try makeInfo("hidden-dormant-recent", workspace: hidden, updated: "2026-11-26T01:00:00+00:00")
+        #expect(PCodeWorkspace.countUnread(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            dormant: [staleDormant],
+            projectPathForDormant: { _ in hidden },
+            history: [hiddenDormantRecent],
+            detachedHostStatuses: [:],
+            hiddenFolders: [hidden],
+            starredSessionIDs: [],
+            unseenIDs: ["hidden-dormant-recent"]) == 1)
     }
 
     @Test func activityTrackerKeepsStartOrderAcrossHeartbeatsWaitingAndRemap() {

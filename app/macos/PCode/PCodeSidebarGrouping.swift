@@ -68,14 +68,19 @@ final class PCodeMenuTracking {
                 let tracking = PCodeMenuTracking.shared
                 tracking.depth = max(0, tracking.depth - 1)
                 guard tracking.depth == 0 else { return }
-                let waiters = tracking.waiters
-                tracking.waiters.removeAll()
-                waiters.forEach { $0() }
+                // AppKit posts `didEndTrackingNotification` before sending the selected
+                // menu item's action; defer teardown by one turn so the action fires first.
+                DispatchQueue.main.async {
+                    guard tracking.depth == 0 else { return }
+                    let waiters = tracking.waiters
+                    tracking.waiters.removeAll()
+                    waiters.forEach { $0() }
+                }
             }
         }
     }
 
-    /// Runs `block` now if no menu is open, otherwise once the last one closes.
+    /// Runs `block` now if no menu is open, otherwise after the last one finishes dispatching.
     func whenNoMenuOpen(_ block: @escaping () -> Void) {
         if depth == 0 { block() } else { waiters.append(block) }
     }

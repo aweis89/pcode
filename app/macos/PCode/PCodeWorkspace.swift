@@ -2338,6 +2338,8 @@ final class PCodeWorkspace: ObservableObject {
             DispatchQueue.main.async { pane.focusInput() }
         }
         let center = NotificationCenter.default
+        // Ensure menu tracking observers are installed before the first sidebar hover/menu click.
+        _ = PCodeMenuTracking.shared
         observers.append(center.addObserver(
             forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -7156,6 +7158,7 @@ final class PCodeWorkspace: ObservableObject {
         panes: [PCodeSessionPane],
         projectPathForPane: (PCodeSessionPane) -> String,
         dormant: [PCodeSessionInfo],
+        projectPathForDormant: (PCodeSessionInfo) -> String = { $0.normalizedProjectPath },
         history: [PCodeSessionInfo],
         detachedHostStatuses: [String: PCodeHostStatus],
         hiddenFolders: Set<String>,
@@ -7182,7 +7185,7 @@ final class PCodeWorkspace: ObservableObject {
             if let cached = activeProjects { return cached.contains(project) }
             var built = Set<String>()
             for pane in panes { built.insert(projectPathForPane(pane)) }
-            for info in dormant { built.insert(info.normalizedProjectPath) }
+            for info in dormant { built.insert(projectPathForDormant(info)) }
             for info in history where !openIDs.contains(info.id) && detachedHostStatuses[info.id] != nil {
                 built.insert(info.normalizedProjectPath)
             }
@@ -7212,6 +7215,7 @@ final class PCodeWorkspace: ObservableObject {
             panes: panes,
             projectPathForPane: { projectPath(for: $0) },
             dormant: dormant,
+            projectPathForDormant: { (historyByID[$0.id] ?? $0).normalizedProjectPath },
             history: history,
             detachedHostStatuses: detachedHostStatuses,
             hiddenFolders: hiddenFolders,
@@ -8209,9 +8213,6 @@ struct PCodeWorkspaceView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
-    @Environment(\.pcodeWindowActivityState) private var windowActivityState
-    @Environment(\.colorScheme) private var colorScheme
     /// `workspace.sidebarWidth` when the current resize drag began.
     @State private var sidebarDragStart: CGFloat?
     @State private var sidebarHandleHovered = false
@@ -8251,9 +8252,6 @@ struct PCodeWorkspaceView: View {
                                         workspace: workspace,
                                         ghostty: ghostty,
                                         folderDrag: folderDrag,
-                                        onScreen: windowOnScreen && sidebarVisible,
-                                        activityState: sidebarVisible ? windowActivityState : .hidden,
-                                        colorScheme: colorScheme,
                                         onEditProjectSettings: { projectSettingsGroup = $0 }
                                     )
                                     .frame(width: panelWidth)
@@ -8615,75 +8613,33 @@ struct PCodeWorkspaceView: View {
     }
 }
 
-/// Bridges the few parent environment values the sidebar needs into its isolated
-/// `NSHostingView`, so parent updates never replace `rootView`.
-private final class PCodeSidebarHostEnvironment: ObservableObject {
-    @Published var onScreen: Bool
-    @Published var activityState: PCodeWindowActivityState
-    @Published var colorScheme: ColorScheme
-
-    init(onScreen: Bool, activityState: PCodeWindowActivityState, colorScheme: ColorScheme) {
-        self.onScreen = onScreen
-        self.activityState = activityState
-        self.colorScheme = colorScheme
-    }
-
-    func needsUpdate(onScreen: Bool, activityState: PCodeWindowActivityState, colorScheme: ColorScheme) -> Bool {
-        self.onScreen != onScreen || self.activityState != activityState || self.colorScheme != colorScheme
-    }
-
-    func apply(onScreen: Bool, activityState: PCodeWindowActivityState, colorScheme: ColorScheme) {
-        if self.onScreen != onScreen { self.onScreen = onScreen }
-        if self.activityState != activityState { self.activityState = activityState }
-        if self.colorScheme != colorScheme { self.colorScheme = colorScheme }
-    }
-}
-
 /// Hosts the sidebar in its own `NSHostingView` with `sizingOptions = []`. Isolating its
 /// `ViewGraph` and `AccessibilityViewGraph` from `PCodeWorkspaceView` keeps layout passes
 /// in `detailPane` (composer, transcript, inspector) from walking every sidebar row's
-/// accessibility focus responders, and vice versa.
+/// accessibility focus responders, and vice versa. Reads `workspace.windowVisibility`
+/// directly inside its own root so `PCodeWorkspaceView` doesn't invalidate on focus changes,
+/// and inherits `colorScheme` natively from the window's effective appearance.
 private struct PCodeSidebarHost: NSViewRepresentable {
     let workspace: PCodeWorkspace
     let ghostty: Ghostty.App
     let folderDrag: PCodeSidebarFolderDragState
-    let onScreen: Bool
-    let activityState: PCodeWindowActivityState
-    let colorScheme: ColorScheme
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     final class Coordinator {
-        let env: PCodeSidebarHostEnvironment
         var onEditProjectSettings: (PCodeProjectGroup) -> Void
 
-        init(
-            onScreen: Bool,
-            activityState: PCodeWindowActivityState,
-            colorScheme: ColorScheme,
-            onEditProjectSettings: @escaping (PCodeProjectGroup) -> Void
-        ) {
-            self.env = PCodeSidebarHostEnvironment(
-                onScreen: onScreen,
-                activityState: activityState,
-                colorScheme: colorScheme
-            )
+        init(onEditProjectSettings: @escaping (PCodeProjectGroup) -> Void) {
             self.onEditProjectSettings = onEditProjectSettings
         }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
-            onScreen: onScreen,
-            activityState: activityState,
-            colorScheme: colorScheme,
-            onEditProjectSettings: onEditProjectSettings
-        )
+        Coordinator(onEditProjectSettings: onEditProjectSettings)
     }
 
     func makeNSView(context: Context) -> NSHostingView<PCodeSidebarHostRoot> {
         let coordinator = context.coordinator
         let root = PCodeSidebarHostRoot(
-            hostEnv: coordinator.env,
             workspace: workspace,
             ghostty: ghostty,
             folderDrag: folderDrag,
@@ -8696,36 +8652,25 @@ private struct PCodeSidebarHost: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSHostingView<PCodeSidebarHostRoot>, context: Context) {
         context.coordinator.onEditProjectSettings = onEditProjectSettings
-        let env = context.coordinator.env
-        guard env.needsUpdate(onScreen: onScreen, activityState: activityState, colorScheme: colorScheme) else {
-            return
-        }
-        let nextOnScreen = onScreen
-        let nextActivityState = activityState
-        let nextColorScheme = colorScheme
-        DispatchQueue.main.async {
-            env.apply(onScreen: nextOnScreen, activityState: nextActivityState, colorScheme: nextColorScheme)
-        }
     }
 }
 
 private struct PCodeSidebarHostRoot: View {
-    @ObservedObject var hostEnv: PCodeSidebarHostEnvironment
     let workspace: PCodeWorkspace
     let ghostty: Ghostty.App
     let folderDrag: PCodeSidebarFolderDragState
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
 
     var body: some View {
-        PCodeSidebarView(
-            workspace: workspace,
-            folderDrag: folderDrag,
-            onEditProjectSettings: onEditProjectSettings
+        PCodeWindowVisibilityReader(
+            visibility: workspace.windowVisibility,
+            content: PCodeSidebarView(
+                workspace: workspace,
+                folderDrag: folderDrag,
+                onEditProjectSettings: onEditProjectSettings
+            )
+            .environmentObject(ghostty)
         )
-        .environmentObject(ghostty)
-        .environment(\.pcodeWindowOnScreen, hostEnv.onScreen)
-        .environment(\.pcodeWindowActivityState, hostEnv.activityState)
-        .environment(\.colorScheme, hostEnv.colorScheme)
     }
 }
 
@@ -10811,6 +10756,8 @@ private struct PCodeSessionRow<Actions: View>: View {
     private func hoverChanged(_ inside: Bool) {
         hovering = inside
         if inside {
+            // Ensure menu tracking is observing before the user can click this row's … Menu.
+            _ = PCodeMenuTracking.shared
             hoverControlsMounted = true
             return
         }
@@ -10818,8 +10765,11 @@ private struct PCodeSessionRow<Actions: View>: View {
         pinHovered = false
         archiveHovered = false
         // An open … menu takes the hover from the row; tear down only once it closes.
-        PCodeMenuTracking.shared.whenNoMenuOpen { [$hovering, $hoverControlsMounted] in
-            if !$hovering.wrappedValue { $hoverControlsMounted.wrappedValue = false }
+        PCodeMenuTracking.shared.whenNoMenuOpen { [$hovering, $hoverControlsMounted, $hoverControlsWidth] in
+            if !$hovering.wrappedValue {
+                $hoverControlsMounted.wrappedValue = false
+                $hoverControlsWidth.wrappedValue = 0
+            }
         }
     }
 
@@ -10894,6 +10844,47 @@ private struct PCodeSessionRow<Actions: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
                         .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
+                        .accessibilityActions {
+                            if let entry = forkEntry, let onToggleForkCollapse {
+                                switch entry.collapseControl {
+                                case .none:
+                                    EmptyView()
+                                case .manual(let count, let isCollapsed):
+                                    Button(
+                                        isCollapsed
+                                            ? "Show \(count) forked session\(count == 1 ? "" : "s")"
+                                            : "Collapse forked sessions",
+                                        action: onToggleForkCollapse
+                                    )
+                                case .activeQuiet(let count, let isExpanded):
+                                    Button(
+                                        isExpanded
+                                            ? "Hide idle forks"
+                                            : "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                                        action: onToggleForkCollapse
+                                    )
+                                }
+                            }
+                            if let browserPane, let onOpenBrowser,
+                               browserPane.browserStore.hasAnyTabAgentDriving
+                                || browserPane.browserStore.hasAnyTabPaused
+                                || browserPane.composer?.state.browserPaneEnabled == true
+                                || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
+                            {
+                                Button("Open Browser", action: onOpenBrowser)
+                            }
+                            if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+                               let onMarkRead
+                            {
+                                Button("Mark as Read", action: onMarkRead)
+                            }
+                            if let onTogglePin {
+                                Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
+                            }
+                            if let onArchive {
+                                Button("Archive", action: onArchive)
+                            }
+                        }
                     if !hovering {
                         restingTrailingControls(compact: isNested)
                             .accessibilityHidden(true)
@@ -10978,18 +10969,6 @@ private struct PCodeSessionRow<Actions: View>: View {
         }
         .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: unread)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityActions {
-            if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
-               let onMarkRead {
-                Button("Mark as Read", action: onMarkRead)
-            }
-            if let onTogglePin {
-                Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
-            }
-            if let onArchive {
-                Button("Archive", action: onArchive)
-            }
-        }
     }
 
     @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat, compact: Bool) -> some View {
