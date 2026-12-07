@@ -3931,8 +3931,10 @@ final class PCodeWorkspace: ObservableObject {
             let stoppedEntries = PCodeHostStatus.stoppedUnseenEntries()
             let attentionMap = PCodeSessionAttention.loadBatch(sessionIDs: all.map(\.id))
             // Sessions deleted outside the app (no directory left at all).
+            // String paths: `URL.appendingPathComponent` stats each one to guess a directory hint.
+            let rootPath = PCodeSessionInfo.root.path
             let gone = tracked.filter {
-                !FileManager.default.fileExists(atPath: PCodeSessionInfo.root.appendingPathComponent($0).path)
+                !FileManager.default.fileExists(atPath: rootPath + "/" + $0)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, generation == self.historyGeneration else { return }
