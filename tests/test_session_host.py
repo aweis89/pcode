@@ -2670,7 +2670,7 @@ def test_spawned_host_inherits_the_terminal_environment_and_its_own_session(host
     # `-P`: a file in the workspace must not shadow a module the host imports.
     assert argv[:4] == [sys.executable, "-P", "-m", "pcode.host"]
     assert "--no-worktree" in argv and identity in argv
-    assert log.parent == host_dir
+    assert log == host_dir / "logs" / f"{identity}.log"
 
 
 def test_spawned_host_leaves_out_the_app_panes_terminal_env(host_dir, tmp_path):
