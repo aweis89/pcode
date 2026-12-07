@@ -1187,6 +1187,62 @@ class SessionController:
             # For `/btw $MODEL` completion, which cannot wait on a query per key.
             # Not while starting: the first scan imports provider SDKs.
             "models": [] if self.startup_pending else list(self.model_suggestions()),
+            # What a new session's empty status row rotates through.
+            "tips": self.capability_tips(),
+        }
+
+    def capability_tips(self) -> list[str]:
+        """The tips a new session shows above its editor (`pcode.tips`), else none.
+
+        Only a session with no name that has run nothing has them: after that
+        the row holds the session's name, so nothing is worked out or sent.
+        """
+        activity = self.activity
+        # `prompt_state` covers a turn that leaves no outcome (the local preview).
+        # History covers a resumed session that never got a name.
+        started = bool(
+            activity.turn_outcome
+            or activity.prompt_state
+            or self.resuming
+            or getattr(self.runtime, "history", None)
+        )
+        if self.conductor_mode or started or self.session_title():
+            return []
+        if load_preferences().get("tips", SETTINGS["tips"].default) != "on":
+            return []
+        from pcode.tips import capability_tips
+
+        try:
+            features = self._tip_features()
+        except Exception:  # noqa: BLE001 - a tip must not break the session's state.
+            features = {}
+        # The terminal's own commands (/tree, /diffs) are not in this registry.
+        commands = {command.name for command in self.registry.commands} | TERMINAL_COMMANDS
+        return capability_tips(features, commands)
+
+    def _tip_features(self) -> dict[str, bool | None]:
+        """Whether each feature a tip names is on; None where it cannot be turned on here."""
+        from pcode import sandbox
+        from pcode.browser import STATE
+        from pcode.mcp import configured_servers
+
+        found = {e.name: e.enabled for e in self.extensions.extensions} if self.extensions else {}
+        preferences = load_preferences()
+        mcp = getattr(self.runtime, "mcp", None)
+        try:
+            servers = configured_servers()
+        except ValueError:
+            servers = {}
+        return {
+            "browser": bool(STATE.enabled),
+            "conductor": found.get("conductor"),
+            "manager": found.get("manager"),
+            "advisor": bool(self.advisor.name),
+            "subagents": bool(subagent_models()),
+            "worktree": preferences.get("worktree", SETTINGS["worktree"].default) == "on",
+            "sandbox": sandbox.is_enabled(),
+            # Only servers that exist can be connected; with none, there is no tip.
+            "mcp": bool(getattr(mcp, "enabled", None)) if mcp is not None and servers else None,
         }
 
     def _jobs_home(self):
@@ -1589,7 +1645,7 @@ class SessionController:
             return  # From a mismatched terminal over the host socket; keep the current mode.
         self.activity.thinking_mode = mode
         agent = getattr(self.runtime, "agent", None)
-        if agent is not None and self.model:
+        if agent is not None and self.model and self._pending_failover_model is None:
             apply_thinking(agent, self.model, mode)
 
     async def query(self, name: str, *args):
@@ -4861,15 +4917,27 @@ class SessionController:
             # A side question's deadline: a stalled provider must not hold off
             # every later /rename, and a host's idle stop, for good.
             async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
+                options = (
+                    await self.target_options(SideTarget())
+                    if self._pending_failover_model is not None
+                    else {}
+                )
                 # Sent as it is: the side question framing would ask for an answer.
-                reply = await self.runtime.aside(RENAME_REQUEST, framing=str, headless=True)
+                reply = await self.runtime.aside(
+                    RENAME_REQUEST, framing=str, headless=True, **options
+                )
         except Exception as error:  # noqa: BLE001 - nobody else is waiting to report it.
             # The warning is redacted as a turn's is, so the frames go where a turn's do.
             agent = getattr(self.runtime, "agent", None)
+            ctx_model = (
+                self.model
+                if self._pending_failover_model is not None and self.model
+                else (agent.model if agent is not None else None)
+            )
             session.record_error(
                 error,
                 run_id="rename",
-                provider_context=provider_context(agent.model) if agent is not None else None,
+                provider_context=provider_context(ctx_model) if ctx_model is not None else None,
                 detail="Session name request (/rename)",
             )
             reason = (
@@ -5975,14 +6043,36 @@ class SessionController:
         for aside in self.asides.restore(restored):
             self.view.aside_changed(aside)
 
-    async def side_reply(self, follows: Aside) -> SideReply:
+    async def side_reply(self, follows: Aside, *, resolve_model: bool = True) -> SideReply:
         """What a follow-up to `follows` continues from: its reply, else its saved node."""
         if follows.reply is not None:
+            if (
+                resolve_model
+                and self._pending_failover_model is not None
+                and follows.model == ""
+                and follows.reply.model is None
+            ):
+                chosen = await self.target_options(SideTarget(effort=follows.effort))
+                model = chosen.get("model")
+                conv_fn = getattr(self.runtime, "_model_conversation", None)
+                conversation_id = (
+                    conv_fn(model, "btw")
+                    if callable(conv_fn)
+                    else getattr(self.runtime, "conversation_id", "")
+                )
+                return SideReply(
+                    answer=follows.reply.answer,
+                    messages=follows.reply.messages,
+                    conversation_id=conversation_id,
+                    model=model,
+                    settings=chosen.get("settings"),
+                )
             return follows.reply
         messages = await self.runtime.side_history(follows.id)
         chosen = (
             await self.target_options(SideTarget(follows.model, follows.effort))
-            if follows.model or follows.effort
+            if resolve_model
+            and (follows.model or follows.effort or self._pending_failover_model is not None)
             else {}
         )
         return SideReply(
@@ -6056,7 +6146,11 @@ class SessionController:
             return
         agent = getattr(self.runtime, "agent", None)
         name = target.model or self.model
-        resolved = getattr(agent, "model", None) if name == self.model else None
+        resolved = (
+            getattr(agent, "model", None)
+            if name == self.model and self._pending_failover_model is None
+            else None
+        )
         if effort_setting(name, resolved) is None:
             raise ValueError(effort_unavailable(name))
 
@@ -6066,12 +6160,24 @@ class SessionController:
         Another model is resolved now, so a bad name fails before anything is
         sent. The conversation's own model needs nothing, or, at another
         effort, its settings with that effort applied, taken now so a later
-        /effort cannot reach a run already asked.
+        /effort cannot reach a run already asked. While a mid-turn rate-limit
+        failover is awaiting adoption (`_pending_failover_model`), `self.model`
+        has already moved on while `self.runtime.agent` still holds the
+        pre-failover model, so resolve `self.model` explicitly instead of
+        reusing that stale agent.
         """
         from pcode.agent import side_model, with_effort
 
         if target.model not in ("", self.model):
             resolved = await asyncio.to_thread(side_model, target.model, target.effort, self.model)
+            return {"model": resolved}
+        if self._pending_failover_model is not None and self.model:
+            resolved = await asyncio.to_thread(
+                side_model,
+                self.model,
+                target.effort or self.effort_for(self.model) or "",
+                self.model,
+            )
             return {"model": resolved}
         if not target.effort:
             return {}
@@ -6136,15 +6242,14 @@ class SessionController:
             await self.restore_workspace(show_status=False)
             chosen = options
             temporary_after = None
-            if follows is not None:
-                restored = follows.reply is None
-                after_reply = await self.side_reply(follows)
-                if restored:
-                    temporary_after = after_reply
-                chosen = {**chosen, "after": after_reply}
-            if target is not None:
-                chosen = {**chosen, **await self.target_options(target)}
             try:
+                if follows is not None:
+                    after_reply = await self.side_reply(follows, resolve_model=target is None)
+                    if after_reply is not follows.reply:
+                        temporary_after = after_reply
+                    chosen = {**chosen, "after": after_reply}
+                if target is not None:
+                    chosen = {**chosen, **await self.target_options(target)}
                 result = await self.runtime.aside(question, report=report, **chosen)
             except BaseException:
                 retire_reply(temporary_after)
@@ -6191,7 +6296,19 @@ class SessionController:
         """
         model = target.model or follows.model
         target = SideTarget("" if model == self.model else model, target.effort)
-        if (target.model, target.effort) == (follows.model, follows.effort):
+        stale_home = (
+            follows.model == ""
+            and follows.reply is not None
+            and follows.reply.model is None
+            and (
+                self._pending_failover_model is not None
+                or (
+                    follows.reply.agent is not None
+                    and follows.reply.agent is not getattr(self.runtime, "agent", None)
+                )
+            )
+        )
+        if not stale_home and (target.model, target.effort) == (follows.model, follows.effort):
             return None
         self.check_effort(target)
         return target
@@ -6280,12 +6397,11 @@ class SessionController:
         from pcode.aside import retire_reply
 
         with self.activity.waiting("Summarizing side thread"):
-            restored = follows.reply is None
             reply = await self.side_reply(follows)
             try:
                 summary = await self.runtime.summarize_aside(reply, instructions)
             finally:
-                if restored:
+                if reply is not follows.reply:
                     retire_reply(reply)
         await self.send_side_summary(follows, summary)
 
@@ -6360,12 +6476,15 @@ class SessionController:
         if saved is None:
             return
         agent = getattr(self.runtime, "agent", None)
+        ctx_model = (
+            aside.model
+            or (self.model if self._pending_failover_model is not None and self.model else None)
+            or (agent.model if agent is not None else None)
+        )
         saved.record_error(
             error,
             run_id=f"aside {aside.id}",
-            provider_context=(
-                provider_context(aside.model or agent.model) if agent is not None else None
-            ),
+            provider_context=provider_context(ctx_model) if ctx_model is not None else None,
             detail=f"Side question ({aside.status}"
             + (f" on {aside.model}" if aside.model else "")
             + (f" at {aside.effort} effort" if aside.effort else "")

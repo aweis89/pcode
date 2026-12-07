@@ -540,6 +540,44 @@ struct PCodeMCPState: Equatable {
     }
 }
 
+/// The status strip's left side while no turn runs.
+enum PCodeStripIdle: Equatable {
+    /// How a finished turn ended (`Activity.turn_outcome`).
+    enum Outcome: String {
+        case done, cancelled, interrupted, failed
+
+        var symbol: String {
+            switch self {
+            case .done: return "checkmark.circle.fill"
+            case .cancelled, .interrupted: return "minus.circle.fill"
+            case .failed: return "exclamationmark.circle.fill"
+            }
+        }
+
+        /// What stands in for the name of a session that has none.
+        var label: String {
+            switch self {
+            case .done: return "Turn finished"
+            case .cancelled, .interrupted: return "Turn cancelled"
+            case .failed: return "Turn failed"
+            }
+        }
+    }
+
+    case empty
+    /// The last turn's outcome, if this client saw one, and the session's name.
+    case title(outcome: Outcome?, name: String)
+    /// A new session: what pcode can do, one line at a time.
+    case tips([String])
+
+    /// A tip's text and its backticked commands and keys, in order.
+    static func tipParts(_ tip: String) -> [(text: String, isCode: Bool)] {
+        tip.components(separatedBy: "`").enumerated().compactMap { index, part in
+            part.isEmpty ? nil : (part, index % 2 == 1)
+        }
+    }
+}
+
 /// What a full client mirrors of the session: the `SESSION_FIELDS` the host sends as
 /// `state` deltas (and the welcome's `activity`), the scalar parts of `session_state`,
 /// the plan, and side-question counts. Raw `session_state` (the command catalog)
@@ -572,6 +610,8 @@ struct PCodeHostClientState: Equatable {
     var sandbox: PCodeSandboxState? = nil
     var mcp: PCodeMCPState? = nil
     var browserPaneEnabled = false
+    /// What a new session's empty status strip rotates through (`pcode.tips`).
+    var tips: [String] = []
 
     var plan: [PCodePlanItem] = []
     var asidesRunning = 0
@@ -610,6 +650,7 @@ struct PCodeHostClientState: Equatable {
         sessionTitle = (state["session_title"] as? String) ?? ""
         startupPending = (state["startup_pending"] as? Bool) ?? false
         startupError = (state["startup_error"] as? String) ?? ""
+        tips = (state["tips"] as? [String]) ?? []
         thinkingMode = (state["thinking_mode"] as? String) ?? thinkingMode
         if let decoded = PCodeSandboxState.decode(state["sandbox"]) {
             sandbox = decoded
@@ -701,6 +742,20 @@ struct PCodeHostClientState: Equatable {
         }
         let steering = typed.filter { $0 == "steering" }.count
         return (steering, typed.count - steering)
+    }
+
+    /// What the status strip says while no turn runs: how the last turn ended and the
+    /// session's name, or, for a session with neither yet, the tips to rotate.
+    var stripIdle: PCodeStripIdle {
+        let name = sessionTitle
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        let outcome = PCodeStripIdle.Outcome(rawValue: turnOutcome)
+        if !name.isEmpty || outcome != nil {
+            return .title(outcome: outcome, name: name)
+        }
+        // A session that has run anything is no longer new, whatever tips it last sent.
+        return tips.isEmpty || !promptState.isEmpty ? .empty : .tips(tips)
     }
 
     /// The status strip's model, from socket state alone.

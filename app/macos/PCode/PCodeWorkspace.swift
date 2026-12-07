@@ -1859,17 +1859,24 @@ struct PCodeProjectGroup: Identifiable {
         }
     }
 
-    var hasRunning: Bool {
-        visualRows.contains { resolvedActivity(for: $0) == .running }
+    private func hasActivity(_ target: PCodeSessionPane.Activity) -> Bool {
+        for row in openRows {
+            if resolvedActivity(for: PCodeSidebarRow(row)) == target { return true }
+        }
+        for hosted in hostedSessions {
+            if resolvedActivity(for: .hosted(hosted)) == target { return true }
+        }
+        for recent in recentSessions {
+            if resolvedActivity(for: .recent(recent)) == target { return true }
+        }
+        return false
     }
 
-    var hasWaiting: Bool {
-        visualRows.contains { resolvedActivity(for: $0) == .waiting }
-    }
+    var hasRunning: Bool { hasActivity(.running) }
 
-    var hasFailed: Bool {
-        visualRows.contains { resolvedActivity(for: $0) == .failed }
-    }
+    var hasWaiting: Bool { hasActivity(.waiting) }
+
+    var hasFailed: Bool { hasActivity(.failed) }
 
     /// Whether the folder currently has at least one open, dormant, or detached live-hosted session.
     var isActive: Bool {
@@ -1909,7 +1916,18 @@ struct PCodeProjectGroup: Identifiable {
 
     /// How many sessions in the folder, open, hosted, or saved, have an unread response.
     func unreadCount(_ unseenIDs: Set<String>) -> Int {
-        visualRows.filter { Self.isUnread($0, unseenIDs: unseenIDs) }.count
+        var count = 0
+        for row in openRows {
+            switch row {
+            case .pane(let pane): if pane.unseen { count += 1 }
+            case .dormant(let info): if unseenIDs.contains(info.id) { count += 1 }
+            }
+        }
+        if !unseenIDs.isEmpty {
+            for hosted in hostedSessions where unseenIDs.contains(hosted.id) { count += 1 }
+            for recent in recentSessions where unseenIDs.contains(recent.id) { count += 1 }
+        }
+        return count
     }
 }
 
@@ -2339,6 +2357,8 @@ final class PCodeWorkspace: ObservableObject {
             DispatchQueue.main.async { pane.focusInput() }
         }
         let center = NotificationCenter.default
+        // Ensure menu tracking observers are installed before the first sidebar hover/menu click.
+        _ = PCodeMenuTracking.shared
         observers.append(center.addObserver(
             forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -7311,9 +7331,76 @@ final class PCodeWorkspace: ObservableObject {
         folderDisplayItems(for: group, collapsedParents: collapsedParents).compactMap(\.rowEntry)
     }
 
+    /// Pure unread counter matching `sidebarRows.filter(isUnread).count` without
+    /// rebuilding/sorting `projectGroups` or laying out fork trees.
+    static func countUnread(
+        panes: [PCodeSessionPane],
+        projectPathForPane: (PCodeSessionPane) -> String,
+        dormant: [PCodeSessionInfo],
+        projectPathForDormant: (PCodeSessionInfo) -> String = { $0.normalizedProjectPath },
+        history: [PCodeSessionInfo],
+        detachedHostStatuses: [String: PCodeHostStatus],
+        hiddenFolders: Set<String>,
+        starredSessionIDs: Set<String>,
+        unseenIDs: Set<String>
+    ) -> Int {
+        var count = 0
+        for pane in panes where pane.unseen { count += 1 }
+        guard !unseenIDs.isEmpty else { return count }
+
+        var openIDs = Set<String>()
+        openIDs.reserveCapacity(panes.count + dormant.count)
+        for pane in panes {
+            if let id = pane.sessionID { openIDs.insert(id) }
+        }
+        for info in dormant {
+            openIDs.insert(info.id)
+            if unseenIDs.contains(info.id) { count += 1 }
+        }
+
+        // Only compute active project folders when an unseen recent falls in a hidden folder.
+        var activeProjects: Set<String>? = nil
+        func isActiveProject(_ project: String) -> Bool {
+            if let cached = activeProjects { return cached.contains(project) }
+            var built = Set<String>()
+            for pane in panes { built.insert(projectPathForPane(pane)) }
+            for info in dormant { built.insert(projectPathForDormant(info)) }
+            for info in history where !openIDs.contains(info.id) && detachedHostStatuses[info.id] != nil {
+                built.insert(info.normalizedProjectPath)
+            }
+            activeProjects = built
+            return built.contains(project)
+        }
+
+        for info in history where unseenIDs.contains(info.id) && !openIDs.contains(info.id) {
+            if detachedHostStatuses[info.id] != nil {
+                count += 1
+            } else {
+                let project = info.normalizedProjectPath
+                if starredSessionIDs.contains(info.id)
+                    || !hiddenFolders.contains(project)
+                    || isActiveProject(project)
+                {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
     /// How many sessions have an unread response.
     var unreadCount: Int {
-        sidebarRows.filter(isUnread).count
+        Self.countUnread(
+            panes: panes,
+            projectPathForPane: { projectPath(for: $0) },
+            dormant: dormant,
+            projectPathForDormant: { (historyByID[$0.id] ?? $0).normalizedProjectPath },
+            history: history,
+            detachedHostStatuses: detachedHostStatuses,
+            hiddenFolders: hiddenFolders,
+            starredSessionIDs: starredSessionIDs,
+            unseenIDs: unseenIDs
+        )
     }
 
     /// When `row`'s latest response finished, as its subtitle shows it.
@@ -8305,7 +8392,6 @@ struct PCodeWorkspaceView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isDropTargeted = false
     /// `workspace.sidebarWidth` when the current resize drag began.
     @State private var sidebarDragStart: CGFloat?
     @State private var sidebarHandleHovered = false
@@ -8341,10 +8427,13 @@ struct PCodeWorkspaceView: View {
                         ZStack(alignment: .leading) {
                             if sidebarVisible {
                                 HStack(spacing: 0) {
-                                    sidebar
-                                        .frame(width: panelWidth)
-                                        .background(sidebarBackground)
-                                        .onHover { workspace.sidebarHoverChanged($0) }
+                                    PCodeSidebarHost(
+                                        workspace: workspace,
+                                        ghostty: ghostty,
+                                        folderDrag: folderDrag,
+                                        onEditProjectSettings: { projectSettingsGroup = $0 }
+                                    )
+                                    .frame(width: panelWidth)
 
                                     Rectangle()
                                         .fill(
@@ -8357,12 +8446,6 @@ struct PCodeWorkspaceView: View {
                                 .frame(width: panelWidth + 1, height: geometry.size.height)
                                 .transition(reduceMotion ? .opacity : .move(edge: .leading))
                             }
-                        }
-                        .transformEnvironment(\.pcodeWindowOnScreen) { onScreen in
-                            if !sidebarVisible { onScreen = false }
-                        }
-                        .transformEnvironment(\.pcodeWindowActivityState) { state in
-                            if !sidebarVisible { state = .hidden }
                         }
                         .frame(
                             width: panelWidth + 1,
@@ -8379,7 +8462,6 @@ struct PCodeWorkspaceView: View {
                             if visible {
                                 workspace.scheduleSidebarHideIfPointerOutside()
                             } else {
-                                isDropTargeted = false
                                 workspace.isSidebarDropTargeted = false
                                 folderDrag.end()
                                 workspace.peek.clearHoverAndUnpinned()
@@ -8537,7 +8619,6 @@ struct PCodeWorkspaceView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .onChange(of: isDropTargeted) { workspace.isSidebarDropTargeted = $0 }
         .onChange(of: experimental.enabled) { enabled in
             // Its entry points just disappeared, so don't leave the board up with no way out.
             if !enabled {
@@ -8707,6 +8788,83 @@ struct PCodeWorkspaceView: View {
         .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
     }
 
+    /// A help string without its trailing shortcut, e.g. "Global Browser (⌥⌘G)" -> "Global Browser".
+    static func accessibilityLabel(fromHelp help: String) -> String {
+        guard help.hasSuffix(")"), let open = help.lastIndex(of: "(") else { return help }
+        return help[..<open].trimmingCharacters(in: .whitespaces)
+    }
+}
+
+/// Hosts the sidebar in its own `NSHostingView` with `sizingOptions = []`. Isolating its
+/// `ViewGraph` and `AccessibilityViewGraph` from `PCodeWorkspaceView` keeps layout passes
+/// in `detailPane` (composer, transcript, inspector) from walking every sidebar row's
+/// accessibility focus responders, and vice versa. Reads `workspace.windowVisibility`
+/// directly inside its own root so `PCodeWorkspaceView` doesn't invalidate on focus changes,
+/// and inherits `colorScheme` natively from the window's effective appearance.
+private struct PCodeSidebarHost: NSViewRepresentable {
+    let workspace: PCodeWorkspace
+    let ghostty: Ghostty.App
+    let folderDrag: PCodeSidebarFolderDragState
+    let onEditProjectSettings: (PCodeProjectGroup) -> Void
+
+    final class Coordinator {
+        var onEditProjectSettings: (PCodeProjectGroup) -> Void
+
+        init(onEditProjectSettings: @escaping (PCodeProjectGroup) -> Void) {
+            self.onEditProjectSettings = onEditProjectSettings
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onEditProjectSettings: onEditProjectSettings)
+    }
+
+    func makeNSView(context: Context) -> NSHostingView<PCodeSidebarHostRoot> {
+        let coordinator = context.coordinator
+        let root = PCodeSidebarHostRoot(
+            workspace: workspace,
+            ghostty: ghostty,
+            folderDrag: folderDrag,
+            onEditProjectSettings: { coordinator.onEditProjectSettings($0) }
+        )
+        let hosting = NSHostingView(rootView: root)
+        hosting.sizingOptions = []
+        return hosting
+    }
+
+    func updateNSView(_ nsView: NSHostingView<PCodeSidebarHostRoot>, context: Context) {
+        context.coordinator.onEditProjectSettings = onEditProjectSettings
+    }
+}
+
+private struct PCodeSidebarHostRoot: View {
+    let workspace: PCodeWorkspace
+    let ghostty: Ghostty.App
+    let folderDrag: PCodeSidebarFolderDragState
+    let onEditProjectSettings: (PCodeProjectGroup) -> Void
+
+    var body: some View {
+        PCodeWindowVisibilityReader(
+            visibility: workspace.windowVisibility,
+            content: PCodeSidebarView(
+                workspace: workspace,
+                folderDrag: folderDrag,
+                onEditProjectSettings: onEditProjectSettings
+            )
+            .environmentObject(ghostty)
+        )
+    }
+}
+
+private struct PCodeSidebarView: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var folderDrag: PCodeSidebarFolderDragState
+    @ObservedObject private var experimental = PCodeExperimental.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isDropTargeted = false
+    let onEditProjectSettings: (PCodeProjectGroup) -> Void
+
     private var sidebarBackground: Color {
         // Solid, a shade off the terminal's background: no vibrancy behind it.
         let base = NSColor(ghostty.config.backgroundColor)
@@ -8720,17 +8878,23 @@ struct PCodeWorkspaceView: View {
     /// The sidebar and inspector toggles live in the window title bar. Narrower sidebars
     /// get a shorter Unread pill, then fold the views group into a … menu.
     private var sidebarHeader: some View {
-        ViewThatFits(in: .horizontal) {
-            sidebarHeaderRow(unread: .full, foldViews: false)
-            sidebarHeaderRow(unread: .compact, foldViews: false)
-            sidebarHeaderRow(unread: .compact, foldViews: true)
+        // Compute once so ViewThatFits doesn't recount unread sessions three times.
+        let unreadCount = workspace.unreadCount
+        return ViewThatFits(in: .horizontal) {
+            sidebarHeaderRow(unreadCount: unreadCount, unread: .full, foldViews: false)
+            sidebarHeaderRow(unreadCount: unreadCount, unread: .compact, foldViews: false)
+            sidebarHeaderRow(unreadCount: unreadCount, unread: .compact, foldViews: true)
         }
         .padding(.horizontal, 10)
         .padding(.top, 7)
         .padding(.bottom, 6)
     }
 
-    private func sidebarHeaderRow(unread: PCodeUnreadFilterToggle.Style, foldViews: Bool) -> some View {
+    private func sidebarHeaderRow(
+        unreadCount: Int,
+        unread: PCodeUnreadFilterToggle.Style,
+        foldViews: Bool
+    ) -> some View {
         // Tight spacing: the full row (with the experimental board) is ~224pt and has to
         // fit the default 250pt sidebar.
         HStack(spacing: 1) {
@@ -8743,7 +8907,7 @@ struct PCodeWorkspaceView: View {
             }
             if !workspace.sessionSearchActive {
                 PCodeUnreadFilterToggle(
-                    count: workspace.unreadCount,
+                    count: unreadCount,
                     isOn: workspace.unreadFilterOn,
                     style: unread,
                     action: { workspace.toggleUnreadFilter() }
@@ -8782,12 +8946,6 @@ struct PCodeWorkspaceView: View {
                 }
             }
         }
-    }
-
-    /// A help string without its trailing shortcut, e.g. "Global Browser (⌥⌘G)" -> "Global Browser".
-    static func accessibilityLabel(fromHelp help: String) -> String {
-        guard help.hasSuffix(")"), let open = help.lastIndex(of: "(") else { return help }
-        return help[..<open].trimmingCharacters(in: .whitespaces)
     }
 
     private var globalBrowserShowing: Bool {
@@ -8839,7 +8997,7 @@ struct PCodeWorkspaceView: View {
         .accessibilityLabel("Views")
     }
 
-    private var sidebar: some View {
+    var body: some View {
         VStack(spacing: 0) {
             sidebarHeader
             if workspace.sessionSearchActive {
@@ -8853,6 +9011,9 @@ struct PCodeWorkspaceView: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(sidebarBackground)
+        .onHover { workspace.sidebarHoverChanged($0) }
         .overlay(
             RoundedRectangle(cornerRadius: 4)
                 .stroke(Color.accentColor.opacity(isDropTargeted ? 0.8 : 0), lineWidth: 2)
@@ -8862,6 +9023,7 @@ struct PCodeWorkspaceView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleFolderDrop(providers)
         }
+        .onChange(of: isDropTargeted) { workspace.isSidebarDropTargeted = $0 }
         .onDisappear {
             isDropTargeted = false
             workspace.isSidebarDropTargeted = false
@@ -9049,7 +9211,7 @@ struct PCodeWorkspaceView: View {
             Button("Open Task Board") { workspace.openBoard(for: group.path) }
         }
         Button("New Schedule…") { workspace.presentNewSchedule(projectPath: group.path) }
-        Button("Project Settings…") { projectSettingsGroup = group }
+        Button("Project Settings…") { onEditProjectSettings(group) }
         if workspace.folderHeights[group.path] != nil {
             Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }
         }
@@ -9556,11 +9718,9 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 scrollContent.frame = .zero
             }
         }
-        .background(GeometryReader { proxy in
-            Color.clear
-                .onAppear { sectionHeight = proxy.size.height }
-                .onChange(of: proxy.size.height) { sectionHeight = $0 }
-        })
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            if abs(newHeight - sectionHeight) > 0.5 { sectionHeight = newHeight }
+        }
         .overlay(alignment: .top) {
             if folderDrag.target == .init(path: group.path, edge: .before) {
                 PCodeFolderDropIndicator()
@@ -10461,6 +10621,9 @@ private struct PCodeFolderHeader: View {
             .accessibilityLabel(group.name)
             .accessibilityValue(unreadCount > 0 ? PCodeUnread.countDescription(unreadCount) : "")
             .accessibilityAction { onToggle() }
+            .accessibilityAction(named: Text("Search sessions in \(group.name)"), onSearch)
+            .accessibilityAction(named: Text("Open Conductor for \(group.name)"), onOpenConductor)
+            .accessibilityAction(named: Text("New session in \(group.name)"), onNewSession)
 
             if group.hasRunning || group.hasWaiting || group.hasFailed {
                 HStack(spacing: 4) {
@@ -10491,18 +10654,20 @@ private struct PCodeFolderHeader: View {
                 .opacity(hovering ? 0 : 1)
                 .frame(minWidth: 18, alignment: .trailing)
         }
-        // Keep the hover buttons mounted in a trailing overlay so hovering never shifts
-        // the header layout and VoiceOver can always discover their actions.
+        // Mount hover buttons only while hovered so each folder doesn't add three
+        // focusable AppKit button/focus-ring views at rest. Because they live in a trailing
+        // overlay, hovering never shifts the header layout; VoiceOver still sees all three
+        // actions via `.accessibilityAction(named:)` above.
         .overlay(alignment: .trailing) {
-            HStack(spacing: 2) {
-                hoverButton("magnifyingglass", size: 10.5, help: "Search sessions in \(group.name)", action: onSearch)
-                hoverButton(
-                    PCodeConductor.systemImage, size: 10.5,
-                    help: "Open Conductor for \(group.name)", action: onOpenConductor)
-                hoverButton("plus", size: 11, help: "New session in \(group.name)", action: onNewSession)
+            if hovering {
+                HStack(spacing: 2) {
+                    hoverButton("magnifyingglass", size: 10.5, help: "Search sessions in \(group.name)", action: onSearch)
+                    hoverButton(
+                        PCodeConductor.systemImage, size: 10.5,
+                        help: "Open Conductor for \(group.name)", action: onOpenConductor)
+                    hoverButton("plus", size: 11, help: "New session in \(group.name)", action: onNewSession)
+                }
             }
-            .opacity(hovering ? 1 : 0)
-            .allowsHitTesting(hovering)
         }
         .textCase(nil)
         .padding(.vertical, compact ? 2.5 : 4)
@@ -10785,7 +10950,44 @@ private struct PCodeSessionRow<Actions: View>: View {
     @State private var pinHovered = false
     @State private var archiveHovered = false
     @State private var hoverControlsWidth: CGFloat = 0
+    /// The hover controls are mounted only from hover until the pointer leaves (and any
+    /// menu they opened closes). Kept mounted at rest, every row's hidden … `Menu`
+    /// (an AppKit popup button) and buttons made each SwiftUI layout pass of the
+    /// window, and its accessibility focus walk, scale with the sidebar's length.
+    @State private var hoverControlsMounted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func hoverChanged(_ inside: Bool) {
+        hovering = inside
+        if inside {
+            // Ensure menu tracking is observing before the user can click this row's … Menu.
+            _ = PCodeMenuTracking.shared
+            hoverControlsMounted = true
+            return
+        }
+        markReadHovered = false
+        pinHovered = false
+        archiveHovered = false
+        // An open … menu takes the hover from the row; tear down only once it closes.
+        PCodeMenuTracking.shared.whenNoMenuOpen { [$hovering, $hoverControlsMounted, $hoverControlsWidth] in
+            if !$hovering.wrappedValue {
+                $hoverControlsMounted.wrappedValue = false
+                $hoverControlsWidth.wrappedValue = 0
+            }
+        }
+    }
+
+    /// The measured width once the controls have been laid out, else an estimate, so the
+    /// title's fade under them is right on the first hovered frame.
+    private func effectiveHoverControlsWidth(compact: Bool) -> CGFloat {
+        if hoverControlsWidth > 0 { return hoverControlsWidth }
+        return PCodeSidebarRowLayout.estimatedHoverControlsWidth(
+            compact: compact,
+            showsMarkRead: PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+            showsPin: onTogglePin != nil,
+            showsArchive: onArchive != nil
+        )
+    }
 
     private var forkHelpText: String {
         if let parent = forkEntry?.parentTitle, !parent.isEmpty {
@@ -10846,6 +11048,47 @@ private struct PCodeSessionRow<Actions: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
                         .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
+                        .accessibilityActions {
+                            if let entry = forkEntry, let onToggleForkCollapse {
+                                switch entry.collapseControl {
+                                case .none:
+                                    EmptyView()
+                                case .manual(let count, let isCollapsed):
+                                    Button(
+                                        isCollapsed
+                                            ? "Show \(count) forked session\(count == 1 ? "" : "s")"
+                                            : "Collapse forked sessions",
+                                        action: onToggleForkCollapse
+                                    )
+                                case .activeQuiet(let count, let isExpanded):
+                                    Button(
+                                        isExpanded
+                                            ? "Hide idle forks"
+                                            : "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                                        action: onToggleForkCollapse
+                                    )
+                                }
+                            }
+                            if let browserPane, let onOpenBrowser,
+                               browserPane.browserStore.hasAnyTabAgentDriving
+                                || browserPane.browserStore.hasAnyTabPaused
+                                || browserPane.composer?.state.browserPaneEnabled == true
+                                || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
+                            {
+                                Button("Open Browser", action: onOpenBrowser)
+                            }
+                            if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+                               let onMarkRead
+                            {
+                                Button("Mark as Read", action: onMarkRead)
+                            }
+                            if let onTogglePin {
+                                Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
+                            }
+                            if let onArchive {
+                                Button("Archive", action: onArchive)
+                            }
+                        }
                     if !hovering {
                         restingTrailingControls(compact: isNested)
                             .accessibilityHidden(true)
@@ -10861,16 +11104,16 @@ private struct PCodeSessionRow<Actions: View>: View {
                     titleRow
                 }
 
-                // Kept mounted while unhovered so the … Menu is never torn down while open,
-                // and so `hoverControlsWidth` is already measured on the first hover frame.
-                hoverTrailingControls(compact: isNested)
-                    .background(
-                        GeometryReader { proxy in
-                            Color.clear.preference(key: PCodeHoverOverlayWidthKey.self, value: proxy.size.width)
-                        }
-                    )
-                    .opacity(hovering ? 1 : 0)
-                    .allowsHitTesting(hovering)
+                if hoverControlsMounted {
+                    hoverTrailingControls(compact: isNested)
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: PCodeHoverOverlayWidthKey.self, value: proxy.size.width)
+                            }
+                        )
+                        .opacity(hovering ? 1 : 0)
+                        .allowsHitTesting(hovering)
+                }
             }
             .onPreferenceChange(PCodeHoverOverlayWidthKey.self) { width in
                 if abs(width - hoverControlsWidth) > 0.5 {
@@ -10907,12 +11150,7 @@ private struct PCodeSessionRow<Actions: View>: View {
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
         .onHover { inside in
-            hovering = inside
-            if !inside {
-                markReadHovered = false
-                pinHovered = false
-                archiveHovered = false
-            }
+            hoverChanged(inside)
             onHoverChange?(inside)
         }
         .onChange(of: unread) { isUnread in
@@ -10943,7 +11181,7 @@ private struct PCodeSessionRow<Actions: View>: View {
             : PCodeSidebarRowLayout.rootHoverFadeWidth
         if let stops = PCodeSidebarRowLayout.hoverFadeStops(
             contentWidth: contentWidth,
-            overlayWidth: hoverControlsWidth,
+            overlayWidth: effectiveHoverControlsWidth(compact: compact),
             fadeWidth: fadeWidth
         ) {
             LinearGradient(

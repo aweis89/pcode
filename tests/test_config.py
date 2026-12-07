@@ -127,6 +127,7 @@ def test_defaults_and_path_do_not_create_files():
         "autocompact_tokens": None,
         "key_prefix": "ctrl",
         "popup_mouse": "on",
+        "tips": "on",
         "btw_auto_open": "on",
         "popup_view": "auto",
         "job_wake": "on",

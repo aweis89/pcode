@@ -1455,6 +1455,9 @@ private struct PCodeNativeActivityStrip: View {
                     }
                 }
                 .layoutPriority(1)
+            } else {
+                // Idle, the row says what the session is, or what a new one can do.
+                PCodeStripIdleLabel(idle: session.state.stripIdle, frozen: session.hasDraft)
             }
 
             if !status.cacheNote.isEmpty {
@@ -1539,6 +1542,90 @@ private struct PCodeNativeActivityStrip: View {
         }
         .frame(height: PCodeDock.statusStripHeight)
         .environment(\.colorScheme, stripColorScheme)
+    }
+}
+
+/// The activity strip's left side while no turn runs: the last turn's outcome and the
+/// session's name, or a new session's capability tips, one at a time.
+struct PCodeStripIdleLabel: View {
+    let idle: PCodeStripIdle
+    /// Unsent text holds the tip still, so it never changes under someone typing.
+    let frozen: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Which tip shows; starts anywhere so sessions don't all open on the same one.
+    @State private var step = Int.random(in: 0..<1024)
+
+    static let tipInterval: Duration = .seconds(10)
+
+    static func tipText(_ tip: String) -> AttributedString {
+        var text = AttributedString()
+        for part in PCodeStripIdle.tipParts(tip) {
+            var piece = AttributedString(part.text)
+            if part.isCode {
+                piece.font = .system(size: 10.5, weight: .medium, design: .monospaced)
+                piece.foregroundColor = .primary.opacity(0.72)
+            }
+            text += piece
+        }
+        return text
+    }
+
+    var body: some View {
+        switch idle {
+        case .empty:
+            EmptyView()
+        case .title(let outcome, let name):
+            HStack(spacing: 5) {
+                if let outcome {
+                    Image(systemName: outcome.symbol)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Self.tint(outcome))
+                }
+                Text(name.isEmpty ? (outcome?.label ?? "") : name)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel([outcome?.label, name].compactMap { $0 }.filter { !$0.isEmpty }
+                .joined(separator: ", "))
+        case .tips(let tips):
+            let tip = tips.isEmpty ? "" : tips[step % tips.count]
+            HStack(spacing: 5) {
+                Image(systemName: "sparkle")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                ZStack(alignment: .leading) {
+                    Text(Self.tipText(tip))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .id(tip)
+                        .transition(.opacity)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Tip: " + tip.replacingOccurrences(of: "`", with: ""))
+            .task(id: frozen) {
+                guard !frozen else { return }
+                while true {
+                    try? await Task.sleep(for: Self.tipInterval)
+                    if Task.isCancelled { return }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) { step += 1 }
+                }
+            }
+        }
+    }
+
+    private static func tint(_ outcome: PCodeStripIdle.Outcome) -> Color {
+        switch outcome {
+        case .done: return .green.opacity(0.8)
+        case .cancelled, .interrupted: return .secondary.opacity(0.8)
+        case .failed: return .red.opacity(0.85)
+        }
     }
 }
 
