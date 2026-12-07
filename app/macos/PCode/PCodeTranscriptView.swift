@@ -1302,6 +1302,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         updateHover(at: point)
+        if isPointOverRowPeek(point) {
+            NSCursor.arrow.set()
+            return
+        }
         let superPoint = superview?.convert(event.locationInWindow, from: nil) ?? point
         if let hit = super.hitTest(superPoint), hit is NSButton || hit is NSScroller {
             if let disclosure = hit as? PCodeDisclosureHeaderButton,
@@ -1357,6 +1361,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let id = newID {
             mountedViews[id]?.setHovered(true)
         }
+    }
+
+    func clearRowHover() {
+        setHoveredItemID(nil)
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -4296,6 +4304,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let widthChanged = abs(newSize.width - lastContentWidth) > 0.5 && newSize.width > 1
         super.setFrameSize(newSize)
         if widthChanged {
+            // Rows move sideways on a width change; a peek would be left behind.
+            rowPeek.cancel()
             lastContentWidth = newSize.width
             // Rewrapping is a resize, not streaming: let a pinned view settle at the true bottom
             // without yanking a scrolled-up or paused reader away from their position.
@@ -4924,18 +4934,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let rawCallID = item.id.hasPrefix("call-") ? String(item.id.dropFirst(5)) : item.id
             let inspectAction: (() -> Void)?
             if call.isDelegate, let onInspectAgent {
-                inspectAction = { onInspectAgent(rawCallID) }
+                inspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectAgent(rawCallID) }
             } else if PCodeReadFileReference.isInspectableFileTool(call.name),
                       let ref = PCodeReadFileReference.parse(detail: call.detail),
                       let onInspectFile {
-                inspectAction = { onInspectFile(ref.path, ref.startLine, ref.endLine) }
+                inspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectFile(ref.path, ref.startLine, ref.endLine) }
             } else if PCodeInspectorCommandsStore.isActivityTool(
                 name: call.name,
                 command: call.command,
                 toolKind: call.toolKind,
                 isBackgroundJob: call.isBackgroundJob
             ), let onInspectCommand {
-                inspectAction = { onInspectCommand(rawCallID, call.command) }
+                inspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectCommand(rawCallID, call.command) }
             } else {
                 inspectAction = nil
             }
@@ -4972,7 +4982,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     scan -= 1
                 }
                 if let parentCallID, !parentCallID.isEmpty {
-                    groupInspectAction = { onInspectAgent(parentCallID) }
+                    groupInspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectAgent(parentCallID) }
                     groupInspectTooltip = "Open agent in Activity"
                 }
             } else if let onInspectCommand {
@@ -5001,7 +5011,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     let rawCallID = targetEntry.id.hasPrefix("call-")
                         ? String(targetEntry.id.dropFirst(5))
                         : targetEntry.id
-                    groupInspectAction = { onInspectCommand(rawCallID, call.command) }
+                    groupInspectAction = { [weak self] in self?.rowPeek.cancel(); onInspectCommand(rawCallID, call.command) }
                     groupInspectTooltip = "Show in Activity"
                 }
             }
@@ -5025,10 +5035,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 : NSAttributedString()
             let localSel = isExpanded ? selection?.localRange(forItem: index, utf16Length: attr.length) : nil
             let inspectAction: (() -> Void)? = onInspectDiff.map { handler in
-                { handler(payload.callID, payload.path) }
+                { [weak self] in self?.rowPeek.cancel(); handler(payload.callID, payload.path) }
             }
             let inspectFileAction: (() -> Void)? = (!payload.path.isEmpty && onInspectFile != nil)
-                ? { [onInspectFile] in onInspectFile?(payload.path, nil, nil) }
+                ? { [weak self, onInspectFile] in self?.rowPeek.cancel(); onInspectFile?(payload.path, nil, nil) }
                 : nil
             return view.configure(
                 payload: payload,
@@ -7012,6 +7022,16 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                     self?.refreshPaneActiveState()
                 })
             }
+            // Hover tracking is key-window only, so no mouseExited follows the window
+            // losing key: drop a peek and the row hover then.
+            windowObservers.append(nc.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.transcriptDocumentView.rowPeek.cancel()
+                self?.transcriptDocumentView.clearRowHover()
+            })
             windowObservers.append(nc.addObserver(
                 forName: NSWindow.willCloseNotification,
                 object: window,

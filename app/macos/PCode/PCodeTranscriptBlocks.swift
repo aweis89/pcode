@@ -2929,12 +2929,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         call.isRunning || (call.isDelegate && (call.nestedSummary?.runningCount ?? 0) > 0)
     }
 
-    /// A collapsed call that has finished: one quiet line of metadata, the same weight as
-    /// every other collapsed tool row.
-    static func isQuiet(_ call: PCodePeekToolCall, isExpanded: Bool) -> Bool {
-        !isExpanded && !isEffectivelyRunning(call)
-    }
-
     /// The last non-blank line a running shell-like call has printed, bounded for one row;
     /// nil for delegates, background jobs (whose height must stay a fixed single line), any
     /// other call, before output, or before the call has run long enough to be worth a
@@ -3194,7 +3188,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             hovered: lastHovered,
             theme: theme,
             animated: expansionChanged)
-        glyphView.setAccessibilityLabel(Self.statusLabel(for: call))
 
         let showRail = call.isDelegate && isExpanded
         CATransaction.begin()
@@ -3550,11 +3543,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     /// Height of the summary line, collapsed or expanded, settled or live.
     static let rowHeight: CGFloat = PCodeToolRowHeader.height
 
-    /// A collapsed group of finished calls with no live preview row.
-    static func isQuiet(_ payload: PCodeToolGroupPayload) -> Bool {
-        !payload.isExpanded && payload.runningCount == 0 && payload.windowEntries.isEmpty
-    }
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -3854,7 +3842,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             hovered: lastHovered,
             theme: theme,
             animated: expansionChanged)
-        glyphView.setAccessibilityLabel(Self.statusLabel(for: payload))
 
         let layout = header.layout(
             usedTextWidth: header.usedWidth(of: textView),
@@ -3880,7 +3867,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = inspectTooltip ?? "Show in Activity"
             inspectButton.contentTintColor = theme.secondaryForeground
-            inspectButton.frame = header.controlFrame(index: 0, layout: layout)
+            var frame = header.controlFrame(index: 0, layout: layout)
+            frame.origin.x = min(frame.minX, width - header.trailingInset - header.controlSize)
+            inspectButton.frame = frame
             inspectButton.isHidden = !lastHovered
             controlsRect = inspectButton.frame.union(
                 CGRect(x: layout.hugRect.maxX, y: layout.hugRect.minY, width: 1, height: layout.hugRect.height))

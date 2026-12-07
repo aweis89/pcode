@@ -3806,7 +3806,7 @@ struct PCodeTranscriptTests {
             return
         }
         #expect(!PCodeToolCardView.isEffectivelyRunning(settledCall))
-        #expect(PCodeToolCardView.isQuiet(settledCall, isExpanded: false))
+        #expect(PCodeToolCardView.glyphStatus(for: settledCall) == .none)
         #expect(settledNested.activeTicker == nil)
         #expect(settledNested.totalCount == 7)
         #expect(doc.items.count == 3)

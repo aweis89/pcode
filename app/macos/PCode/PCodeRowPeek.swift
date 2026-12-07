@@ -139,9 +139,10 @@ final class PCodeRowPeekView: NSView {
         layer?.masksToBounds = false
         textView.wantsLayer = true
         addSubview(textView)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilityRoleDescription("Preview")
+        // A hover-only glance: VoiceOver already hears the row's full summary, so the peek
+        // stays out of the accessibility tree rather than appearing and vanishing in it.
+        setAccessibilityElement(false)
+        textView.setAccessibilityElement(false)
     }
 
     @available(*, unavailable)
@@ -151,7 +152,8 @@ final class PCodeRowPeekView: NSView {
 
     /// Lay out `text` for a peek at most `maxWidth` wide; returns the card's size.
     func configure(text: NSAttributedString, maxWidth: CGFloat, theme: PCodeTranscriptTheme) -> CGSize {
-        let width = max(Self.minWidth, min(Self.maxWidth, maxWidth))
+        // Never wider than the room given, even below `minWidth` in a very narrow pane.
+        let width = min(maxWidth, max(Self.minWidth, min(Self.maxWidth, maxWidth)))
         let textWidth = width - Self.padX * 2
         let textHeight = textView.configure(attributedText: text, width: textWidth)
         let visibleHeight = min(textHeight, Self.maxHeight - Self.padY * 2)
@@ -176,7 +178,6 @@ final class PCodeRowPeekView: NSView {
             layer?.borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.14 : 0.12).cgColor
             layer?.shadowColor = NSColor.black.withAlphaComponent(theme.isDark ? 0.45 : 0.16).cgColor
         }
-        setAccessibilityLabel(text.string)
         return size
     }
 

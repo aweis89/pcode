@@ -257,7 +257,7 @@ extension PCodeTranscriptTests {
         #expect(!dExpanded)
         #expect(dCall.canExpand)
         #expect(dCall.nestedSummary == PCodeDelegateNestedSummary(totalCount: 2, failedCount: 1, runningCount: 0, activeTicker: nil))
-        #expect(PCodeToolCardView.isQuiet(dCall, isExpanded: false))
+        #expect(PCodeToolCardView.glyphStatus(for: dCall) == .none)
         let settledAttr = PCodeToolCardView.attributedText(for: dCall, isExpanded: false, typography: snap, theme: theme)
         #expect(settledAttr.string.contains("Sub-agent"))
         #expect(settledAttr.string.contains("2 tools"))
@@ -318,7 +318,7 @@ extension PCodeTranscriptTests {
         #expect(dCall.nestedSummary?.activeTicker == "read f22.swift")
         #expect(dCall.nestedSummary?.runningCount == 1)
         #expect(PCodeToolCardView.isEffectivelyRunning(dCall))
-        #expect(!PCodeToolCardView.isQuiet(dCall, isExpanded: false))
+        #expect(PCodeToolCardView.glyphStatus(for: dCall) == .running)
 
         // Non-tool nested children stay visible without duplication.
         let nonToolChild = PCodeTranscriptItem(id: "note-child", payload: .note(text: "Sub-agent note", tone: .info), spacingAfter: 6, depth: 1)
@@ -443,7 +443,7 @@ extension PCodeTranscriptTests {
         #expect(!settledBg.isRunning)
         #expect(settledBg.exitCode == 1)
         #expect(settledBg.exitedNonZero)
-        #expect(PCodeToolCardView.isQuiet(settledBg, isExpanded: false))
+        #expect(PCodeToolCardView.glyphStatus(for: settledBg) == .attention)
         #expect(abs(doc.layoutEngine.entries[2].height - bgHeightBefore) < 0.5)
         #expect(abs(doc.layoutEngine.entries[3].yOffset - answerYBefore) < 0.5)
 
@@ -471,12 +471,12 @@ extension PCodeTranscriptTests {
         let okCall = Self.call(1, "read_file")
         let failCall = Self.call(2, "shell", failed: true)
 
-        // Active nested group (e.g. under `run_workflow`) with a live 1-row window is not quiet.
+        // Active nested group (e.g. under `run_workflow`) keeps its live 1-row window.
         let windowed = PCodeToolGroupPayload(
             entries: [PCodeToolGroupEntry(id: "c1", content: .tool(okCall), depth: 1)],
             isExpanded: false,
             windowRows: 1)
-        #expect(!PCodeToolGroupCardView.isQuiet(windowed))
+        #expect(windowed.windowEntries.count == 1)
 
         // Settled nested group (windowRows == 0, runningCount == 0) is quiet at the one
         // summary-line height every group row uses, so settling never alters its height.
@@ -487,7 +487,6 @@ extension PCodeTranscriptTests {
             ],
             isExpanded: false,
             windowRows: 0)
-        #expect(PCodeToolGroupCardView.isQuiet(settled))
         #expect(PCodeToolGroupCardView.glyphStatus(for: settled) == .attention)
 
         let card = PCodeToolGroupCardView()
