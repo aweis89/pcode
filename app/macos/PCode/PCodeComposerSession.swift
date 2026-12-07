@@ -238,6 +238,9 @@ final class PCodeComposerSession: ObservableObject {
     var onSessionReported: ((String?, String?) -> Void)?
     /// `/quit`, or the host ended the session (`session_ended`): close the pane.
     var onCloseRequested: (() -> Void)?
+    /// The `/btw` side card is about to appear (`explicit`: the user asked, rather than an
+    /// auto-opened answer); return false to leave it closed.
+    var onBtwWillOpen: ((_ explicit: Bool) -> Bool)?
     /// Plain Escape when no completion menu, popover, or `/btw` drawer is open
     /// (used by docked Conductor to dismiss itself from composer focus).
     var onEscape: (() -> Bool)?

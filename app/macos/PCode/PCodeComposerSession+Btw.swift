@@ -30,6 +30,7 @@ extension PCodeComposerSession {
         guard let host = hostID ?? existingHostID else {
             return showToast("The side chat opens once the session connects.")
         }
+        if onBtwWillOpen?(focusInput) == false { return }
         let thread = wanted ?? Self.latestThread(current) ?? Self.newBtwThread
         let changed = !btwDrawer.isOpen || btwDrawer.thread?.thread != thread
         btwError = nil
