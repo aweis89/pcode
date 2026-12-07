@@ -117,39 +117,54 @@ def is_google_refresh_error(error: BaseException) -> bool:
 
 def _iter_google_cloud_api_clients(target) -> Iterator[object]:
     """Yield every `google-genai` `BaseApiClient` reachable from `target`."""
-    queue = [target]
+    from unittest.mock import NonCallableMock
+
+    queue: list[tuple[object, int]] = [(target, 0)]
     seen_objs: set[int] = set()
     seen_clients: set[int] = set()
-    while queue:
-        obj = queue.pop()
-        if obj is None or isinstance(obj, (str, bytes, int, float, bool)):
+    max_depth = 8
+    max_nodes = 64
+    while queue and len(seen_objs) < max_nodes:
+        obj, depth = queue.pop()
+        if (
+            obj is None
+            or depth > max_depth
+            or isinstance(obj, (str, bytes, int, float, bool, NonCallableMock))
+        ):
             continue
         oid = id(obj)
         if oid in seen_objs:
             continue
         seen_objs.add(oid)
         if isinstance(obj, (list, tuple, set)):
-            queue.extend(obj)
+            queue.extend((item, depth + 1) for item in obj)
             continue
         if isinstance(obj, dict):
-            queue.extend(obj.values())
+            queue.extend((value, depth + 1) for value in obj.values())
             continue
         provider = getattr(obj, "provider", None)
         if provider is None:
             provider = getattr(obj, "_provider", None)
-        if getattr(provider, "name", None) == "google-cloud":
+        if (
+            not isinstance(provider, NonCallableMock)
+            and getattr(provider, "name", None) == "google-cloud"
+        ):
             client = getattr(provider, "client", None)
             if client is None:
                 client = getattr(provider, "_client", None)
             api_client = getattr(client, "_api_client", None)
-            if api_client is not None and id(api_client) not in seen_clients:
+            if (
+                api_client is not None
+                and not isinstance(api_client, NonCallableMock)
+                and id(api_client) not in seen_clients
+            ):
                 seen_clients.add(id(api_client))
                 yield api_client
         # Walk FailoverModel, FallbackModel, and wrapped models.
         for attr in ("model", "wrapped", "models", "prebound_models"):
             child = getattr(obj, attr, None)
             if child is not None:
-                queue.append(child)
+                queue.append((child, depth + 1))
 
 
 def mark_google_cloud_adc_stamp(target, *, stamp=_UNSET) -> None:
