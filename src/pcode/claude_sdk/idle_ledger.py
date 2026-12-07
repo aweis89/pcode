@@ -6,7 +6,8 @@ marks a finished idle process here as a file, `<pid>-<key>`, whose mtime is
 when it went idle. A process not among the newest `limit` on the machine is
 stopped by the pool that owns it, either at once or on its next expiry check.
 Pools only ever stop their own processes, so the ledger needs no lock and no
-daemon: concurrent writers can only leave it over budget until the next check.
+daemon. A race can leave it over budget until the next check, or count an
+entry being removed and stop one process too many; either costs one warm start.
 """
 
 import os
@@ -32,10 +33,16 @@ def _name(key: str) -> str:
 def mark(key: str, when: float) -> None:
     """Record this process's idle `claude` process `key` as idle since `when` (wall time)."""
     path = _directory() / _name(key)
+    # Written aside and renamed in, so no reader sees it with the mtime of now.
+    staging = path.with_name(f".{path.name}")
     with suppress(OSError):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
-        os.utime(path, (when, when))
+        try:
+            staging.touch()
+        except FileNotFoundError:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            staging.touch()
+        os.utime(staging, (when, when))
+        os.replace(staging, path)
 
 
 def unmark(key: str) -> None:

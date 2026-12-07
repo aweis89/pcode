@@ -1079,7 +1079,19 @@ def test_finished_sessions_are_capped_across_the_machine(monkeypatch):
     ours = {p.name for p in directory.iterdir() if p.name.startswith(f"{os.getpid()}-")}
     assert ours == {f"{os.getpid()}-{claude_pool._key(finished[-1])}"}
 
-    # Reusing or stopping a process takes it off the ledger.
+    # One that exits while idle gives its place up at the next check.
+    async def died():
+        finished[-1].dead = True
+        pool._expire()
+        await asyncio.gather(*pool._closing)
+
+    asyncio.run(died())
+    assert finished[-1].closed and finished[-1] not in pool.sessions
+    assert not any(p.name.startswith(f"{os.getpid()}-") for p in directory.iterdir())
+
+    # Stopping a process takes it off the ledger.
+    pool.sessions.append(finished[-1])
+    claude_pool.idle_ledger.mark(claude_pool._key(finished[-1]), time.time())
     asyncio.run(pool.aclose())
     assert not any(p.name.startswith(f"{os.getpid()}-") for p in directory.iterdir())
 

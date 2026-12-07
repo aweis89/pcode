@@ -160,7 +160,7 @@ class SessionPool:
 
     def _share(self) -> None:
         """Mark finished idle sessions machine-wide and stop ours that are over budget."""
-        finished = {_key(s): s for s in self.sessions if not s.busy and not s.open_tool_ids}
+        finished = {_key(s): s for s in self.sessions if not (s.busy or s.dead or s.open_tool_ids)}
         if not finished:
             return
         offset = time.time() - time.monotonic()
@@ -189,7 +189,7 @@ class SessionPool:
         now = time.monotonic()
         low = memory_low()
         for session in [
-            s for s in self.sessions if not s.busy and (low or self._deadline(s) <= now)
+            s for s in self.sessions if not s.busy and (low or s.dead or self._deadline(s) <= now)
         ]:
             self._drop(session)
         self._share()
