@@ -5715,7 +5715,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// (e.g. after an unpinned vertical resize, inset change, or height shrink).
     func wakeRevealIfVisible() {
         guard !revealQueue.isEmpty, displayLink == nil, window != nil, isPaneActive else { return }
-        let visMaxY = pcodeClipViewportRect.maxY
+        let visMaxY = revealVisibleMaxY
         let hasVisible = revealQueue.entries.contains { entry in
             guard let idx = itemIndexByID[entry.itemID],
                   layoutEngine.entries.indices.contains(idx)
@@ -5727,7 +5727,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// Bottom edge, in document coordinates, of the viewport the reader can actually see:
+    /// the clip bottom minus `contentInsets.bottom`, because rows scroll on under the composer
+    /// dock (and any steering bubbles). Gating reveals on the raw clip bottom swept new rows
+    /// while they sat hidden under the dock, so they then glided up already drawn.
+    private var revealVisibleMaxY: CGFloat {
+        guard let scrollView = enclosingScrollView else { return pcodeClipViewportRect.maxY }
+        let clipView = scrollView.contentView
+        return convert(clipView.bounds, from: clipView).maxY - scrollView.contentInsets.bottom
+    }
+
     var isDisplayLinkRunningForTesting: Bool { displayLink != nil }
+
+    func revealProgressForTesting(itemID: String) -> CGFloat? {
+        revealQueue.entries.first { $0.itemID == itemID }?.progress
+    }
 
     func stepDisplayLinkForTesting(dt: TimeInterval) {
         stepDisplayLink(dt: dt)
@@ -5792,7 +5806,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         var revealMadeProgress = false
         let viewport = pcodeClipViewportRect
         let visMinY = viewport.minY
-        let visMaxY = viewport.maxY
+        let visMaxY = revealVisibleMaxY
         if !revealQueue.isEmpty {
             // Fast-forward items that are already completely above the viewport (e.g. after Jump to bottom).
             let skippedAbove = revealQueue.completeEntries { [weak self] itemID in
