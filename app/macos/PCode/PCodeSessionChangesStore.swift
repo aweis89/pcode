@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// Per-session store for file diffs across Session, Working Tree, Branch, and Single Edit scopes.
+/// Per-session store for file diffs across Session, Branch, and Single Edit scopes.
 @MainActor
 final class PCodeSessionChangesStore: ObservableObject {
     typealias HunkParser = @Sendable (String) -> [PCodeDiffHunk]
@@ -9,9 +9,16 @@ final class PCodeSessionChangesStore: ObservableObject {
     @Published private(set) var sessionFiles: [PCodeFileDiff] = []
     /// Append-only chronological stream of individual edits (oldest → newest) for live `Stream` mode.
     @Published private(set) var sessionStreamEdits: [PCodeFileDiff] = []
-    @Published private(set) var workingTreeFiles: [PCodeFileDiff] = []
+    /// Uncommitted changes (`HEAD` against the working tree), fetched alongside `branchFiles`.
+    @Published private(set) var workingTreeFiles: [PCodeFileDiff] = [] {
+        didSet { uncommittedPaths = Set(workingTreeFiles.map(\.path)) }
+    }
+    /// Changes since the merge base with the base branch, including uncommitted ones.
     @Published private(set) var branchFiles: [PCodeFileDiff] = []
+    /// Display paths with uncommitted changes, to mark them in the branch list.
+    private(set) var uncommittedPaths: Set<String> = []
     @Published private(set) var isLoadingGit: Bool = false
+    @Published private(set) var hasLoadedGit: Bool = false
     @Published private(set) var gitError: String? = nil
     @Published private(set) var hasGitRepo: Bool = false
     @Published private(set) var baseBranchName: String? = nil
@@ -131,19 +138,20 @@ final class PCodeSessionChangesStore: ObservableObject {
         tasks.cancelAll()
         gitRefreshGeneration += 1
         isLoadingGit = false
+        hasLoadedGit = false
         hasGitRepo = false
         workingTreeFiles = []
         branchFiles = []
         baseBranchName = nil
         gitError = nil
-        if activeScope == .workingTree || activeScope == .branch {
+        if activeScope == .branch {
             scheduleGitRefresh(for: activeScope)
         }
     }
 
     func setActiveScope(_ scope: PCodeDiffScope, triggerRefresh: Bool = true) {
         activeScope = scope
-        if triggerRefresh && (scope == .workingTree || scope == .branch) {
+        if triggerRefresh && scope == .branch {
             scheduleGitRefresh(for: scope)
         }
     }
@@ -241,7 +249,7 @@ final class PCodeSessionChangesStore: ObservableObject {
                     rebuildSessionFiles()
                 }
             }
-            if !replayingHistory && (activeScope == .workingTree || activeScope == .branch) {
+            if !replayingHistory && activeScope == .branch {
                 scheduleGitRefresh(for: activeScope)
             }
 
@@ -250,7 +258,7 @@ final class PCodeSessionChangesStore: ObservableObject {
             if settled && !replayingHistory {
                 rebuildSessionFiles()
             }
-            if !replayingHistory && (activeScope == .workingTree || activeScope == .branch) {
+            if !replayingHistory && activeScope == .branch {
                 scheduleGitRefresh(for: activeScope)
             }
 
@@ -261,14 +269,12 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     // MARK: - Queries
 
-    func files(for scope: PCodeDiffScope) -> [PCodeFileDiff] {
+    func files(for scope: PCodeDiffScope, uncommittedOnly: Bool = false) -> [PCodeFileDiff] {
         switch scope {
         case .session:
             return sessionFiles
-        case .workingTree:
-            return workingTreeFiles
         case .branch:
-            return branchFiles
+            return uncommittedOnly ? workingTreeFiles : branchFiles
         case .singleEdit(let callID):
             if let edit = singleEdit(for: callID) {
                 return [edit]
@@ -293,10 +299,12 @@ final class PCodeSessionChangesStore: ObservableObject {
         totalStats(for: .session)
     }
 
-    func totalStats(for scope: PCodeDiffScope = .session) -> (added: Int, removed: Int) {
+    func totalStats(
+        for scope: PCodeDiffScope = .session, uncommittedOnly: Bool = false
+    ) -> (added: Int, removed: Int) {
         var added = 0
         var removed = 0
-        for file in files(for: scope) {
+        for file in files(for: scope, uncommittedOnly: uncommittedOnly) {
             added += file.added
             removed += file.removed
         }
@@ -313,7 +321,7 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     func scheduleGitRefresh(for scope: PCodeDiffScope? = nil) {
         let targetScope = scope ?? activeScope
-        guard targetScope == .workingTree || targetScope == .branch else { return }
+        guard targetScope == .branch else { return }
 
         let delay = gitDebounceNanoseconds
         let debounce = Task { [weak self] in
@@ -328,10 +336,11 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     func refreshGit(for scope: PCodeDiffScope? = nil) async {
         let targetScope = scope ?? activeScope
-        guard targetScope == .workingTree || targetScope == .branch else { return }
+        guard targetScope == .branch else { return }
         guard !Task.isCancelled else { return }
 
         guard let directory = sessionDirectory, !directory.isEmpty else {
+            hasLoadedGit = true
             hasGitRepo = false
             gitError = nil
             workingTreeFiles = []
@@ -346,17 +355,13 @@ final class PCodeSessionChangesStore: ObservableObject {
         isLoadingGit = true
 
         let provider = gitProvider
-        let work = Task<PCodeGitDiffResult?, Never> {
-            let result: PCodeGitDiffResult
-            switch targetScope {
-            case .workingTree:
-                result = await provider.fetchWorkingTree(in: directory)
-            case .branch:
-                result = await provider.fetchBranchDiff(in: directory)
-            case .session, .singleEdit:
-                return .notAGitRepo
-            }
-            return Task.isCancelled ? nil : result
+        // Both diffs every time: the working tree marks the branch list's uncommitted rows
+        // and is the list itself under "Uncommitted only", so the toggle never waits on git.
+        let work = Task<(branch: PCodeGitDiffResult, workingTree: PCodeGitDiffResult)?, Never> {
+            async let branch = provider.fetchBranchDiff(in: directory)
+            async let workingTree = provider.fetchWorkingTree(in: directory)
+            let results = await (branch: branch, workingTree: workingTree)
+            return Task.isCancelled ? nil : results
         }
         tasks.replaceRefresh { work.cancel() }
 
@@ -376,25 +381,20 @@ final class PCodeSessionChangesStore: ObservableObject {
             return
         }
 
-        hasGitRepo = result.hasGitRepo
-        gitError = result.error
+        hasLoadedGit = true
+        hasGitRepo = result.branch.hasGitRepo
+        gitError = result.branch.error ?? result.workingTree.error
 
-        if !result.hasGitRepo {
+        if !result.branch.hasGitRepo {
             workingTreeFiles = []
             branchFiles = []
             baseBranchName = nil
             return
         }
 
-        switch targetScope {
-        case .workingTree:
-            workingTreeFiles = result.files
-        case .branch:
-            branchFiles = result.files
-            baseBranchName = result.baseBranchName
-        case .session, .singleEdit:
-            break
-        }
+        workingTreeFiles = result.workingTree.files
+        branchFiles = result.branch.files
+        baseBranchName = result.branch.baseBranchName
     }
 
     // MARK: - Session folding internals

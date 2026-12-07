@@ -192,6 +192,8 @@ struct PCodeDiffViewer: View {
     /// instead of scrolling to the latest file.
     let followsBottom: Bool
     let isLoading: Bool
+    let notAGitRepo: Bool
+    let lacksBaseBranch: Bool
     let emptyMessage: String?
     let codeFont: NSFont?
     let surfaceBackground: Color
@@ -220,6 +222,8 @@ struct PCodeDiffViewer: View {
         actions: PCodeInspectorActions = .noop,
         followsBottom: Bool = false,
         isLoading: Bool = false,
+        notAGitRepo: Bool = false,
+        lacksBaseBranch: Bool = false,
         emptyMessage: String? = nil,
         highlighter: any PCodeSyntaxHighlighter = PCodePrismSyntaxHighlighter.shared,
         codeFont: NSFont? = nil,
@@ -231,6 +235,8 @@ struct PCodeDiffViewer: View {
         self.actions = actions
         self.followsBottom = followsBottom
         self.isLoading = isLoading
+        self.notAGitRepo = notAGitRepo
+        self.lacksBaseBranch = lacksBaseBranch
         self.emptyMessage = emptyMessage
         self.codeFont = codeFont
         self.surfaceBackground = surfaceBackground
@@ -395,6 +401,9 @@ struct PCodeDiffViewer: View {
         .onChange(of: state.diffScope) { _ in
             resetTransientDiffState()
         }
+        .onChange(of: state.uncommittedOnly) { _ in
+            resetTransientDiffState()
+        }
         .onChange(of: state.fileScrollToken) { _ in
             requestScrollToFocusedFile(state.focusedFilePath, animated: true)
         }
@@ -471,8 +480,10 @@ struct PCodeDiffViewer: View {
         if isLoading { return "Loading diffs…" }
         switch state.diffScope {
         case .session: return "No edits in this session yet"
-        case .workingTree: return "Working tree is clean"
-        case .branch: return "No branch changes"
+        case .branch:
+            if notAGitRepo { return "Not a git repository" }
+            if lacksBaseBranch { return "Working tree is clean" }
+            return state.uncommittedOnly ? "Everything is committed" : "No branch changes"
         case .singleEdit: return "Edit diff unavailable"
         }
     }
@@ -480,8 +491,16 @@ struct PCodeDiffViewer: View {
     private var defaultEmptySubtitle: String {
         switch state.diffScope {
         case .session: return "File edits made by the agent will stream in here automatically."
-        case .workingTree: return "Uncommitted changes and untracked files will appear here."
-        case .branch: return "Commits ahead of the merge base and uncommitted edits appear here."
+        case .branch:
+            if notAGitRepo {
+                return "Git diffs aren't available in this folder."
+            }
+            if lacksBaseBranch {
+                return "No base branch detected. Uncommitted changes and untracked files will appear here."
+            }
+            return state.uncommittedOnly
+                ? "Uncommitted changes and untracked files will appear here."
+                : "Commits ahead of the merge base and uncommitted edits appear here."
         case .singleEdit: return "Go back to This Session to see all of its edits."
         }
     }

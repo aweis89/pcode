@@ -318,9 +318,10 @@ enum PCodePathNormalizer {
                 if let rel = relativePath(of: absPath, inside: base) {
                     return (rel, absPath)
                 }
-                // Handle macOS symlinked temp roots (e.g., /var/folders vs /private/var/folders).
-                let resolvedAbs = URL(fileURLWithPath: absPath).resolvingSymlinksInPath().standardizedFileURL.path
-                let resolvedBase = URL(fileURLWithPath: base).resolvingSymlinksInPath().standardizedFileURL.path
+                // Handle macOS symlinked temp roots (e.g., /var/folders vs /private/var/folders),
+                // including deleted files whose leaf no longer exists on disk.
+                let resolvedAbs = resolvingExistingAncestorSymlinks(absPath)
+                let resolvedBase = resolvingExistingAncestorSymlinks(base)
                 if let rel = relativePath(of: resolvedAbs, inside: resolvedBase) {
                     return (rel, absPath)
                 }
@@ -343,6 +344,24 @@ enum PCodePathNormalizer {
         }
 
         return (cleanedRelative, nil)
+    }
+
+    private static func resolvingExistingAncestorSymlinks(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path)
+        if FileManager.default.fileExists(atPath: path) {
+            return url.resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        var current = url
+        var tail: [String] = []
+        while current.path != "/" && !FileManager.default.fileExists(atPath: current.path) {
+            tail.append(current.lastPathComponent)
+            current.deleteLastPathComponent()
+        }
+        var result = current.resolvingSymlinksInPath()
+        for component in tail.reversed() {
+            result.appendPathComponent(component)
+        }
+        return result.standardizedFileURL.path
     }
 
     private static func relativePath(of candidate: String, inside base: String) -> String? {

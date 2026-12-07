@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The Session Inspector's Files tab: one file list beside one viewer.
 ///
-/// - The list is the scope's changed files or the whole workspace tree (`Changed | All`).
+/// - The list is the session's edits, the branch's git changes, or the whole workspace tree
+///   (`Session | Branch | All`).
 /// - The viewer shows what the list selects as a diff or as source (`Diff | Source`).
 ///   Under `Changed`, Diff is every changed file in one scroll and the list jumps within it.
 /// - Too narrow for both, the list folds into a dropdown under the toolbar.
@@ -31,7 +32,7 @@ struct PCodeInspectorFilesTabView: View {
     // MARK: - Derived state
 
     private var scopeFiles: [PCodeFileDiff] {
-        changesStore.files(for: state.diffScope)
+        changesStore.files(for: state.diffScope, uncommittedOnly: effectiveUncommittedOnly)
     }
 
     private var rows: [PCodeChangedFileRow] {
@@ -70,7 +71,19 @@ struct PCodeInspectorFilesTabView: View {
     }
 
     private var isGitScope: Bool {
-        state.diffScope == .workingTree || state.diffScope == .branch
+        state.diffScope == .branch
+    }
+
+    private var isNotAGitRepo: Bool {
+        changesStore.hasLoadedGit && !changesStore.hasGitRepo
+    }
+
+    private var lacksBaseBranch: Bool {
+        changesStore.hasLoadedGit && changesStore.hasGitRepo && changesStore.baseBranchName == nil
+    }
+
+    private var effectiveUncommittedOnly: Bool {
+        state.uncommittedOnly || lacksBaseBranch
     }
 
     private var isLoading: Bool {
@@ -187,6 +200,11 @@ struct PCodeInspectorFilesTabView: View {
                 filesStore.revealInTree(path)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if isGitScope && changesStore.activeScope == .branch {
+                changesStore.scheduleGitRefresh(for: .branch)
+            }
+        }
     }
 
     // MARK: - List
@@ -200,6 +218,11 @@ struct PCodeInspectorFilesTabView: View {
                 for: scopeFiles, sessionDirectory: changesStore.sessionDirectory ?? filesStore.sessionDirectory),
             selectedChangedPath: selectedChangedPath,
             isLoading: isLoading,
+            sessionFileCount: changesStore.sessionFiles.count,
+            uncommittedPaths: isGitScope && !effectiveUncommittedOnly ? changesStore.uncommittedPaths : [],
+            baseBranchName: changesStore.hasGitRepo ? changesStore.baseBranchName : nil,
+            hasLoadedGit: changesStore.hasLoadedGit,
+            hasGitRepo: changesStore.hasGitRepo,
             onSelectScope: { setScope($0) },
             onSelectChanged: { select($0) },
             onSelectTreeFile: { openSource($0) },
@@ -402,7 +425,8 @@ struct PCodeInspectorFilesTabView: View {
             if state.fileListFilter == .all, let diff = sourceDiff {
                 pathTitle(diff.path)
             } else if !rows.isEmpty {
-                let stats = changesStore.totalStats(for: state.diffScope)
+                let stats = changesStore.totalStats(
+                    for: state.diffScope, uncommittedOnly: effectiveUncommittedOnly)
                 HStack(spacing: 6) {
                     Text(isEditStream ? editCountTitle : "All changes")
                         .font(.system(size: 11, weight: .medium))
@@ -558,6 +582,8 @@ struct PCodeInspectorFilesTabView: View {
                 actions: actions,
                 followsBottom: isEditStream,
                 isLoading: isLoading,
+                notAGitRepo: isGitScope && isNotAGitRepo,
+                lacksBaseBranch: isGitScope && lacksBaseBranch,
                 emptyMessage: changesStore.gitError,
                 codeFont: codeFont,
                 surfaceBackground: surfaceBackground,

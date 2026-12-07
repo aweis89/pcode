@@ -7733,6 +7733,7 @@ final class PCodeWorkspace: ObservableObject {
             fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
             fresh.inspectorState.activityToolFilter = pane.inspectorState.activityToolFilter
             fresh.inspectorState.diffScope = pane.inspectorState.diffScope
+            fresh.inspectorState.uncommittedOnly = pane.inspectorState.uncommittedOnly
             fresh.inspectorState.diffLayout = pane.inspectorState.diffLayout
             fresh.inspectorState.splitFraction = pane.inspectorState.splitFraction
             fresh.inspectorState.isExpanded = pane.inspectorState.isExpanded

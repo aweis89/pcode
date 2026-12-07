@@ -353,7 +353,7 @@ struct PCodeInspectorFilesStoreTests {
         }
         // Changed, per file: every changed file, in the list's order.
         #expect(diffs(.changed, .session, .files) == ["src/B.swift", "src/A.swift"])
-        #expect(diffs(.changed, .workingTree, .stream) == ["src/B.swift", "src/A.swift"])
+        #expect(diffs(.changed, .branch, .stream) == ["src/B.swift", "src/A.swift"])
         // Changed, the session's edits as they happen: oldest first, one per edit.
         #expect(diffs(.changed, .session, .stream) == ["e1", "e2"])
         // All: only the selected file's diff, by-file even while the session streams.

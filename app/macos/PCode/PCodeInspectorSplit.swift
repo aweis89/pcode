@@ -745,7 +745,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         let shouldPollGit = !suppressInspector
             && inspectorState.isOpen
             && inspectorState.activeTab == .files
-            && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch)
+            && inspectorState.diffScope == .branch
         if shouldPollGit {
             pollingChangesStore = changesStore
             changesStore.setActiveScope(inspectorState.diffScope, triggerRefresh: true)
@@ -837,7 +837,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 
     /// Changed files in the scope being looked at.
     private var filesTabCount: Int {
-        changesStore.files(for: inspectorState.diffScope).count
+        changesStore.files(for: inspectorState.diffScope, uncommittedOnly: inspectorState.uncommittedOnly).count
     }
 
     /// An edit is streaming in, or a file in the editor has unsaved changes.

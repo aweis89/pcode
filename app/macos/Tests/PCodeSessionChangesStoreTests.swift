@@ -431,8 +431,9 @@ struct PCodeSessionChangesStoreTests {
         try "hello\nworld\n".write(to: repoURL.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
 
         let store = PCodeSessionChangesStore(sessionDirectory: repoURL.path)
-        await store.refreshGit(for: .workingTree)
+        #expect(store.hasLoadedGit == false)
         await store.refreshGit(for: .branch)
+        #expect(store.hasLoadedGit == true)
         #expect(store.hasGitRepo == true)
         #expect(!store.workingTreeFiles.isEmpty)
         #expect(!store.branchFiles.isEmpty)
@@ -443,8 +444,10 @@ struct PCodeSessionChangesStoreTests {
         store.setSessionDirectory("/tmp/another-workspace")
         #expect(store.workingTreeFiles.isEmpty)
         #expect(store.branchFiles.isEmpty)
+        #expect(store.uncommittedPaths.isEmpty)
         #expect(store.baseBranchName == nil)
         #expect(store.gitError == nil)
+        #expect(store.hasLoadedGit == false)
         #expect(store.hasGitRepo == false)
         #expect(store.isLoadingGit == false)
     }
@@ -462,7 +465,7 @@ struct PCodeSessionChangesStoreTests {
         let store = PCodeSessionChangesStore(sessionDirectory: tempDir.path, gitProvider: provider)
 
         let refreshTask = Task { @MainActor in
-            await store.refreshGit(for: .workingTree)
+            await store.refreshGit(for: .branch)
         }
 
         // Wait briefly for refreshGit to enter loading state, then cancel the caller task
@@ -573,15 +576,28 @@ struct PCodeSessionChangesStoreTests {
 
         // Store integration updates published properties cleanly
         let store = PCodeSessionChangesStore(sessionDirectory: repoURL.path)
-        await store.refreshGit(for: .workingTree)
+        // One refresh fetches both: the branch list and its uncommitted subset against HEAD.
+        await store.refreshGit(for: .branch)
+        #expect(store.hasLoadedGit == true)
         #expect(store.hasGitRepo == true)
         #expect(store.isLoadingGit == false)
         #expect(store.gitError == nil)
-        #expect(store.files(for: .workingTree).map(\.path) == ["draft.txt", "tracked.txt"])
-
-        await store.refreshGit(for: .branch)
         #expect(store.baseBranchName == "main")
         #expect(store.files(for: .branch).map(\.path) == ["draft.txt", "feature.swift", "tracked.txt"])
+        #expect(store.files(for: .branch, uncommittedOnly: true).map(\.path) == ["draft.txt", "tracked.txt"])
+        #expect(store.uncommittedPaths == ["draft.txt", "tracked.txt"])
+        let branchStats = store.totalStats(for: .branch, uncommittedOnly: false)
+        let uncommittedStats = store.totalStats(for: .branch, uncommittedOnly: true)
+        #expect(branchStats.added > uncommittedStats.added)
+
+        // A file changed in a branch commit and then reverted uncommitted back to base has no net
+        // diff from merge-base, yet still appears under uncommittedOnly (diffed against HEAD).
+        try "hello\n".write(to: repoURL.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: repoURL.appendingPathComponent("feature.swift"))
+        await store.refreshGit(for: .branch)
+        #expect(!store.files(for: .branch, uncommittedOnly: false).contains { $0.path == "feature.swift" })
+        #expect(store.files(for: .branch, uncommittedOnly: true).contains { $0.path == "feature.swift" })
+        #expect(store.uncommittedPaths.contains("feature.swift"))
     }
 
     // MARK: - Test helpers

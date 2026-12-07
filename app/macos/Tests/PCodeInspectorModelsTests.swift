@@ -53,12 +53,12 @@ struct PCodeInspectorModelsTests {
         state.toggleCollapsed(filePath: "a.swift")
         #expect(state.collapsedFiles.contains("a.swift"))
 
-        state.openChanges(filePath: "a.swift", scope: .workingTree)
+        state.openChanges(filePath: "a.swift", scope: .branch)
         #expect(state.isOpen)
         #expect(state.activeTab == .files)
         #expect(state.fileListFilter == .changed)
         #expect(state.viewerMode == .diff)
-        #expect(state.diffScope == .workingTree)
+        #expect(state.diffScope == .branch)
         #expect(state.focusedFilePath == "a.swift")
         #expect(!state.collapsedFiles.contains("a.swift"))
 
@@ -536,7 +536,13 @@ struct PCodeInspectorModelsTests {
 
         #expect(Files.isEditStream(scope: .session, sessionMode: .stream))
         #expect(!Files.isEditStream(scope: .session, sessionMode: .files))
-        #expect(!Files.isEditStream(scope: .workingTree, sessionMode: .stream))
+        #expect(!Files.isEditStream(scope: .branch, sessionMode: .stream))
+
+        // The list header's one-click segments.
+        #expect(Files.listSegment(filter: .changed, scope: .session) == .session)
+        #expect(Files.listSegment(filter: .changed, scope: .singleEdit(callID: "c")) == .session)
+        #expect(Files.listSegment(filter: .changed, scope: .branch) == .branch)
+        #expect(Files.listSegment(filter: .all, scope: .branch) == .all)
         #expect(!Files.isEditStream(scope: .singleEdit(callID: "c"), sessionMode: .stream))
     }
 }
