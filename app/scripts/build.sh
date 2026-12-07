@@ -323,6 +323,9 @@ zig_outputs_ready() {
     saved_zig=$(cat "$real_src/.pcode-zig-stamp" 2>/dev/null || true)
     [ "$saved_zig" = "$want_zig_stamp" ] || return 1
     [ -f "$real_src/macos/GhosttyKit.xcframework/Info.plist" ] || return 1
+    # The plist can outlive the static library it describes; Xcode then fails
+    # at ProcessXCFramework on every build until zig runs again.
+    find "$real_src/macos/GhosttyKit.xcframework" -name '*.a' -type f 2>/dev/null | grep -q . || return 1
     [ -d "$real_src/zig-out/share/ghostty" ] || return 1
     [ -d "$real_src/zig-out/share/terminfo" ] || return 1
     if [ "$xcframework_target" = "universal" ]; then
