@@ -465,6 +465,80 @@ extension PCodeTranscriptTests {
         #expect(commandsStore.postTurnFailedJobIDs.isEmpty)
     }
 
+    @Test @MainActor func jobWaitFoldsIntoTheLaunchingRow() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Build", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "bg1", parentCallID: "", name: "shell", detail: "building app · make build", command: "make build", purpose: "building app"), reveal: false)
+        reducer.apply(.toolSummary(
+            callID: "bg1", parentCallID: "", name: "shell",
+            detail: "building app · make build → j13 · still running", command: "make build",
+            failed: false, elapsedSeconds: 0.02, error: "",
+            result: "[j13 · running · pid 100 · 2ms] Started in the background.\nCommand: make build",
+            isBackgroundJob: true), reveal: false)
+
+        func launchRow() -> PCodePeekToolCall? {
+            guard let idx = doc.indexOfItem(id: "call-bg1"), case .tool(let call, _) = doc.items[idx].payload else { return nil }
+            return call
+        }
+        // The running launch row says what it is doing; the id trails, the launch result is not counted.
+        if let row = launchRow() {
+            let text = PCodeToolCardView.attributedText(for: row, isExpanded: false, typography: snap, theme: theme)
+            #expect(text.string == "$ building app")
+            #expect(PCodeToolCardView.trailingMetaText(for: row, isExpanded: false) == "j13")
+            #expect(PCodeToolCardView.latestOutputLine(for: row) == nil)
+        } else {
+            Issue.record("Expected launch row")
+        }
+
+        // The wait draws no row of its own; its stream feeds the launch row.
+        reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "wait_for_job", detail: "j13", command: "make build", purpose: "building app"), reveal: false)
+        reducer.apply(.commandOutput(callID: "w1", command: "make build", output: "compiling a\ncompiling b"), reveal: false)
+        #expect(doc.indexOfItem(id: "call-w1") == nil)
+        if let row = launchRow() {
+            #expect(row.isRunning)
+            #expect(row.streamsOutput)
+            #expect(PCodeToolCardView.trailingMetaText(for: row, isExpanded: false) == "j13 · 2 lines")
+            #expect(PCodeToolCardView.latestOutputLine(for: row, now: Date().addingTimeInterval(5)) == "compiling b")
+        } else {
+            Issue.record("Expected launch row")
+        }
+
+        // The wait's own result adds nothing; the job's exit settles the one row.
+        reducer.apply(.toolSummary(
+            callID: "w1", parentCallID: "", name: "wait_for_job", detail: "j13 · exit 0", command: "make build",
+            failed: false, elapsedSeconds: 4, error: "", result: "compiling b\n[j13 · exit 0 · 4s]",
+            isBackgroundJob: false, exitCode: 0), reveal: false)
+        #expect(doc.indexOfItem(id: "call-w1") == nil)
+        #expect(launchRow()?.isRunning == true)
+        // Nobody waits any more: the row is back to one line until the job settles it.
+        #expect(launchRow()?.streamsOutput == false)
+        reducer.apply(.toolSummary(
+            callID: "", parentCallID: "", name: "shell", detail: "building app → j13 · exit 0", command: "make build",
+            failed: false, elapsedSeconds: 4.2, error: "", result: "compiling a\ncompiling b\n[j13 · exit 0 · 4s]",
+            isBackgroundJob: true, exitCode: 0, isJobFinished: true), reveal: false)
+        if let row = launchRow() {
+            #expect(!row.isRunning)
+            let text = PCodeToolCardView.attributedText(for: row, isExpanded: false, typography: snap, theme: theme)
+            #expect(text.string == "$ building app")
+            #expect(PCodeToolCardView.trailingMetaText(for: row, isExpanded: false) == "j13 · 3 lines")
+        } else {
+            Issue.record("Expected launch row")
+        }
+        #expect(doc.items.filter { $0.kind == .tool }.count == 1)
+
+        // A wait on a job with no running row (already settled) keeps its own row.
+        reducer.apply(.toolStarted(callID: "w2", parentCallID: "", name: "wait_for_job", detail: "j13", command: "make build", purpose: "building app"), reveal: false)
+        #expect(doc.indexOfItem(id: "call-w2") != nil)
+    }
+
     @Test @MainActor func settledNestedToolGroupIsQuietWithConstantRowHeight() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot

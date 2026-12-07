@@ -2002,15 +2002,22 @@ struct PCodeTranscriptTests {
             purpose: "watching CI")
 
         let compact = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(compact.string.hasPrefix("$ async · j3  watching CI · make e2e"))
-        // The newest line streams on a row of its own, under the command, while collapsed.
-        #expect(compact.string.hasSuffix("\nlive · 2 lines  checks: 2/12"))
+        // Collapsed, the row says what it is doing; the job id and line count trail it.
+        #expect(compact.string.hasPrefix("$ watching CI\n"))
+        #expect(!compact.string.contains("async"))
+        #expect(!compact.string.contains("j3"))
+        #expect(PCodeToolCardView.trailingMetaText(for: call, isExpanded: false) == "j3 · 2 lines")
+        #expect(PCodeToolCardView.trailingLabel(meta: "j3 · 2 lines", clock: "14s") == "j3 · 2 lines · 14s")
+        // The newest line streams on a row of its own under a dim connector, with no label.
+        #expect(compact.string.hasSuffix("\n⎿\tchecks: 2/12"))
+        #expect(!compact.string.contains("live"))
         #expect(!compact.string.contains("checks: 1/12"))
         #expect(!compact.string.contains("wait_for_job"))
         #expect(call.canExpand)
 
         let expanded = PCodeToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
-        #expect(expanded.string.hasPrefix("shell  async · j3\nwatching CI · make e2e\n"))
+        #expect(expanded.string.hasPrefix("shell\nwatching CI · make e2e\n"))
+        #expect(PCodeToolCardView.trailingMetaText(for: call, isExpanded: true) == "j3")
         #expect(expanded.string.contains("checks: 2/12"))
 
         // The btw drawer redraws a running card when its output grows.
@@ -2058,6 +2065,7 @@ struct PCodeTranscriptTests {
             failed: true, elapsedSeconds: 1.0, command: "make test")
         #expect(multilineErr.asyncBadgeText?.contains("\n") == false)
         #expect((multilineErr.asyncBadgeText?.count ?? 0) <= "async · ".count + 49)
+        #expect(multilineErr.collapsedShellSubject.hasPrefix("make test → Failed · xxx"))
 
         // A job the runtime could not name still says which one is waited on.
         let unknown = PCodePeekToolCall(
@@ -2081,7 +2089,10 @@ struct PCodeTranscriptTests {
         #expect(PCodeToolCardView.expandableLineCount(for: call) == 25)
 
         let compactAttr = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(compactAttr.string.contains("25 lines"))
+        // The count rides in the trailing label, never in the row's text.
+        #expect(!compactAttr.string.contains("25 lines"))
+        #expect(PCodeToolCardView.trailingMetaText(for: call, isExpanded: false) == "25 lines")
+        #expect(PCodeToolCardView.trailingMetaText(for: call, isExpanded: true) == nil)
 
         let expandedAttr = PCodeToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
         #expect(!expandedAttr.string.contains("· 25 lines"))
@@ -2362,11 +2373,12 @@ struct PCodeTranscriptTests {
             #expect(streamingCall.output.contains("line 2"))
             // Within liveOutputDelaySeconds, collapsed row stays single-line (no height flash).
             let collapsedEarly = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme)
-            #expect(!collapsedEarly.string.contains("live · 2 lines"))
+            #expect(!collapsedEarly.string.contains("⎿"))
             // Once past liveOutputDelaySeconds, the newest output line streams beneath the command.
             let afterDelay = Date().addingTimeInterval(PCodePeekToolCall.liveOutputDelaySeconds + 0.1)
             let collapsedLive = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme, now: afterDelay)
-            #expect(collapsedLive.string.contains("live · 2 lines"))
+            #expect(collapsedLive.string.hasSuffix("\n⎿\tline 2"))
+            #expect(PCodeToolCardView.trailingMetaText(for: streamingCall, isExpanded: false) == "2 lines")
         } else {
             Issue.record("Expected streaming tool item for call-c1")
         }
@@ -6149,7 +6161,7 @@ struct PCodeTranscriptTests {
         let collapsedText = PCodeToolCardView.attributedText(
             for: call, isExpanded: false, typography: snap, theme: theme)
         #expect(!collapsedText.string.contains("1.4s"))
-        #expect(collapsedText.string.contains("· 2 lines"))
+        #expect(!collapsedText.string.contains("2 lines"))
 
         let expandedText = PCodeToolCardView.attributedText(
             for: call, isExpanded: true, typography: snap, theme: theme)
@@ -6166,7 +6178,7 @@ struct PCodeTranscriptTests {
             selectedRange: nil,
             onToggle: {})
         #expect(!card.elapsedLabel.isHidden)
-        #expect(card.elapsedLabel.stringValue == "1.4s")
+        #expect(card.elapsedLabel.stringValue == "2 lines · 1.4s")
         // Right after the text (not pinned to the right edge), with the highlight hugging it.
         let used = PCodeToolRowHeader.usedWidth(of: card.textView)
         let textEnd = card.textView.frame.minX + used
@@ -6248,7 +6260,7 @@ struct PCodeTranscriptTests {
             command: "make test", output: "compiling a\ncompiling a much longer second module name",
             isRunning: true, startedAt: Date(timeIntervalSinceNow: -60))
         let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(text.string.contains("\nlive · "))
+        #expect(text.string.contains("\n⎿\t"))
         let card = PCodeToolCardView()
         let height = card.configure(
             call: call, isExpanded: false, attributedText: text, width: 600, theme: theme,
@@ -6290,7 +6302,7 @@ struct PCodeTranscriptTests {
             onInspect: {})
         // At rest the text gets every point left once the duration and padding fit: the
         // hidden inspect button takes no room.
-        let duration = PCodeToolRowHeader.durationWidth("2.5s")
+        let duration = PCodeToolRowHeader.durationWidth("1 line · 2.5s")
         let room = PCodeToolRowHeader.maxTextWidth(rowWidth: width, durationWidth: duration, controlsWidth: 0)
         #expect(card.textView.frame.width == room)
         #expect(PCodeToolRowHeader.usedWidth(of: card.textView) > room - 24)

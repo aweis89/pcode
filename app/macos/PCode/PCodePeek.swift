@@ -131,6 +131,10 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     let toolKind: String
     /// Projected summary of a sub-agent's nested calls (populated by `PCodeToolGrouper`).
     let nestedSummary: PCodeDelegateNestedSummary?
+    /// A background job's row whose `output` is a folded-in `wait_for_job`'s live stream
+    /// rather than the launch call's own result, so its newest line is worth showing under
+    /// the header while the model waits on it.
+    let streamsOutput: Bool
 
     init(
         id: Int,
@@ -147,7 +151,8 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         exitCode: Int? = nil,
         purpose: String = "",
         toolKind: String = "",
-        nestedSummary: PCodeDelegateNestedSummary? = nil
+        nestedSummary: PCodeDelegateNestedSummary? = nil,
+        streamsOutput: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -164,6 +169,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         self.purpose = purpose
         self.toolKind = toolKind
         self.nestedSummary = nestedSummary
+        self.streamsOutput = streamsOutput
     }
 
     func withNestedSummary(_ summary: PCodeDelegateNestedSummary?) -> PCodePeekToolCall {
@@ -182,7 +188,28 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             exitCode: exitCode,
             purpose: purpose,
             toolKind: toolKind,
-            nestedSummary: summary)
+            nestedSummary: summary,
+            streamsOutput: streamsOutput)
+    }
+
+    func withStreamsOutput(_ streams: Bool) -> PCodePeekToolCall {
+        PCodePeekToolCall(
+            id: id,
+            name: name,
+            detail: detail,
+            failed: failed,
+            elapsedSeconds: elapsedSeconds,
+            command: command,
+            output: output,
+            isRunning: isRunning,
+            startedAt: startedAt,
+            isBackgroundJob: isBackgroundJob,
+            isJobFinished: isJobFinished,
+            exitCode: exitCode,
+            purpose: purpose,
+            toolKind: toolKind,
+            nestedSummary: nestedSummary,
+            streamsOutput: streams)
     }
 
     /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
@@ -202,7 +229,9 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             isJobFinished: isJobFinished,
             exitCode: exitCode,
             purpose: purpose,
-            nestedSummary: nestedSummary)
+            toolKind: toolKind,
+            nestedSummary: nestedSummary,
+            streamsOutput: streamsOutput)
     }
 
     /// A running call that already has its final duration: it finished, and is only still
@@ -306,6 +335,61 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             return "\(purpose) · \(command)"
         }
         return !purpose.isEmpty ? purpose : command
+    }
+
+    private static let detailJobIDRegex = try? NSRegularExpression(pattern: #"→\s*(j\d+)\b"#)
+    private static let bareJobIDRegex = try? NSRegularExpression(pattern: #"^(j\d+)\b"#)
+
+    private static func firstCapture(_ regex: NSRegularExpression?, in text: String) -> String? {
+        guard let regex, !text.isEmpty else { return nil }
+        let ns = text as NSString
+        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 1
+        else { return nil }
+        return ns.substring(with: match.range(at: 1))
+    }
+
+    /// The background job this row is about (`"j7"`): the id a wait names, or the one a
+    /// background launch handed back. Nil for any other call.
+    var jobID: String? {
+        if isJobWait {
+            return Self.firstCapture(Self.bareJobIDRegex, in: detail.trimmingCharacters(in: .whitespaces))
+        }
+        guard isBackgroundJob else { return nil }
+        return Self.firstCapture(Self.detailJobIDRegex, in: detail)
+            ?? PCodeInspectorCommandsStore.lastJobMarker(in: output)?.id
+    }
+
+    /// A collapsed shell row's text: what it is doing (the stated purpose, else the
+    /// command), then its outcome. The job id moves to the trailing column and a
+    /// "still running" outcome is the spinner's to tell, so neither repeats here.
+    /// The command itself shows once the row is expanded.
+    var collapsedShellSubject: String {
+        let arrow = " → "
+        let head: String
+        var outcome: String
+        if isJobWait {
+            head = purpose.isEmpty ? command : purpose
+            outcome = detail.trimmingCharacters(in: .whitespaces)
+        } else if let split = detail.range(of: arrow, options: .backwards) {
+            head = purpose.isEmpty ? String(detail[..<split.lowerBound]) : purpose
+            outcome = String(detail[split.upperBound...])
+        } else {
+            head = purpose.isEmpty ? (detail.isEmpty ? command : detail) : purpose
+            outcome = ""
+        }
+        if let id = jobID ?? Self.firstCapture(Self.bareJobIDRegex, in: outcome), outcome.hasPrefix(id) {
+            outcome = String(outcome.dropFirst(id.count))
+            if outcome.hasPrefix(" · ") { outcome = String(outcome.dropFirst(3)) }
+        }
+        outcome = outcome.trimmingCharacters(in: .whitespaces)
+        if outcome.hasPrefix("→") {
+            outcome = String(outcome.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        // A clean exit is the absence of a status glyph; only news reads here.
+        if outcome == "still running" || outcome == "exit 0" { outcome = "" }
+        if head.isEmpty { return outcome }
+        return outcome.isEmpty ? head : head + arrow + outcome
     }
 
     var summaryText: String {

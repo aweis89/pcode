@@ -2763,6 +2763,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     /// Characters in the live clock as last laid out, and the time `updateLiveElapsed` asked for.
     private var liveClockCharCount = 0
     private var clockNow: Date?
+    /// What leads the clock in the trailing label (`"j7 · 5 lines"`), if anything.
+    private var trailingMeta: String?
     /// The header's hover highlight and click target (chevron through duration).
     private(set) var hugRect: CGRect = .zero
     /// The header line's hover-only controls, so the pointer can reach them without
@@ -2869,6 +2871,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         relayout = nil
         liveClockCharCount = 0
         clockNow = nil
+        trailingMeta = nil
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
@@ -2914,13 +2917,47 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             relayout()
             clockNow = nil
         }
-        if let text {
-            elapsedLabel.stringValue = text
+        if let label = Self.trailingLabel(meta: trailingMeta, clock: text) {
+            elapsedLabel.stringValue = label
             elapsedLabel.isHidden = false
         } else {
             elapsedLabel.stringValue = ""
             elapsedLabel.isHidden = true
         }
+    }
+
+    /// The trailing label's text: metadata, then the clock (`"j7 · 5 lines · 14s"`).
+    static func trailingLabel(meta: String?, clock: String?) -> String? {
+        let parts = [meta, clock].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// The text a collapsed row shows after its name: a shell row's purpose and outcome
+    /// (`collapsedShellSubject`), any other call's summary.
+    static func collapsedSummary(for call: PCodePeekToolCall) -> String {
+        call.isShellLike && !call.isDelegate ? call.collapsedShellSubject : call.summaryText
+    }
+
+    /// Metadata that rides in the trailing label ahead of the clock, so it never truncates
+    /// or shifts the row's text: the job id, and (collapsed) how many lines expanding shows.
+    static func trailingMetaText(for call: PCodePeekToolCall, isExpanded: Bool) -> String? {
+        guard !call.isDelegate else { return nil }
+        var parts: [String] = []
+        if call.isShellLike, let id = call.jobID { parts.append(id) }
+        // A running launch row's output is its "started in the background" result until a
+        // stream feeds it; counting those lines would misreport the job's progress.
+        let countsLines = !(call.isBackgroundJob && call.isRunning && !call.streamsOutput)
+        if !isExpanded, countsLines {
+            let count = expandableLineCount(for: call)
+            // A summary that already states a line count (`read a.py → lines 1-2 · 2 lines`)
+            // gets no second, differently counted one.
+            let summaryCountsLines = collapsedSummary(for: call)
+                .range(of: #"\b\d+ lines?\b"#, options: .regularExpression) != nil
+            if count > 0, !summaryCountsLines {
+                parts.append(count == 1 ? "1 line" : "\(count) lines")
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     /// Number of lines in the expandable payload (output if present, otherwise multiline summary).
@@ -2949,11 +2986,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     /// The last non-blank line a running shell-like call has printed, bounded for one row;
-    /// nil for delegates, background jobs (whose height must stay a fixed single line), any
-    /// other call, before output, or before the call has run long enough to be worth a
+    /// nil for delegates, background jobs nothing is streaming into (their output is the
+    /// launch result, and their height stays a fixed single line), any other call, before output, or before the call has run long enough to be worth a
     /// second line (`PCodePeekToolCall.showsLiveOutput`).
     static func latestOutputLine(for call: PCodePeekToolCall, now: Date = Date()) -> String? {
-        guard call.isRunning, call.isShellLike, !call.isDelegate, !call.isBackgroundJob,
+        guard call.isRunning, call.isShellLike, !call.isDelegate,
+              !call.isBackgroundJob || call.streamsOutput,
               call.showsLiveOutput(now: now)
         else { return nil }
         guard let line = call.output.split(separator: "\n").last(where: {
@@ -3039,19 +3077,17 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             return out
         }
 
+        let collapsedSummary = Self.collapsedSummary(for: call)
         let rawDisplayName = call.displayName
         let isShellPrompt = rawDisplayName == "$"
         // Keep `"$"` for compact one-line commands; use `"shell"` when expanded (line 1 sits
-        // above the command) or when no command/badge text is present yet.
-        let displayName = (isShellPrompt && (isExpanded || (summary.isEmpty && call.asyncBadgeText == nil)))
+        // above the command) or when no command text is present yet.
+        let displayName = (isShellPrompt && (isExpanded || collapsedSummary.isEmpty))
             ? "shell"
             : rawDisplayName
         append(displayName, font, primary)
 
         let leadSeparator = displayName == "$" ? " " : "  "
-        if let badge = call.asyncBadgeText {
-            append(leadSeparator + badge, small, running ? theme.accent.withAlphaComponent(0.78) : secondary)
-        }
 
         if isExpanded, call.isDelegate, let nested = call.nestedSummary, nested.totalCount > 0 {
             let countLabel = nested.totalCount == 1 ? "1 tool" : "\(nested.totalCount) tools"
@@ -3061,22 +3097,20 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             }
         }
 
-        if !summary.isEmpty {
-            if isExpanded {
-                append("\n" + summary, font, call.isDelegate
-                    ? theme.foreground.withAlphaComponent(0.84)
-                    : theme.secondaryForeground.withAlphaComponent(0.85))
-            } else {
-                let firstLine = summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? summary
-                let sep = call.asyncBadgeText != nil ? "  " : leadSeparator
-                append(sep + firstLine, font, secondary)
-            }
+        if isExpanded, !summary.isEmpty {
+            append("\n" + summary, font, call.isDelegate
+                ? theme.foreground.withAlphaComponent(0.84)
+                : theme.secondaryForeground.withAlphaComponent(0.85))
+        } else if !isExpanded, !collapsedSummary.isEmpty {
+            let firstLine = collapsedSummary.split(separator: "\n", maxSplits: 1).first.map(String.init)
+                ?? collapsedSummary
+            append(leadSeparator + firstLine, font, secondary)
         }
 
         let exitTagCode: Int? = {
             guard !call.isRunning, let code = call.exitCode, code != 0 else { return nil }
             let marker = "exit \(code)"
-            if summary.contains(marker) || (call.asyncBadgeText?.contains(marker) == true) {
+            if (isExpanded ? summary : collapsedSummary).contains(marker) {
                 return nil
             }
             return code
@@ -3094,40 +3128,27 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             }
         }
 
-        if !isExpanded {
-            let lineCount = expandableLineCount(for: call)
-            let lines = lineCount == 1 ? "1 line" : "\(lineCount) lines"
-            // A summary that already states a line count (`read a.py → lines 1-2 · 2 lines`)
-            // gets no second, differently counted one after it.
-            let summaryCountsLines = summary.range(of: #"\b\d+ lines?\b"#, options: .regularExpression) != nil
-            if call.isRunning {
-                if let latest = latestOutputLine(for: call, now: now) {
-                    // A running command's newest line, on a line of its own so a long
-                    // command on the header can't push it (or the count) out of view:
-                    // the stream is visible without expanding the card.
-                    let liveStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? style
-                    liveStyle.paragraphSpacingBefore = 2
-                    out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
-                    out.append(NSAttributedString(
-                        string: "live · \(lines)  ",
-                        attributes: [
-                            .font: small,
-                            .foregroundColor: theme.accent.withAlphaComponent(0.78),
-                            .paragraphStyle: liveStyle,
-                        ]))
-                    out.append(NSAttributedString(
-                        string: latest,
-                        attributes: [
-                            .font: font,
-                            .foregroundColor: secondary,
-                            .paragraphStyle: liveStyle,
-                        ]))
-                } else if lineCount > 0, !summaryCountsLines {
-                    append(" · \(lines)", small, theme.accent.withAlphaComponent(0.78))
-                }
-            } else if lineCount > 0, !summaryCountsLines {
-                append(" · \(lines)", small, PCodeToolRowHeader.durationColor(theme))
-            }
+        // The line count and job id ride in the trailing label (`trailingMetaText`).
+        if !isExpanded, call.isRunning, let latest = latestOutputLine(for: call, now: now) {
+            // A running command's newest line, on a line of its own so a long command on
+            // the header can't push it out of view. A dim connector sits under the `$` and
+            // the text starts on the header text's column; the spinner already says live.
+            let column = ceil((displayName + leadSeparator as NSString).size(withAttributes: [.font: font]).width)
+            let liveStyle = (style.mutableCopy() as? NSMutableParagraphStyle) ?? style
+            liveStyle.paragraphSpacingBefore = 2
+            liveStyle.tabStops = [NSTextTab(textAlignment: .left, location: column)]
+            liveStyle.defaultTabInterval = column
+            out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
+            out.append(NSAttributedString(
+                string: "⎿\t",
+                attributes: [
+                    .font: font,
+                    .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
+                    .paragraphStyle: liveStyle,
+                ]))
+            out.append(NSAttributedString(
+                string: latest,
+                attributes: [.font: font, .foregroundColor: secondary, .paragraphStyle: liveStyle]))
         }
 
         // Lazy tool output rendering: only format/append output when expanded.
@@ -3183,9 +3204,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         // (`updateLiveElapsed`), and never clips (100m0s and beyond).
         let liveClockText = showLiveElapsed ? call.liveElapsedText(now: clockNow ?? Date()) : nil
         liveClockCharCount = liveClockText?.count ?? 0
-        let durationWidth: CGFloat? = showLiveElapsed
-            ? liveClockText.map(header.durationWidth)
-            : settledElapsedText.map(header.durationWidth)
+        trailingMeta = Self.trailingMetaText(for: call, isExpanded: isExpanded)
+        let trailingText = Self.trailingLabel(
+            meta: trailingMeta, clock: showLiveElapsed ? liveClockText : settledElapsedText)
+        let durationWidth: CGFloat? = trailingText.map(header.durationWidth)
         let copyWidth: CGFloat = showsCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let controlCount = onInspect != nil ? 1 : 0
         let controlsWidth = header.controlsWidth(count: controlCount)
@@ -3259,8 +3281,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             if showLiveElapsed {
                 header.styleDuration(elapsedLabel, color: header.runningDurationColor(theme))
                 updateLiveElapsed(now: clockNow ?? Date())
-            } else if let settledElapsedText {
-                elapsedLabel.stringValue = settledElapsedText
+            } else if let trailingText {
+                elapsedLabel.stringValue = trailingText
                 header.styleDuration(
                     elapsedLabel,
                     color: running ? header.runningDurationColor(theme) : header.durationColor(theme))
