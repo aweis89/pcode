@@ -4681,6 +4681,13 @@ struct PCodeTranscriptTests {
         try (filler + "Fatal: café broke\n").write(to: large, atomically: true, encoding: .utf8)
         let largeTail = PCodeSessionInfo.hostLogTail(hostID: "cccc3333", in: dir, maxLines: 1)
         #expect(largeTail == "Fatal: café broke")
+
+        // Current pcode writes into `logs/`, which wins over a legacy log of the same host.
+        let logs = dir.appendingPathComponent("logs")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try "Error: from logs dir\n".write(
+            to: logs.appendingPathComponent("bbbb2222.log"), atomically: true, encoding: .utf8)
+        #expect(PCodeSessionInfo.hostLogTail(hostID: "bbbb2222", in: dir) == "Error: from logs dir")
     }
 
     @Test @MainActor func liveTranscriptControllerKeepsRowsWhenBootingHostGainsID() {

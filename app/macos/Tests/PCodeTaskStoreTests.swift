@@ -98,6 +98,38 @@ struct PCodeTaskStoreTests {
         }
     }
 
+    /// The watcher polls only every 20 s, so a project directory created after it
+    /// started (the first card ever) must still show up through the root watch.
+    @Test @MainActor func watcherSeesAProjectDirectoryCreatedAfterItStarted() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-task-tests-\(UUID().uuidString)")
+        let project = tmp.appendingPathComponent("repo")
+        let root = tmp.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let watcher = PCodeTaskWatcher(root: root)
+        watcher.setProjects([project.path])
+        let key = PCodeWorkspace.normalizePath(project.path)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(watcher.itemsByProject[key]?.isEmpty ?? true)
+
+        _ = try PCodeTaskStore.create(projectPath: project.path, title: "First card", root: root)
+        let deadline = Date().addingTimeInterval(10)
+        while watcher.itemsByProject[key]?.first?.title != "First card", Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(watcher.itemsByProject[key]?.map(\.title) == ["First card"])
+
+        // Later writes reach it through the project directory's own watch.
+        _ = try PCodeTaskStore.create(projectPath: project.path, title: "Second card", root: root)
+        let second = Date().addingTimeInterval(10)
+        while watcher.itemsByProject[key]?.count != 2, Date() < second {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(watcher.itemsByProject[key]?.count == 2)
+    }
+
     @Test func modelIsAnExtraFieldThatRoundTrips() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-task-tests-\(UUID().uuidString)")
         let project = tmp.appendingPathComponent("repo")

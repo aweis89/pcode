@@ -568,8 +568,9 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         liveHostTarget(forSessionID: sessionID, hostID: hostID, in: directory, isAlive: isAlive)?.socketPath
     }
 
-    /// Last meaningful lines of a host's log file (`hosts/<hostID>.log`), for the
-    /// startup failure card when a host crashes before opening its socket.
+    /// Last meaningful lines of a host's log file (`hosts/logs/<hostID>.log`, or
+    /// `hosts/<hostID>.log` from older pcode), for the startup failure card when a
+    /// host crashes before opening its socket.
     static func hostLogTail(
         hostID: String?,
         in directory: URL = hostRoot,
@@ -577,9 +578,14 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         maxChars: Int = 240
     ) -> String? {
         guard let hostID, PCode.valid(hostID, length: 1...64) else { return nil }
-        let path = directory.appendingPathComponent("\(hostID).log").path
-        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
+        let candidates = [
+            directory.appendingPathComponent("logs/\(hostID).log").path,
+            directory.appendingPathComponent("\(hostID).log").path,
+        ]
+        guard let fd = candidates.lazy
+            .map({ Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) })
+            .first(where: { $0 >= 0 })
+        else { return nil }
         defer { Darwin.close(fd) }
 
         var st = stat()

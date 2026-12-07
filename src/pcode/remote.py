@@ -39,8 +39,11 @@ from pcode.host_protocol import (
     HostEntry,
     dumps,
     host_dir,
+    host_log_path,
+    legacy_host_log_path,
     list_hosts,
     new_host_id,
+    prune_host_logs,
     read_message,
     socket_path,
 )
@@ -704,7 +707,9 @@ def spawn_host(
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     identity = identity or new_host_id()
     socket_path(identity, directory)  # Fail here, not in the child, on a too-long path.
-    log = directory / f"{identity}.log"
+    prune_host_logs(directory)
+    log = host_log_path(identity, directory)
+    log.parent.mkdir(mode=0o700, exist_ok=True)
     argv = [
         *spare_host.HOST_COMMAND,
         "--id",
@@ -990,8 +995,11 @@ async def restart_entry(
         raise HostError(f"it was told to restart but is still running after {timeout:g} s")
     successor = answer["id"]
     directory = directory or host_dir()
-    log = directory / f"{successor}.log"
-    # Spawning creates the log, before the old host exits.
+    # Spawning creates the log, before the old host exits; a host still running
+    # older code writes its successor's log beside the status files.
+    log = host_log_path(successor, directory)
+    if not log.exists() and (legacy := legacy_host_log_path(successor, directory)).exists():
+        log = legacy
     if not log.exists():
         raise HostError(
             f"it stopped but could not start its successor; see {entry.log}."

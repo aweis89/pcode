@@ -13,8 +13,10 @@ a turn nobody has seen leaves its entry in `stopped/<session id>.json`, so
 """
 
 import asyncio
+import contextlib
 import json
 import os
+import re
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -116,6 +118,63 @@ def host_dir() -> Path:
         return Path(value).expanduser()
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     return state / "pcode" / "hosts"
+
+
+HOST_LOG_KEEP_SECONDS = 7 * 24 * 3600
+_PRUNE_EVERY_SECONDS = 3600
+_HOST_LOG_NAME = re.compile(r"[0-9a-f]{8}\.log")
+
+
+def host_log_path(identity: str, directory: Path | None = None) -> Path:
+    """Where a host's stdout and stderr go: `logs/`, not beside the status files.
+
+    Pcode.app lists the host directory on every status write, so a log per host
+    ever started made each listing scale with history instead of live hosts.
+    """
+    return (directory or host_dir()) / "logs" / f"{identity}.log"
+
+
+def legacy_host_log_path(identity: str, directory: Path | None = None) -> Path:
+    """Where hosts started by older code still write their log."""
+    return (directory or host_dir()) / f"{identity}.log"
+
+
+def prune_host_logs(directory: Path | None = None, *, now: float | None = None) -> None:
+    """Move logs left beside the status files into `logs/`, and drop old ones.
+
+    Runs at most hourly (a marker file's mtime). A log whose host still has a
+    status file is kept whatever its age.
+    """
+    directory = directory or host_dir()
+    logs = directory / "logs"
+    now = time.time() if now is None else now
+    marker = logs / ".pruned"
+    try:
+        if now - marker.stat().st_mtime < _PRUNE_EVERY_SECONDS:
+            return
+    except OSError:
+        pass
+    try:
+        logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        marker.touch()
+        os.utime(marker, (now, now))
+    except OSError:
+        return
+    with contextlib.suppress(OSError):
+        for entry in os.scandir(directory):
+            if _HOST_LOG_NAME.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
+                with contextlib.suppress(OSError):
+                    os.replace(entry.path, logs / entry.name)
+    with contextlib.suppress(OSError):
+        for entry in os.scandir(logs):
+            if not _HOST_LOG_NAME.fullmatch(entry.name):
+                continue
+            with contextlib.suppress(OSError):
+                if now - entry.stat(follow_symlinks=False).st_mtime < HOST_LOG_KEEP_SECONDS:
+                    continue
+                if (directory / f"{entry.name[:-4]}.json").exists():
+                    continue
+                os.unlink(entry.path)
 
 
 # What `restart` answers for a host with no saved conversation for a successor to resume.

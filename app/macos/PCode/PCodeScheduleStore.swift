@@ -205,7 +205,11 @@ enum PCodeScheduleStore {
         root: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [PCodeSchedule] {
-        let dir = projectDirectory(for: projectPath, root: root, environment: environment)
+        list(in: projectDirectory(for: projectPath, root: root, environment: environment))
+    }
+
+    /// The schedules in a project directory already resolved by `projectDirectory`.
+    static func list(in dir: URL) -> [PCodeSchedule] {
         guard let urls = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
         }
@@ -625,8 +629,9 @@ final class PCodeScheduleWatcher: PCodeProjectFilesWatcher<PCodeSchedule> {
     init(root: URL? = nil) {
         super.init(
             label: "pcode.schedule.watcher",
+            root: root ?? PCodeScheduleStore.schedulesRoot(),
             directory: { PCodeScheduleStore.projectDirectory(for: $0, root: root) },
-            list: { PCodeScheduleStore.list(projectPath: $0, root: root) },
+            list: { PCodeScheduleStore.list(in: $0) },
             discoverProjects: { PCodeScheduleStore.knownProjects(root: root) }
         )
     }

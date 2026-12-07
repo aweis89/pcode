@@ -609,7 +609,11 @@ enum PCodeTaskStore {
         root: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [PCodeTask] {
-        let dir = projectDirectory(for: projectPath, root: root, environment: environment)
+        list(in: projectDirectory(for: projectPath, root: root, environment: environment), includeDone: includeDone)
+    }
+
+    /// The tasks in a project directory already resolved by `projectDirectory`.
+    static func list(in dir: URL, includeDone: Bool = true) -> [PCodeTask] {
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return []
@@ -821,37 +825,65 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
     @Published private(set) var itemsByProject: [String: [Item]] = [:]
 
     private static var coalesce: DispatchTimeInterval { .milliseconds(40) }
-    private static var pollInterval: TimeInterval { 5 }
+    /// A backstop only: file events report changes at once. The poll catches what they
+    /// cannot (a claim's process dying, a checkout becoming a worktree) and is when
+    /// project directories are resolved afresh, which costs several syscalls each.
+    private static var pollInterval: TimeInterval { 20 }
 
-    private let directory: (String) -> URL
-    private let list: (String) -> [Item]
+    private let rootDirectory: URL
+    private let resolveDirectory: (String) -> URL
+    private let list: (URL) -> [Item]
     private let discoverProjects: (() -> [String])?
     private let queue: DispatchQueue
     private var explicitProjects: [String] = []
     private var watchedProjects: [String] = []
-    private var sources: [String: DispatchSourceFileSystemObject] = [:]
+    /// Each project's resolved directory, cleared by every poll.
+    private var directories: [String: URL] = [:]
+    private var sources: [String: (directory: URL, source: DispatchSourceFileSystemObject)] = [:]
+    /// Watches `rootDirectory` itself, so a project directory created after a failed
+    /// open is picked up at once rather than on the next poll.
+    private var rootSource: DispatchSourceFileSystemObject?
+    private var rootScanPending = false
     private var pendingProjects = Set<String>()
     private var pollTimer: DispatchSourceTimer?
 
-    /// `directory` and `list` take a normalized project path and run on the watcher's queue.
+    /// `directory` takes a normalized project path and returns its directory under
+    /// `root`; `list` reads such a directory. Both run on the watcher's queue.
     init(
         label: String,
+        root: URL,
         directory: @escaping (String) -> URL,
-        list: @escaping (String) -> [Item],
+        list: @escaping (URL) -> [Item],
         discoverProjects: (() -> [String])? = nil
     ) {
-        self.directory = directory
+        rootDirectory = root
+        resolveDirectory = directory
         self.list = list
         self.discoverProjects = discoverProjects
         queue = DispatchQueue(label: label, qos: .utility)
-        queue.async { [weak self] in self?.startTimer() }
+        queue.async { [weak self] in
+            self?.openRootSourceIfNeeded()
+            self?.startTimer()
+        }
     }
 
     deinit {
         pollTimer?.cancel()
-        for source in sources.values {
-            source.cancel()
+        rootSource?.cancel()
+        for entry in sources.values {
+            entry.source.cancel()
         }
+    }
+
+    private func directory(for projectPath: String) -> URL {
+        if let cached = directories[projectPath] { return cached }
+        let resolved = resolveDirectory(projectPath)
+        directories[projectPath] = resolved
+        return resolved
+    }
+
+    private func items(for projectPath: String) -> [Item] {
+        list(directory(for: projectPath))
     }
 
     func setProjects(_ projectPaths: [String]) {
@@ -876,7 +908,7 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
             }
             _ = self.reconcileWatchedProjects()
             self.openSourceIfNeeded(for: normalized)
-            self.publish(self.list(normalized), for: normalized)
+            self.publish(self.items(for: normalized), for: normalized)
         }
     }
 
@@ -895,10 +927,11 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
         }
         let next = combined.sorted()
         let changed = next != watchedProjects
-        for (path, source) in sources where !combined.contains(path) {
-            source.cancel()
+        for (path, entry) in sources where !combined.contains(path) || entry.directory != directory(for: path) {
+            entry.source.cancel()
             sources.removeValue(forKey: path)
         }
+        directories = directories.filter { combined.contains($0.key) }
         watchedProjects = next
         for path in next {
             openSourceIfNeeded(for: path)
@@ -920,6 +953,8 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
         timer.schedule(deadline: .now() + Self.pollInterval, repeating: Self.pollInterval, leeway: .seconds(1))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
+            self.directories.removeAll()
+            self.openRootSourceIfNeeded()
             _ = self.reconcileWatchedProjects()
             self.scanAll()
         }
@@ -927,9 +962,37 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
         pollTimer = timer
     }
 
+    private func openRootSourceIfNeeded() {
+        guard rootSource == nil else { return }
+        let fd = Darwin.open(rootDirectory.path, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: queue
+        )
+        source.setEventHandler { [weak self, weak source] in
+            guard let self else { return }
+            if let flags = source?.data, !flags.isDisjoint(with: [.delete, .rename]) {
+                source?.cancel()
+                self.rootSource = nil
+            }
+            // A project directory came or went: rare, so rescan everything.
+            guard !self.rootScanPending else { return }
+            self.rootScanPending = true
+            self.queue.asyncAfter(deadline: .now() + Self.coalesce) { [weak self] in
+                guard let self else { return }
+                self.rootScanPending = false
+                _ = self.reconcileWatchedProjects()
+                self.scanAll()
+            }
+        }
+        source.setCancelHandler { Darwin.close(fd) }
+        source.resume()
+        rootSource = source
+    }
+
     private func openSourceIfNeeded(for projectPath: String) {
         guard sources[projectPath] == nil else { return }
-        let dir = directory(projectPath)
+        let dir = directory(for: projectPath)
         let fd = Darwin.open(dir.path, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(
@@ -939,13 +1002,15 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
             guard let self else { return }
             if let flags = source?.data, !flags.isDisjoint(with: [.delete, .rename]) {
                 source?.cancel()
-                self.sources.removeValue(forKey: projectPath)
+                if (self.sources[projectPath]?.source as AnyObject?) === (source as AnyObject?) {
+                    self.sources.removeValue(forKey: projectPath)
+                }
             }
             self.scheduleScan(for: projectPath)
         }
         source.setCancelHandler { Darwin.close(fd) }
         source.resume()
-        sources[projectPath] = source
+        sources[projectPath] = (dir, source)
     }
 
     private func scheduleScan(for projectPath: String) {
@@ -953,14 +1018,14 @@ class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
         queue.asyncAfter(deadline: .now() + Self.coalesce) { [weak self] in
             guard let self else { return }
             self.pendingProjects.remove(projectPath)
-            self.publish(self.list(projectPath), for: projectPath)
+            self.publish(self.items(for: projectPath), for: projectPath)
         }
     }
 
     private func scanAll() {
         var next: [String: [Item]] = [:]
         for path in watchedProjects {
-            next[path] = list(path)
+            next[path] = items(for: path)
         }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.itemsByProject != next else { return }
@@ -975,8 +1040,9 @@ final class PCodeTaskWatcher: PCodeProjectFilesWatcher<PCodeTask> {
     init(root: URL? = nil) {
         super.init(
             label: "pcode.task.watcher",
+            root: root ?? PCodeTaskStore.tasksRoot(),
             directory: { PCodeTaskStore.projectDirectory(for: $0, root: root) },
-            list: { PCodeTaskStore.list(projectPath: $0, includeDone: true, root: root) }
+            list: { PCodeTaskStore.list(in: $0, includeDone: true) }
         )
     }
 }
