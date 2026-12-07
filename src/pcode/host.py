@@ -1403,7 +1403,7 @@ class SessionHost:
 
     async def ask_aside(self, question: str, model: str = "") -> dict:
         """Answer `question` beside this conversation without recording an aside."""
-        from pcode.aside import ASIDE_TIMEOUT_SECONDS, SideTarget, split_effort
+        from pcode.aside import ASIDE_TIMEOUT_SECONDS, SideTarget, retire_reply, split_effort
 
         cleaned = question.strip()
         if not cleaned:
@@ -1432,6 +1432,10 @@ class SessionHost:
                 elif getattr(controller, "_pending_failover_model", None) is not None:
                     options = await controller.target_options(SideTarget())
                 reply = await runtime.aside(cleaned, headless=True, **options)
+                try:
+                    answer = reply.answer
+                finally:
+                    retire_reply(reply)
         finally:
             self._host_asides -= 1
         self.active_at = time.monotonic()
@@ -1440,7 +1444,7 @@ class SessionHost:
             "session_id": self.entry.session_id,
             "state": self.entry.state,
             "model": chosen_model or controller.model or self.entry.model,
-            "answer": reply.answer,
+            "answer": answer,
         }
 
     def touch(self, client: _Client) -> None:

@@ -1760,6 +1760,8 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
     from pcode.aside import Aside, SideTarget
     from pcode.claude_sdk.errors import ClaudeHTTPError
     from pcode.host import HostEntry, SessionHost
+    from pcode.live import SideReply
+    from pcode.preferences import save_model_effort
     from pcode.sessions import SavedSession
     from pcode.ui import TerminalOutput
 
@@ -1776,6 +1778,7 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
             ]
         )
     )
+    save_model_effort("antigravity:gemini-4-neon", "high")
 
     async def fail_claude(_messages, _info):
         raise ClaudeHTTPError(
@@ -1788,19 +1791,28 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
     claude_m = FunctionModel(stream_function=fail_claude, model_name="claude-opus-4-6")
     claude_m._pcode_model_spec = "claude:claude-opus-4-6"  # type: ignore[attr-defined]
     side_calls: list[tuple[str, str, str | None]] = []
+    retired_models: list[object] = []
 
     async def ok_agy_side(_messages, _info):
         yield "answered on failover"
 
-    agy_side_m = FunctionModel(stream_function=ok_agy_side, model_name="gemini-4-neon")
-    agy_side_m._pcode_model_spec = "antigravity:gemini-4-neon"  # type: ignore[attr-defined]
+    def make_side_model_obj():
+        m = FunctionModel(stream_function=ok_agy_side, model_name="gemini-4-neon")
+        m._pcode_model_spec = "antigravity:gemini-4-neon"  # type: ignore[attr-defined]
+        m.retire = lambda m=m: retired_models.append(m)  # type: ignore[attr-defined]
+        return m
+
+    created_side_models: list[FunctionModel] = []
 
     def fake_side_model(name: str, effort: str = "", session=None):
         side_calls.append((name, effort, session))
-        return SideModel(name, agy_side_m, {"effort_used": effort} if effort else None)
+        m = make_side_model_obj()
+        created_side_models.append(m)
+        return SideModel(name, m, {"effort_used": effort} if effort else None)
 
+    agy_adopted_m = FunctionModel(stream_function=ok_agy_side, model_name="gemini-4-neon")
     monkeypatch.setattr("pcode.agent.side_model", fake_side_model)
-    monkeypatch.setattr("pcode.agent.create_agent", lambda _m, *_a, **_kw: Agent(agy_side_m))
+    monkeypatch.setattr("pcode.agent.create_agent", lambda _m, *_a, **_kw: Agent(agy_adopted_m))
 
     sessions_root = tmp_path / "sessions"
     saved = SavedSession.create("claude:claude-opus-4-6", tmp_path, sessions_root)
@@ -1812,6 +1824,21 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
     controller.workspace = tmp_path
     controller.session_dir = sessions_root
     controller.runtime = AgentRuntime(Agent(claude_m), saved)
+    # Pre-failover in-memory side thread that ran on the original Claude agent.
+    pre_failover_aside = Aside(
+        "before failover",
+        status="answered",
+        answer="claude answer",
+        conversation=controller.runtime.conversation_id,
+    )
+    pre_failover_aside.reply = SideReply(
+        answer="claude answer",
+        messages=[],
+        conversation_id=controller.runtime.conversation_id,
+        agent=controller.runtime.agent,
+        model=None,
+    )
+    controller.asides.items.append(pre_failover_aside)
 
     async def run():
         in_failover = asyncio.Event()
@@ -1833,52 +1860,106 @@ def test_side_questions_use_failover_model_while_mid_turn_adoption_is_pending(
         )
 
         turn_task = asyncio.create_task(controller.run_turn("benchmark"))
-        await asyncio.wait_for(in_failover.wait(), timeout=5)
-        # Main turn is now running on the failover model, but `runtime.agent` still holds Claude.
-        assert controller.model == "antigravity:gemini-4-neon"
-        assert controller._pending_failover_model is not None
-        assert controller.runtime.agent.model is claude_m
+        try:
+            await asyncio.wait_for(in_failover.wait(), timeout=5)
+            # Main turn is on the failover model, while `runtime.agent` still holds Claude.
+            assert controller.model == "antigravity:gemini-4-neon"
+            assert controller._pending_failover_model is not None
+            assert controller.runtime.agent.model is claude_m
 
-        # 1. Default `/btw` (empty target) resolves the failover model instead of Claude.
-        started = await controller.start_aside("any new findings?")
-        await asyncio.wait_for(controller.asides._tasks[started[0].id], timeout=5)
-        assert started[0].status == "answered"
-        assert started[0].answer == "answered on failover"
+            # 1. Default `/btw` (empty target) resolves the failover model + its saved effort.
+            started = await controller.start_aside("any new findings?")
+            await asyncio.wait_for(controller.asides._tasks[started[0].id], timeout=5)
+            assert started[0].status == "answered"
+            assert started[0].answer == "answered on failover"
+            assert side_calls[0] == (
+                "antigravity:gemini-4-neon",
+                "high",
+                "antigravity:gemini-4-neon",
+            )
 
-        # 2. Explicit `$antigravity:gemini-4-neon` and `+low` also resolve the failover model.
-        opt_explicit = await controller.target_options(SideTarget("antigravity:gemini-4-neon"))
-        assert opt_explicit["model"].model is agy_side_m
-        opt_effort = await controller.target_options(SideTarget("", "low"))
-        assert opt_effort["model"].model is agy_side_m
-        assert side_calls[-1] == ("antigravity:gemini-4-neon", "low", "antigravity:gemini-4-neon")
+            # 2. Explicit `$antigravity:gemini-4-neon` and `+low` also resolve the failover model.
+            opt_explicit = await controller.target_options(SideTarget("antigravity:gemini-4-neon"))
+            assert opt_explicit["model"].model is created_side_models[-1]
+            opt_effort = await controller.target_options(SideTarget("", "low"))
+            assert opt_effort["model"].model is created_side_models[-1]
+            assert side_calls[-1] == (
+                "antigravity:gemini-4-neon",
+                "low",
+                "antigravity:gemini-4-neon",
+            )
 
-        # 3. Restoring a journaled aside during pending failover resolves the failover model.
-        monkeypatch.setattr(
-            controller.runtime, "side_history", lambda _aside_id: asyncio.sleep(0, result=[])
-        )
-        restored = await controller.side_reply(Aside("old question"))
-        assert restored.model is not None
-        assert restored.model.model is agy_side_m
+            # 3. Restoring a journaled aside during pending failover resolves the failover model.
+            monkeypatch.setattr(
+                controller.runtime, "side_history", lambda _aside_id: asyncio.sleep(0, result=[])
+            )
+            restored = await controller.side_reply(Aside("old question"))
+            assert restored.model is not None
+            assert restored.model.model is created_side_models[-1]
 
-        # 4. Headless `ask_host` with no explicit model uses the failover model too.
-        entry = HostEntry(
-            id="h1",
-            pid=os.getpid(),
-            model="claude:claude-opus-4-6",
-            workspace=str(tmp_path),
-            session_id=saved.info.id,
-            state="working",
-        )
-        host = SessionHost(entry, directory=tmp_path / "hosts")
-        host.controller = controller
-        res = await host.ask_aside("status?")
-        assert res["answer"] == "answered on failover"
-        assert res["model"] == "antigravity:gemini-4-neon"
+            # 4. Pre-failover in-memory thread: explicit `$<failover>` escapes the stale agent,
+            #    summarize_thread runs on the failover model and retires its temp reply,
+            #    and a plain follow-up runs on the failover model.
+            assert controller.follow_up_target(
+                pre_failover_aside, SideTarget("antigravity:gemini-4-neon")
+            ) == SideTarget("", "")
 
-        release_turn.set()
-        await asyncio.wait_for(turn_task, timeout=5)
+            sent_summaries: list[str] = []
+
+            async def fake_send_summary(_follows, text: str) -> None:
+                sent_summaries.append(text)
+
+            monkeypatch.setattr(controller, "send_side_summary", fake_send_summary)
+            retired_before_summary = len(retired_models)
+            await controller.summarize_thread(pre_failover_aside, "")
+            assert sent_summaries == ["answered on failover"]
+            assert len(retired_models) == retired_before_summary + 1
+
+            controller.follow_up_aside(pre_failover_aside.thread, "follow up after failover")
+            follow_up = controller.asides.items[-1]
+            await asyncio.wait_for(controller.asides._tasks[follow_up.id], timeout=5)
+            assert follow_up.status == "answered"
+            assert follow_up.answer == "answered on failover"
+
+            # 5. Bare `/rename` mid-turn uses the failover model and retires its reply.
+            retired_before_rename = len(retired_models)
+            await controller._suggest_name(saved)
+            assert saved.info.name == "answered on failover"
+            assert len(retired_models) == retired_before_rename + 1
+
+            # 6. Headless `ask_host` with no explicit model uses the failover model and retires it.
+            retired_before_host = len(retired_models)
+            entry = HostEntry(
+                id="h1",
+                pid=os.getpid(),
+                model="claude:claude-opus-4-6",
+                workspace=str(tmp_path),
+                session_id=saved.info.id,
+                state="working",
+            )
+            host = SessionHost(entry, directory=tmp_path / "hosts")
+            host.controller = controller
+            res = await host.ask_aside("status?")
+            assert res["answer"] == "answered on failover"
+            assert res["model"] == "antigravity:gemini-4-neon"
+            assert len(retired_models) == retired_before_host + 1
+
+            # 7. Toggling thinking while adoption is pending leaves the stale agent untouched.
+            pre_settings = controller.runtime.agent.model_settings
+            controller.set_thinking("scrollback")
+            assert controller.activity.thinking_mode == "scrollback"
+            assert controller.runtime.agent.model_settings is pre_settings
+        finally:
+            release_turn.set()
+            await asyncio.wait_for(turn_task, timeout=5)
+            await controller.side_records_settled()
+            await controller.asides.close()
+            if controller.naming_task is not None and not controller.naming_task.done():
+                controller.naming_task.cancel()
+                await asyncio.gather(controller.naming_task, return_exceptions=True)
+
         assert controller._pending_failover_model is None
-        assert controller.runtime.agent.model is agy_side_m
+        assert controller.runtime.agent.model is agy_adopted_m
 
     asyncio.run(run())
 
@@ -1890,8 +1971,8 @@ def test_check_effort_ignores_stale_agent_model_while_failover_is_pending(monkey
 
     app, _ = _make_app("claude:claude-opus-4-6")
     controller = app.controller
-    # Simulate a pre-failover agent whose resolved model does NOT support effort,
-    # while mid-turn failover has already moved `controller.model` to a model that does.
+    # Simulate a pre-failover agent whose resolved model disagrees with the failover model's
+    # effort capability while adoption is pending.
     controller.runtime = SimpleNamespace(
         agent=SimpleNamespace(model=SimpleNamespace(supports_effort=False))
     )
@@ -1904,10 +1985,23 @@ def test_check_effort_ignores_stale_agent_model_while_failover_is_pending(monkey
     )
     seen: list[tuple[str, object]] = []
 
-    def fake_effort_setting(name: str, resolved=None):
+    def fake_effort_setting_accept(name: str, resolved=None):
         seen.append((name, resolved))
         return "openai_reasoning_effort" if resolved is None else None
 
-    monkeypatch.setattr("pcode.controller.effort_setting", fake_effort_setting)
+    monkeypatch.setattr("pcode.controller.effort_setting", fake_effort_setting_accept)
     controller.check_effort(SideTarget("", "low"))
+    assert seen == [("openai-codex:gpt-5.4", None)]
+
+    # And in reverse: a stale agent that *did* support effort must not mask a failover model
+    # whose name does not support effort.
+    seen.clear()
+
+    def fake_effort_setting_reject(name: str, resolved=None):
+        seen.append((name, resolved))
+        return None if resolved is None else "anthropic_thinking"
+
+    monkeypatch.setattr("pcode.controller.effort_setting", fake_effort_setting_reject)
+    with pytest.raises(ValueError, match="openai-codex:gpt-5.4"):
+        controller.check_effort(SideTarget("", "low"))
     assert seen == [("openai-codex:gpt-5.4", None)]
