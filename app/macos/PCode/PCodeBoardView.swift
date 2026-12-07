@@ -70,11 +70,12 @@ struct PCodeBoardView: View {
                     let padding: CGFloat = 12
                     let spacing: CGFloat = 10
                     let minColWidth: CGFloat = 172
-                    let minTotalWidth: CGFloat = 5 * minColWidth + 4 * spacing + 2 * padding
+                    let count = CGFloat(PCodeTaskColumn.allCases.count)
+                    let minTotalWidth: CGFloat = count * minColWidth + (count - 1) * spacing + 2 * padding
                     let needsScroll = proxy.size.width < minTotalWidth
                     let columnWidth: CGFloat = needsScroll
                         ? 210
-                        : max(minColWidth, (proxy.size.width - 2 * padding - 4 * spacing) / 5)
+                        : max(minColWidth, (proxy.size.width - 2 * padding - (count - 1) * spacing) / count)
 
                     ScrollView(needsScroll ? .horizontal : [], showsIndicators: true) {
                         HStack(alignment: .top, spacing: spacing) {
