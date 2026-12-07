@@ -72,6 +72,7 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
         "ponytail (bundled): off by default (/extensions on ponytail)",
         "reflect (bundled): /reflect",
         "sandbox (bundled): 1 tool, 2 hooks, /allow-writes",
+        "schedules (bundled): 4 tools",
         "session_history (bundled): 2 tools",
         "tasks (bundled): 1 tool",
         "web_research (bundled): 2 tools",

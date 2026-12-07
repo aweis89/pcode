@@ -421,7 +421,8 @@ struct PCodePeekRevealOverlay: NSViewRepresentable {
         let cardWidth = min(PCodePeekOverlay.cardMaxWidth, max(0, effectiveDetailWidth - 24))
         let leading = min(8, mainWidth)
         let trailing = max(0, mainWidth - leading - cardWidth)
-        return EdgeInsets(top: 14, leading: leading, bottom: 14, trailing: trailing)
+        let vertical = PCodePeekOverlay.cardVerticalInset
+        return EdgeInsets(top: vertical, leading: leading, bottom: vertical, trailing: trailing)
     }
 
     /// Even-odd `CGPath` covering `outer` minus a rounded `inner` cutout. Keeps the corner radius

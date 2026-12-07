@@ -2670,7 +2670,7 @@ def test_spawned_host_inherits_the_terminal_environment_and_its_own_session(host
     # `-P`: a file in the workspace must not shadow a module the host imports.
     assert argv[:4] == [sys.executable, "-P", "-m", "pcode.host"]
     assert "--no-worktree" in argv and identity in argv
-    assert log.parent == host_dir
+    assert log == host_dir / "logs" / f"{identity}.log"
 
 
 def test_spawned_host_leaves_out_the_app_panes_terminal_env(host_dir, tmp_path):
@@ -2954,7 +2954,8 @@ def test_restart_entry_reports_a_successor_that_never_started(tmp_path, host_dir
             def restart(interrupt=False, original=original, log=log):
                 answer = original(interrupt)
                 if log:  # Spawned, but its new code never got as far as its entry.
-                    (host_dir / f"{answer['id']}.log").touch()
+                    (host_dir / "logs").mkdir(exist_ok=True)
+                    (host_dir / "logs" / f"{answer['id']}.log").touch()
                 return answer
 
             host.restart = restart
@@ -3006,7 +3007,7 @@ def test_a_real_host_restarts_into_a_successor_on_the_same_session(tmp_path, hos
         while not (new := next((e for e in list_hosts() if e.id == successor), None)) or (
             new.state != "idle"
         ):
-            assert time.monotonic() < deadline, (host_dir / f"{successor}.log").read_text()
+            assert time.monotonic() < deadline, (host_dir / "logs" / f"{successor}.log").read_text()
             time.sleep(0.2)
         assert new.session_id == session_id and not new.forked_from
         assert "restarted as" in log.read_text()
@@ -4322,3 +4323,37 @@ def test_a_forks_draft_is_read_from_the_resumed_session_only_while_starting():
     controller.startup_pending = True
     assert SessionHost.attach(host, client)["draft"] == "hang here"
     assert SessionHost.attach(host, client)["draft"] == ""
+
+
+def test_prune_host_logs_moves_legacy_logs_and_drops_old_dead_ones(tmp_path):
+    from pcode.host_protocol import HOST_LOG_KEEP_SECONDS, host_log_path, prune_host_logs
+
+    now = time.time()
+    old = now - HOST_LOG_KEEP_SECONDS - 60
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    for name, mtime in (("aaaa0001", old), ("aaaa0002", now), ("aaaa0003", old)):
+        path = tmp_path / f"{name}.log"  # Left beside the status files by older code.
+        path.write_text("x")
+        os.utime(path, (mtime, mtime))
+    (tmp_path / "aaaa0003.json").write_text("{}")  # Still a live host.
+    stale = logs / "bbbb0001.log"
+    stale.write_text("x")
+    os.utime(stale, (old, old))
+    (tmp_path / "spare").mkdir()
+    (tmp_path / "notes.log").write_text("x")  # Not a host log: left alone.
+
+    prune_host_logs(tmp_path, now=now)
+
+    # A live host's log stays where its entry says it is.
+    assert [p.name for p in tmp_path.glob("????????.log")] == ["aaaa0003.log"]
+    assert sorted(p.name for p in logs.glob("*.log")) == ["aaaa0002.log"]
+    assert (tmp_path / "notes.log").exists()
+    assert host_log_path("aaaa0002", tmp_path) == logs / "aaaa0002.log"
+
+    # Throttled: a second call within the hour does nothing.
+    (tmp_path / "cccc0001.log").write_text("x")
+    prune_host_logs(tmp_path, now=now + 60)
+    assert (tmp_path / "cccc0001.log").exists()
+    prune_host_logs(tmp_path, now=now + 3700)
+    assert not (tmp_path / "cccc0001.log").exists()

@@ -506,17 +506,31 @@ SETTINGS = {
     "email_max_inputs": Setting(
         "100", positive_integer=True, description="Emails waiting across every session"
     ),
-    # Defaults mirror claude_sdk.session_pool.MAX_IDLE_SESSIONS and IDLE_SECONDS.
+    # Defaults mirror claude_sdk.session_pool.MAX_IDLE_SESSIONS, MAX_IDLE_TOTAL
+    # and IDLE_SECONDS.
     "claude_idle_processes": Setting(
         "1",
         whole_number=True,
         description="claude: models: finished Claude Code processes kept warm (~120 MB each); "
         "0 stops each after its turn",
     ),
+    "claude_idle_total": Setting(
+        "3",
+        whole_number=True,
+        description="claude: models: finished Claude Code processes kept warm across every "
+        "session on this machine, oldest stopped first",
+    ),
     "claude_idle_minutes": Setting(
         "10",
         positive_integer=True,
         description="claude: models: minutes a finished Claude Code process is kept warm",
+    ),
+    # Default mirrors antigravity.MAIN_IDLE_SECONDS.
+    "antigravity_idle_minutes": Setting(
+        "10",
+        positive_integer=True,
+        description="antigravity: models: minutes a session's idle agy process is kept "
+        "(~150 MB); background work keeps it longer",
     ),
     "claude_rate_limit_notices": Setting(
         "on",
@@ -1000,6 +1014,7 @@ USER_ONLY = frozenset(
         "conductor_effort",
         "conductor_profile",
         "default_projects_dir",
+        "claude_idle_total",  # machine-wide, so one repository would set it for all
         *(key for key in SETTINGS if key.startswith("email_")),
     }
 )

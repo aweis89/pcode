@@ -7,10 +7,12 @@ import weakref
 from contextlib import suppress
 from dataclasses import dataclass
 
+from pcode.claude_sdk import idle_ledger
 from pcode.claude_sdk.errors import ClaudeProcessError, ClaudeStartError
 from pcode.claude_sdk.messages import _blocks, _result_ids, _tool_use_ids, replay
 from pcode.claude_sdk.resume import ForkPoint, ResumeIndex
 from pcode.claude_sdk.session import ClaudeSession, SessionConfig, _Diverged
+from pcode.memory_pressure import CHECK_SECONDS, memory_low
 
 logger = logging.getLogger(__name__)
 
@@ -20,14 +22,16 @@ logger = logging.getLogger(__name__)
 # soon; one is enough for the next turn to continue on. A parked one belongs to a
 # run still executing its tools (often a parent waiting on delegations), so it is
 # never capped, only expired, and later. Under memory pressure none are kept.
-# The first two are defaults for `claude_idle_processes` / `claude_idle_minutes`.
+# Every session has its own pool, so finished ones are also capped across the
+# machine (`idle_ledger`), oldest first.
+# The first three are defaults for `claude_idle_processes`, `claude_idle_total`
+# and `claude_idle_minutes`.
 MAX_IDLE_SESSIONS = 1
+MAX_IDLE_TOTAL = 3
 IDLE_SECONDS = 10 * 60
 PARKED_SECONDS = 30 * 60
-# How often idle processes are checked against memory pressure, and what counts:
-# less than this share of physical memory available.
-PRESSURE_CHECK_SECONDS = 60.0
-LOW_MEMORY_FRACTION = 0.10
+# How often idle processes are checked against memory pressure.
+PRESSURE_CHECK_SECONDS = CHECK_SECONDS
 
 
 @dataclass
@@ -67,6 +71,7 @@ class SessionPool:
             for session in sorted(self.sessions, key=lambda s: s.last_used, reverse=True):
                 if session.accepts(config, messages, chain):
                     session.busy = True
+                    idle_ledger.unmark(_key(session))
                     route, point, start = "live", None, len(session.chain)
                     break
             else:
@@ -140,6 +145,8 @@ class SessionPool:
         session.last_used = time.monotonic()
         if not ok:
             session.dead = True
+        # Short of memory, even a parked one goes: the next request forks, and
+        # the tool results then arrive structured at the fork point.
         low = memory_low()
         for stale in [s for s in self.sessions if not s.busy and (s.dead or low)]:
             self._drop(stale)
@@ -149,7 +156,20 @@ class SessionPool:
         )
         for stale in finished[: max(0, len(finished) - _idle_limit())]:
             self._drop(stale)
+        self._share()
         self._schedule_expiry()
+
+    def _share(self) -> None:
+        """Mark finished idle sessions machine-wide and stop ours that are over budget."""
+        finished = {_key(s): s for s in self.sessions if not (s.busy or s.dead or s.open_tool_ids)}
+        if not finished:
+            return
+        offset = time.time() - time.monotonic()
+        for key, session in finished.items():
+            idle_ledger.mark(key, session.last_used + offset)
+        for key in idle_ledger.over_budget(_total_limit()):
+            if session := finished.get(key):
+                self._drop(session)
 
     @staticmethod
     def _deadline(session: ClaudeSession) -> float:
@@ -170,14 +190,16 @@ class SessionPool:
         now = time.monotonic()
         low = memory_low()
         for session in [
-            s for s in self.sessions if not s.busy and (low or self._deadline(s) <= now)
+            s for s in self.sessions if not s.busy and (low or s.dead or self._deadline(s) <= now)
         ]:
             self._drop(session)
+        self._share()
         self._schedule_expiry()
 
     def _drop(self, session: ClaudeSession) -> None:
         with suppress(ValueError):
             self.sessions.remove(session)
+        idle_ledger.unmark(_key(session))
         task = asyncio.get_running_loop().create_task(session.close())
         self._closing.add(task)
         task.add_done_callback(self._closing.discard)
@@ -200,24 +222,19 @@ def _preference(key: str) -> int | None:
     return int(value) if value.isdecimal() else None
 
 
-def memory_low() -> bool:
-    """Whether the machine is short of memory, so no idle process is worth keeping.
-
-    Dropping one costs the next request a warm fork, even mid-round: the tool
-    results then arrive structured at the fork point.
-    """
-    try:
-        import psutil
-
-        memory = psutil.virtual_memory()
-    except Exception:
-        return False
-    return memory.available < memory.total * LOW_MEMORY_FRACTION
-
-
 def _idle_limit() -> int:
     value = _preference("claude_idle_processes")
     return MAX_IDLE_SESSIONS if value is None else value
+
+
+def _total_limit() -> int:
+    value = _preference("claude_idle_total")
+    return MAX_IDLE_TOTAL if value is None else value
+
+
+def _key(session: ClaudeSession) -> str:
+    """The session's name in `idle_ledger`, unique within this process while it lives."""
+    return f"{id(session):x}"
 
 
 def _idle_seconds() -> float:

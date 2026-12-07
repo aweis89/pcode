@@ -183,12 +183,22 @@ def no_first_event_timeout(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def plenty_of_memory(monkeypatch):
+    """A busy test machine must not make pools stop idle processes (`agy`) after each turn."""
+    from pcode import memory_pressure
+
+    monkeypatch.setattr(memory_pressure, "memory_low", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def isolated_preferences(monkeypatch, tmp_path, request):
     """Tests must neither consume nor overwrite the user's saved defaults."""
     monkeypatch.delenv("PCODE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("PCODE_CODEX_CREDENTIALS_FILE", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    # Set in every hosted session; inherited, it points tests at the live hosts.
+    monkeypatch.delenv("PCODE_HOST_DIR", raising=False)
     monkeypatch.delenv("PCODE_USAGE_LEDGER", raising=False)
     monkeypatch.delenv("PCODE_MCP_CONFIG", raising=False)
     # A suite started from inside a profiled pcode session inherits its profile.

@@ -568,8 +568,9 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         liveHostTarget(forSessionID: sessionID, hostID: hostID, in: directory, isAlive: isAlive)?.socketPath
     }
 
-    /// Last meaningful lines of a host's log file (`hosts/<hostID>.log`), for the
-    /// startup failure card when a host crashes before opening its socket.
+    /// Last meaningful lines of a host's log file (`hosts/logs/<hostID>.log`, or
+    /// `hosts/<hostID>.log` from older pcode), for the startup failure card when a
+    /// host crashes before opening its socket.
     static func hostLogTail(
         hostID: String?,
         in directory: URL = hostRoot,
@@ -577,9 +578,14 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         maxChars: Int = 240
     ) -> String? {
         guard let hostID, PCode.valid(hostID, length: 1...64) else { return nil }
-        let path = directory.appendingPathComponent("\(hostID).log").path
-        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return nil }
+        let candidates = [
+            directory.appendingPathComponent("logs/\(hostID).log").path,
+            directory.appendingPathComponent("\(hostID).log").path,
+        ]
+        guard let fd = candidates.lazy
+            .map({ Darwin.open($0, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) })
+            .first(where: { $0 >= 0 })
+        else { return nil }
         defer { Darwin.close(fd) }
 
         var st = stat()
@@ -2534,8 +2540,10 @@ final class PCodeWorkspace: ObservableObject {
 
     /// `defaults write <app id> PCodeHibernateMinutes -float <n>`: how long a
     /// pane may sit idle out of sight before its pcode is stopped (0: never).
+    /// Short because a host and its `claude` children hold 400 MB or more, and
+    /// waking one forks from the spare in about 0.1 s.
     static var hibernateMinutes: Double {
-        UserDefaults.standard.object(forKey: "PCodeHibernateMinutes") as? Double ?? 10
+        UserDefaults.standard.object(forKey: "PCodeHibernateMinutes") as? Double ?? 5
     }
 
     /// `defaults write <app id> PCodeLazyRestore -bool false` starts every
@@ -3166,6 +3174,12 @@ final class PCodeWorkspace: ObservableObject {
                 self?.dismissConductor()
             }
         }
+        // The docked card stays mounted off-screen while hidden; hold focus requests until
+        // it is showing (or popped out) rather than focusing an invisible composer.
+        session.canTakeFocus = { [weak self] in
+            guard let self else { return false }
+            return MainActor.assumeIsolated { self.showingConductor || self.isConductorPoppedOut }
+        }
         session.onEscape = { [weak self] in
             guard let self else { return false }
             return MainActor.assumeIsolated {
@@ -3344,6 +3358,7 @@ final class PCodeWorkspace: ObservableObject {
     func dismissConductor() {
         guard showingConductor else { return }
         let wasConductorFocused = isConductorFocused
+        let conductorResponder = wasConductorFocused ? window?.firstResponder : nil
         showingConductor = false
         let previous = conductorPreviousResponder
         conductorPreviousResponder = nil
@@ -3370,6 +3385,13 @@ final class PCodeWorkspace: ObservableObject {
         }
         if showingSessionPane {
             selectedPane?.focusInput()
+        }
+        // The docked card stays mounted off-screen while hidden, so never leave typing
+        // going into its invisible composer.
+        if let window, let responder = window.firstResponder,
+           responder === conductorResponder || conductorPane?.ownsFocus(responder) == true
+        {
+            window.makeFirstResponder(nil)
         }
     }
 
@@ -7857,6 +7879,11 @@ final class PCodeWorkspace: ObservableObject {
                 }
                 return
             }
+            // Likewise an open inspector hidden behind `/btw`: ⌘I brings it back.
+            if pane.inspectorState.isOpen, pane.composer?.btwDrawer.isOpen == true {
+                pane.inspectorState.reveal()
+                return
+            }
             pane.inspectorState.toggle()
         }
     }
@@ -8671,10 +8698,12 @@ struct PCodeWorkspaceView: View {
             let conductorUseOverlay = PCodeConductorLayout.shouldUseOverlay(totalWidth: totalWidth)
             let conductorIsSplit = conductorVisible && !conductorUseOverlay
             let conductorIsOverlay = conductorVisible && conductorUseOverlay
+            // Size and style the card from the layout mode alone (not ANDed with visibility),
+            // so a closing overlay card keeps its width and shadow while it slides out.
             let conductorCardWidth = PCodeConductorLayout.cardWidth(
                 in: totalWidth,
                 fraction: workspace.conductorWidthFraction,
-                isOverlay: conductorIsOverlay
+                isOverlay: conductorUseOverlay
             )
 
             ZStack(alignment: .trailing) {
@@ -8768,7 +8797,7 @@ struct PCodeWorkspaceView: View {
                     workspace: workspace,
                     totalWidth: totalWidth,
                     cardWidth: conductorCardWidth,
-                    isOverlay: conductorIsOverlay
+                    isOverlay: conductorUseOverlay
                 )
 
                 PCodeUsageCardHost(
@@ -9617,7 +9646,9 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 onToggle: { workspace.toggleCollapsed(group.path) },
                 onOpenConductor: { workspace.openConductor(forProject: group.path) },
                 onNewSession: { workspace.newSession(directory: group.path) },
-                onSearch: { workspace.beginSessionSearch(projectPath: group.path) }
+                onNewSchedule: { workspace.presentNewSchedule(projectPath: group.path) },
+                onSearch: { workspace.beginSessionSearch(projectPath: group.path) },
+                folderMenu: folderMenu
             )
             .padding(.horizontal, 4)
             .opacity(folderDrag.dragging?.path == group.path ? 0.45 : 1)
@@ -10558,8 +10589,8 @@ private struct PCodeInactiveFoldersLine: View {
 }
 
 /// A project folder header in the sidebar: disclosure chevron, name, live status dots,
-/// unread count, and hover Conductor / + buttons.
-private struct PCodeFolderHeader: View {
+/// unread count, and hover search / Conductor / + / … buttons.
+private struct PCodeFolderHeader<FolderMenu: View>: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
     let isCollapsed: Bool
@@ -10569,8 +10600,15 @@ private struct PCodeFolderHeader: View {
     let onToggle: () -> Void
     let onOpenConductor: () -> Void
     let onNewSession: () -> Void
+    let onNewSchedule: () -> Void
     let onSearch: () -> Void
+    @ViewBuilder var folderMenu: () -> FolderMenu
     @State private var hovering = false
+    /// Kept mounted until both the pointer leaves and any open … menu closes, so
+    /// opening the menu never tears down its own SwiftUI `Menu` anchor.
+    @State private var hoverControlsMounted = false
+    @State private var hoverControlsWidth: CGFloat = 0
+    @State private var trailingSlotWidth: CGFloat = 18
     /// The SF Symbol of the hover button under the pointer.
     @State private var hoveredButton: String?
 
@@ -10579,39 +10617,98 @@ private struct PCodeFolderHeader: View {
         return profileStore.tag(forProject: group.path)
     }
 
+    private func hoverChanged(_ inside: Bool) {
+        hovering = inside
+        if inside {
+            _ = PCodeMenuTracking.shared
+            hoverControlsMounted = true
+            return
+        }
+        hoveredButton = nil
+        // An open … menu takes hover from the header; tear down only once it closes.
+        PCodeMenuTracking.shared.whenNoMenuOpen { [$hovering, $hoverControlsMounted, $hoverControlsWidth] in
+            if !$hovering.wrappedValue {
+                $hoverControlsMounted.wrappedValue = false
+                $hoverControlsWidth.wrappedValue = 0
+            }
+        }
+    }
+
+    private var effectiveHoverControlsWidth: CGFloat {
+        hoverControlsWidth > 0 ? hoverControlsWidth : 78
+    }
+
+    @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat) -> some View {
+        // The trailing status/unread slots sit outside the masked label; only fade the
+        // portion of the hover overlay that actually reaches over `labelContent`.
+        let overlapWidth = max(0, effectiveHoverControlsWidth - trailingSlotWidth - 5)
+        if let stops = PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: contentWidth,
+            overlayWidth: overlapWidth,
+            fadeWidth: PCodeSidebarRowLayout.rootHoverFadeWidth
+        ) {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: stops.fadeStart),
+                    .init(color: .clear, location: stops.fadeEnd),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        } else {
+            Color.black
+        }
+    }
+
     var body: some View {
+        let labelContent = HStack(spacing: 5) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                .frame(width: 10)
+            Image(systemName: isCollapsed ? "folder" : "folder.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text(group.name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let profileName = nonDefaultProfileName {
+                Text(profileName)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(0.08))
+                    )
+                    .help("Profile: \(profileName)")
+            }
+            Spacer(minLength: 4)
+        }
+
         HStack(spacing: 5) {
             // Use `onTapGesture` rather than a plain `Button` so dragging anywhere on the
             // folder header immediately begins `.onDrag` instead of being swallowed by a
-            // button press-tracking gesture.
-            HStack(spacing: 5) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                    .frame(width: 10)
-                Image(systemName: isCollapsed ? "folder" : "folder.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text(group.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let profileName = nonDefaultProfileName {
-                    Text(profileName)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color.primary.opacity(0.08))
-                        )
-                        .help("Profile: \(profileName)")
+            // button press-tracking gesture. Keep the tap/accessibility wrapper and the
+            // trailing `PCodeRunningDot` outside the hover `.mask` branch so hovering never
+            // recreates `NSViewRepresentable` or masks a 30fps `CABasicAnimation`.
+            Group {
+                if hovering {
+                    labelContent.mask {
+                        GeometryReader { proxy in
+                            hoverFadeGradient(contentWidth: proxy.size.width)
+                        }
+                    }
+                } else {
+                    labelContent
                 }
-                Spacer(minLength: 4)
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: onToggle)
@@ -10624,58 +10721,100 @@ private struct PCodeFolderHeader: View {
             .accessibilityAction(named: Text("Search sessions in \(group.name)"), onSearch)
             .accessibilityAction(named: Text("Open Conductor for \(group.name)"), onOpenConductor)
             .accessibilityAction(named: Text("New session in \(group.name)"), onNewSession)
+            .accessibilityAction(named: Text("New schedule in \(group.name)"), onNewSchedule)
 
-            if group.hasRunning || group.hasWaiting || group.hasFailed {
-                HStack(spacing: 4) {
-                    if group.hasRunning {
-                        PCodeRunningDot().frame(width: 12, height: 12)
-                    }
-                    if group.hasWaiting {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                            .help("Waiting for your input")
-                            .accessibilityLabel("Waiting for input")
-                    }
-                    if group.hasFailed {
-                        Circle()
-                            .fill(Color.red)
-                            .frame(width: 6, height: 6)
-                            .help("Failed or incomplete turn")
-                            .accessibilityLabel("Failed or incomplete turn")
+            HStack(spacing: 5) {
+                if group.hasRunning || group.hasWaiting || group.hasFailed {
+                    HStack(spacing: 4) {
+                        if group.hasRunning {
+                            PCodeRunningDot().frame(width: 12, height: 12)
+                        }
+                        if group.hasWaiting {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 6, height: 6)
+                                .help("Waiting for your input")
+                                .accessibilityLabel("Waiting for input")
+                        }
+                        if group.hasFailed {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 6, height: 6)
+                                .help("Failed or incomplete turn")
+                                .accessibilityLabel("Failed or incomplete turn")
+                        }
                     }
                 }
-                .opacity(hovering ? 0 : 1)
-            }
 
-            // Unread pill stays in flow so the folder name keeps full width when unhovered.
-            PCodeUnreadCountPill(count: unreadCount)
-                .help(PCodeUnread.countDescription(unreadCount))
-                .opacity(hovering ? 0 : 1)
-                .frame(minWidth: 18, alignment: .trailing)
+                // Unread pill stays in flow so the folder name keeps full width when unhovered.
+                PCodeUnreadCountPill(count: unreadCount)
+                    .help(PCodeUnread.countDescription(unreadCount))
+                    .frame(minWidth: 18, alignment: .trailing)
+            }
+            .opacity(hovering ? 0 : 1)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                if abs(width - trailingSlotWidth) > 0.5 {
+                    trailingSlotWidth = width
+                }
+            }
         }
-        // Mount hover buttons only while hovered so each folder doesn't add three
-        // focusable AppKit button/focus-ring views at rest. Because they live in a trailing
-        // overlay, hovering never shifts the header layout; VoiceOver still sees all three
-        // actions via `.accessibilityAction(named:)` above.
+        // Mount hover controls only while hovered (and while their … menu is open) so each
+        // folder doesn't add focusable AppKit button/menu views at rest. Because they live
+        // in a trailing overlay, hovering never shifts the header layout; VoiceOver still
+        // sees the key actions via `.accessibilityAction(named:)` above.
         .overlay(alignment: .trailing) {
-            if hovering {
+            if hoverControlsMounted {
                 HStack(spacing: 2) {
                     hoverButton("magnifyingglass", size: 10.5, help: "Search sessions in \(group.name)", action: onSearch)
                     hoverButton(
                         PCodeConductor.systemImage, size: 10.5,
                         help: "Open Conductor for \(group.name)", action: onOpenConductor)
                     hoverButton("plus", size: 11, help: "New session in \(group.name)", action: onNewSession)
+                    hoverMenuButton
                 }
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(key: PCodeHoverOverlayWidthKey.self, value: proxy.size.width)
+                    }
+                )
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+            }
+        }
+        .onPreferenceChange(PCodeHoverOverlayWidthKey.self) { width in
+            if abs(width - hoverControlsWidth) > 0.5 {
+                hoverControlsWidth = width
             }
         }
         .textCase(nil)
         .padding(.vertical, compact ? 2.5 : 4)
         .contentShape(Rectangle())
-        .onHover { inside in
-            hovering = inside
-            if !inside { hoveredButton = nil }
+        .onHover(perform: hoverChanged)
+    }
+
+    private var hoverMenuButton: some View {
+        let hovered = hoveredButton == "ellipsis"
+        return Menu {
+            folderMenu()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(hovered ? Color.primary.opacity(0.95) : Color.secondary)
+                .frame(width: 18, height: 18)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(hovered ? 0.12 : 0))
+                )
+                .contentShape(Rectangle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { inside in
+            if inside { hoveredButton = "ellipsis" } else if hoveredButton == "ellipsis" { hoveredButton = nil }
+        }
+        .help("More actions for \(group.name)")
+        .accessibilityLabel("More actions for \(group.name)")
     }
 
     private func hoverButton(

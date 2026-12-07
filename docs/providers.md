@@ -268,7 +268,9 @@ writes it to the cache again.
   The first costs about 300 MB and each further one about 110–135 MB. After a turn
   ends, each session keeps its process for ten minutes so the next turn starts
   immediately (`claude_idle_processes` and `claude_idle_minutes`; `0` processes
-  stops each one when its turn ends). A process waiting on tool results, such as
+  stops each one when its turn ends). Across all your open sessions, at most
+  three finished processes are kept (`claude_idle_total`); past that, the one
+  idle longest stops within a minute. A process waiting on tool results, such as
   a parent waiting for delegated tasks, is kept up to thirty minutes. When less
   than a tenth of the machine's memory is free, pcode stops idle processes within
   a minute. All of them stop when pcode exits.
@@ -380,7 +382,11 @@ consequences:
   waits for your go-ahead; leaving plan mode in pcode switches it back.
 
 Conversations carry over: each session keeps one `agy` process, a follow-up
-continues it, and `--continue` reopens the same Antigravity session. After a
+continues it, and `--continue` reopens the same Antigravity session. An `agy`
+process left idle for ten minutes (`antigravity_idle_minutes`), or sooner when
+memory runs short, is stopped (it holds about 150 MB). It isn't stopped while
+background work such as a sub-agent is still running. The next turn resumes
+the same session in a new process. After a
 rewind, a branch in `/tree`, or a switch from another model, the conversation
 is replayed to a new Antigravity session once, as text, since the old one
 remembers turns your history no longer has. Interrupting a turn cancels it in

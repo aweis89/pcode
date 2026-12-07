@@ -846,6 +846,7 @@ struct PCodeTaskModelPill: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary.opacity(0.65))
                             .lineLimit(1)
+                            .fixedSize()
                     }
                     Text(parts.name.isEmpty ? "Default model" : parts.name)
                         .font(.system(size: 11, weight: .medium))
@@ -856,6 +857,7 @@ struct PCodeTaskModelPill: View {
                         Text("default")
                             .font(.system(size: 10))
                             .foregroundStyle(.tertiary)
+                            .fixedSize()
                     }
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8, weight: .semibold))
@@ -879,7 +881,7 @@ struct PCodeTaskModelPill: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
-        .fixedSize(horizontal: showsProvider, vertical: false)
+        .fixedSize(horizontal: false, vertical: true)
         .pickerPopover(picker, dismiss: dismiss) { picker in
             PCodeNativePickerView(
                 picker: picker, title: "Model", icon: "cpu", shortcut: nil,
@@ -961,15 +963,36 @@ struct PCodeTaskEffortPill: View {
         return level.lowercased() == "default" ? "Effort" : level
     }
 
+    private var helpText: String {
+        if effort.isEmpty {
+            return "Start with this model's saved thinking effort; click to choose one"
+        }
+        if effort.lowercased() == "default" {
+            return "Start with this model's provider default thinking effort"
+        }
+        return "Start with \(label) thinking effort"
+    }
+
+    static func showsPill(effectiveModel: String, effort: String) -> Bool {
+        PCodeSessionSeed.supportsEffort(model: effectiveModel) || !effort.isEmpty
+    }
+
+    static func effortAfterModelChange(currentEffort: String, resolvedModel: String) -> String {
+        if !resolvedModel.isEmpty, !PCodeSessionSeed.supportsEffort(model: resolvedModel) {
+            return ""
+        }
+        return currentEffort
+    }
+
     var body: some View {
         // Not a Group: an empty Group never appears, so it would never re-resolve.
         HStack(spacing: 0) {
-            if PCodeSessionSeed.supportsEffort(model: effectiveModel) {
+            if Self.showsPill(effectiveModel: effectiveModel, effort: effort) {
                 pill
             }
         }
-        .onAppear(perform: resolve)
-        .onChange(of: model) { _, _ in resolve() }
+        .onAppear { resolve(clearingUnsupported: false) }
+        .onChange(of: model) { _, _ in resolve(clearingUnsupported: true) }
     }
 
     private var pill: some View {
@@ -998,9 +1021,7 @@ struct PCodeTaskEffortPill: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(effort.isEmpty
-                ? "Start with this model's saved thinking effort; click to choose one for this task"
-                : "Start with \(label) thinking effort (this session only)")
+            .help(helpText)
             .popover(isPresented: $shown, arrowEdge: .top) {
                 PCodeEffortPopover(
                     activeEffort: effort.isEmpty ? inherited : effort,
@@ -1037,14 +1058,16 @@ struct PCodeTaskEffortPill: View {
         return (resolved, PCodeTask.efforts.contains(saved) ? saved : "default")
     }
 
-    private func resolve() {
+    private func resolve(clearingUnsupported: Bool) {
         let resolved = Self.resolve(model: model, projectPath: projectPath)
         effectiveModel = resolved.model
         inherited = resolved.inherited
-        // A level picked for a model without effort control would linger unseen in the file.
-        // An unknown model (no default saved yet) is not evidence either way.
-        if !resolved.model.isEmpty, !PCodeSessionSeed.supportsEffort(model: resolved.model), !effort.isEmpty {
-            effort = ""
+        // Clear effort only when the user switches models to one without effort control,
+        // never on initial appear (so an existing effort on an unqualified/unlisted model
+        // stays intact and does not mark an edit sheet dirty before any user action).
+        if clearingUnsupported {
+            let next = Self.effortAfterModelChange(currentEffort: effort, resolvedModel: resolved.model)
+            if next != effort { effort = next }
         }
     }
 }

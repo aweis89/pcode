@@ -723,6 +723,10 @@ class ToolBridge:
         for task in list(self._calls):
             task.cancel()
 
+    def busy(self) -> bool:
+        """Whether a bridged call (a delegation, a browser action) is still running."""
+        return bool(self._calls)
+
     async def drained(self) -> None:
         """Wait for cancelled calls to finish unwinding (worker cleanup included)."""
         if self._calls:

@@ -1196,9 +1196,9 @@ struct PCodeNativeSessionPaneContent: View {
             workspace.newConductorConversation()
         } label: {
             HStack(spacing: 3.5) {
-                Image(systemName: "square.and.pencil")
+                Image(systemName: "eraser")
                     .font(.system(size: 10, weight: .medium))
-                Text("New")
+                Text("Clear")
                     .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
             }
@@ -1218,10 +1218,10 @@ struct PCodeNativeSessionPaneContent: View {
         .disabled(!canReset)
         .help(
             session.isBusy && !isFailed
-                ? "Wait for Conductor to finish or press Ctrl+C before starting a new conversation"
-                : "Start a fresh Conductor conversation (/new)"
+                ? "Wait for Conductor to finish or press Ctrl+C before clearing the conversation"
+                : "Clear the Conductor conversation and start fresh (/new)"
         )
-        .accessibilityLabel("New Conductor conversation")
+        .accessibilityLabel("Clear Conductor conversation")
     }
 
     @ViewBuilder

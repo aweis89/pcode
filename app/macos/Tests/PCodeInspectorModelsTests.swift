@@ -391,6 +391,26 @@ struct PCodeInspectorModelsTests {
         }
     }
 
+    @Test @MainActor func everyOpenPathBumpsTheRevealToken() {
+        // The `/btw` card hides an open inspector and closes when this token moves,
+        // so a request to show an already-open inspector must still bump it.
+        let state = PCodeInspectorState()
+        let opens: [(PCodeInspectorState) -> Void] = [
+            { $0.selectTab(.activity) }, { $0.openChanges() }, { $0.openSource() },
+            { $0.openAgent() }, { $0.openCommand() }, { $0.openBrowser() }, { $0.toggleExpanded() },
+        ]
+        for open in opens {
+            state.close()
+            let before = state.revealToken
+            open(state)
+            #expect(state.isOpen)
+            #expect(state.revealToken != before)
+            let again = state.revealToken
+            open(state)
+            #expect(state.revealToken != again)
+        }
+    }
+
     @Test @MainActor func restoreTabAppliesTheMigratedFilters() {
         let state = PCodeInspectorState()
         state.restoreTab(rawValue: "files")
