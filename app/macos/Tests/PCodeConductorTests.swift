@@ -417,6 +417,47 @@ struct PCodeConductorTests {
         #expect(PCodeConductorBtwPolicy.decision(conductorDocked: true, paneSelected: true, explicit: false) == .skip)
     }
 
+    @Test @MainActor
+    func openBtwConsultsOnBtwWillOpenForAutoOpenAndExplicitOpen() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef"
+        )
+        defer { session.stop() }
+
+        var conductorDocked = true
+        var receivedExplicit: [Bool] = []
+        session.onBtwWillOpen = { explicit in
+            receivedExplicit.append(explicit)
+            switch PCodeConductorBtwPolicy.decision(
+                conductorDocked: conductorDocked, paneSelected: true, explicit: explicit
+            ) {
+            case .open:
+                return true
+            case .dismissConductorThenOpen:
+                conductorDocked = false
+                return true
+            case .skip:
+                return false
+            }
+        }
+
+        // Auto-opened answer waits while docked Conductor is open.
+        session.openBtw(thread: "t1", focusInput: false)
+        #expect(!session.btwDrawer.isOpen)
+        #expect(conductorDocked)
+        #expect(receivedExplicit == [false])
+
+        // Explicit open dismisses docked Conductor and opens the side card.
+        session.openBtw(thread: "t1", focusInput: true)
+        #expect(session.btwDrawer.isOpen)
+        #expect(!conductorDocked)
+        #expect(receivedExplicit == [false, true])
+        session.closeBtw()
+    }
+
     @Test
     func conductorDirectoriesAndSessionsStayIsolatedPerProfile() throws {
         let dir = FileManager.default.temporaryDirectory

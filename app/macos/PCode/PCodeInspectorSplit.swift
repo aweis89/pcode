@@ -641,7 +641,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             .transition(.opacity)
                     }
 
-                    if let btwSession, let thread = btwDrawer.thread, btwDrawer.visible {
+                    if btwOpen, let btwSession, let thread = btwDrawer.thread {
                         PCodeBtwSideChatCard(
                             session: btwSession,
                             drawer: btwDrawer,

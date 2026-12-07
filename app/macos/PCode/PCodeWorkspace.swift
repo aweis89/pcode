@@ -7610,6 +7610,12 @@ final class PCodeWorkspace: ObservableObject {
         }
         selected = pane.id
         conductorPreviousResponder = nil
+        // Docked Conductor takes the right edge `/btw` uses, so don't leave a hidden drawer open
+        // on the newly selected pane (its Side pill would look active and swallow the first click).
+        if showingConductor && !isConductorPoppedOut,
+           let composer = pane.composer, composer.btwDrawer.isOpen {
+            composer.closeBtw()
+        }
         revealStatusSection(
             containingRowKey: PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id))
         saveSelected()
