@@ -547,7 +547,7 @@ mkdir -p \
 # always recompiles them.
 rsync -rc --delete app/macos/PCode/ "$real_src/macos/Sources/Features/PCode/"
 # The fuzzy-match cases pcode's own tests pin, so both ports test one file.
-rsync -rc --delete app/macos/Tests/ tests/data/pick_fuzzy_cases.json tests/data/task_cases.json "$real_src/macos/Tests/Features/PCode/"
+rsync -rc --delete app/macos/Tests/ tests/data/pick_fuzzy_cases.json tests/data/task_cases.json tests/data/schedule_cases.json "$real_src/macos/Tests/Features/PCode/"
 rsync -rc --delete --exclude .build --exclude .swiftpm --exclude Package.resolved \
     app/macos/Deps/ "$real_src/macos/PCodeDeps/"
 # Xcode reads pins only from the workspace's file, and drops every pin when its

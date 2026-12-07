@@ -413,13 +413,18 @@ enum PCodeTaskStore {
         return result
     }
 
-    static func parse(_ text: String, fallbackID: String = "") throws -> PCodeTask {
+    /// Split flat `key: value` frontmatter from its Markdown body: the pairs in file order
+    /// (keys lowercased, values trimmed) and the body. Shared with `PCodeScheduleStore`,
+    /// whose files use the same format (`pcode.tasks.split_frontmatter`).
+    static func splitFrontmatter(
+        _ text: String, what: String = "Task"
+    ) throws -> (pairs: [(key: String, value: String)], body: String) {
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard let first = lines.first, first == "---" else {
-            throw PCodeTaskStoreError.invalidFormat("Task file must start with '---' frontmatter delimiter.")
+            throw PCodeTaskStoreError.invalidFormat("\(what) file must start with '---' frontmatter delimiter.")
         }
         var closingIndex: Int?
         for idx in 1..<lines.count where lines[idx] == "---" {
@@ -427,11 +432,10 @@ enum PCodeTaskStore {
             break
         }
         guard let closing = closingIndex else {
-            throw PCodeTaskStoreError.invalidFormat("Task file frontmatter is missing closing '---' delimiter.")
+            throw PCodeTaskStoreError.invalidFormat("\(what) file frontmatter is missing closing '---' delimiter.")
         }
 
-        var fields: [String: String] = [:]
-        var extra: [PCodeTaskExtraField] = []
+        var pairs: [(key: String, value: String)] = []
         for rawLine in lines[1..<closing] {
             let stripped = rawLine.trimmingCharacters(in: .whitespaces)
             if stripped.isEmpty || stripped.hasPrefix("#") { continue }
@@ -443,11 +447,7 @@ enum PCodeTaskStore {
                 throw PCodeTaskStoreError.invalidFormat("Invalid frontmatter key: \(key)")
             }
             let value = rawLine[rawLine.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            if knownKeys.contains(key) {
-                fields[key] = value
-            } else {
-                extra.append(PCodeTaskExtraField(key: key, value: value))
-            }
+            pairs.append((key, value))
         }
 
         var rest = Array(lines[(closing + 1)...])
@@ -457,7 +457,20 @@ enum PCodeTaskStore {
         if rest.first == "" {
             rest.removeFirst()
         }
-        let body = rest.joined(separator: "\n")
+        return (pairs, rest.joined(separator: "\n"))
+    }
+
+    static func parse(_ text: String, fallbackID: String = "") throws -> PCodeTask {
+        let (pairs, body) = try splitFrontmatter(text)
+        var fields: [String: String] = [:]
+        var extra: [PCodeTaskExtraField] = []
+        for (key, value) in pairs {
+            if knownKeys.contains(key) {
+                fields[key] = value
+            } else {
+                extra.append(PCodeTaskExtraField(key: key, value: value))
+            }
+        }
 
         let idCandidate = (fields["id"] ?? "").trimmingCharacters(in: .whitespaces)
         let taskID = idCandidate.isEmpty ? fallbackID.trimmingCharacters(in: .whitespaces) : idCandidate
@@ -659,15 +672,22 @@ enum PCodeTaskStore {
         guard isValidTaskID(lower) else { return false }
         let claim = projectDirectory(for: projectPath, root: root, environment: environment)
             .appendingPathComponent(".claims/\(lower).json")
+        // Treat a fresh unreadable/empty claim as active until stale (60s).
+        return isLiveClaim(at: claim, unreadableGrace: 60)
+    }
+
+    /// True while the process named by a claim file's `{"pid": N}` is alive. A claim that
+    /// cannot be read counts as held for `unreadableGrace` seconds after it was written.
+    /// Shared with `PCodeScheduleStore`.
+    static func isLiveClaim(at claim: URL, unreadableGrace: TimeInterval) -> Bool {
         var st = stat()
         guard lstat(claim.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
         guard let data = try? Data(contentsOf: claim),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let pid = obj["pid"] as? Int32, pid > 0
         else {
-            // Treat a fresh unreadable/empty claim as active until stale (60s).
             let age = Date().timeIntervalSince1970 - TimeInterval(st.st_mtimespec.tv_sec)
-            return age < 60
+            return age < unreadableGrace
         }
         return kill(pid, 0) == 0 || errno == EPERM
     }
@@ -794,23 +814,36 @@ enum PCodeTaskStore {
 
 // MARK: - Directory Watcher
 
-/// Watches each project's local task directory off the main thread so Backlog, Ready,
-/// and board views update immediately when the CLI, an agent, or the app writes a card.
-final class PCodeTaskWatcher: ObservableObject {
-    @Published private(set) var tasksByProject: [String: [PCodeTask]] = [:]
+/// Watches one directory per project off the main thread and publishes what `list` reads
+/// from it, so views update the moment the CLI, an agent, or the app writes a file.
+/// Tasks and schedules both keep one Markdown file per item in such a directory.
+class PCodeProjectFilesWatcher<Item: Equatable>: ObservableObject {
+    @Published private(set) var itemsByProject: [String: [Item]] = [:]
 
-    private static let coalesce: DispatchTimeInterval = .milliseconds(40)
-    private static let pollInterval: TimeInterval = 5
+    private static var coalesce: DispatchTimeInterval { .milliseconds(40) }
+    private static var pollInterval: TimeInterval { 5 }
 
-    private let root: URL?
-    private let queue = DispatchQueue(label: "pcode.task.watcher", qos: .utility)
+    private let directory: (String) -> URL
+    private let list: (String) -> [Item]
+    private let discoverProjects: (() -> [String])?
+    private let queue: DispatchQueue
+    private var explicitProjects: [String] = []
     private var watchedProjects: [String] = []
     private var sources: [String: DispatchSourceFileSystemObject] = [:]
     private var pendingProjects = Set<String>()
     private var pollTimer: DispatchSourceTimer?
 
-    init(root: URL? = nil) {
-        self.root = root
+    /// `directory` and `list` take a normalized project path and run on the watcher's queue.
+    init(
+        label: String,
+        directory: @escaping (String) -> URL,
+        list: @escaping (String) -> [Item],
+        discoverProjects: (() -> [String])? = nil
+    ) {
+        self.directory = directory
+        self.list = list
+        self.discoverProjects = discoverProjects
+        queue = DispatchQueue(label: label, qos: .utility)
         queue.async { [weak self] in self?.startTimer() }
     }
 
@@ -824,16 +857,11 @@ final class PCodeTaskWatcher: ObservableObject {
     func setProjects(_ projectPaths: [String]) {
         let normalized = Array(Set(projectPaths.map { PCodeWorkspace.normalizePath($0) })).sorted()
         queue.async { [weak self] in
-            guard let self, self.watchedProjects != normalized else { return }
-            let nextSet = Set(normalized)
-            for (path, source) in self.sources where !nextSet.contains(path) {
-                source.cancel()
-                self.sources.removeValue(forKey: path)
-            }
-            self.watchedProjects = normalized
-            for path in normalized {
-                self.openSourceIfNeeded(for: path)
-            }
+            guard let self else { return }
+            let explicitChanged = self.explicitProjects != normalized
+            self.explicitProjects = normalized
+            let mergedChanged = self.reconcileWatchedProjects()
+            guard explicitChanged || mergedChanged else { return }
             self.scanAll()
         }
     }
@@ -843,17 +871,12 @@ final class PCodeTaskWatcher: ObservableObject {
         guard !normalized.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
-            if !self.watchedProjects.contains(normalized) {
-                self.watchedProjects = (self.watchedProjects + [normalized]).sorted()
+            if !self.explicitProjects.contains(normalized) {
+                self.explicitProjects = (self.explicitProjects + [normalized]).sorted()
             }
+            _ = self.reconcileWatchedProjects()
             self.openSourceIfNeeded(for: normalized)
-            let list = PCodeTaskStore.list(projectPath: normalized, includeDone: true, root: self.root)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if self.tasksByProject[normalized] != list {
-                    self.tasksByProject[normalized] = list
-                }
-            }
+            self.publish(self.list(normalized), for: normalized)
         }
     }
 
@@ -861,14 +884,43 @@ final class PCodeTaskWatcher: ObservableObject {
         ensureWatched(projectPath)
     }
 
+    /// Merge explicitly watched projects with any discovered on disk; returns whether the set changed.
+    private func reconcileWatchedProjects() -> Bool {
+        var combined = Set(explicitProjects)
+        if let discovered = discoverProjects?() {
+            for path in discovered {
+                let normalized = PCodeWorkspace.normalizePath(path)
+                if !normalized.isEmpty { combined.insert(normalized) }
+            }
+        }
+        let next = combined.sorted()
+        let changed = next != watchedProjects
+        for (path, source) in sources where !combined.contains(path) {
+            source.cancel()
+            sources.removeValue(forKey: path)
+        }
+        watchedProjects = next
+        for path in next {
+            openSourceIfNeeded(for: path)
+        }
+        return changed
+    }
+
+    private func publish(_ items: [Item], for projectPath: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if self.itemsByProject[projectPath] != items {
+                self.itemsByProject[projectPath] = items
+            }
+        }
+    }
+
     private func startTimer() {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + Self.pollInterval, repeating: Self.pollInterval, leeway: .seconds(1))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            for path in self.watchedProjects where self.sources[path] == nil {
-                self.openSourceIfNeeded(for: path)
-            }
+            _ = self.reconcileWatchedProjects()
             self.scanAll()
         }
         timer.resume()
@@ -877,7 +929,7 @@ final class PCodeTaskWatcher: ObservableObject {
 
     private func openSourceIfNeeded(for projectPath: String) {
         guard sources[projectPath] == nil else { return }
-        let dir = PCodeTaskStore.projectDirectory(for: projectPath, root: root)
+        let dir = directory(projectPath)
         let fd = Darwin.open(dir.path, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(
@@ -901,25 +953,31 @@ final class PCodeTaskWatcher: ObservableObject {
         queue.asyncAfter(deadline: .now() + Self.coalesce) { [weak self] in
             guard let self else { return }
             self.pendingProjects.remove(projectPath)
-            let list = PCodeTaskStore.list(projectPath: projectPath, includeDone: true, root: self.root)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if self.tasksByProject[projectPath] != list {
-                    self.tasksByProject[projectPath] = list
-                }
-            }
+            self.publish(self.list(projectPath), for: projectPath)
         }
     }
 
     private func scanAll() {
-        var next: [String: [PCodeTask]] = [:]
+        var next: [String: [Item]] = [:]
         for path in watchedProjects {
-            next[path] = PCodeTaskStore.list(projectPath: path, includeDone: true, root: root)
+            next[path] = list(path)
         }
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.tasksByProject != next else { return }
-            self.tasksByProject = next
+            guard let self, self.itemsByProject != next else { return }
+            self.itemsByProject = next
         }
+    }
+}
+
+/// Watches each project's local task directory so Backlog, Ready, and board views update
+/// immediately when the CLI, an agent, or the app writes a card.
+final class PCodeTaskWatcher: PCodeProjectFilesWatcher<PCodeTask> {
+    init(root: URL? = nil) {
+        super.init(
+            label: "pcode.task.watcher",
+            directory: { PCodeTaskStore.projectDirectory(for: $0, root: root) },
+            list: { PCodeTaskStore.list(projectPath: $0, includeDone: true, root: root) }
+        )
     }
 }
 

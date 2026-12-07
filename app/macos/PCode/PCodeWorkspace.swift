@@ -2027,6 +2027,24 @@ final class PCodeWorkspace: ObservableObject {
     /// Timestamps of recent live kqueue attention arrivals (guards against polling-lag wipes).
     private var liveAttentionReceivedAt: [String: Date] = [:]
     @Published private(set) var tasksByProject: [String: [PCodeTask]] = [:]
+    let scheduleWatcher = PCodeScheduleWatcher()
+    private var scheduleWatcherSubscription: AnyCancellable?
+    /// Scheduled prompts per project folder, as `pcode schedules` last wrote them.
+    @Published private(set) var schedulesByProject: [String: [PCodeSchedule]] = [:]
+    /// The schedule each run session (or a schedule's target session) belongs to, by session ID.
+    private var scheduleTitlesBySession: [String: String] = [:]
+    @Published var editingSchedule: PCodeScheduleEditTarget?
+    @Published var collapsedScheduleFolders: Set<String> = []
+    /// Run sessions already handed to `--archive-session`, so a refusal is not retried all day.
+    private var archivedScheduleRuns = Set<String>()
+    /// Tests build workspaces over the real state directories: they must never fire a schedule.
+    private static let firesSchedules = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    private lazy var scheduleTicker = PCodeScheduleTicker { project, done in
+        DispatchQueue.global(qos: .utility).async {
+            _ = PCodeNativeCommands.runPcode(["schedules", "run-due", "-C", project], directory: project, timeout: 60)
+            DispatchQueue.main.async(execute: done)
+        }
+    }
     @Published var showingBoard = false {
         didSet {
             if showingBoard { peekPromotion = nil }
@@ -2377,12 +2395,18 @@ final class PCodeWorkspace: ObservableObject {
             .sink { [weak self] statuses in
                 self?.handleHostStatusesUpdate(statuses)
             }
-        taskWatcherSubscription = taskWatcher.$tasksByProject
+        taskWatcherSubscription = taskWatcher.$itemsByProject
             .receive(on: DispatchQueue.main)
             .sink { [weak self] map in
                 guard let self, self.tasksByProject != map else { return }
                 self.tasksByProject = map
             }
+        scheduleWatcherSubscription = scheduleWatcher.$itemsByProject
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] map in
+                self?.schedulesChanged(map)
+            }
+        if Self.firesSchedules { scheduleTicker.start() }
         notificationWatcher.onEvent = { [weak self] event in
             MainActor.assumeIsolated {
                 self?.handleNotificationEvent(event)
@@ -3952,6 +3976,9 @@ final class PCodeWorkspace: ObservableObject {
                 }
                 self.publishHistory()
                 self.syncWatchedTaskProjects()
+                if Self.firesSchedules, !self.schedulesByProject.isEmpty {
+                    self.archiveSettledScheduleRuns()
+                }
                 PCodeStartupTrace.mark("sidebar history set", once: true)
                 let callbacks = self.pendingHistoryCallbacks
                 self.pendingHistoryCallbacks.removeAll()
@@ -5637,6 +5664,7 @@ final class PCodeWorkspace: ObservableObject {
             paths.append(explicit)
         }
         taskWatcher.setProjects(paths)
+        scheduleWatcher.setProjects(projectGroups.map(\.path))
     }
 
     /// Tasks with a session pane open in `projectPath`, even before the host binds the session.
@@ -5660,6 +5688,147 @@ final class PCodeWorkspace: ObservableObject {
         // Never perform synchronous disk I/O inside SwiftUI body: trigger an async watch/load.
         taskWatcher.ensureWatched(normalized)
         return []
+    }
+
+    // MARK: Scheduled prompts
+
+    func schedules(for projectPath: String) -> [PCodeSchedule] {
+        let normalized = Self.normalizePath(projectPath)
+        guard !normalized.isEmpty else { return [] }
+        if let cached = schedulesByProject[normalized] {
+            return cached
+        }
+        scheduleWatcher.ensureWatched(normalized)
+        return []
+    }
+
+    private func schedulesChanged(_ map: [String: [PCodeSchedule]]) {
+        guard schedulesByProject != map else { return }
+        var titles: [String: String] = [:]
+        for schedule in map.values.joined() {
+            for id in schedule.runs + [schedule.sessionID] where !id.isEmpty && titles[id] == nil {
+                titles[id] = schedule.title
+            }
+        }
+        scheduleTitlesBySession = titles
+        schedulesByProject = map
+        guard Self.firesSchedules else { return }
+        scheduleTicker.update(map)
+        archiveSettledScheduleRuns()
+    }
+
+    /// The schedule `sessionID` is a run of (or the session a schedule sends to), if any.
+    func scheduleTitle(forSession sessionID: String?) -> String? {
+        sessionID.flatMap { scheduleTitlesBySession[$0] }
+    }
+
+    func isScheduleGroupCollapsed(_ projectPath: String) -> Bool {
+        collapsedScheduleFolders.contains(Self.normalizePath(projectPath))
+    }
+
+    func toggleScheduleGroupCollapsed(_ projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        if collapsedScheduleFolders.remove(normalized) == nil {
+            collapsedScheduleFolders.insert(normalized)
+        }
+    }
+
+    /// Open the sheet for a new schedule in `projectPath`; `session` makes it one that
+    /// sends its prompt to that existing session.
+    func presentNewSchedule(projectPath: String, session: (id: String, title: String)? = nil) {
+        let normalized = Self.normalizePath(projectPath)
+        guard !normalized.isEmpty else { return }
+        peek.dismiss(restoreFocus: false)
+        editingSchedule = PCodeScheduleEditTarget(
+            projectPath: normalized, schedule: nil,
+            sessionID: session?.id ?? "", sessionTitle: session?.title ?? "")
+    }
+
+    func presentSchedule(_ schedule: PCodeSchedule, projectPath: String) {
+        peek.dismiss(restoreFocus: false)
+        let title = schedule.sessionID.isEmpty ? "" : (savedSession(schedule.sessionID)?.label ?? "")
+        editingSchedule = PCodeScheduleEditTarget(
+            projectPath: Self.normalizePath(projectPath), schedule: schedule,
+            sessionID: schedule.sessionID, sessionTitle: title)
+    }
+
+    /// "Schedule a Prompt…" on a session row.
+    func presentNewSchedule(forSession row: PCodeSidebarRow) {
+        guard let id = row.sessionID else { return }
+        let project: String
+        switch row {
+        case .pane(let pane): project = projectPath(for: pane)
+        case .dormant(let info), .recent(let info): project = info.normalizedProjectPath
+        case .hosted(let hosted): project = hosted.info.normalizedProjectPath
+        }
+        presentNewSchedule(projectPath: project, session: (id, displayTitle(for: row)))
+    }
+
+    /// A saved (not archived) session by ID.
+    func savedSession(_ sessionID: String) -> PCodeSessionInfo? {
+        sessionID.isEmpty ? nil : historyByID[sessionID]
+    }
+
+    /// Run `pcode ARGUMENTS` (a `schedules` command) for `projectPath` off the main thread.
+    /// The app never writes a schedule file itself; `completion` gets the exit status and output.
+    func runScheduleCommand(
+        _ arguments: [String], projectPath: String, completion: @escaping (Int32, String) -> Void
+    ) {
+        let project = Self.normalizePath(projectPath)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = PCodeNativeCommands.runPcode(arguments, directory: project)
+            DispatchQueue.main.async {
+                self?.scheduleWatcher.reload(projectPath: project)
+                completion(result.status, result.output)
+            }
+        }
+    }
+
+    /// A one-word schedule command from a row's menu: `pause`, `resume`, `delete`, or `run` (now).
+    func scheduleAction(_ verb: String, schedule: PCodeSchedule, projectPath: String) {
+        let project = Self.normalizePath(projectPath)
+        var arguments = ["schedules", verb, schedule.id]
+        if verb == "run" { arguments.append("--detach") }
+        runScheduleCommand(arguments + ["-C", project], projectPath: project) { [weak self] status, output in
+            guard status != 0, let self else { return }
+            let alert = NSAlert()
+            alert.messageText = "Could not \(verb) “\(schedule.title)”"
+            alert.informativeText = PCodeScheduleStore.failureReason(output)
+            if let window = self.alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        }
+    }
+
+    func confirmDeleteSchedule(_ schedule: PCodeSchedule, projectPath: String) {
+        let alert = NSAlert()
+        alert.messageText = "Delete the schedule “\(schedule.title)”?"
+        alert.informativeText = "It stops running. The sessions it already started are kept."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        guard let window = alertWindow else { return }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            if self?.editingSchedule?.schedule?.id == schedule.id { self?.editingSchedule = nil }
+            self?.scheduleAction("delete", schedule: schedule, projectPath: projectPath)
+        }
+    }
+
+    /// Keep each schedule's newest runs in the sidebar and archive the older ones, the way
+    /// "Archive Session" does. Only a run that is closed and settled goes: never one that is
+    /// open, hosted, working, unread, failed, flagged for attention, or pinned.
+    private func archiveSettledScheduleRuns() {
+        let old = PCodeScheduleStore.runsToArchive(Array(schedulesByProject.values.joined())) { id in
+            guard !archivedScheduleRuns.contains(id), let info = historyByID[id], !info.isArchived else { return false }
+            if panes.contains(where: { $0.sessionID == id }) || dormant.contains(where: { $0.id == id }) { return false }
+            if allHostStatuses[id] != nil || lockedRunningIDs.contains(id) { return false }
+            if unseenIDs.contains(id) || sessionAttention[id] != nil || starredSessionIDs.contains(id) { return false }
+            let status = statusResolution(for: .recent(info))
+            return status.activity == .idle && !status.hasUnderlyingFailure
+        }
+        for id in old {
+            archivedScheduleRuns.insert(id)
+            runSessionCommand(.archive, id: id, quiet: true)
+        }
     }
 
     /// Sidebar Backlog sections start collapsed; only folders the user opened are tracked.
@@ -6181,6 +6350,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Put an archived session back in the sidebar.
     func restore(info: PCodeSessionInfo) {
+        archivedScheduleRuns.insert(info.id)
         runSessionCommand(.unarchive, id: info.id)
     }
 
@@ -6266,7 +6436,10 @@ final class PCodeWorkspace: ObservableObject {
     /// `pcode --delete-session`/`--archive-session`/`--unarchive-session <id>`,
     /// each refusing a session still open in a process: retried while one is
     /// letting go of it.
-    private func runSessionCommand(_ action: PCodeSessionCommand, id: String, retries: Int = 0) {
+    /// `quiet` is for housekeeping nobody asked for: a failure is not put in front of the user.
+    private func runSessionCommand(
+        _ action: PCodeSessionCommand, id: String, retries: Int = 0, quiet: Bool = false
+    ) {
         guard PCode.valid(id, length: 1...64) else { return }
         let command = "\(PCodeWorkspaceMode.command) \(action.flag) \(PCode.shellQuoted(id))"
         let shell = PCodeWorkspaceMode.loginShell
@@ -6288,7 +6461,7 @@ final class PCodeWorkspace: ObservableObject {
                 guard let self else { return }
                 if status != 0, retries > 0, message.contains("open in another process") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        self.runSessionCommand(action, id: id, retries: retries - 1)
+                        self.runSessionCommand(action, id: id, retries: retries - 1, quiet: quiet)
                     }
                     return
                 }
@@ -6299,7 +6472,7 @@ final class PCodeWorkspace: ObservableObject {
                     self.peek.clearHover(sessionID: id)
                 }
                 self.reloadHistory()
-                guard status != 0 else { return }
+                guard status != 0, !quiet else { return }
                 let alert = NSAlert()
                 alert.messageText = action.failureTitle
                 alert.informativeText = message.isEmpty ? "pcode exited with status \(status)." : message
@@ -8396,6 +8569,9 @@ struct PCodeWorkspaceView: View {
             )
             .environmentObject(ghostty)
         }
+        .sheet(item: $workspace.editingSchedule) { target in
+            PCodeScheduleSheet(workspace: workspace, target: target) { workspace.editingSchedule = nil }
+        }
         .sheet(isPresented: $workspace.showingArchivedSessions) {
             PCodeArchivedSessionsSheet(workspace: workspace)
         }
@@ -8866,6 +9042,7 @@ struct PCodeWorkspaceView: View {
             Button("Add Task to Backlog…") { workspace.openQuickAddTask(for: group.path) }
             Button("Open Task Board") { workspace.openBoard(for: group.path) }
         }
+        Button("New Schedule…") { workspace.presentNewSchedule(projectPath: group.path) }
         Button("Project Settings…") { projectSettingsGroup = group }
         if workspace.folderHeights[group.path] != nil {
             Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }
@@ -8896,6 +9073,14 @@ struct PCodeWorkspaceView: View {
             workspace.setUnread(!unread, row: row)
         } label: {
             Label(unread ? "Mark as Read" : "Mark as Unread", systemImage: unread ? "circle" : "circle.fill")
+        }
+    }
+
+    @ViewBuilder private func scheduleItem(_ row: PCodeSidebarRow) -> some View {
+        Button {
+            workspace.presentNewSchedule(forSession: row)
+        } label: {
+            Label("Schedule a Prompt…", systemImage: "clock")
         }
     }
 
@@ -8938,6 +9123,7 @@ struct PCodeWorkspaceView: View {
                     Label("Fork Session…", systemImage: "arrow.triangle.branch")
                 }
             }
+            scheduleItem(.pane(pane))
         }
         Divider()
         Button("Close Session") { workspace.requestClose(pane) }
@@ -8973,6 +9159,7 @@ struct PCodeWorkspaceView: View {
         } label: {
             Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
+        scheduleItem(.dormant(info))
         Divider()
         Button("Close Session") { workspace.closeDormant(info.id) }
         Button { workspace.archive(info: info) } label: {
@@ -9004,6 +9191,7 @@ struct PCodeWorkspaceView: View {
         } label: {
             Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
+        scheduleItem(.hosted(hosted))
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(hosted.info.workspace) }
         Button("Copy Session ID") { PCodeWorkspace.copy(hosted.id) }
@@ -9030,6 +9218,7 @@ struct PCodeWorkspaceView: View {
         } label: {
             Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
+        scheduleItem(.recent(info))
         Button { workspace.archive(info: info) } label: {
             Label("Archive Session", systemImage: "archivebox")
         }
@@ -9104,6 +9293,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             isSelected: pane.id == workspace.selected,
             isPeeked: peekTarget.isPeeked(paneID: pane.id, sessionID: sessionID, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(sessionID),
+            scheduleTitle: workspace.scheduleTitle(forSession: sessionID),
             forkEntry: forkEntry,
             onSelect: { workspace.select(pane) },
             onTogglePin: sessionID.map { id in { workspace.toggleStar(id) } },
@@ -9135,6 +9325,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             isSelected: false,
             isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: info.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(info.id),
+            scheduleTitle: workspace.scheduleTitle(forSession: info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.wake(info.id) },
             onTogglePin: { workspace.toggleStar(info.id) },
@@ -9162,6 +9353,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             isSelected: false,
             isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: hosted.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(hosted.id),
+            scheduleTitle: workspace.scheduleTitle(forSession: hosted.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(hosted.info) },
             onTogglePin: { workspace.toggleStar(hosted.id) },
@@ -9188,6 +9380,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             isSelected: false,
             isPeeked: peekTarget.isPeeked(paneID: nil, sessionID: info.id, selectedPaneID: workspace.selected),
             isPinned: workspace.isStarred(info.id),
+            scheduleTitle: workspace.scheduleTitle(forSession: info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(info) },
             onTogglePin: { workspace.toggleStar(info.id) },
@@ -9712,7 +9905,8 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 .buttonStyle(.plain)
             }
 
-            // A quiet footer under the folder's sessions, out of the status flow.
+            // Quiet footers under the folder's sessions, out of the status flow.
+            PCodeSidebarScheduleSection(workspace: workspace, projectPath: group.path, now: now)
             PCodeSidebarBacklogSection(
                 workspace: workspace,
                 peekTarget: workspace.peekTargetMirror,
@@ -9732,7 +9926,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 /// A turn running: a soft accent center dot with a thin orbiting arc, distinct
 /// in both color and motion from the settled idle and failed (`Color.red`) dots. Fills its frame; the center dot is 40% of it (~4.8pt in
 /// a 12pt slot) so the orbiting arc reads cleanly.
-private struct PCodeRunningDot: View {
+struct PCodeRunningDot: View {
     @Environment(\.pcodeWindowOnScreen) private var onScreen
 
     var body: some View {
@@ -10436,6 +10630,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var isSelected = false
     var isPeeked = false
     var isPinned = false
+    var scheduleTitle: String? = nil
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
@@ -10470,6 +10665,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 isSelected: isSelected,
                 isPeeked: isPeeked,
                 isPinned: isPinned,
+                scheduleTitle: scheduleTitle,
                 forkEntry: forkEntry,
                 browserPane: pane,
                 onSelect: onSelect,
@@ -10562,6 +10758,8 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// (`PCodePeekStyle.outline`), distinct from the selected row's accent fill.
     var isPeeked = false
     var isPinned = false
+    /// The schedule this session is a run of: a small clock at rest.
+    var scheduleTitle: String? = nil
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
@@ -10806,6 +11004,14 @@ private struct PCodeSessionRow<Actions: View>: View {
                 compact: compact,
                 action: onOpenBrowser
             )
+        }
+        if let scheduleTitle {
+            Image(systemName: "clock")
+                .font(.system(size: compact ? 7.5 : 8.5, weight: .medium))
+                .foregroundStyle(isSelected ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.85))
+                .frame(width: compact ? 13 : 14, height: compact ? 13 : 15)
+                .help("Scheduled: \(scheduleTitle)")
+                .accessibilityHidden(true)
         }
         if isPinned, onTogglePin != nil {
             Image(systemName: "pin.fill")
@@ -11615,7 +11821,7 @@ private struct PCodeProjectLauncher: View {
 /// It shares the row's leading slot with the unread dot and takes precedence: a busy or
 /// failed row with an unread response shows its activity, and only its full-contrast
 /// title says it is unread.
-private struct PCodeActivityIndicator: View {
+struct PCodeActivityIndicator: View {
     var activity: PCodeSessionPane.Activity?
     var failureHelp: String? = nil
     var compact: Bool = false
