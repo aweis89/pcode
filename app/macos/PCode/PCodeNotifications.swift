@@ -177,7 +177,12 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         root: URL = PCodeSessionInfo.root
     ) -> [String: PCodeSessionAttention] {
         var result: [String: PCodeSessionAttention] = [:]
+        let rootPath = root.path
         for sid in sessionIDs where result[sid] == nil {
+            // Almost no session has an attention file: one lstat rules it out, where
+            // `load` spends two symlink checks and a failed open on each of them.
+            var st = stat()
+            guard lstat(rootPath + "/" + sid + "/" + attentionFilename, &st) == 0 else { continue }
             if let attn = load(sessionID: sid, root: root) {
                 result[sid] = attn
             }
