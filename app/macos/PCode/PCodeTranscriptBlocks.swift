@@ -63,14 +63,13 @@ extension PCodeTranscriptRowHosting {
     func setCurtainRevealProgress(_ progress: CGFloat?, effect: PCodeRevealEffect, params: PCodeRevealEffectParams) {
         guard let layer else { return }
         guard let progress else {
-            let edgeLayers = PCodeCurtainEdge.layers(in: layer)
-            if layer.mask != nil || !edgeLayers.isEmpty {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                layer.mask = nil
-                edgeLayers.forEach { $0.removeFromSuperlayer() }
-                CATransaction.commit()
-            }
+            // Decorations only exist while the mask is set, so this stays one check per frame.
+            guard layer.mask != nil else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.mask = nil
+            PCodeCurtainEdge.removeAll(in: self, layer: layer)
+            CATransaction.commit()
             return
         }
 
@@ -124,8 +123,21 @@ enum PCodeCurtainEdge {
     static let blurName = "pcode.curtain.blur"
     static let tintName = "pcode.curtain.tint"
 
+    /// Set on the row layer while any decoration exists, so plain curtains never scan sublayers.
+    private static let decoratedKey = "pcode.curtain.decorated"
+    /// Last applied radius / tint, so unchanged params cost no per-frame layer writes.
+    private static let appliedKey = "pcode.curtain.applied"
+
     static func layers(in layer: CALayer) -> [CALayer] {
         (layer.sublayers ?? []).filter { $0.name == blurName || $0.name == tintName }
+    }
+
+    /// Remove every decoration and hand the row back to out-of-process compositing.
+    static func removeAll(in view: NSView, layer: CALayer) {
+        guard layer.value(forKey: decoratedKey) != nil else { return }
+        layers(in: layer).forEach { $0.removeFromSuperlayer() }
+        layer.setValue(nil, forKey: decoratedKey)
+        if view.layerUsesCoreImageFilters { view.layerUsesCoreImageFilters = false }
     }
 
     /// Call inside a `CATransaction` with actions disabled.
@@ -135,28 +147,37 @@ enum PCodeCurtainEdge {
     ) {
         let wantsBlur = (effect == .blurRise || effect == .blurRiseTint) && params.blurRadius > 0
         let wantsTint = effect.usesTint && params.tintStrength > 0
+        guard wantsBlur || wantsTint else {
+            removeAll(in: view, layer: layer)
+            return
+        }
+        layer.setValue(true, forKey: decoratedKey)
         let width = layer.bounds.width
-        let height = layer.bounds.height
-        // `solidEndY`/`leadY` count from the row's top like the mask; sublayer frames may not.
-        let topDown = layer.contentsAreFlipped()
-        func band(top: CGFloat, height bandHeight: CGFloat) -> CGRect {
-            CGRect(x: 0, y: topDown ? top : height - top - bandHeight, width: width, height: bandHeight)
+        // Row views are flipped, so frames count down from the top, like the mask's locations.
+        func band(top: CGFloat, height: CGFloat) -> CGRect {
+            CGRect(x: 0, y: top, width: width, height: height)
         }
 
-        // Blur the edge band plus a stretch above it, sharpening upward, so rows come into focus
-        // as the curtain passes.
+        // Blur a stretch just above the edge, sharpening upward, so rows come into focus as the
+        // curtain passes. It stops a blur radius short of `leadY` so hidden rows below the edge
+        // aren't smeared up into view.
         let blurLayer = sublayer(named: blurName, in: layer, create: wantsBlur)
+        if blurLayer == nil, view.layerUsesCoreImageFilters { view.layerUsesCoreImageFilters = false }
         if let blurLayer {
             if !view.layerUsesCoreImageFilters { view.layerUsesCoreImageFilters = true }
             let top = max(0, solidEndY - 24)
-            blurLayer.frame = band(top: top, height: max(1, leadY - top))
+            let bottom = max(top + 1, leadY - params.blurRadius * 1.6)
+            blurLayer.frame = band(top: top, height: bottom - top)
+            let radius = params.blurRadius * 0.8
             if blurLayer.backgroundFilters == nil,
                let blur = CIFilter(name: "CIGaussianBlur")
             {
-                blur.setValue(params.blurRadius * 0.8, forKey: kCIInputRadiusKey)
+                blur.setValue(radius, forKey: kCIInputRadiusKey)
                 blurLayer.backgroundFilters = [blur]
-            } else {
-                blurLayer.setValue(params.blurRadius * 0.8, forKeyPath: "backgroundFilters.CIGaussianBlur.inputRadius")
+                blurLayer.setValue(radius, forKey: appliedKey)
+            } else if blurLayer.value(forKey: appliedKey) as? CGFloat != radius {
+                blurLayer.setValue(radius, forKeyPath: "backgroundFilters.CIGaussianBlur.inputRadius")
+                blurLayer.setValue(radius, forKey: appliedKey)
             }
             let fade = (blurLayer.mask as? CAGradientLayer) ?? {
                 let g = CAGradientLayer()
@@ -174,11 +195,15 @@ enum PCodeCurtainEdge {
         if let tintLayer {
             let tintHeight = max(1, leadY - solidEndY) + 18
             tintLayer.frame = band(top: max(0, leadY - tintHeight), height: tintHeight)
-            let peak = min(1, max(0, params.tintStrength)) * 0.32
-            let tint = params.tintColor.usingColorSpace(.sRGB) ?? .systemBlue
-            tintLayer.colors = [tint.withAlphaComponent(0).cgColor, tint.withAlphaComponent(peak).cgColor]
-            tintLayer.startPoint = CGPoint(x: 0.5, y: 0)
-            tintLayer.endPoint = CGPoint(x: 0.5, y: 1)
+            let applied = "\(params.tintStrength)|\(params.tintColor)"
+            if tintLayer.value(forKey: appliedKey) as? String != applied {
+                let peak = min(1, max(0, params.tintStrength)) * 0.32
+                let tint = params.tintColor.usingColorSpace(.sRGB) ?? .systemBlue
+                tintLayer.colors = [tint.withAlphaComponent(0).cgColor, tint.withAlphaComponent(peak).cgColor]
+                tintLayer.startPoint = CGPoint(x: 0.5, y: 0)
+                tintLayer.endPoint = CGPoint(x: 0.5, y: 1)
+                tintLayer.setValue(applied, forKey: appliedKey)
+            }
         }
     }
 

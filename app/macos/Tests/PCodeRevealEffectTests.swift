@@ -44,12 +44,14 @@ struct PCodeRevealEffectTests {
         PCodeCurtainEdge.update(in: view, layer: layer, effect: .blurRiseTint, params: params, solidEndY: 50, leadY: 80)
         #expect(names() == [PCodeCurtainEdge.blurName, PCodeCurtainEdge.tintName])
         // The decorations stop at the curtain's leading edge.
-        for edge in PCodeCurtainEdge.layers(in: layer) {
-            let bottomFromTop = layer.contentsAreFlipped() ? edge.frame.maxY : 200 - edge.frame.minY
-            #expect(bottomFromTop <= 80.5)
-        }
+        for edge in PCodeCurtainEdge.layers(in: layer) { #expect(edge.frame.maxY <= 80.5) }
+        #expect(view.layerUsesCoreImageFilters)
         PCodeCurtainEdge.update(in: view, layer: layer, effect: .edgeTint, params: params, solidEndY: 60, leadY: 90)
         #expect(names() == [PCodeCurtainEdge.tintName])
+        // Dropping the blur hands the row back to out-of-process compositing.
+        #expect(!view.layerUsesCoreImageFilters)
+        PCodeCurtainEdge.removeAll(in: view, layer: layer)
+        #expect(names().isEmpty)
     }
 
     @Test func settleWidthRespectsMinimumAndExtendsForEdgeTint() {
