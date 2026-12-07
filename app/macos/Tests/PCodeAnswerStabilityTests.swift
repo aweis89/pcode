@@ -161,4 +161,45 @@ extension PCodeTranscriptTests {
         #expect(doc.indexOfItem(id: "call-t2") != nil)
         #expect(try #require(Self.screenY(answerID, doc, scrollView)) >= answerY - 0.5)
     }
+
+    @Test @MainActor func tableMeasuredHeightNeverShrinksBelowEstimate() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        func cell(_ text: String) -> PCodeMarkdownTableCell { PCodeMarkdownTableCell(markdown: text, plainText: text) }
+        let headed = PCodeMarkdownTable(
+            headers: ["Name", "Time"].map(cell),
+            alignments: [.natural, .natural],
+            rows: [
+                ["parse", "12 ms"].map(cell),
+                ["emit", "4 ms"].map(cell),
+            ])
+        let headerless = PCodeMarkdownTable(
+            headers: [],
+            alignments: [.left, .right],
+            rows: [["only", "1"].map(cell)])
+
+        let headedEstimate = PCodeTableBlockView.estimatedHeight(for: headed, typography: doc.typography)
+        let headerlessEstimate = PCodeTableBlockView.estimatedHeight(for: headerless, typography: doc.typography)
+
+        let view = PCodeTableBlockView(frame: .zero)
+        let headedMeasured = view.configure(
+            table: headed, width: 600, metrics: nil, typography: doc.typography,
+            theme: theme, documentView: nil, selectedRange: nil)
+        let headerlessMeasured = view.configure(
+            table: headerless, width: 600, metrics: nil, typography: doc.typography,
+            theme: theme, documentView: nil, selectedRange: nil)
+        #expect(headedMeasured >= headedEstimate)
+        #expect(headerlessMeasured >= headerlessEstimate)
+
+        // Mounting a table above an answer row never holds a shrink or pulls the answer upward.
+        doc.setItems([
+            PCodeTranscriptItem(id: "tbl", payload: .table(headed), spacingAfter: 10),
+            Self.prose("answer", "The table settled cleanly."),
+        ], pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        let answerY = try #require(Self.screenY("answer", doc, scrollView))
+        #expect(!doc.isHoldingShrink(id: "tbl"))
+        doc.layoutSubtreeIfNeeded()
+        #expect(try #require(Self.screenY("answer", doc, scrollView)) >= answerY - 0.5)
+    }
 }
