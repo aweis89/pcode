@@ -659,6 +659,35 @@ class TaskStore:
         return updated
 
 
+# `board_status` values that sit in the board's Inbox column ("needs you").
+NEEDS_YOU = ("waiting", "failed", "unread", "review")
+
+
+def board_status(task: Task, host, blocked: bool = False) -> str:
+    """Where Pcode.app's board shows `task`, as the terminal's /todo marker.
+
+    Mirrors `PCodeTaskBoard.buildColumns` (PCodeTaskStore.swift): a claimed task
+    is "running" while its session works and otherwise one of `NEEDS_YOU`.
+    `host` is the `HostEntry` running (or remembered as stopped with) the task's
+    session, or None when no host has it.
+    """
+    if task.done:
+        return "done"
+    if task.session_id:
+        if host is None:
+            return "review"
+        if host.waiting_for_user:
+            return "waiting"
+        if host.state in ("starting", "working"):
+            return "running"
+        if host.outcome == "failed":
+            return "failed"
+        return "unread" if host.unseen else "review"
+    if blocked:
+        return "blocked"
+    return "ready" if task.ready else "backlog"
+
+
 def _task_state_label(task: Task, all_tasks: Sequence[Task]) -> str:
     if task.done:
         return "done"

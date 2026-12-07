@@ -1,0 +1,147 @@
+"""`/todo` as the terminal's task board: board columns, row order, and actions."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+from pcode import todo_ui
+from pcode.host_protocol import HostEntry
+from pcode.tasks import Task, TaskStore, board_status
+
+
+def host(**fields) -> HostEntry:
+    return HostEntry(id="h1", pid=1, model="", workspace="/tmp", session_id="s1", **fields)
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        (None, "review"),
+        (host(state="working"), "running"),
+        (host(state="starting"), "running"),
+        # Parked on the user beats working, as in the app.
+        (host(state="working", waiting_for_user=True), "waiting"),
+        (host(state="idle", outcome="failed"), "failed"),
+        (host(state="idle", outcome="done", unseen=True), "unread"),
+        (host(state="stopped", outcome="done", unseen=True), "unread"),
+        (host(state="idle", outcome="done"), "review"),
+    ],
+)
+def test_claimed_task_status_follows_its_session(entry, expected):
+    task = Task(id="t1", title="x", session_id="s1")
+    assert board_status(task, entry) == expected
+
+
+def test_unclaimed_task_status():
+    assert board_status(Task(id="t", title="x"), None) == "backlog"
+    assert board_status(Task(id="t", title="x", ready=True), None) == "ready"
+    assert board_status(Task(id="t", title="x", ready=True), None, blocked=True) == "blocked"
+    assert board_status(Task(id="t", title="x", done=True, session_id="s"), host()) == "done"
+
+
+def test_order_puts_inbox_first_and_caps_done():
+    tasks = [
+        Task(id="backlog", title="b"),
+        Task(id="ready", title="r", ready=True),
+        Task(id="running", title="w", session_id="s1"),
+        Task(id="inbox", title="i", session_id="s2"),
+        Task(id="blocked", title="k", ready=True),
+        *(
+            Task(id=f"done{n:02}", title="d", done=True, updated_at=f"2026-01-{n:02}")
+            for n in range(1, 13)
+        ),
+    ]
+    statuses = {task.id: board_status(task, None) for task in tasks}
+    statuses |= {"running": "running", "inbox": "waiting", "blocked": "blocked"}
+
+    ordered = [task.id for task in todo_ui.order(tasks, statuses)]
+
+    assert ordered[:5] == ["inbox", "running", "ready", "blocked", "backlog"]
+    # Newest done first, only DONE_SHOWN of them.
+    assert ordered[5:] == [f"done{n:02}" for n in range(12, 12 - todo_ui.DONE_SHOWN, -1)]
+
+
+def action_ids(task, blocked=False):
+    return [row.id for row in todo_ui.actions(task, blocked=blocked)]
+
+
+def test_actions_depend_on_column():
+    assert action_ids(Task(id="t", title="x")) == [
+        "start",
+        "take",
+        "toggle_ready",
+        "details",
+        "edit",
+        "done",
+        "delete",
+    ]
+    assert action_ids(Task(id="t", title="x"), blocked=True)[0] == "toggle_ready"
+    assert action_ids(Task(id="t", title="x", session_id="s1")) == [
+        "open",
+        "details",
+        "edit",
+        "done",
+        "delete",
+    ]
+    assert action_ids(Task(id="t", title="x", done=True)) == [
+        "reopen",
+        "details",
+        "edit",
+        "delete",
+    ]
+
+
+def test_item_and_details_show_session_and_blockers():
+    blocker = Task(id="b1", title="first")
+    task = Task(
+        id="t1",
+        title="Fix it",
+        body="\nWhy it matters\nmore",
+        blocked_by=("b1",),
+        session_id="0123456789",
+        discovered_from="abc",
+    )
+    row = todo_ui.item(task, "waiting", [blocker])
+    assert (row.label, row.marker) == ("Fix it", "waiting")
+    assert row.detail == "t1 · blocked by b1 · session 01234567 · Why it matters"
+
+    text = todo_ui.details(task, "waiting")
+    assert text.splitlines()[:2] == ["Fix it", "t1 · waiting"]
+    assert "Session: 0123456789" in text
+    assert "Filed from session: abc" in text
+    assert text.endswith("Why it matters\nmore")
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    from pcode.app import PreviewApp
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    return PreviewApp(workspace=project)
+
+
+def test_reopen_action_moves_a_done_task_back(app):
+    store = TaskStore(app.workspace)
+    task = store.update(store.create("Ship it").id, done=True)
+
+    asyncio.run(app._todo_action("reopen", task, "done", store, None, None))
+
+    assert store.get(task.id).done is False
+
+
+def test_open_action_shows_the_task_session(app, monkeypatch):
+    store = TaskStore(app.workspace)
+    task = store.bind_session(store.create("Ship it").id, "sess-1")
+    forgotten = []
+    monkeypatch.setattr("pcode.host_protocol.forget_stopped", forgotten.append)
+    app.open_saved_session = AsyncMock()
+
+    asyncio.run(app._todo_action("open", task, "unread", store, None, None))
+
+    assert forgotten == ["sess-1"]
+    app.open_saved_session.assert_awaited_once_with("sess-1", app.active_session_id())
