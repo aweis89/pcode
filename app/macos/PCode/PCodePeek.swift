@@ -52,11 +52,10 @@ struct PCodePeekTarget: Equatable {
     }
 }
 
-/// Peek's identifying colour: the outline on every Peek card and on the sidebar row it previews,
-/// so the two read as one object and never conflate with the selected row's accent fill.
+/// Outline on the sidebar/board row being peeked, distinct from the selected row's accent fill.
+/// The Peek card itself stays borderless (a coloured card edge made the expand reveal look off).
 enum PCodePeekStyle {
     static let outline = Color.accentColor.opacity(0.75)
-    static let outlineNSColor = NSColor.controlAccentColor.withAlphaComponent(0.75)
 }
 
 /// Publishes only `peek.target` changes so sidebar rows can outline the peeked item
@@ -1952,11 +1951,6 @@ struct PCodePeekOverlay: View {
         return content()
             .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
             .clipShape(shape)
-            .overlay(
-                shape
-                    .stroke(PCodePeekStyle.outline, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
             .background(
                 shape
                     .fill(ghostty.config.backgroundColor)
@@ -1978,12 +1972,6 @@ struct PCodePeekOverlay: View {
         } else {
             // A terminal pane fills the detail area, at the size it was presized to.
             livePeekCard(target: target, pane: pane)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(PCodePeekStyle.outline, lineWidth: 2)
-                        .padding(1)
-                        .allowsHitTesting(false)
-                )
                 .onHover { peek.overlayHoverChanged($0) }
         }
     }

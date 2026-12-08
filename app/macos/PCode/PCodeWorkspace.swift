@@ -8994,7 +8994,6 @@ struct PCodeWorkspaceView: View {
                                             token: activePromotion.token,
                                             detailWidth: leftPaneWidth,
                                             wasTerminalPane: activePromotion.wasTerminalPane,
-                                            borderColor: PCodePeekStyle.outlineNSColor,
                                             surfaceBackground: bgNSColor,
                                             showsOuterVeil: !activePromotion.wasTerminalPane,
                                             startCornerRadius: activePromotion.wasTerminalPane ? 4 : 12,
@@ -11336,8 +11335,8 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// A finished response not yet read here.
     var unread = false
     var isSelected = false
-    /// Peek is previewing this row: an accent outline matching the Peek card's border
-    /// (`PCodePeekStyle.outline`), distinct from the selected row's accent fill.
+    /// Peek is previewing this row: an accent outline (`PCodePeekStyle.outline`),
+    /// distinct from the selected row's accent fill.
     var isPeeked = false
     var isPinned = false
     /// The schedule this session is a run of: a small clock at rest.

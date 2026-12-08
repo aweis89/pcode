@@ -813,7 +813,7 @@ struct PCodeSidebarBacklogSection: View {
                             isHovered || isPeeked ? Color.primary.opacity(0.06) : Color.clear,
                             in: RoundedRectangle(cornerRadius: 5)
                         )
-                        // Matches the Peek card's border so the row and its preview read as one object.
+                        // Same peeked-row outline as the sidebar.
                         .overlay {
                             RoundedRectangle(cornerRadius: 5)
                                 .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)

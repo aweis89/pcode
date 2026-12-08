@@ -305,7 +305,6 @@ struct PCodeMotionTests {
             token: UUID(),
             detailWidth: 1200,
             wasTerminalPane: false,
-            borderColor: .controlAccentColor,
             surfaceBackground: .black,
             showsOuterVeil: true,
             startCornerRadius: 12,
@@ -321,10 +320,8 @@ struct PCodeMotionTests {
         let activeKeys = Set(sublayers.flatMap { $0.animationKeys() ?? [] })
         #expect(activeKeys.contains("peekVeilPath"))
         #expect(activeKeys.contains("peekVeilFade"))
-        #expect(activeKeys.contains("peekFrameBounds"))
-        #expect(activeKeys.contains("peekFramePosition"))
-        #expect(activeKeys.contains("peekFrameRadius"))
-        #expect(activeKeys.contains("peekFrameFade"))
+        // The Peek card is borderless, so the reveal never animates a border frame.
+        #expect(!activeKeys.contains { $0.hasPrefix("peekFrame") })
 
         // Canceling teardown removes all active layer animations and suppresses completion.
         view.cancelPending()
@@ -344,7 +341,6 @@ struct PCodeMotionTests {
             token: UUID(),
             detailWidth: 1200,
             wasTerminalPane: false,
-            borderColor: .controlAccentColor,
             surfaceBackground: .black,
             showsOuterVeil: true,
             startCornerRadius: 12,
@@ -363,7 +359,6 @@ struct PCodeMotionTests {
             token: UUID(),
             detailWidth: 1200,
             wasTerminalPane: false,
-            borderColor: .controlAccentColor,
             surfaceBackground: .black,
             showsOuterVeil: true,
             startCornerRadius: 12,
@@ -376,7 +371,6 @@ struct PCodeMotionTests {
             token: UUID(),
             detailWidth: 1200,
             wasTerminalPane: false,
-            borderColor: .controlAccentColor,
             surfaceBackground: .black,
             showsOuterVeil: true,
             startCornerRadius: 12,
