@@ -3377,7 +3377,6 @@ class PreviewApp:
                 picked = await surface.pick(
                     items,
                     title=f"Tasks ({store.project.name})",
-                    placeholder="Filter tasks…",
                     empty="No matching tasks.",
                     style=session.app.style,
                 )
@@ -3398,7 +3397,6 @@ class PreviewApp:
                 chosen = await surface.pick(
                     actions,
                     title=f"{task.id}: {task.title}",
-                    placeholder="Choose action…",
                     style=session.app.style,
                 )
         except _PopupSuperseded:
