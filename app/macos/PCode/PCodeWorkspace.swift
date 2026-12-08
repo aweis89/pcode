@@ -11433,12 +11433,14 @@ private struct PCodeSessionRow<Actions: View>: View {
     }
 
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
-    static func stateDescription(unread: Bool, activity: PCodeSessionPane.Activity?) -> String {
+    static func stateDescription(
+        unread: Bool, activity: PCodeSessionPane.Activity?, attention: PCodeSessionAttention? = nil
+    ) -> String {
         var parts: [String] = []
         if unread { parts.append("Unread") }
         switch activity {
         case .running?: parts.append("Running")
-        case .waiting?: parts.append("Waiting for input")
+        case .waiting?: parts.append(attention?.label ?? "Waiting for input")
         case .failed?: parts.append("Failed")
         case .idle?, nil: break
         }
@@ -11483,7 +11485,8 @@ private struct PCodeSessionRow<Actions: View>: View {
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
-                        .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
+                        .accessibilityValue(
+                            Self.stateDescription(unread: unread, activity: activity, attention: attention))
                         .accessibilityActions {
                             if let entry = forkEntry, let onToggleForkCollapse {
                                 switch entry.collapseControl {

@@ -484,6 +484,7 @@ private struct PCodeBoardCardView: View {
                 Image(systemName: PCodeSessionAttention.symbolName(forKind: kind))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(needsYouColor)
+                    .accessibilityLabel(PCodeSessionAttention.label(forKind: kind))
             } else {
                 Circle()
                     .fill(needsYouColor)
