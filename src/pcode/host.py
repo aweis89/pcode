@@ -674,6 +674,7 @@ class HostView:
             peer.notify("session_changed", self._host.entry.session_id)
         # A resume or a new runtime brings its own plan store.
         self._host.refresh_plan()
+        self._host.refresh_session_context()
 
     def turn_event(self, event) -> None:
         self._host.emit("turn_event", (event,), {})
@@ -684,6 +685,8 @@ class HostView:
 
     def commands_changed(self) -> None:
         self._host.push_state()
+        # A workspace switch registers its skills again.
+        self._host.refresh_session_context()
 
     def preview_reply(self, text: str) -> None:
         self._host.emit("preview_reply", (text,), {})
@@ -946,6 +949,13 @@ class SessionHost:
         self.settled_end: int | None = None
         self._state: dict = {}
         self._observer_metadata: dict[str, str] = {}
+        # What the session started with, as last sent to transcript observers
+        # (`session_context`), and the part of it read off the disk and git:
+        # too slow for `push_state`, so `refresh_session_context` reads it.
+        self._observer_context: dict = {}
+        self._context_found: dict = {}
+        self._context_read: asyncio.Task | None = None
+        self._context_stale = False
         self.stopped = asyncio.Event()
         # A restart resumes this session in its worktree, so stopping must not tidy it away.
         self.keep_worktree = False
@@ -1082,6 +1092,7 @@ class SessionHost:
         controller.ready.set()
         # A resumed conversation restored its plan before anything was sent.
         self.refresh_plan()
+        self.refresh_session_context()
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.connections += 1
@@ -1251,6 +1262,7 @@ class SessionHost:
             "queued_prompts": list(self.activity.queued_prompts),
             "queued_modes": list(self.activity.queued_modes),
             "plan": self.plan,
+            "session_context": self.session_context(self._state),
             "history": history,
             "calls": calls,
         }
@@ -1537,6 +1549,83 @@ class SessionHost:
             if not self._plan_stale or self.stopped.is_set():
                 return
 
+    def session_context(self, state: dict) -> dict:
+        """What the session started with, for Pcode.app's session pane (`session_context`).
+
+        Sandbox and MCP servers come from `state` (a `session_state`), the rest
+        from the last `refresh_session_context`.
+        """
+        sandbox = state.get("sandbox")
+        servers = (state.get("mcp") or {}).get("servers") or []
+        found = self._context_found
+        return {
+            "instruction_files": list(found.get("instruction_files") or []),
+            "skills": list(found.get("skills") or []),
+            "mcp_servers": [
+                # A server that failed to connect stays enabled, with an error.
+                {"name": server["name"], "enabled": server["enabled"] and not server["error"]}
+                for server in servers
+            ],
+            "sandbox": ("on" if sandbox["enabled"] else "off") if sandbox else "",
+            "branch": found.get("branch") or "",
+            "worktree": bool(found.get("worktree")),
+        }
+
+    def push_session_context(self, state: dict) -> None:
+        """Send transcript observers the session context, if it changed."""
+        context = self.session_context(state)
+        if context != self._observer_context:
+            self._observer_context = context
+            for peer in list(self.transcript_observers):
+                peer.notify("session_context", context)
+
+    def refresh_session_context(self) -> None:
+        """Re-read the instruction files, skills and git branch soon, off the event loop.
+
+        At session start, after a turn, and when the runtime or workspace changes:
+        `push_state` runs far too often to walk the disk or run git.
+        """
+        if self.stopped.is_set():
+            return
+        if self._context_read is not None and not self._context_read.done():
+            self._context_stale = True  # The pending read goes again once it finishes.
+            return
+        self._context_read = asyncio.get_running_loop().create_task(self._read_session_context())
+
+    @staticmethod
+    def _find_session_context(runtime, workspace: Path) -> dict:
+        """The slow half of the session context; runs in a worker thread."""
+        from pcode import worktree
+        from pcode.skills import discover_skills
+
+        # Only a live runtime loads instruction files; the preview has none.
+        paths = getattr(runtime, "instruction_paths", None)
+        branch, linked = worktree.location(workspace)
+        return {
+            "instruction_files": paths() if paths is not None else [],
+            "skills": [skill.name for skill in discover_skills(workspace)],
+            "branch": branch,
+            "worktree": linked,
+        }
+
+    async def _read_session_context(self) -> None:
+        while True:
+            self._context_stale = False
+            controller = self.controller
+            try:
+                found = await asyncio.to_thread(
+                    self._find_session_context, controller.runtime, controller.workspace
+                )
+            except Exception as error:  # noqa: BLE001 - shown in a side pane only.
+                print(f"session context unavailable: {error}", file=sys.stderr, flush=True)
+            else:
+                if self.stopped.is_set():
+                    return
+                self._context_found = found
+                self.push_session_context(self._state)
+            if not self._context_stale or self.stopped.is_set():
+                return
+
     def _buffer(self, method: str, args: tuple, kwargs: dict) -> None:
         previous = self.buffer[-1] if self.buffer else None
         if method == "turn_event" and previous is not None and previous[0] == "turn_event":
@@ -1626,6 +1715,7 @@ class SessionHost:
             self._observer_metadata = metadata
             for peer in list(self.transcript_observers):
                 peer.notify("session_metadata", metadata)
+        self.push_session_context(state)
         session = getattr(self.controller.runtime, "session", None)
         if session is not None and session.info.id != self.entry.session_id:
             # A /resume ages from the resumed session's last turn, not from now.
@@ -1721,6 +1811,8 @@ class SessionHost:
                 outcome = "interrupted"
         self.active_at = time.monotonic()
         self.push_state()
+        # The turn may have switched branches, or been the first to load instructions.
+        self.refresh_session_context()
         self.update(
             state="idle",
             outcome=outcome,
@@ -1956,11 +2048,11 @@ class SessionHost:
             peer.close()
         controller.cancel_all()
         viewers = list(self.view.viewers)
-        plan_read = [self._plan_read] if self._plan_read is not None else []
-        for task in (*self.tasks, *viewers, *plan_read):
+        reads = [task for task in (self._plan_read, self._context_read) if task is not None]
+        for task in (*self.tasks, *viewers, *reads):
             task.cancel()
         await asyncio.gather(
-            *self.tasks, *viewers, *plan_read, *controller.tasks(), return_exceptions=True
+            *self.tasks, *viewers, *reads, *controller.tasks(), return_exceptions=True
         )
         await controller.asides.close()
         # Stopping them settled them: their journal entries go in before the session closes.

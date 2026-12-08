@@ -182,6 +182,8 @@ enum PCodeHostEvent: Equatable {
     case thinkingMode(String)
     /// Model, effort, and context window usage for the native window titlebar (`session_metadata`).
     case sessionMetadata(model: String, effort: String, context: String, rateLimitFallbackFrom: String = "")
+    /// What the session started with, for the session pane (`session_context`).
+    case sessionContext(PCodeSessionContext)
 
     /// Suffix Python's `observer_history` appends when capping non-shell Activity tool arguments.
     static let observerArgumentTruncationNote = "\n… [arguments truncated at 8 KiB]"
@@ -612,6 +614,9 @@ enum PCodeHostEventDecoder {
                 effort: effort,
                 context: context,
                 rateLimitFallbackFrom: fallbackFrom)
+        case "session_context":
+            guard let dict = args.first as? [String: Any] else { return nil }
+            return .sessionContext(PCodeSessionContext(payload: dict))
         default:
             // Terminal-only or unknown notifications are ignored safely.
             return nil
@@ -1506,8 +1511,9 @@ final class PCodeTranscriptEventReducer {
                 spacingAfter: 6)
             doc.upsertItem(item, reveal: reveal)
 
-        case .sessionState, .sessionChanged, .sessionMetadata, .childText, .childPlan:
-            // Session state, titlebar metadata, and live child-worker telemetry: not transcript content.
+        case .sessionState, .sessionChanged, .sessionMetadata, .sessionContext, .childText, .childPlan:
+            // Session state, titlebar metadata, session context, and live child-worker telemetry:
+            // not transcript content.
             break
 
         case .thinkingMode(let mode):
@@ -1805,6 +1811,8 @@ final class PCodeHostSocketClient {
         var rateLimitFallbackFrom: String = ""
         var effort: String = ""
         var context: String = ""
+        /// What the session started with (`session_context`); empty from a host too old to say.
+        var sessionContext = PCodeSessionContext()
         var queuedPrompts: [String] = []
         var queuedModes: [String] = []
         let history: [PCodeHostEvent]
@@ -2024,6 +2032,8 @@ final class PCodeHostSocketClient {
             rateLimitFallbackFrom: (obj["rate_limit_fallback_from"] as? String) ?? "",
             effort: (obj["effort"] as? String) ?? "",
             context: (obj["context"] as? String) ?? "",
+            sessionContext: PCodeSessionContext(
+                payload: (obj["session_context"] as? [String: Any]) ?? [:]),
             queuedPrompts: (obj["queued_prompts"] as? [String]) ?? [],
             queuedModes: (obj["queued_modes"] as? [String]) ?? [],
             history: history,

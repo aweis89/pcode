@@ -12,6 +12,10 @@ struct PCodeInspectorFilesTabView: View {
     @ObservedObject var state: PCodeInspectorState
     @ObservedObject var changesStore: PCodeSessionChangesStore
     @ObservedObject var filesStore: PCodeInspectorFilesStore
+    /// The session the tab belongs to, for what its viewer shows before the first edit
+    /// (`PCodeSessionStartView`).
+    @ObservedObject var pane: PCodeSessionPane
+    let workspace: PCodeWorkspace?
     let actions: PCodeInspectorActions
     let typography: PCodeTypographySnapshot
     let codeFont: NSFont
@@ -72,6 +76,15 @@ struct PCodeInspectorFilesTabView: View {
 
     private var isGitScope: Bool {
         state.diffScope == .branch
+    }
+
+    private var showsSessionStart: Bool {
+        PCodeSessionStart.showsInViewer(
+            hasSessionEdits: !changesStore.sessionFiles.isEmpty || !changesStore.sessionStreamEdits.isEmpty,
+            filter: state.fileListFilter,
+            scope: state.diffScope,
+            viewerMode: viewerMode,
+            hasOpenFile: filesStore.activeBuffer != nil)
     }
 
     private var branchState: PCodeBranchViewState {
@@ -310,19 +323,22 @@ struct PCodeInspectorFilesTabView: View {
                 .transition(.opacity)
             }
 
-            PCodeInspectorSegments(
-                segments: [
-                    .init(
-                        value: PCodeFileViewerMode.diff, title: "Diff", isEnabled: isDiffAvailable,
-                        help: isDiffAvailable
-                            ? "Show changes"
-                            : "This file has no changes in \(state.diffScope.displayTitle)"),
-                    .init(value: PCodeFileViewerMode.source, title: "Source", help: "Show and edit the file"),
-                ],
-                selection: Binding(get: { viewerMode }, set: { state.viewerMode = $0 }),
-                accessibilityLabel: "Viewer mode")
+            // Nothing to flip between before the session's first edit.
+            if !showsSessionStart {
+                PCodeInspectorSegments(
+                    segments: [
+                        .init(
+                            value: PCodeFileViewerMode.diff, title: "Diff", isEnabled: isDiffAvailable,
+                            help: isDiffAvailable
+                                ? "Show changes"
+                                : "This file has no changes in \(state.diffScope.displayTitle)"),
+                        .init(value: PCodeFileViewerMode.source, title: "Source", help: "Show and edit the file"),
+                    ],
+                    selection: Binding(get: { viewerMode }, set: { state.viewerMode = $0 }),
+                    accessibilityLabel: "Viewer mode")
+            }
 
-            if viewerMode == .diff {
+            if viewerMode == .diff && !showsSessionStart {
                 PCodeInspectorIconButton(
                     systemImage: state.followAgent ? "pin.fill" : "pin",
                     label: "Follow incoming edits",
@@ -575,6 +591,26 @@ struct PCodeInspectorFilesTabView: View {
 
     @ViewBuilder
     private var viewer: some View {
+        if showsSessionStart {
+            PCodeSessionStartView(
+                pane: pane,
+                changesStore: changesStore,
+                filesStore: filesStore,
+                workspace: workspace,
+                surfaceBackground: surfaceBackground,
+                onOpenFile: { openSource($0) },
+                onShowBranch: {
+                    state.fileListFilter = .changed
+                    setScope(.branch)
+                }
+            )
+        } else {
+            loadedViewer
+        }
+    }
+
+    @ViewBuilder
+    private var loadedViewer: some View {
         switch viewerMode {
         case .diff:
             PCodeDiffViewer(

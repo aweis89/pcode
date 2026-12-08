@@ -886,11 +886,23 @@ final class PCodeInspectorState: ObservableObject {
     static let diffWrapLinesKey = "PCodeInspectorDiffWrapLines"
     static let commandWrapLinesKey = "PCodeInspectorCommandWrapLines"
     static let showFileListKey = "PCodeInspectorShowFileList"
-    /// Whether a new session's inspector starts open: the last open/close the user chose
-    /// with the close button or ⌘I (`setOpenByUser`).
+    /// Whether a new session's inspector starts open in a wide window: the last open/close
+    /// the user chose there with the close button or ⌘I (`setOpenByUser`). Open if never chosen.
     static let openByDefaultKey = "PCodeInspectorOpenByDefault"
+    /// The same choice for a window narrower than `openByDefaultMinWindowWidth`, where the
+    /// inspector starts closed if never chosen.
+    static let openByDefaultCompactKey = "PCodeInspectorOpenByDefaultCompact"
+    /// Windows at least this wide have room for the inspector beside a full-width answer
+    /// column and the sidebar. A 13" or 14" laptop screen (1470pt, 1512pt) is narrower; a
+    /// 16" one (1728pt) and external displays are not.
+    static let openByDefaultMinWindowWidth: CGFloat = 1600
 
-    @Published var isOpen: Bool = PCodeInspectorState.storedOpenByDefault() {
+    /// The width of the window the inspector is in, or nil when there is none to ask.
+    /// Replaced in tests.
+    var windowWidth: () -> CGFloat? = PCodeInspectorState.currentWindowWidth
+    private let openDefaults: UserDefaults
+
+    @Published var isOpen: Bool {
         didSet {
             if !isOpen { dismissTransientOverlays() }
         }
@@ -904,7 +916,17 @@ final class PCodeInspectorState: ObservableObject {
     // MARK: Files tab
 
     /// Which files the list shows: the scope's changed files, or the whole directory tree.
-    @Published var fileListFilter: PCodeFileListFilter = .changed
+    @Published var fileListFilter: PCodeFileListFilter = .changed {
+        didSet {
+            // Anything else that sets the filter is a choice, and ends following the session.
+            if !isApplyingAutomaticFileList { fileListIsAutomatic = false }
+        }
+    }
+    /// A new session's list starts on the workspace tree, since it has no edits to list, and
+    /// moves to the session's edits when the first one lands (`sessionEditsBegan`). True
+    /// until that happens or the user picks a list themselves.
+    private(set) var fileListIsAutomatic = false
+    private var isApplyingAutomaticFileList = false
     /// What the viewer shows. `PCodeInspectorFiles.effectiveViewerMode` is what it comes to
     /// once a file with no diff is selected.
     @Published var viewerMode: PCodeFileViewerMode = .diff
@@ -974,10 +996,64 @@ final class PCodeInspectorState: ObservableObject {
     @Published var focusedAgentID: String?
     @Published var focusedCommandID: String?
 
-    private static func storedOpenByDefault() -> Bool {
-        // Absent means "never chosen": the inspector starts open.
-        UserDefaults.standard.object(forKey: openByDefaultKey) == nil
-            || UserDefaults.standard.bool(forKey: openByDefaultKey)
+    /// `windowWidth` nil asks the app for its window; tests pass one, and their own
+    /// `openDefaults` to keep the open/closed choice out of the shared defaults.
+    init(windowWidth: CGFloat? = nil, openDefaults: UserDefaults = .standard) {
+        self.openDefaults = openDefaults
+        isOpen = Self.opensByDefault(
+            windowWidth: windowWidth ?? Self.currentWindowWidth(), defaults: openDefaults)
+        if let windowWidth {
+            self.windowWidth = { windowWidth }
+        }
+    }
+
+    static func isCompactWindow(width: CGFloat?) -> Bool {
+        // No window and no screen to measure: treat it as roomy, as before sizes mattered.
+        guard let width else { return false }
+        return width < openByDefaultMinWindowWidth
+    }
+
+    /// Whether a new session's inspector starts open in a window `windowWidth` wide: what
+    /// the user last chose in a window of that size class, else open when wide and closed
+    /// when compact.
+    static func opensByDefault(windowWidth: CGFloat?, defaults: UserDefaults = .standard) -> Bool {
+        let compact = isCompactWindow(width: windowWidth)
+        let key = compact ? openByDefaultCompactKey : openByDefaultKey
+        guard defaults.object(forKey: key) != nil else { return !compact }
+        return defaults.bool(forKey: key)
+    }
+
+    /// The app window's width, or the main screen's before any window exists (at launch).
+    static func currentWindowWidth() -> CGFloat? {
+        // A window opened in the background is neither main nor key: take the widest
+        // ordinary one on screen, which leaves out sheets, popovers and panels.
+        let window = NSApp?.mainWindow ?? NSApp?.keyWindow
+            ?? NSApp?.windows
+                .filter { $0.isVisible && $0.canBecomeMain && !($0 is NSPanel) }
+                .max { $0.frame.width < $1.frame.width }
+        return window?.frame.width ?? NSScreen.main?.visibleFrame.width
+    }
+
+    /// Start a new session's list on the workspace tree until its first edit.
+    func beginAutomaticFileList() {
+        setFileListAutomatically(.all)
+        fileListIsAutomatic = true
+    }
+
+    /// The session's first edit landed: show the session's edits, unless the user has
+    /// since picked a list or opened a file to read.
+    func sessionEditsBegan(hasOpenFile: Bool) {
+        guard fileListIsAutomatic else { return }
+        fileListIsAutomatic = false
+        guard !(hasOpenFile && viewerMode == .source) else { return }
+        setFileListAutomatically(.changed)
+        diffScope = .session
+    }
+
+    private func setFileListAutomatically(_ filter: PCodeFileListFilter) {
+        isApplyingAutomaticFileList = true
+        fileListFilter = filter
+        isApplyingAutomaticFileList = false
     }
 
     private static func storedShowFileList() -> Bool {
@@ -1017,7 +1093,8 @@ final class PCodeInspectorState: ObservableObject {
         } else {
             close()
         }
-        UserDefaults.standard.set(open, forKey: Self.openByDefaultKey)
+        let key = Self.isCompactWindow(width: windowWidth()) ? Self.openByDefaultCompactKey : Self.openByDefaultKey
+        openDefaults.set(open, forKey: key)
     }
 
     func close() {
@@ -1136,8 +1213,8 @@ struct PCodeInspectorHistoryWatermark {
             self.sessionID = sessionID
             events = history
             return true
-        case .sessionState, .sessionMetadata:
-            // Busy and model details: no store's history rebuild reads or resets them.
+        case .sessionState, .sessionMetadata, .sessionContext:
+            // Busy, model and session details: no store's history rebuild reads or resets them.
             return true
         default:
             // Anything else may change what a store holds beyond that history.

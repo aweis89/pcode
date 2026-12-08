@@ -211,6 +211,16 @@ def test_walk_up_loads_both_filenames_in_ancestor_first_order(tmp_path, monkeypa
         "../AGENTS.md",
         "AGENTS.md",
     ]
+    # Pcode.app opens them, so it gets the same files by absolute path.
+    assert context.instruction_paths() == [
+        path.resolve().as_posix()
+        for path in (
+            home / "AGENTS.md",
+            repo / "CLAUDE.md",
+            repo / "AGENTS.md",
+            workspace / "AGENTS.md",
+        )
+    ]
 
 
 def test_local_instruction_files_load_after_shared_ones(tmp_path, monkeypatch):

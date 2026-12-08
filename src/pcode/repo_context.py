@@ -164,6 +164,10 @@ class AutomaticRepoContext(RepoContext):
     def _remember_labels(self) -> None:
         # Operator-voice files only, as /status has always listed them.
         self._loaded_labels["files"] = [item.label for item in self._context_files or []]
+        # The same files by path, for Pcode.app, which opens them.
+        self._loaded_labels["paths"] = [
+            item.file.path.as_posix() for item in self._context_files or []
+        ]
 
     async def _discover_autoload(self, workspace: Workspace, working_dir: Path):
         # Upstream resolves extra sources and the authority view; keep its
@@ -335,6 +339,17 @@ class AutomaticRepoContext(RepoContext):
         if "files" not in self._loaded_labels:
             self.preload()
         return list(self._loaded_labels["files"])
+
+    def instruction_paths(self) -> list[str]:
+        """The same files as `instruction_files`, as absolute paths, outermost first.
+
+        Walks the disk when no run has loaded them yet, so call it off the event loop.
+        """
+        if not self.autoload_instructions:
+            return []
+        if "paths" not in self._loaded_labels:
+            self.preload()
+        return list(self._loaded_labels["paths"])
 
 
 def create_repo_context(

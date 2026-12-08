@@ -439,6 +439,16 @@ class AgentRuntime:
                 labels.extend(capability.instruction_files())
         return labels
 
+    def instruction_paths(self) -> list[str]:
+        """Absolute paths of those files; may walk the disk, so not for the event loop."""
+        from pcode.repo_context import AutomaticRepoContext
+
+        paths = []
+        for capability in self.agent.root_capability.capabilities:
+            if isinstance(capability, AutomaticRepoContext):
+                paths.extend(capability.instruction_paths())
+        return paths
+
     def _mcp_connect_failed(self, name: str, error: BaseException) -> None:
         """One server is down; the turn continues with every other tool."""
         text = self.mcp.unavailable[name]

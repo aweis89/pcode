@@ -43,7 +43,7 @@ struct PCodeInspectorModelsTests {
         defer { UserDefaults.standard.set(previous, forKey: key) }
         UserDefaults.standard.removeObject(forKey: key)
 
-        let state = PCodeInspectorState()
+        let state = PCodeInspectorState(windowWidth: 2000)
         #expect(state.isOpen)
         #expect(state.diffScope == .session)
 
@@ -76,18 +76,85 @@ struct PCodeInspectorModelsTests {
         UserDefaults.standard.removeObject(forKey: key)
 
         // Code-driven opens and closes leave the default alone.
-        let state = PCodeInspectorState()
+        let state = PCodeInspectorState(windowWidth: 2000)
         state.close()
-        #expect(PCodeInspectorState().isOpen)
+        #expect(PCodeInspectorState(windowWidth: 2000).isOpen)
 
         state.openChanges()
         state.setOpenByUser(false)
         #expect(!state.isOpen)
-        #expect(!PCodeInspectorState().isOpen)
+        #expect(!PCodeInspectorState(windowWidth: 2000).isOpen)
 
         state.toggle()
         #expect(state.isOpen)
-        #expect(PCodeInspectorState().isOpen)
+        #expect(PCodeInspectorState(windowWidth: 2000).isOpen)
+    }
+
+    /// A laptop-sized window starts with the inspector closed and a wide one with it open,
+    /// and each size remembers its own choice.
+    @Test @MainActor func inspectorOpensByDefaultOnlyInWideWindows() throws {
+        let suite = "PCodeInspectorOpenByDefaultTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func state(_ width: CGFloat) -> PCodeInspectorState {
+            PCodeInspectorState(windowWidth: width, openDefaults: defaults)
+        }
+
+        let threshold = PCodeInspectorState.openByDefaultMinWindowWidth
+        #expect(!state(1512).isOpen)
+        #expect(state(1728).isOpen)
+        #expect(state(threshold).isOpen)
+        #expect(!state(threshold - 1).isOpen)
+        // Nothing to measure: open, as it was before sizes mattered.
+        #expect(PCodeInspectorState.opensByDefault(windowWidth: nil, defaults: defaults))
+
+        // Opening it on a laptop sticks there and leaves wide windows alone.
+        state(1512).setOpenByUser(true)
+        #expect(state(1470).isOpen)
+        #expect(state(2560).isOpen)
+
+        // Closing it in a wide window sticks there and leaves the laptop's choice alone.
+        state(2560).setOpenByUser(false)
+        #expect(!state(1920).isOpen)
+        #expect(state(1512).isOpen)
+    }
+
+    /// A new session lists the workspace tree until its first edit, then its edits; a list
+    /// the user picked, or a file they opened to read, is left alone.
+    @Test @MainActor func newSessionListFollowsTheFirstEditUnlessTheUserChose() {
+        let state = PCodeInspectorState(windowWidth: 2000)
+        #expect(state.fileListFilter == .changed)
+        #expect(!state.fileListIsAutomatic)
+
+        state.beginAutomaticFileList()
+        #expect(state.fileListFilter == .all)
+        #expect(state.fileListIsAutomatic)
+        state.sessionEditsBegan(hasOpenFile: false)
+        #expect(state.fileListFilter == .changed)
+        #expect(state.diffScope == .session)
+        #expect(!state.fileListIsAutomatic)
+
+        // A file the agent's reads opened doesn't hold the list back; the diff is asked for.
+        let followed = PCodeInspectorState(windowWidth: 2000)
+        followed.beginAutomaticFileList()
+        followed.sessionEditsBegan(hasOpenFile: true)
+        #expect(followed.fileListFilter == .changed)
+
+        // A file the user opened as source does.
+        let reading = PCodeInspectorState(windowWidth: 2000)
+        reading.beginAutomaticFileList()
+        reading.viewerMode = .source
+        reading.sessionEditsBegan(hasOpenFile: true)
+        #expect(reading.fileListFilter == .all)
+        #expect(!reading.fileListIsAutomatic)
+
+        // Picking a list, even the one already shown, is a choice.
+        let chosen = PCodeInspectorState(windowWidth: 2000)
+        chosen.beginAutomaticFileList()
+        chosen.fileListFilter = .all
+        #expect(!chosen.fileListIsAutomatic)
+        chosen.sessionEditsBegan(hasOpenFile: false)
+        #expect(chosen.fileListFilter == .all)
     }
 
     @Test func changeKindMapsOperationStrings() {

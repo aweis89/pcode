@@ -399,6 +399,22 @@ def describe(path: Path) -> Worktree | None:
     return Worktree(path=toplevel, branch=branch.stdout.strip() or DETACHED, main=main)
 
 
+def location(path: Path) -> tuple[str, bool]:
+    """The branch checked out at `path` and whether `path` is in a linked worktree.
+
+    `("", False)` outside a repository or without git; the branch is `""` on a
+    detached head.
+    """
+    try:
+        linked = describe(path)
+        if linked is not None:
+            return ("" if linked.branch == DETACHED else linked.branch), True
+        branch = _git(path, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+    except OSError, WorktreeError:
+        return "", False
+    return (branch.stdout.strip() if branch.returncode == 0 else ""), False
+
+
 def setup_scripts(worktree: Worktree, project: bool | None = None) -> list[Path]:
     """Existing setup scripts in run order: user-level first, then the project's.
 
