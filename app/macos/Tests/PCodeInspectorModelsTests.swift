@@ -117,6 +117,14 @@ struct PCodeInspectorModelsTests {
         state(2560).setOpenByUser(false)
         #expect(!state(1920).isOpen)
         #expect(state(1512).isOpen)
+
+        // A panel opened by hand before sizes mattered stays open on a laptop; one
+        // closed back then says nothing new there.
+        defaults.removeObject(forKey: PCodeInspectorState.openByDefaultCompactKey)
+        defaults.set(true, forKey: PCodeInspectorState.openByDefaultKey)
+        #expect(state(1512).isOpen)
+        defaults.set(false, forKey: PCodeInspectorState.openByDefaultKey)
+        #expect(!state(1512).isOpen)
     }
 
     /// A new session lists the workspace tree until its first edit, then its edits; a list
@@ -155,6 +163,21 @@ struct PCodeInspectorModelsTests {
         #expect(!chosen.fileListIsAutomatic)
         chosen.sessionEditsBegan(hasOpenFile: false)
         #expect(chosen.fileListFilter == .all)
+
+        // A relaunched host's pane carries on where the old one was, either way.
+        let waiting = PCodeInspectorState(windowWidth: 2000)
+        waiting.beginAutomaticFileList()
+        let relaunched = PCodeInspectorState(windowWidth: 2000)
+        relaunched.adoptFileList(from: waiting)
+        #expect(relaunched.fileListFilter == .all)
+        #expect(relaunched.fileListIsAutomatic)
+        relaunched.sessionEditsBegan(hasOpenFile: false)
+        #expect(relaunched.fileListFilter == .changed)
+
+        let relaunchedChosen = PCodeInspectorState(windowWidth: 2000)
+        relaunchedChosen.adoptFileList(from: chosen)
+        #expect(relaunchedChosen.fileListFilter == .all)
+        #expect(!relaunchedChosen.fileListIsAutomatic)
     }
 
     @Test func changeKindMapsOperationStrings() {

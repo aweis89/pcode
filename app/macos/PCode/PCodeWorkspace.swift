@@ -8026,7 +8026,7 @@ final class PCodeWorkspace: ObservableObject {
         MainActor.assumeIsolated {
             fresh.inspectorState.isOpen = pane.inspectorState.isOpen
             fresh.inspectorState.activeTab = pane.inspectorState.activeTab
-            fresh.inspectorState.fileListFilter = pane.inspectorState.fileListFilter
+            fresh.inspectorState.adoptFileList(from: pane.inspectorState)
             fresh.inspectorState.viewerMode = pane.inspectorState.viewerMode
             fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
             fresh.inspectorState.activityToolFilter = pane.inspectorState.activityToolFilter
@@ -13471,6 +13471,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         workspace.window = window
+        PCodeInspectorState.workspaceWindow = window
         syncTitlebarMetrics(for: window)
         workspace.followAppearance()
         workspace.windowVisible = { [weak window] in

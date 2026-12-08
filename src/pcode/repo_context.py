@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import threading
 from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -43,6 +44,10 @@ from pcode.trust import workspace_authority
 # lands after the shared ones and takes precedence by coming later. Nested discovery takes only
 # the first match per directory, so there a local file shows only on its own.
 INSTRUCTION_FILENAMES = ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", "AGENTS.local.md")
+
+# One `preload` at a time: `/status` on the event loop and the host's session
+# context in a worker thread can both ask before any run has loaded the files.
+_PRELOAD_LOCK = threading.Lock()
 
 
 async def discover_every_instruction_file(
@@ -336,8 +341,9 @@ class AutomaticRepoContext(RepoContext):
         """
         if not self.autoload_instructions:
             return []
-        if "files" not in self._loaded_labels:
-            self.preload()
+        with _PRELOAD_LOCK:
+            if "files" not in self._loaded_labels:
+                self.preload()
         return list(self._loaded_labels["files"])
 
     def instruction_paths(self) -> list[str]:
@@ -347,8 +353,9 @@ class AutomaticRepoContext(RepoContext):
         """
         if not self.autoload_instructions:
             return []
-        if "paths" not in self._loaded_labels:
-            self.preload()
+        with _PRELOAD_LOCK:
+            if "paths" not in self._loaded_labels:
+                self.preload()
         return list(self._loaded_labels["paths"])
 
 

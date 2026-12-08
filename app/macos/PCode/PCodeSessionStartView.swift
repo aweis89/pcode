@@ -127,10 +127,14 @@ struct PCodeSessionStartView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(surfaceBackground)
-        // One look at git each time this appears, so a tree that already has changes says
-        // so. The Branch list keeps itself fresh while it is the one shown.
+        // One look at git when this first appears, so a tree that already has changes says
+        // so; the Branch list keeps it fresh from then on. Tried again while it hasn't
+        // loaded: closing the inspector or opening `/btw` mid-run discards the result.
         .task(id: changesStore.sessionDirectory) {
-            await changesStore.refreshGit(for: .branch)
+            for _ in 0..<3 where !changesStore.hasLoadedGit {
+                await changesStore.refreshGit(for: .branch)
+                if Task.isCancelled { return }
+            }
         }
     }
 

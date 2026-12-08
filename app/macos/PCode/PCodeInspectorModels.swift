@@ -1019,19 +1019,20 @@ final class PCodeInspectorState: ObservableObject {
     static func opensByDefault(windowWidth: CGFloat?, defaults: UserDefaults = .standard) -> Bool {
         let compact = isCompactWindow(width: windowWidth)
         let key = compact ? openByDefaultCompactKey : openByDefaultKey
-        guard defaults.object(forKey: key) != nil else { return !compact }
-        return defaults.bool(forKey: key)
+        if defaults.object(forKey: key) != nil { return defaults.bool(forKey: key) }
+        // Opening it by hand before sizes mattered was a choice made in this window too.
+        // A stored `true` can only be that; a `false` never chosen here still means closed.
+        return !compact || defaults.bool(forKey: openByDefaultKey)
     }
 
-    /// The app window's width, or the main screen's before any window exists (at launch).
+    /// The workspace window, set by its controller once it has its frame. Asked before
+    /// the app's main window, which can be Settings or a popped-out browser, and before
+    /// it is on screen, when sessions are restored at launch.
+    static weak var workspaceWindow: NSWindow?
+
+    /// The workspace window's width, or the main screen's when there is no window yet.
     static func currentWindowWidth() -> CGFloat? {
-        // A window opened in the background is neither main nor key: take the widest
-        // ordinary one on screen, which leaves out sheets, popovers and panels.
-        let window = NSApp?.mainWindow ?? NSApp?.keyWindow
-            ?? NSApp?.windows
-                .filter { $0.isVisible && $0.canBecomeMain && !($0 is NSPanel) }
-                .max { $0.frame.width < $1.frame.width }
-        return window?.frame.width ?? NSScreen.main?.visibleFrame.width
+        workspaceWindow?.frame.width ?? NSScreen.main?.visibleFrame.width
     }
 
     /// Start a new session's list on the workspace tree until its first edit.
@@ -1048,6 +1049,13 @@ final class PCodeInspectorState: ObservableObject {
         guard !(hasOpenFile && viewerMode == .source) else { return }
         setFileListAutomatically(.changed)
         diffScope = .session
+    }
+
+    /// Take `other`'s list as it stands, still automatic if it was: a relaunched host's
+    /// pane carries on from the one it replaces.
+    func adoptFileList(from other: PCodeInspectorState) {
+        setFileListAutomatically(other.fileListFilter)
+        fileListIsAutomatic = other.fileListIsAutomatic
     }
 
     private func setFileListAutomatically(_ filter: PCodeFileListFilter) {

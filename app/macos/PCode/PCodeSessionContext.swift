@@ -30,8 +30,8 @@ struct PCodeSessionContext: Equatable, Sendable {
     /// Decodes the `session_context` notify's payload. Missing or mistyped fields keep
     /// their defaults, so an older or newer host never fails the whole message.
     init(payload: [String: Any]) {
-        instructionFiles = Self.strings(payload["instruction_files"])
-        skills = Self.strings(payload["skills"])
+        instructionFiles = Self.unique(Self.strings(payload["instruction_files"]))
+        skills = Self.unique(Self.strings(payload["skills"]))
         if let servers = payload["mcp_servers"] as? [[String: Any]] {
             mcpServers = servers.compactMap { server in
                 guard let name = server["name"] as? String, !name.isEmpty else { return nil }
@@ -44,6 +44,12 @@ struct PCodeSessionContext: Equatable, Sendable {
     }
 
     init() {}
+
+    /// In order, without repeats: the lists are shown by value.
+    private static func unique(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.filter { seen.insert($0).inserted }
+    }
 
     private static func strings(_ value: Any?) -> [String] {
         ((value as? [Any]) ?? []).compactMap { $0 as? String }.filter { !$0.isEmpty }
