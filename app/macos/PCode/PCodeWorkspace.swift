@@ -1348,16 +1348,19 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// gets the profile this session's project uses, so it shares that
     /// profile's sign-ins. Returns false (caller uses the system opener) for
     /// non-web URLs or when the setting is Default Browser.
+    /// Only a workspace session pane qualifies: the Conductor shares this transcript but
+    /// isn't in `panes` and shows no inspector, so selecting it would empty the window.
+    /// `checkSetting: false` is for a caller that already checked it.
     @MainActor
     @discardableResult
-    func openWebLink(_ url: URL) -> Bool {
-        guard PCodeBrowserSettingsStore.shared.openLinksIn == .pcode, PCodeBrowserLinkTarget.isWebLink(url) else { return false }
+    func openWebLink(_ url: URL, checkSetting: Bool = true) -> Bool {
+        guard !checkSetting || PCodeBrowserSettingsStore.shared.openLinksIn == .pcode,
+              PCodeBrowserLinkTarget.isWebLink(url),
+              let workspace = PCodeWorkspaceController.existing?.workspace,
+              workspace.panes.contains(where: { $0 === self })
+        else { return false }
         browserStore.openUserLink(url)
-        if let workspace = PCodeWorkspaceController.existing?.workspace {
-            workspace.openBrowser(for: self)
-        } else {
-            inspectorState.openBrowser()
-        }
+        workspace.openBrowser(for: self)
         return true
     }
 

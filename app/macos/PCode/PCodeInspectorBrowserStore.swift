@@ -271,12 +271,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     /// Opens a link the user clicked elsewhere in the session as a user load (no agent
-    /// trust prompt), in the untouched blank placeholder if that's all there is, else in
-    /// a new active tab in the project's default profile.
+    /// trust prompt), in the untouched blank placeholder if that's all there is and it's
+    /// in the project's current profile, else in a new tab in that profile. The tab isn't
+    /// activated while the agent is working, a handoff waits, or a fill is pending, since
+    /// agent actions without a tab id land on the active tab.
     @discardableResult
     func openUserLink(_ url: URL) -> PCodeBrowserTab {
-        let tab = isPristineBlank ? tabs[0] : newTab()
-        selectTab(tab.id)
+        let profileID = profileForNewTab().id
+        let reusable = isPristineBlank && (tabs[0].profileID ?? PCodeBrowserProfile.defaultID) == profileID
+        let busy = isAgentDriving || activeTab.isPausedOrWaiting || pendingFill != nil
+        let tab = reusable ? tabs[0] : newTab(profileID: profileID, activate: !busy)
+        if reusable { selectTab(tab.id) }
         tab.open(url)
         return tab
     }

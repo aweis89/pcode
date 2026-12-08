@@ -135,10 +135,15 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         return MainActor.assumeIsolated {
             guard PCodeBrowserSettingsStore.shared.openLinksIn == .pcode,
                   PCodeBrowserLinkTarget.isWebLink(url),
-                  let pane = PCodeWorkspaceController.existing?.workspace.pane(for: surface)
+                  let workspace = PCodeWorkspaceController.existing?.workspace,
+                  let pane = workspace.pane(for: surface),
+                  workspace.panes.contains(where: { $0 === pane })
             else { return false }
-            // Called with the renderer mutex held, as `openLocalFile` is.
-            DispatchQueue.main.async { pane.openWebLink(url) }
+            // Called with the renderer mutex held, as `openLocalFile` is. Already
+            // claimed, so the deferred open must not re-check the setting and drop it.
+            DispatchQueue.main.async {
+                if !pane.openWebLink(url, checkSetting: false) { NSWorkspace.shared.open(url) }
+            }
             return true
         }
     }

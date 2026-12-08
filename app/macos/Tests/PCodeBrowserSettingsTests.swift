@@ -345,7 +345,27 @@ struct PCodeBrowserSettingsTests {
             #expect(store.tabs.count == 2)
             #expect(store.activeTabID == second.id)
             #expect(second.profileID == work.id)
+
+            // While the agent works, a clicked link opens beside its tab, not over it.
+            store.isAgentDriving = true
+            let third = store.openUserLink(URL(string: "https://example.com/three")!)
+            #expect(store.activeTabID == second.id)
+            #expect(third.profileID == work.id)
+            store.isAgentDriving = false
         }
+    }
+
+    @Test @MainActor func aBlankTabInAnOldProfileIsNotReused() throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let (store, settings, _) = PCodeBrowserProfileTrustTests.makeStore(project: "/proj")
+        defer { store.teardown() }
+        let blank = try #require(store.tabs.first)
+        let work = try #require(settings.addProfile(name: "Work"))
+        settings.setDefaultProfile(work.id, forProject: "/proj")
+        let tab = store.openUserLink(URL(string: "https://example.com/")!)
+        #expect(tab !== blank)
+        #expect(tab.profileID == work.id)
+        #expect(store.activeTabID == tab.id)
     }
 
     @Test func oneBadProfileDoesNotLoseTheRest() throws {
