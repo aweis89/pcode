@@ -109,6 +109,10 @@ protocol PCodeAppHooks: AnyObject {
     /// return true if handled instead of upstream's opener.
     func openLocalFile(_ url: URL, from view: Ghostty.SurfaceView) -> Bool
 
+    /// An `http(s)` link clicked in `view` that upstream would open without
+    /// asking; return true if handled instead of upstream's opener.
+    func openWebLink(_ url: URL, from view: Ghostty.SurfaceView) -> Bool
+
     // MARK: SwiftUI
 
     /// What InspectorView shows for a surface (upstream: `SurfaceWrapper`).

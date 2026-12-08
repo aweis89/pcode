@@ -289,6 +289,83 @@ struct PCodeBrowserSettingsTests {
         #expect(settings.projectDefaults.isEmpty)
         #expect(settings.trust == PCodeBrowserTrust())
         #expect(settings.searchEngine.preset == .google)
+        #expect(settings.openLinksIn == .system)
+    }
+
+    // MARK: Open links in
+
+    @Test func openLinksInRoundTripsAndToleratesUnknownValues() throws {
+        let settings = PCodeBrowserSettings(openLinksIn: .pcode)
+        let data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(PCodeBrowserSettings.self, from: data).openLinksIn == .pcode)
+        let unknown = #"{"openLinksIn":"somewhereElse","searchEngine":{"preset":"kagi"}}"#
+        let decoded = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data(unknown.utf8))
+        #expect(decoded.openLinksIn == .system)
+        #expect(decoded.searchEngine.preset == .kagi)
+    }
+
+    @Test(arguments: [
+        ("https://example.com/a?b=c", true),
+        ("HTTP://localhost:3000", true),
+        ("https:relative", false),
+        ("mailto:a@example.com", false),
+        ("file:///tmp/x.html", false),
+        ("vscode://file/x", false),
+    ])
+    func onlyWebPagesStayInApp(url: String, isWeb: Bool) throws {
+        #expect(PCodeBrowserLinkTarget.isWebLink(try #require(URL(string: url))) == isWeb)
+    }
+
+    @Test @MainActor func openLinksInPersists() {
+        let (store, defaults) = makeStore()
+        #expect(store.openLinksIn == .system)
+        store.setOpenLinksIn(.pcode)
+        let reloaded = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
+        #expect(reloaded.openLinksIn == .pcode)
+    }
+
+    @Test @MainActor func userLinksReuseTheBlankTabThenOpenNewOnesInTheProjectProfile() throws {
+        let (store, settings, _) = PCodeBrowserProfileTrustTests.makeStore(project: "/proj")
+        defer { store.teardown() }
+        let blank = try #require(store.tabs.first)
+        var opened: [URL] = []
+        blank.externalURLOpener = { opened.append($0); return true }
+        #expect(!blank.openInDefaultBrowser())
+        let first = store.openUserLink(URL(string: "https://example.com/one")!)
+        #expect(first.openInDefaultBrowser())
+        #expect(opened == [URL(string: "https://example.com/one")!])
+        #expect(first === blank)
+        #expect(store.tabs.count == 1)
+        #expect(first.addressBarText == "https://example.com/one")
+
+        if PCodeBrowserSettingsStore.canCreateProfiles {
+            let work = try #require(settings.addProfile(name: "Work"))
+            settings.setDefaultProfile(work.id, forProject: "/proj")
+            let second = store.openUserLink(URL(string: "https://example.com/two")!)
+            #expect(store.tabs.count == 2)
+            #expect(store.activeTabID == second.id)
+            #expect(second.profileID == work.id)
+
+            // While the agent works, a clicked link opens beside its tab, not over it.
+            store.isAgentDriving = true
+            let third = store.openUserLink(URL(string: "https://example.com/three")!)
+            #expect(store.activeTabID == second.id)
+            #expect(third.profileID == work.id)
+            store.isAgentDriving = false
+        }
+    }
+
+    @Test @MainActor func aBlankTabInAnOldProfileIsNotReused() throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let (store, settings, _) = PCodeBrowserProfileTrustTests.makeStore(project: "/proj")
+        defer { store.teardown() }
+        let blank = try #require(store.tabs.first)
+        let work = try #require(settings.addProfile(name: "Work"))
+        settings.setDefaultProfile(work.id, forProject: "/proj")
+        let tab = store.openUserLink(URL(string: "https://example.com/")!)
+        #expect(tab !== blank)
+        #expect(tab.profileID == work.id)
+        #expect(store.activeTabID == tab.id)
     }
 
     @Test func oneBadProfileDoesNotLoseTheRest() throws {

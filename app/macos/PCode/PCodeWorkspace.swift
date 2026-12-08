@@ -1343,6 +1343,27 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         inspectorState.openSource()
     }
 
+    /// Opens a web link clicked in this session in a new tab of its side-pane
+    /// browser, when Settings › Browser › Open Links In is Pcode Browser. The tab
+    /// gets the profile this session's project uses, so it shares that
+    /// profile's sign-ins. Returns false (caller uses the system opener) for
+    /// non-web URLs or when the setting is Default Browser.
+    /// Only a workspace session pane qualifies: the Conductor shares this transcript but
+    /// isn't in `panes` and shows no inspector, so selecting it would empty the window.
+    /// `checkSetting: false` is for a caller that already checked it.
+    @MainActor
+    @discardableResult
+    func openWebLink(_ url: URL, checkSetting: Bool = true) -> Bool {
+        guard !checkSetting || PCodeBrowserSettingsStore.shared.openLinksIn == .pcode,
+              PCodeBrowserLinkTarget.isWebLink(url),
+              let workspace = PCodeWorkspaceController.existing?.workspace,
+              workspace.panes.contains(where: { $0 === self })
+        else { return false }
+        browserStore.openUserLink(url)
+        workspace.openBrowser(for: self)
+        return true
+    }
+
     convenience init(
         surface: Ghostty.SurfaceView,
         directory: String,

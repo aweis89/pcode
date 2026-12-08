@@ -433,6 +433,33 @@ enum PCodeBrowserAddressBar {
     }
 }
 
+// MARK: - Link opening
+
+/// Where web links clicked in a session (its transcript or terminal) open.
+enum PCodeBrowserLinkTarget: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// The macOS default browser.
+    case system
+    /// A new tab in the clicking session's side-pane browser, in the profile
+    /// that session's project uses.
+    case pcode
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "Default Browser"
+        case .pcode: return "Pcode Browser"
+        }
+    }
+
+    /// Whether `url` is a web page that `.pcode` should keep in-app. Other
+    /// schemes (`mailto:`, app links) always go to Launch Services.
+    static func isWebLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        return url.host?.isEmpty == false
+    }
+}
+
 // MARK: - Settings
 
 struct PCodeBrowserSettings: Codable, Equatable, Sendable {
@@ -442,17 +469,20 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var projectDefaults: [String: UUID] = [:]
     var trust = PCodeBrowserTrust()
     var searchEngine = PCodeBrowserSearchEngine()
+    var openLinksIn: PCodeBrowserLinkTarget = .system
 
     init(
         profiles: [PCodeBrowserProfile] = [.defaultProfile],
         projectDefaults: [String: UUID] = [:],
         trust: PCodeBrowserTrust = PCodeBrowserTrust(),
-        searchEngine: PCodeBrowserSearchEngine = PCodeBrowserSearchEngine()
+        searchEngine: PCodeBrowserSearchEngine = PCodeBrowserSearchEngine(),
+        openLinksIn: PCodeBrowserLinkTarget = .system
     ) {
         self.profiles = profiles
         self.projectDefaults = projectDefaults
         self.trust = trust
         self.searchEngine = searchEngine
+        self.openLinksIn = openLinksIn
         normalize()
     }
 
@@ -471,6 +501,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         trust = try container.decodeIfPresent(PCodeBrowserTrust.self, forKey: .trust) ?? PCodeBrowserTrust()
         searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
             ?? PCodeBrowserSearchEngine()
+        openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
         normalize()
     }
 
@@ -543,6 +574,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     }
     var trust: PCodeBrowserTrust { settings.trust }
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
+    var openLinksIn: PCodeBrowserLinkTarget { settings.openLinksIn }
 
     private let defaults: UserDefaults
     private let profileStore: PCodeProfileStore?
@@ -780,6 +812,12 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func removeBlocked(_ entry: String) {
         update { $0.trust.blocked.removeAll { $0 == entry } }
+    }
+
+    // MARK: Links
+
+    func setOpenLinksIn(_ target: PCodeBrowserLinkTarget) {
+        update { $0.openLinksIn = target }
     }
 
     // MARK: Search

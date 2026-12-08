@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Aaron Weisberg <aaronweisberg@gmail.com>
 Date: Mon, 30 Nov 2026 21:02:10 -0700
-Subject: [PATCH 6/6] pcode: keep test and harness launches in the background
+Subject: [PATCH 6/7] pcode: keep test and harness launches in the background
 
 ---
  macos/Sources/App/AppDelegate.swift | 17 +++++++++++++++++

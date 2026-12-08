@@ -459,6 +459,21 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         _ = webView.load(URLRequest(url: url))
     }
 
+    /// The page to hand to the macOS default browser: the loaded `http(s)` page, if any.
+    var defaultBrowserURL: URL? {
+        guard !isClosed, let url = webView.url ?? URL(string: currentURLString),
+              PCodeBrowserLinkTarget.isWebLink(url)
+        else { return nil }
+        return url
+    }
+
+    /// Opens this tab's page in the macOS default browser (the toolbar's escape hatch).
+    @discardableResult
+    func openInDefaultBrowser() -> Bool {
+        guard let url = defaultBrowserURL else { return false }
+        return externalURLOpener(url)
+    }
+
     /// The address bar's dropdown for typed `text`: history matches in this tab's profile,
     /// then a search (or open) row.
     func addressSuggestions(for text: String) -> PCodeBrowserAddressSuggestions {
