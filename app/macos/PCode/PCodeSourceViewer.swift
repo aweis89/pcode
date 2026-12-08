@@ -618,7 +618,9 @@ struct PCodeQuickOpenOverlay: View {
                                             .fill(isHighlighted ? Color.accentColor.opacity(isDark ? 0.24 : 0.15) : Color.clear)
                                     )
                                     .contentShape(Rectangle())
-                                    .id(idx)
+                                    // No `.id(idx)`: it would replace the ForEach's path identity with
+                                    // the row index, and the lazy stack then keeps drawing the rows it
+                                    // first showed while `matches` changes underneath them.
                                     .onTapGesture {
                                         open(relPath)
                                     }
@@ -629,7 +631,7 @@ struct PCodeQuickOpenOverlay: View {
                         .frame(maxHeight: 280)
                         .onChange(of: selectionIndex) { newIndex in
                             if matches.indices.contains(newIndex) {
-                                proxy.scrollTo(newIndex, anchor: .center)
+                                proxy.scrollTo(matches[newIndex], anchor: .center)
                             }
                         }
                     }
@@ -1451,7 +1453,7 @@ private struct PCodeQuickOpenSearchField: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField(frame: .zero)
+        let field = PCodeQuickOpenTextField(frame: .zero)
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
@@ -1462,10 +1464,6 @@ private struct PCodeQuickOpenSearchField: NSViewRepresentable {
         field.usesSingleLineMode = true
         field.delegate = context.coordinator
         field.stringValue = text
-        DispatchQueue.main.async { [weak field] in
-            guard let field, let window = field.window else { return }
-            window.makeFirstResponder(field)
-        }
         return field
     }
 
@@ -1473,6 +1471,23 @@ private struct PCodeQuickOpenSearchField: NSViewRepresentable {
         context.coordinator.parent = self
         if field.stringValue != text {
             field.stringValue = text
+        }
+    }
+
+    /// Takes the keyboard once it is in a window. SwiftUI makes the view before
+    /// mounting it, so a grab from `makeNSView` could find no window and leave
+    /// typing in the composer.
+    final class PCodeQuickOpenTextField: NSTextField {
+        private var tookFocus = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard !tookFocus, let window else { return }
+            tookFocus = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window === window else { return }
+                window.makeFirstResponder(self)
+            }
         }
     }
 
