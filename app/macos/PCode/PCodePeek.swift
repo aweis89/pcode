@@ -2004,8 +2004,9 @@ struct PCodePeekOverlay: View {
         .background(ghostty.config.backgroundColor)
         .onAppear {
             guard isNativePane else { return }
-            // Open on the latest answer. Next turn: the pane's transcript view is (re)mounted
-            // here first, and the reveal itself waits for the card to have a size.
+            // Open on the latest answer. Next turn, so the pane's transcript view has moved in
+            // here; the reveal runs on its next layout, at the card's size, and leaves a pane
+            // the reader scrolled away from the bottom alone.
             DispatchQueue.main.async { [weak pane] in
                 pane?.transcriptScrollView?.transcriptDocumentView.revealLatestAnswer()
             }

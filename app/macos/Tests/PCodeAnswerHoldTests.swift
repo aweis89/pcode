@@ -74,7 +74,9 @@ extension PCodeTranscriptTests {
         #expect(abs(scrollView.contentView.bounds.origin.y - heldY) < 0.5)
     }
 
-    @Test @MainActor func followingResumesWhenTheReaderScrollsPastTheAnswerTop() {
+    /// Scrolling down to keep reading never carries the reader past the rest of the answer;
+    /// reaching the bottom follows again, and the same answer does not hold twice.
+    @Test @MainActor func readerScrollingDownReadsOnAndRepinsAtTheBottom() {
         let (scrollView, doc) = Self.holdDoc()
         let clip = scrollView.contentView
         doc.beginStreamingTurn(prompt: "Explain")
@@ -82,12 +84,43 @@ extension PCodeTranscriptTests {
         for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
         #expect(doc.stickyBottom.mode == .userScrolledUp)
 
-        clip.scroll(to: CGPoint(x: 0, y: clip.bounds.origin.y + 40))
+        let readingY = clip.bounds.origin.y + 40
+        doc.handleWillStartLiveScroll()
+        clip.scroll(to: CGPoint(x: 0, y: readingY))
+        doc.handleBoundsDidChange()
+        doc.handleDidEndLiveScroll()
+        for i in 0..<5 { doc.appendStreamingDelta("More \(i).\n\n") }
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(abs(clip.bounds.origin.y - readingY) < 0.5)
+
+        let bottomY = PCodeStickyBottomState.bottomOriginY(
+            documentHeight: doc.frame.height, clipHeight: clip.bounds.height,
+            topInset: scrollView.contentInsets.top, bottomInset: scrollView.contentInsets.bottom)
+        clip.scroll(to: CGPoint(x: 0, y: bottomY))
         doc.handleBoundsDidChange()
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
-        // The same answer does not hold again.
-        for i in 0..<10 { doc.appendStreamingDelta("More \(i).\n\n") }
+        for i in 0..<10 { doc.appendStreamingDelta("Even more \(i).\n\n") }
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
+    }
+
+    /// Once the reader has scrolled, a tool call after the answer leaves the view to them.
+    @Test @MainActor func toolCallAfterTheReaderScrolledDoesNotMoveTheView() {
+        let (scrollView, doc) = Self.holdDoc()
+        let clip = scrollView.contentView
+        doc.demoteNotes = false
+        doc.beginStreamingTurn(prompt: "Explain")
+        doc.beginStreamingMessage(id: "msg-1")
+        for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i) with enough words to wrap a little.\n\n") }
+        doc.finishStreamingMessage()
+        let readingY = clip.bounds.origin.y + 20
+        doc.handleWillStartLiveScroll()
+        clip.scroll(to: CGPoint(x: 0, y: readingY))
+        doc.handleBoundsDidChange()
+        doc.handleDidEndLiveScroll()
+
+        doc.upsertItem(Self.tool("call-1"))
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(abs(clip.bounds.origin.y - readingY) < 0.5)
     }
 
     @Test @MainActor func scrollingUpFromAHeldAnswerIsAnOrdinaryScrollUp() {
@@ -137,20 +170,38 @@ extension PCodeTranscriptTests {
         items += (0..<30).map { Self.row("m1-b\($0)", .prose(markdown: "Answer paragraph \($0) that wraps.", referenceDefinitions: "", copyMarkdown: nil)) }
         doc.setItems(items, pinToBottom: true)
         doc.scrollToBottomAndPin()
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
         doc.revealLatestAnswer()
+        scrollView.layoutSubtreeIfNeeded()
         #expect(doc.stickyBottom.mode == .userScrolledUp)
         let top = try Self.answerTopOnScreen(doc, scrollView)
         #expect(abs(top - PCodeTranscriptDocumentView.answerHoldTopMargin) < 1)
     }
 
     @Test @MainActor func revealLatestAnswerStaysAtTheBottomWhenTheAnswerFits() {
-        let (_, doc) = Self.holdDoc()
+        let (scrollView, doc) = Self.holdDoc()
         var items = (0..<30).map { Self.row("old-\($0)", .prose(markdown: "Earlier line \($0)", referenceDefinitions: "", copyMarkdown: nil)) }
         items.append(Self.prompt("p1"))
         items.append(Self.prose("m1-b0"))
         doc.setItems(items, pinToBottom: true)
         doc.revealLatestAnswer()
+        scrollView.layoutSubtreeIfNeeded()
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
+    }
+
+    /// A reader scrolled up in a pane keeps their place when it is peeked.
+    @Test @MainActor func revealLatestAnswerLeavesAScrolledUpReaderAlone() {
+        let (scrollView, doc) = Self.holdDoc()
+        var items: [PCodeTranscriptItem] = [Self.prompt("p1")]
+        items += (0..<30).map { Self.row("m1-b\($0)", .prose(markdown: "Answer paragraph \($0) that wraps.", referenceDefinitions: "", copyMarkdown: nil)) }
+        doc.setItems(items, pinToBottom: true)
+        doc.unpinFromBottom()
+        let clip = scrollView.contentView
+        clip.scroll(to: CGPoint(x: 0, y: 50))
+        doc.handleBoundsDidChange()
+        doc.revealLatestAnswer()
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(clip.bounds.origin.y - 50) < 0.5)
     }
 
     @Test @MainActor func revealLatestAnswerWaitsForTheViewportToHaveASize() throws {
