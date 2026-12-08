@@ -14,6 +14,7 @@ import SwiftUI
 /// host-stopped ones) instead of tailing the journal.
 /// A prompt the native composer showed before the host echoed it.
 struct PCodeLocalPrompt: Equatable {
+    static let idPrefix = "local-prompt-"
     let id: String
     let text: String
     /// Delivered to the host, so its echo may now arrive.
@@ -456,7 +457,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// (`turn_started`, or `user` for steering and `!command`s) replaces it, so it shows once.
     func showLocalPrompt(_ text: String) {
         localPromptCounter += 1
-        let entry = PCodeLocalPrompt(id: "local-prompt-\(localPromptCounter)", text: text)
+        let entry = PCodeLocalPrompt(id: "\(PCodeLocalPrompt.idPrefix)\(localPromptCounter)", text: text)
         localPrompts.append(entry)
         guard let documentView else { return }
         documentView.upsertItem(Self.localPromptItem(entry), reveal: true)
@@ -1396,6 +1397,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         let scrollView = parked?.scrollView ?? PCodeTranscriptScrollView(typography: typography, theme: theme)
         scrollView.bottomContentInset = bottomContentInset
         scrollView.extraBottomScrollPadding = extraBottomScrollPadding
+        scrollView.transcriptDocumentView.holdsAtAnswers = true
         // So a live peek of this pane scrolls this transcript, not another pane's.
         composerSurface?.pcodeTranscriptScrollView = scrollView
         nativePane?.transcriptScrollView = scrollView

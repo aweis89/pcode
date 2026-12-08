@@ -1244,3 +1244,40 @@ def test_a_usage_limit_is_not_reported_as_a_provider_failure():
         "Stopped at a usage limit, not a provider error: "
         "The next request would exceed the request_limit of 12."
     )
+
+
+def test_a_content_filter_refusal_names_its_category_not_credentials():
+    import json
+
+    from pydantic_ai.exceptions import ContentFilterError
+
+    from pcode.live import error_message
+
+    body = json.dumps(
+        [
+            {
+                "parts": [],
+                "provider_details": {
+                    "refusal": "Blocked under the usage policy.\x1b[2J",
+                    "refusal_category": "cyber",
+                    "secret": "sk-not-shown",
+                },
+            }
+        ]
+    )
+    shown = error_message(ContentFilterError("Content filter triggered.", body=body))
+    assert "Not a login or connection problem" in shown
+    assert "cyber: Blocked under the usage policy." in shown
+    assert "\x1b" not in shown and "sk-not-shown" not in shown
+    assert "switch model" in shown
+    assert "credentials" not in shown
+    # No usable body still says what happened.
+    bare = error_message(ContentFilterError("Content filter triggered.", body="not json"))
+    assert bare.startswith("The provider's content filter refused this request.")
+    assert bare.count("\n") == 1
+    # A pathological body or non-string reason never raises or echoes itself.
+    nested = ContentFilterError("x")
+    nested.body = "[" * 100000  # The constructor would itself overflow parsing this.
+    assert error_message(nested).count("\n") == 1
+    odd = json.dumps([{"provider_details": {"refusal": {"k": "sk-x"}, "refusal_category": 3}}])
+    assert "sk-x" not in error_message(ContentFilterError("x", body=odd))

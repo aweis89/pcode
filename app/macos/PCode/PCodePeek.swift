@@ -52,11 +52,10 @@ struct PCodePeekTarget: Equatable {
     }
 }
 
-/// Peek's identifying colour: the outline on every Peek card and on the sidebar row it previews,
-/// so the two read as one object and never conflate with the selected row's accent fill.
+/// Outline on the sidebar/board row being peeked, distinct from the selected row's accent fill.
+/// The Peek card itself stays borderless (a coloured card edge made the expand reveal look off).
 enum PCodePeekStyle {
     static let outline = Color.accentColor.opacity(0.75)
-    static let outlineNSColor = NSColor.controlAccentColor.withAlphaComponent(0.75)
 }
 
 /// Publishes only `peek.target` changes so sidebar rows can outline the peeked item
@@ -1952,11 +1951,6 @@ struct PCodePeekOverlay: View {
         return content()
             .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
             .clipShape(shape)
-            .overlay(
-                shape
-                    .stroke(PCodePeekStyle.outline, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
             .background(
                 shape
                     .fill(ghostty.config.backgroundColor)
@@ -1978,12 +1972,6 @@ struct PCodePeekOverlay: View {
         } else {
             // A terminal pane fills the detail area, at the size it was presized to.
             livePeekCard(target: target, pane: pane)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(PCodePeekStyle.outline, lineWidth: 2)
-                        .padding(1)
-                        .allowsHitTesting(false)
-                )
                 .onHover { peek.overlayHoverChanged($0) }
         }
     }
@@ -2002,6 +1990,15 @@ struct PCodePeekOverlay: View {
         .id(pane.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor)
+        .onAppear {
+            guard isNativePane else { return }
+            // Open on the latest answer. Next turn, so the pane's transcript view has moved in
+            // here; the reveal runs on its next layout, at the card's size, and leaves a pane
+            // the reader scrolled away from the bottom alone.
+            DispatchQueue.main.async { [weak pane] in
+                pane?.transcriptScrollView?.transcriptDocumentView.revealLatestAnswer()
+            }
+        }
 
         return Group {
             if isNativePane {
@@ -2264,11 +2261,14 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         doc.focusesOnClick = false
         // Peek is a transient preview; mounting + overscan already measures rows scrolled into view.
         doc.offscreenMeasureRadius = 0
+        doc.holdsAtAnswers = true
         doc.onForkSessionFromTurn = onForkSessionFromTurn
         doc.setShowThinking(showThinking, animate: false)
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.loadHistory(events)
         doc.scrollToBottomAndPin()
+        // Open on the last answer, not just the bottom, once the card has a size.
+        doc.revealLatestAnswer()
         context.coordinator.lastSessionID = sessionID
         context.coordinator.lastEvents = events
         context.coordinator.lastTheme = theme
@@ -2297,6 +2297,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
             let reducer = PCodeTranscriptEventReducer(documentView: doc)
             reducer.loadHistory(events)
             doc.scrollToBottomAndPin()
+            doc.revealLatestAnswer()
         } else if coord.lastShowThinking != showThinking {
             coord.lastShowThinking = showThinking
             doc.setShowThinking(showThinking, animate: false)
