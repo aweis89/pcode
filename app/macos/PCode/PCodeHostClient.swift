@@ -242,10 +242,15 @@ enum PCodeHostEvent: Equatable {
     }
 
     private static func isObserverTruncated(_ incoming: String, of existing: String) -> Bool {
-        guard incoming.hasSuffix(observerArgumentTruncationNote) else { return false }
-        let prefix = incoming.dropLast(observerArgumentTruncationNote.count)
-        guard !prefix.isEmpty, existing.utf8.count > prefix.utf8.count else { return false }
-        return existing.unicodeScalars.starts(with: prefix.unicodeScalars)
+        let noteUTF8 = observerArgumentTruncationNote.utf8
+        let incomingUTF8 = incoming.utf8
+        guard incomingUTF8.count > noteUTF8.count else { return false }
+        let split = incomingUTF8.index(incomingUTF8.endIndex, offsetBy: -noteUTF8.count)
+        guard incomingUTF8[split...].elementsEqual(noteUTF8) else { return false }
+        let prefixUTF8 = incomingUTF8[..<split]
+        let existingUTF8 = existing.utf8
+        guard existingUTF8.count > prefixUTF8.count else { return false }
+        return existingUTF8.starts(with: prefixUTF8)
     }
 }
 

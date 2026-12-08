@@ -653,9 +653,13 @@ struct PCodeNativeSessionPaneContent: View {
                         showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
                         onTogglePlan: interactive ? { togglePlan(cardFits: planCardWidth != nil) } : nil,
-                        onOpenCommand: (interactive && canOpenInspector) ? { commandID in
+                        onOpenJobsPill: (interactive && canOpenInspector) ? {
                             workspace?.dismissDockedConductorIfNeeded()
-                            pane.inspectorState.openCommand(callID: commandID)
+                            pane.flushDeferredInspectorEvents()
+                            let targetID = pane.commandsStore.postTurnFailedJobIDs.last
+                                ?? pane.commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
+                            pane.commandsStore.clearPostTurnFailedJobs()
+                            pane.inspectorState.openCommand(callID: targetID)
                         } : nil)
                         .padding(.horizontal, 10)
                         .padding(.top, Self.stripShelfTopPadding)
@@ -1447,7 +1451,7 @@ private struct PCodeNativeActivityStrip: View {
     /// Shows or hides the plan's checklist; nil where the strip is only a picture.
     var onTogglePlan: (() -> Void)? = nil
     /// Opens a background job in the Session Inspector's Activity tab.
-    var onOpenCommand: ((String?) -> Void)? = nil
+    var onOpenJobsPill: (() -> Void)? = nil
 
     private var stripColorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
@@ -1537,12 +1541,9 @@ private struct PCodeNativeActivityStrip: View {
                             runningCount: status.jobs,
                             failedCount: commandsStore.postTurnFailedJobIDs.count
                         ) {
-                            let targetID = commandsStore.postTurnFailedJobIDs.last
-                                ?? commandsStore.commands.first(where: { $0.isRunning && $0.isBackgroundJob })?.id
-                            commandsStore.clearPostTurnFailedJobs()
-                            onOpenCommand?(targetID)
+                            onOpenJobsPill?()
                         }
-                        .allowsHitTesting(interactive && onOpenCommand != nil)
+                        .allowsHitTesting(interactive && onOpenJobsPill != nil)
                     }
 
                     if !tasks.isEmpty {

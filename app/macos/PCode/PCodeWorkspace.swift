@@ -1167,9 +1167,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The history the stores above were last rebuilt from (`applyInspectorEvent`).
     var inspectorHistory = PCodeInspectorHistoryWatermark()
     /// Events deferred for `filesStore`, `agentsStore`, and `commandsStore` while the Inspector
-    /// is closed (non-nil only after a `.history` arrived while closed). Flushed on Inspector open,
-    /// item inspection, or live background-job activity.
-    private var pendingDeferredInspectorEvents: [PCodeHostEvent]?
+    /// is closed (non-nil only after a `.history` arrived while closed). Each entry preserves its
+    /// arrival time so live elapsed timers stay accurate if flushed mid-run. Flushed on Inspector
+    /// open, item inspection, or live background-job activity.
+    private var pendingDeferredInspectorEvents: [(event: PCodeHostEvent, receivedAt: Date)]?
     /// Whether `filesStore`, `agentsStore`, and `commandsStore` have a deferred history waiting.
     var hasDeferredInspectorEvents: Bool { pendingDeferredInspectorEvents != nil }
     private static let maxDeferredInspectorLiveEvents = 2_000
@@ -1231,10 +1232,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func flushDeferredInspectorEvents() {
         guard let queued = pendingDeferredInspectorEvents else { return }
         pendingDeferredInspectorEvents = nil
-        for event in queued {
-            filesStore.apply(event)
-            agentsStore.apply(event)
-            commandsStore.apply(event)
+        for item in queued {
+            filesStore.apply(item.event)
+            agentsStore.apply(item.event, now: item.receivedAt)
+            commandsStore.apply(item.event, now: item.receivedAt)
         }
     }
 
@@ -1246,37 +1247,43 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     @MainActor
     private func applyOrDeferClosedInspectorEvent(_ event: PCodeHostEvent) {
+        let now = Date()
         switch event {
         case .history:
+            // Applying `.history` resets `commandsStore`, including any post-turn failed job pill.
+            commandsStore.clearPostTurnFailedJobs()
             // Replace any older buffered history + live tail; the Inspector only needs the latest.
-            pendingDeferredInspectorEvents = [event]
+            pendingDeferredInspectorEvents = [(event, now)]
         case .conversationReset:
             pendingDeferredInspectorEvents = nil
             filesStore.apply(event)
-            agentsStore.apply(event)
-            commandsStore.apply(event)
+            agentsStore.apply(event, now: now)
+            commandsStore.apply(event, now: now)
         default:
             guard pendingDeferredInspectorEvents != nil else {
                 filesStore.apply(event)
-                agentsStore.apply(event)
-                commandsStore.apply(event)
+                agentsStore.apply(event, now: now)
+                commandsStore.apply(event, now: now)
                 return
+            }
+            if case .turnStarted(_, let isSide, _, _, _) = event, !isSide {
+                commandsStore.clearPostTurnFailedJobs()
             }
             if Self.requiresImmediateCommandsStoreUpdate(event) {
                 flushDeferredInspectorEvents()
                 filesStore.apply(event)
-                agentsStore.apply(event)
-                commandsStore.apply(event)
+                agentsStore.apply(event, now: now)
+                commandsStore.apply(event, now: now)
                 return
             }
             guard Self.affectsDeferredInspectorStores(event) else { return }
             if (pendingDeferredInspectorEvents?.count ?? 0) >= Self.maxDeferredInspectorLiveEvents {
                 flushDeferredInspectorEvents()
                 filesStore.apply(event)
-                agentsStore.apply(event)
-                commandsStore.apply(event)
+                agentsStore.apply(event, now: now)
+                commandsStore.apply(event, now: now)
             } else {
-                pendingDeferredInspectorEvents?.append(event)
+                pendingDeferredInspectorEvents?.append((event, now))
             }
         }
     }
@@ -1287,10 +1294,25 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         switch event {
         case .toolStarted(let callID, _, let name, _, _, _, _, _, _, _, let isBackgroundJob, _, _, _):
             return isBackgroundJob || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
-        case .toolSummary(let callID, _, let name, _, _, _, _, _, _, let isBackgroundJob, _, let isJobFinished, _, _, _, _, _):
-            return isBackgroundJob
+        case .toolSummary(
+            callID: let callID, parentCallID: let parentCallID, name: let name,
+            detail: _, command: _, failed: let failed, elapsedSeconds: _, error: _,
+            result: let result, isBackgroundJob: let isBackgroundJob, exitCode: _,
+            isJobFinished: let isJobFinished, toolKind: _, mcpServer: _, mcpTool: _,
+            outcome: _, purpose: _
+        ):
+            if isBackgroundJob
                 || isJobFinished
                 || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
+            {
+                return true
+            }
+            return parentCallID.isEmpty
+                && !failed
+                && !callID.isEmpty
+                && PCodeInspectorCommandsStore.runningJobID(in: result) != nil
+        case .commandOutput(let callID, _, _):
+            return callID.hasPrefix(PCodeInspectorCommandsStore.watchedJobPrefix)
         default:
             return false
         }

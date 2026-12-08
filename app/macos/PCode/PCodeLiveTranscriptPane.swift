@@ -628,6 +628,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     // directly without re-parsing the journal or animating a shift.
                     documentView.setShowThinking(thinking, animate: false)
                 }
+                let priorShownHistory = self.shownHistory
                 let catchUpDrawsRows = welcome.catchUpCalls.contains(where: Self.drawsRows)
                 if catchUpDrawsRows {
                     self.shownHistory = nil
@@ -662,7 +663,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 // the disk preload already covered this history with full arguments.
                 let needsDiskHydration = historyChanged
                     ? Self.historyNeedsDiskEditArguments(welcome.history)
-                    : (self.shownHistory.map(Self.historyNeedsDiskEditArguments) ?? false)
+                    : (priorShownHistory.map(Self.historyNeedsDiskEditArguments) ?? false)
                 if needsDiskHydration,
                    let sid = (state.sessionID.isEmpty ? self.attachedSessionID : state.sessionID),
                    !sid.isEmpty {
@@ -676,9 +677,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 if historyChanged {
                     documentView.scrollToBottomAndPin()
                 }
-                if historyChanged || catchUpDrawsRows {
-                    documentView.revealNewDivider(rescroll: true)
-                }
+                documentView.revealNewDivider(rescroll: historyChanged || catchUpDrawsRows)
             },
             onEvent: { [weak self] event in
                 guard let self, self.attachGeneration == generation else { return }

@@ -5084,6 +5084,26 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         measureOffscreenRowsInternal(budget: budget, maxDistance: maxDistance).measured
     }
 
+    /// Test hook: offset measured heights for `indices` by `delta` (rounding at `backingScale`),
+    /// resync mounted views to that baseline, and mark `indices` unmeasured so a subsequent
+    /// `measureOffscreenRows` observes exact sub-point deltas.
+    func perturbEstimatedHeightsForTesting(indices: Range<Int>, delta: CGFloat, backingScale: CGFloat = 2) {
+        layoutEngine.backingScale = max(backingScale, 1)
+        let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        for i in indices where layoutEngine.entries.indices.contains(i) {
+            let h = layoutEngine.entries[i].height
+            _ = layoutEngine.updateHeight(
+                at: i,
+                measuredHeight: max(1, h + delta),
+                viewportTop: viewportTop,
+                isPinnedToBottom: false)
+        }
+        remountVisibleViews()
+        for i in indices where layoutEngine.entries.indices.contains(i) {
+            layoutEngine.markUnmeasured(at: i)
+        }
+    }
+
     private func measureOffscreenRowsInternal(
         budget: TimeInterval,
         maxDistance: Int?
@@ -5157,7 +5177,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 viewportTop: viewportTop + accumulatedScrollDelta,
                 isPinnedToBottom: pinned)
             let rowHeightDelta = delta.newTotalHeight - delta.oldTotalHeight
-            if abs(rowHeightDelta) > 0.5 {
+            if abs(rowHeightDelta) > 0.0001 {
                 totalHeightDelta += rowHeightDelta
                 earliestChangedIndex = earliestChangedIndex.map { min($0, idx) } ?? idx
             }
@@ -5174,7 +5194,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard measuredCount > 0 else { return (0, windowExhausted) }
 
         // If every measured row matched its estimate, no frames or document height moved.
-        guard abs(totalHeightDelta) > 0.5 || abs(accumulatedScrollDelta) > 0.5 || abs(pinnedShiftAbove) > 0.5 else {
+        guard abs(totalHeightDelta) > 0.0001 || abs(accumulatedScrollDelta) > 0.0001 || abs(pinnedShiftAbove) > 0.0001 else {
             return (measuredCount, windowExhausted)
         }
 

@@ -135,6 +135,23 @@ struct PCodeInspectorHistoryReplayTests {
         let secondDisk = hydrateMark.shouldApply(.history(diskHistory), sessionID: "s1")
         #expect(firstWelcome)
         #expect(secondDisk)
+
+        // CRLF boundary (Python slicing right after `\r` before `\n`, where Swift would fuse `\r\n`
+        // into a single Character) and multi-byte UTF-8 truncation must both still be recognized.
+        let crlfDiskArgs = String(repeating: "x", count: 8191) + "\r\ntail"
+        let crlfCappedArgs = String(repeating: "x", count: 8191) + "\r" + PCodeHostEvent.observerArgumentTruncationNote
+        let utf8DiskArgs = String(repeating: "é", count: 8192) + "🚀tail"
+        let utf8CappedArgs = String(repeating: "é", count: 8192) + PCodeHostEvent.observerArgumentTruncationNote
+        let unicodeDisk: [PCodeHostEvent] = [
+            .toolStarted(callID: "u1", parentCallID: "", name: "mcp_srv_a", detail: "", command: "", purpose: "", arguments: crlfDiskArgs, toolKind: "mcp"),
+            .toolStarted(callID: "u2", parentCallID: "", name: "mcp_srv_b", detail: "", command: "", purpose: "", arguments: utf8DiskArgs, toolKind: "mcp"),
+        ]
+        let unicodeWelcome: [PCodeHostEvent] = [
+            .toolStarted(callID: "u1", parentCallID: "", name: "mcp_srv_a", detail: "", command: "", purpose: "", arguments: crlfCappedArgs, toolKind: "mcp"),
+            .toolStarted(callID: "u2", parentCallID: "", name: "mcp_srv_b", detail: "", command: "", purpose: "", arguments: utf8CappedArgs, toolKind: "mcp"),
+        ]
+        #expect(PCodeHostEvent.history(unicodeDisk, covers: unicodeWelcome))
+        #expect(!PCodeHostEvent.history(unicodeWelcome, covers: unicodeDisk))
     }
 
     @Test @MainActor func closedInspectorDefersNonChangeStoresAndFlushesOnOpenOrBackgroundJob() {
@@ -198,6 +215,26 @@ struct PCodeInspectorHistoryReplayTests {
             result: nil, isBackgroundJob: true, exitCode: 1, isJobFinished: true))
         #expect(!pane.hasDeferredInspectorEvents)
         #expect(pane.commandsStore.postTurnFailedJobIDs.contains("bg1"))
+
+        // A new `.history` while Inspector is closed clears any stale `postTurnFailedJobIDs`
+        // badge even though the replay itself stays deferred.
+        let history3 = history2 + [Self.edit("e3", path: "c.swift")]
+        pane.applyInspectorEvent(.history(history3))
+        #expect(pane.hasDeferredInspectorEvents)
+        #expect(pane.commandsStore.postTurnFailedJobIDs.isEmpty)
+
+        // A synchronous `shell` call that detaches into a background job via a `[jN · running · ...]`
+        // marker flushes immediately so clicking the composer's jobs pill can focus it.
+        pane.applyInspectorEvent(.toolStarted(
+            callID: "sh-bg", parentCallID: "", name: "shell", detail: "sleep 60",
+            command: "sleep 60", purpose: ""))
+        #expect(pane.hasDeferredInspectorEvents)
+        pane.applyInspectorEvent(.toolSummary(
+            callID: "sh-bg", parentCallID: "", name: "shell", detail: "sleep 60",
+            command: "sleep 60", failed: false, elapsedSeconds: 0.2, error: "",
+            result: "started\n[j1 · running · 0.2s]", isBackgroundJob: false))
+        #expect(!pane.hasDeferredInspectorEvents)
+        #expect(pane.commandsStore.commands.contains { $0.id == "sh-bg" && $0.isRunning && $0.isBackgroundJob })
 
         // Conversation reset clears deferred state cleanly.
         pane.inspectorState.close()
@@ -479,8 +516,11 @@ struct PCodeParkedTranscriptTests {
             #"{"version": 1, "kind": "Message", "markdown": "done", "run_id": "run-0"}"#,
             #"{"version": 1, "kind": "turn_completed", "run_id": "run-0"}"#,
         ]
+        let journalPath = dir.appendingPathComponent("transcript.jsonl").path
         try (journalLines.joined(separator: "\n") + "\n")
-            .write(to: dir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+            .write(toFile: journalPath, atomically: true, encoding: .utf8)
+        // Pre-warm the journal cache so disk preload deterministically runs before the socket welcome.
+        _ = PCodeJournalCache.shared.loadSync(sessionID: sid, path: journalPath)
 
         let welcomeHistory: [[String: Any]] = [
             ["kind": "turn_started", "prompt": "check tool", "run_id": "run-0"],
@@ -581,10 +621,23 @@ private final class MockWelcomeHostSocket: @unchecked Sendable {
                     Darwin.close(client)
                     break
                 }
+                var noSigPipe: Int32 = 1
+                _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
                 var buf = [UInt8](repeating: 0, count: 4096)
                 _ = read(client, &buf, buf.count)
-                _ = payload.withUnsafeBytes { raw in
-                    Darwin.write(client, raw.baseAddress, raw.count)
+                payload.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    var offset = 0
+                    while offset < raw.count {
+                        let written = Darwin.write(client, base.advanced(by: offset), raw.count - offset)
+                        if written > 0 {
+                            offset += written
+                        } else if written < 0 && errno == EINTR {
+                            continue
+                        } else {
+                            break
+                        }
+                    }
                 }
             }
         }.start()

@@ -499,4 +499,34 @@ extension PCodeTranscriptTests {
         let topAfterY = try #require(Self.screenY(topTrackedID, doc, scrollView))
         #expect(abs(topAfterY - topBeforeY) <= 0.5, "visible text near top must not shift")
     }
+
+    /// Multiple offscreen rows above the viewport differing from their estimate by 0.5pt (one 2x
+    /// Retina pixel) still accumulate into a real scroll shift; mounted views must be repositioned
+    /// so visible answer text never jumps upward.
+    @Test @MainActor func halfPointOffscreenMeasureDeltasAboveViewportKeepVisibleTextStill() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        doc.setItems(Self.longTranscript(80), pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        doc.measureOffscreenRows(budget: 10)
+        #expect(!doc.layoutEngine.mayHaveUnmeasured)
+
+        doc.unpinFromBottom()
+        let clip = scrollView.contentView
+        clip.scroll(to: CGPoint(x: 0, y: max(0, doc.layoutEngine.totalHeight - clip.bounds.height - 80)))
+        scrollView.reflectScrolledClipView(clip)
+
+        // Perturb 6 unmounted rows above the viewport by -0.5pt each, align mounted views to that
+        // baseline, then mark them unmeasured so `measureOffscreenRows` sees six +0.5pt deltas.
+        let perturbedIndices = 0..<6
+        doc.perturbEstimatedHeightsForTesting(indices: perturbedIndices, delta: -0.5, backingScale: 2)
+
+        let visible = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let trackedID = doc.items[visible.lowerBound + 1].id
+        let beforeY = try #require(Self.screenY(trackedID, doc, scrollView))
+
+        let measured = doc.measureOffscreenRows(budget: 10)
+        #expect(measured >= perturbedIndices.count)
+        let afterY = try #require(Self.screenY(trackedID, doc, scrollView))
+        #expect(abs(afterY - beforeY) <= 0.5, "0.5pt offscreen deltas shifted visible text from \(beforeY) to \(afterY)")
+    }
 }
