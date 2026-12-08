@@ -87,6 +87,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
     private enum Keys {
         static let groupTools = "PCodeTranscriptGroupTools"
         static let demoteNotes = "PCodeTranscriptDemoteNotes"
+        static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
         static let promptStyle = "PCodeTranscriptPromptStyle"
         static let revealBlurRise = "PCodeTranscriptRevealBlurRise"
         static let revealEdgeTint = "PCodeTranscriptRevealEdgeTint"
@@ -114,6 +115,15 @@ final class PCodeTranscriptPreferences: ObservableObject {
         didSet {
             guard demoteNotes != oldValue else { return }
             defaults.set(demoteNotes, forKey: Keys.demoteNotes)
+        }
+    }
+
+    /// When `true` (default off), a group's summary cross-fades to its new text as a tool
+    /// folds into it, instead of changing in one frame.
+    @Published var foldSummaryFade: Bool {
+        didSet {
+            guard foldSummaryFade != oldValue else { return }
+            defaults.set(foldSummaryFade, forKey: Keys.foldSummaryFade)
         }
     }
 
@@ -173,6 +183,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.foldSummaryFade = defaults.bool(forKey: Keys.foldSummaryFade)
         self.revealBlurRise = defaults.bool(forKey: Keys.revealBlurRise)
         self.revealEdgeTint = defaults.bool(forKey: Keys.revealEdgeTint)
         self.revealEffectOnBlocks = defaults.bool(forKey: Keys.revealEffectOnBlocks)
@@ -327,7 +338,8 @@ struct PCodeToolGroupPayload: Equatable {
 
     let entries: [PCodeToolGroupEntry]
     let isExpanded: Bool
-    /// Incremented when a newly finished tool folds into this group live, driving the absorb pulse.
+    /// Incremented when a newly finished tool folds into this group live; triggers the
+    /// summary cross-fade when `PCodeTranscriptPreferences.foldSummaryFade` is on.
     let absorbPulse: UInt64
     /// Set for a nested-call group (a sub-agent's or workflow's calls under their parent):
     /// `1` while the parent or a nested call is active so the newest active call shows on a

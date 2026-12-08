@@ -4025,7 +4025,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     let elapsedLabel = NSTextField(labelWithString: "")
     let inspectButton = NSButton()
     let tapButton = PCodeDisclosureHeaderButton()
-    private let pulseLayer = CALayer()
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
@@ -4074,11 +4073,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         inspectButton.action = #selector(inspectPressed)
         inspectButton.isHidden = true
         addSubview(inspectButton)
-
-        pulseLayer.opacity = 0
-        pulseLayer.zPosition = 10
-        pulseLayer.cornerRadius = PCodeToolRowHeader.hugCornerRadius
-        layer?.addSublayer(pulseLayer)
     }
 
     @available(*, unavailable)
@@ -4129,8 +4123,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
         layer?.removeAllAnimations()
-        pulseLayer.removeAllAnimations()
-        pulseLayer.opacity = 0
         glyphView.reset()
         elapsedLabel.isHidden = true
         elapsedLabel.stringValue = ""
@@ -4302,16 +4294,24 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         selectedRange: NSRange?,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
-        inspectTooltip: String? = nil
+        inspectTooltip: String? = nil,
+        fadeSummaryOnAbsorb: Bool = false
     ) -> CGFloat {
         let header = PCodeToolRowHeader.self
         let wasConfigured = hasConfigured
         let expansionChanged = wasConfigured && (lastIsExpanded != payload.isExpanded)
         let groupIdentity = groupID.isEmpty ? (payload.entries.first?.id ?? "") : groupID
-        let shouldPulseAbsorb = wasConfigured
-            && lastConfiguredGroupID == groupIdentity
-            && payload.absorbPulse > lastAbsorbPulse
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // A row just folded into this same group: dissolve the row to its new summary over
+        // the fold instead of snapping it. On the row's own layer, so the text, the duration
+        // and the hover shape that hugs them change together.
+        if fadeSummaryOnAbsorb,
+           wasConfigured,
+           lastConfiguredGroupID == groupIdentity,
+           payload.absorbPulse > lastAbsorbPulse,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        {
+            layer?.add(Self.summaryFadeTransition(), forKey: Self.summaryFadeKey)
+        }
 
         self.onToggle = onToggle
         self.onInspect = onInspect
@@ -4406,15 +4406,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             }
             : nil
 
-        // A glow still on screen follows the summary as it grows instead of snapping to it.
-        PCodeMotion.runLayerTransaction(
-            animated: isAbsorbPulseInFlight,
-            duration: PCodeMotion.foldDuration,
-            timing: PCodeMotion.easeOutCubic
-        ) {
-            pulseLayer.frame = layout.hugRect
-        }
-
         tapButton.frame = layout.hugRect
         tapButton.toolTip = nil
         tapButton.setAccessibilityLabel(payload.isExpanded
@@ -4422,47 +4413,24 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             : "Expand \(payload.totalCount) tool calls: \(payload.fullSummaryText)")
 
         applyLayerColors(animated: false)
-        if shouldPulseAbsorb {
-            runAbsorbPulse(theme: theme)
-        }
         return totalHeight
     }
 
-    private static let absorbPulseKey = "pcode.group.absorbPulse"
+    /// A layer keeps any `CATransition` under this key whatever key it was added with.
+    private static let summaryFadeKey = kCATransition
 
-    private var isAbsorbPulseInFlight: Bool {
-        pulseLayer.animation(forKey: Self.absorbPulseKey) != nil
+    /// The summary's old text dissolving into its new text, in step with the fold.
+    static func summaryFadeTransition() -> CATransition {
+        let fade = CATransition()
+        fade.type = .fade
+        fade.duration = PCodeMotion.scaled(PCodeMotion.foldDuration)
+        fade.timingFunction = PCodeMotion.easeOutCubic
+        return fade
     }
 
-    /// How lit the glow is drawn right now: 0 unless a pulse is in flight.
-    var absorbGlowOpacity: Float {
-        isAbsorbPulseInFlight ? (pulseLayer.presentation()?.opacity ?? 0) : 0
-    }
-
-    /// A glow behind the summary as a row folds into it: it swells while the row tucks in
-    /// (`foldDuration`) and then eases away. It starts from however lit the glow already is,
-    /// so it never pops on, and a burst of folds keeps one glow up rather than strobing.
-    static func absorbPulseAnimation(from startOpacity: Float) -> CAKeyframeAnimation {
-        let swell = PCodeMotion.foldDuration * 0.7
-        let decay: CFTimeInterval = 0.34
-        let anim = CAKeyframeAnimation(keyPath: "opacity")
-        anim.values = [min(max(startOpacity, 0), 1), Float(1), Float(0)]
-        anim.keyTimes = [0, NSNumber(value: swell / (swell + decay)), 1]
-        anim.timingFunctions = [PCodeMotion.easeOut, PCodeMotion.easeInOut]
-        anim.duration = PCodeMotion.scaled(swell + decay)
-        return anim
-    }
-
-    private func runAbsorbPulse(theme: PCodeTranscriptTheme) {
-        let anim = Self.absorbPulseAnimation(from: absorbGlowOpacity)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            pulseLayer.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.12 : 0.09).cgColor
-        }
-        pulseLayer.opacity = 0
-        CATransaction.commit()
-        pulseLayer.add(anim, forKey: Self.absorbPulseKey)
+    /// Whether the summary is cross-fading to new text right now.
+    var isSummaryFadeInFlight: Bool {
+        layer?.animation(forKey: Self.summaryFadeKey) != nil
     }
 
     private func applyLayerColors(animated: Bool) {

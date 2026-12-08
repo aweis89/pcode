@@ -5492,7 +5492,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     self?.toggleToolGroupExpansion(id: item.id)
                 },
                 onInspect: groupInspect?.action,
-                inspectTooltip: groupInspect?.tooltip)
+                inspectTooltip: groupInspect?.tooltip,
+                fadeSummaryOnAbsorb: PCodeTranscriptPreferences.shared.foldSummaryFade)
 
         case (let view as PCodeDiffCardView, .diff(let payload, let isExpanded)):
             let attr = isExpanded

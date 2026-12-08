@@ -699,21 +699,49 @@ extension PCodeTranscriptTests {
         #expect(abs(height - PCodeToolGroupCardView.rowHeight) < 1)
     }
 
-    /// The glow a group shows as a row folds in swells from what is already drawn (nothing,
-    /// or a glow still up from the fold before) and ends dark; it never jumps to full.
-    @Test @MainActor func absorbGlowSwellsFromWhatIsDrawnAndEndsDark() throws {
-        for start: Float in [0, 0.6] {
-            let anim = PCodeToolGroupCardView.absorbPulseAnimation(from: start)
-            let values = try #require(anim.values as? [Float])
-            let keyTimes = try #require(anim.keyTimes?.map(\.doubleValue))
-            #expect(values == [start, 1, 0])
-            #expect(keyTimes.first == 0 && keyTimes.last == 1)
-            // Swelling takes a real share of the pulse, and fading takes longer than swelling.
-            // Ratios only: another suite changes `PCodeMotion.speedScale` while this runs.
-            #expect(keyTimes[1] >= 0.2)
-            #expect(keyTimes[1] < 0.5)
+    /// A row folding in never lights the group up. With the setting on, the summary
+    /// cross-fades to its new text; off, it just changes.
+    @Test @MainActor func foldingARowInCrossFadesTheSummaryOnlyWhenAsked() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        func payload(count: Int, pulse: UInt64) -> PCodeToolGroupPayload {
+            PCodeToolGroupPayload(
+                entries: (1...count).map {
+                    PCodeToolGroupEntry(id: "c\($0)", content: .tool(Self.call($0, "read_file")), depth: 0)
+                },
+                isExpanded: false,
+                absorbPulse: pulse)
         }
-        #expect(PCodeToolGroupCardView().absorbGlowOpacity == 0)
+        func configure(_ card: PCodeToolGroupCardView, _ payload: PCodeToolGroupPayload, fade: Bool) {
+            _ = card.configure(
+                payload: payload,
+                groupID: "g",
+                attributedText: PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme),
+                width: 500,
+                lineHeight: PCodeToolGroupCardView.lineHeight(snap),
+                theme: theme,
+                selectedRange: nil,
+                onToggle: {},
+                fadeSummaryOnAbsorb: fade)
+        }
+        let motionAllowed = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        let plain = PCodeToolGroupCardView()
+        configure(plain, payload(count: 1, pulse: 0), fade: false)
+        configure(plain, payload(count: 2, pulse: 1), fade: false)
+        #expect(!plain.isSummaryFadeInFlight)
+
+        let fading = PCodeToolGroupCardView()
+        configure(fading, payload(count: 1, pulse: 0), fade: true)
+        // The first configure is not a fold, and neither is one with the pulse unchanged.
+        #expect(!fading.isSummaryFadeInFlight)
+        configure(fading, payload(count: 1, pulse: 0), fade: true)
+        #expect(!fading.isSummaryFadeInFlight)
+        configure(fading, payload(count: 2, pulse: 1), fade: true)
+        #expect(fading.isSummaryFadeInFlight == motionAllowed)
+
+        fading.resetForTranscriptReuse()
+        #expect(!fading.isSummaryFadeInFlight)
     }
 
     @Test @MainActor func backgroundJobEdgeCasesPreserveHeightAndIsolation() {

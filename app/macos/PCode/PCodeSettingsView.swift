@@ -237,9 +237,15 @@ struct PCodeSettingsView: View {
                 }
 
                 settingRow("Tool Groups") {
-                    Toggle("Fold consecutive tool calls into one row", isOn: $transcriptPrefs.groupTools)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Fold consecutive tool calls into one row", isOn: $transcriptPrefs.groupTools)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        Toggle("Cross-fade the summary as a call folds in", isOn: $transcriptPrefs.foldSummaryFade)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(!transcriptPrefs.groupTools)
+                    }
                 }
 
                 settingRow("Notes") {
