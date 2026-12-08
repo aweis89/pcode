@@ -1645,6 +1645,8 @@ async def test_conductor_omits_and_rejects_btw() -> None:
 
 @pytest.mark.anyio
 async def test_conductor_task_crud_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
     from pydantic_ai import ModelRetry
     from pydantic_ai.exceptions import ToolFailed
 
@@ -1674,20 +1676,33 @@ async def test_conductor_task_crud_tools(tmp_path: Path, monkeypatch: pytest.Mon
     )
     worker_ctx = SimpleNamespace(agent=SimpleNamespace(name="worker"), conversation_id="cond1234")
 
-    # Create by project name via get_context.
+    # Create by project name via get_context leaves discovered_from empty (never Conductor's ID).
     created = await tools["create_task"](
         ctx, project="alpha", title="Clean up stale lock", body="Details line 1\nLine 2"
     )
     assert created["ok"] is True
     assert created["column"] == "backlog"
-    assert created["discovered_from"] == "cond1234"
+    assert created["discovered_from"] == ""
     tid = created["task_id"]
+
+    # Reject Conductor's own ID or 'self' as discovered_from.
+    with pytest.raises(ModelRetry, match="Conductor's session ID"):
+        await tools["create_task"](ctx, project="alpha", title="Bad", discovered_from="cond1234")
 
     # Read single task in full via list_tasks(project=..., task_id=...) — also works in workers.
     detail = await tools["list_tasks"](worker_ctx, project="alpha", task_id=tid[:4])
     assert detail["ok"] is True
     assert detail["task"]["id"] == tid
     assert detail["task"]["body"] == "Details line 1\nLine 2"
+
+    # Live claim blocks marking done or deleting.
+    store = TaskStore(project)
+    store.claim(tid, owner_pid=os.getpid())
+    with pytest.raises(ToolFailed, match="currently being started"):
+        await tools["update_task"](ctx, project="alpha", task_id=tid, done=True)
+    with pytest.raises(ToolFailed, match="currently being started"):
+        await tools["delete_task"](ctx, project="alpha", task_id=tid)
+    store.release_claim(tid)
 
     # Update title, body, blockers, session_id, and done using unique prefix.
     updated = await tools["update_task"](
@@ -1702,9 +1717,11 @@ async def test_conductor_task_crud_tools(tmp_path: Path, monkeypatch: pytest.Mon
     assert updated["column"] == "done"
     assert updated["title"] == "Clean up stale lock file"
 
-    # Conductor cannot link a project card to itself ('self') or submit an empty update.
+    # Conductor cannot link a project card to itself ('self' or its own ID) or submit empty update.
     with pytest.raises(ModelRetry, match="Cannot link a project task to Conductor"):
         await tools["update_task"](ctx, project="alpha", task_id=tid, session_id="self")
+    with pytest.raises(ModelRetry, match="Cannot link a project task to Conductor"):
+        await tools["update_task"](ctx, project="alpha", task_id=tid, session_id="cond1234")
     with pytest.raises(ModelRetry, match="at least one field"):
         await tools["update_task"](ctx, project="alpha", task_id=tid)
 
@@ -1723,9 +1740,32 @@ async def test_conductor_task_crud_tools(tmp_path: Path, monkeypatch: pytest.Mon
     assert deleted["deleted"] == tid
     assert TaskStore(project).list(include_done=True) == []
 
-    # Cross-profile projects are refused.
+    # Detached name resolution filters hosts by active profile so another profile's same-named
+    # project does not cause ambiguity or leak its path.
+    other_alpha = tmp_path / "work" / "alpha"
+    other_alpha.mkdir(parents=True)
     monkeypatch.setattr(
-        "pcode.conductor_tools._matches_conductor_profile", lambda *_a, **_kw: False
+        "pcode.conductor_tools.discover_hosts",
+        lambda: [
+            SimpleNamespace(conductor=False, workspace=str(project)),
+            SimpleNamespace(conductor=False, workspace=str(other_alpha)),
+        ],
     )
+    monkeypatch.setattr("pcode.conductor_tools.list_stopped", lambda **_kw: [])
+    monkeypatch.setattr(
+        "pcode.conductor_tools._matches_conductor_profile",
+        lambda ws, _pid: Path(ws).resolve() == project.resolve(),
+    )
+    detached_cap = WorkspaceControlCapability(workspace_action=None)
+    detached_tools = {t.name: t.function for t in detached_cap.tools}
+    detached_created = await detached_tools["create_task"](
+        ctx, project="alpha", title="Detached create"
+    )
+    assert detached_created["ok"] is True
+    detached_list = await detached_tools["list_tasks"](ctx, project="alpha")
+    assert detached_list["ok"] is True
+    assert [t["id"] for t in detached_list["tasks"]] == [detached_created["task_id"]]
+
+    # Cross-profile absolute paths are refused.
     with pytest.raises(ToolFailed, match="different profile"):
-        await tools["create_task"](ctx, project=str(other), title="Cross profile")
+        await detached_tools["create_task"](ctx, project=str(other), title="Cross profile")

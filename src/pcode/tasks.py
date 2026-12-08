@@ -422,7 +422,7 @@ class TaskStore:
             raise TaskError("Task title must not be empty.")
         existing_ids = {t.id for t in self.list(include_done=True, include_archived=True)}
         now = utc_now()
-        clean_blockers = _parse_id_list(",".join(blocked_by), strict=True)
+        clean_blockers = self._resolve_blockers(blocked_by)
         task = Task(
             id=new_task_id(existing_ids),
             title=clean_title,
@@ -467,9 +467,7 @@ class TaskStore:
         if done is not None:
             changes["done"] = bool(done)
         if blocked_by is not None:
-            clean_blockers = _parse_id_list(",".join(blocked_by), strict=True)
-            if task.id in clean_blockers:
-                raise TaskError(f"Task {task.id} cannot block itself.")
+            clean_blockers = self._resolve_blockers(blocked_by, exclude_id=task.id)
             changes["blocked_by"] = clean_blockers
         if discovered_from is not None:
             changes["discovered_from"] = _clean_single_line(discovered_from)
@@ -477,7 +475,9 @@ class TaskStore:
             changes["session_id"] = _clean_single_line(session_id)
         updated = self.save(replace(task, **changes))
         if updated.done or updated.session_id:
-            self.release_claim(updated.id)
+            claim_path = self._claim_path(updated.id)
+            if claim_path.is_file():
+                self._evict_stale_claim(claim_path)
         return updated
 
     def delete(self, selector: str) -> Task:
@@ -486,6 +486,40 @@ class TaskStore:
             self.task_path(task.id).unlink()
         self.release_claim(task.id)
         return task
+
+    def _resolve_blockers(
+        self, blockers: Sequence[str], *, exclude_id: str = ""
+    ) -> tuple[str, ...]:
+        raw = _parse_id_list(",".join(blockers), strict=True)
+        if not raw:
+            return ()
+        existing = self.list(include_done=True, include_archived=True)
+        by_id = {item.id for item in existing}
+        resolved: list[str] = []
+        for item in raw:
+            if item in by_id:
+                target = item
+            else:
+                matches = [t.id for t in existing if t.id.startswith(item)]
+                if len(matches) == 1:
+                    target = matches[0]
+                elif len(matches) > 1:
+                    ids = ", ".join(matches[:5])
+                    raise TaskError(f"Blocker prefix {item!r} is ambiguous ({ids}).")
+                else:
+                    target = item
+            if exclude_id and target == exclude_id:
+                raise TaskError(f"Task {exclude_id} cannot block itself.")
+            if target not in resolved:
+                resolved.append(target)
+        return tuple(resolved)
+
+    def has_live_claim(self, task_id: str) -> bool:
+        """True if another live process currently holds a start claim for `task_id`."""
+        path = self._claim_path(task_id)
+        if not path.is_file():
+            return False
+        return not self._evict_stale_claim(path)
 
     def active_blockers(self, task: Task, all_tasks: Sequence[Task] | None = None) -> list[Task]:
         if not task.blocked_by:

@@ -474,7 +474,10 @@ def test_tasks_extension_lists_updates_moves_and_deletes(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from pydantic_ai import ModelRetry
+    from pydantic_ai.exceptions import ToolFailed
+    from pydantic_ai.tools import ToolDefinition
 
+    from pcode.aside_guard import AsideGuard
     from pcode.ext import ExtensionAPI
     from pcode.extensions import tasks as tasks_ext
 
@@ -491,11 +494,13 @@ def test_tasks_extension_lists_updates_moves_and_deletes(tmp_path, monkeypatch):
 
     ctx = SimpleNamespace(conversation_id="sess9876543210.btw-abcdef12")
     t1 = asyncio.run(tools["task_create"](ctx, title="Fix parser", body="Line one\nLine two"))
+    # blocked_by resolves unique prefixes to the full task ID.
     t2 = asyncio.run(
         tools["task_create"](
-            ctx, title="Follow up", body="Depends on parser", blocked_by=[t1["id"]]
+            ctx, title="Follow up", body="Depends on parser", blocked_by=[t1["id"][:4]]
         )
     )
+    assert t2["blocked_by"] == [t1["id"]]
 
     # List open tasks returns body_preview by default and tracks active_blockers.
     listed = asyncio.run(tools["task_list"](ctx))
@@ -517,6 +522,8 @@ def test_tasks_extension_lists_updates_moves_and_deletes(tmp_path, monkeypatch):
     assert linked["column"] == "active"
     backlog_only = asyncio.run(tools["task_list"](ctx, status="backlog"))
     assert [item["id"] for item in backlog_only["tasks"]] == [t2["id"]]
+    active_only = asyncio.run(tools["task_list"](ctx, status="active"))
+    assert [item["id"] for item in active_only["tasks"]] == [t1["id"]]
 
     # Unlink back to backlog and edit title/body/blockers.
     unlinked = asyncio.run(
@@ -535,7 +542,7 @@ def test_tasks_extension_lists_updates_moves_and_deletes(tmp_path, monkeypatch):
 
     # Self-blocking, empty updates, and 'self' with no conversation_id raise ModelRetry.
     with pytest.raises(ModelRetry, match="cannot block itself"):
-        asyncio.run(tools["task_update"](ctx, id=t1["id"], blocked_by=[t1["id"]]))
+        asyncio.run(tools["task_update"](ctx, id=t1["id"], blocked_by=[t1["id"][:4]]))
     with pytest.raises(ModelRetry, match="at least one field"):
         asyncio.run(tools["task_update"](ctx, id=t1["id"]))
     with pytest.raises(ModelRetry, match="no saved session ID"):
@@ -545,10 +552,15 @@ def test_tasks_extension_lists_updates_moves_and_deletes(tmp_path, monkeypatch):
             )
         )
 
-    # Mark done releases any claim, moves to done, and unblocks t2.
+    # A live start claim blocks mutating done/session_id or deleting; a stale claim is evicted.
     store = TaskStore(project)
-    store.claim(t1["id"])
-    assert store._claim_path(t1["id"]).exists()
+    store.claim(t1["id"], owner_pid=os.getpid())
+    with pytest.raises(ToolFailed, match="currently being started"):
+        asyncio.run(tools["task_update"](ctx, id=t1["id"], done=True))
+    with pytest.raises(ToolFailed, match="currently being started"):
+        asyncio.run(tools["task_delete"](ctx, id=t1["id"]))
+
+    store.update_claim(t1["id"], owner_pid=999_999)
     done = asyncio.run(tools["task_update"](ctx, id=t1["id"], done=True))
     assert done["done"] is True
     assert done["column"] == "done"
@@ -566,6 +578,64 @@ def test_tasks_extension_lists_updates_moves_and_deletes(tmp_path, monkeypatch):
     reopened = asyncio.run(tools["task_update"](ctx, id=t1["id"], done=False))
     assert reopened["done"] is False
     assert reopened["column"] == "backlog"
+
+    # Delegated workers keep task_list/task_create but cannot see or invoke task_update/task_delete.
+    worker_ctx = SimpleNamespace(agent=SimpleNamespace(name="worker"), conversation_id="sess1")
+    all_defs = [ToolDefinition(name=n, description="") for n in tools]
+    worker_defs = asyncio.run(cap.prepare_tools(worker_ctx, all_defs))
+    assert {td.name for td in worker_defs} == {"task_create", "task_list"}
+    with pytest.raises(ToolFailed, match="not workers"):
+        asyncio.run(tools["task_update"](worker_ctx, id=t1["id"], done=True))
+    with pytest.raises(ToolFailed, match="not workers"):
+        asyncio.run(tools["task_delete"](worker_ctx, id=t1["id"]))
+
+    worker_api = ExtensionAPI("tasks", project, SimpleNamespace(), is_worker=True)
+    tasks_ext.setup(worker_api)
+    worker_cap = getattr(worker_api.capabilities()[0], "wrapped", worker_api.capabilities()[0])
+    assert {t.name for t in worker_cap.tools} == {"task_create", "task_list"}
+
+    # Headless side questions refuse mutating task tools; interactive /btw allows them.
+    async def allow(args):
+        return args
+
+    headless_guard = AsideGuard(headless=True)
+    for mutating in ("task_create", "task_update", "task_delete"):
+        with pytest.raises(ToolFailed, match="headless side question"):
+            asyncio.run(
+                headless_guard.wrap_tool_execute(
+                    ctx,
+                    call=SimpleNamespace(tool_name=mutating),
+                    tool_def=None,
+                    args={},
+                    handler=allow,
+                )
+            )
+    assert (
+        asyncio.run(
+            headless_guard.wrap_tool_execute(
+                ctx,
+                call=SimpleNamespace(tool_name="task_list"),
+                tool_def=None,
+                args={},
+                handler=allow,
+            )
+        )
+        == {}
+    )
+    interactive_guard = AsideGuard()
+    for tool_name in ("task_create", "task_list", "task_update", "task_delete"):
+        assert (
+            asyncio.run(
+                interactive_guard.wrap_tool_execute(
+                    ctx,
+                    call=SimpleNamespace(tool_name=tool_name),
+                    tool_def=None,
+                    args={},
+                    handler=allow,
+                )
+            )
+            == {}
+        )
 
     # Delete removes the task cleanly; deleting again raises ModelRetry.
     deleted = asyncio.run(tools["task_delete"](ctx, id=t2["id"][:4]))

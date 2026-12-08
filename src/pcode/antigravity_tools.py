@@ -94,6 +94,8 @@ WORKER_EXCLUDED_TOOLS = (
             "wait_for_hosts",
             "stop_host",
             "start_session",
+            "task_update",
+            "task_delete",
         }
     )
     | WORKSPACE_MUTATING_TOOLS

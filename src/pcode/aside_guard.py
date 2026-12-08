@@ -56,7 +56,10 @@ CONDUCTOR_TOOLS = (
     frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host", "start_session"})
     | WORKSPACE_MUTATING_TOOLS
 )
-HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS
+# Project-session board mutations are fine in interactive `/btw`, but must not run
+# from headless side questions (`ask_host`, `/rename`) or `/summarize`.
+TASK_MUTATING_TOOLS = frozenset({"task_create", "task_update", "task_delete"})
+HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS | TASK_MUTATING_TOOLS
 NOTIFY_TOOLS = frozenset({"notify_user"})
 REFUSED_TOOLS = (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | NOTIFY_TOOLS
 # Cap live self-round-trips (`send_to_host(target='self', wait=True)` and

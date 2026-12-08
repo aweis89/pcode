@@ -124,10 +124,11 @@ defaults `prompt` to the task's title and body if omitted), `worktree`, and \
 `send_to_host`, `wait_for_hosts`, `inspect_host`, or `open_session`.
 - When the user says "this project" or "this session", use the active scope and \
 selection from `<conductor-context>` (or call `get_workspace_context`).
-- For bulk state changes (`mark_sessions_read`, `mark_sessions_done`, \
-`star_sessions`, `close_workspace_panes`, `create_task`, `update_task`, \
-`delete_task`), report clearly which sessions/tasks were updated and note any \
-that had no linked board task or were skipped.
+- Manage Kanban board items across projects with `list_tasks`, `create_task`, \
+`update_task`, and `delete_task`; for state changes (`mark_sessions_read`, \
+`mark_sessions_done`, `star_sessions`, `close_workspace_panes`, `create_task`, \
+`update_task`, `delete_task`), report clearly which sessions/tasks were updated \
+and note any that had no linked board task or were skipped.
 - Keep responses concise, structured, and scannable — lead with what needs \
 attention (questions/blockers/waiting/failed), then anything not actually done, \
 then genuinely completed items ready to mark read or done."""
@@ -324,42 +325,55 @@ def _fallback_sessions(
     }
 
 
-def _fallback_tasks(project: str | None = None, include_done: bool = False) -> dict[str, Any]:
+def _fallback_tasks(
+    project: str | None = None,
+    include_done: bool = False,
+    *,
+    session_dir: Path | None = None,
+) -> dict[str, Any]:
     """Read local board tasks from disk when no Pcode.app window is attached."""
-    from pcode.tasks import TaskError, TaskStore
+    from pcode.tasks import TaskError, TaskStore, serialize_task
 
-    if not project:
+    raw = (project or "").strip()
+    if not raw:
         return {
             "ok": False,
             "error": "Listing tasks across all projects requires an attached Pcode.app window, "
-            "or pass a project directory path.",
+            "or pass a project name or directory path.",
         }
-    path = Path(project).expanduser()
-    if not path.is_dir():
-        raise ModelRetry(f"Project directory does not exist: {project}")
     active_profile_id = _active_conductor_profile_id()
-    if not _matches_conductor_profile(path.resolve(), active_profile_id):
-        raise ToolFailed(
-            f"Project {project} belongs to a different profile than the active Conductor profile."
-        )
+    path: Path | None = None
+    if raw.startswith(("/", "~")):
+        candidate = Path(raw).expanduser()
+        if not candidate.is_dir():
+            raise ModelRetry(f"Project directory does not exist: {project}")
+        path = candidate.resolve()
+        if not _matches_conductor_profile(path, active_profile_id):
+            raise ToolFailed(
+                f"Project {project} belongs to a different profile than the active Conductor "
+                "profile."
+            )
+    else:
+        pairs = _host_project_pairs(session_dir=session_dir, profile_id=active_profile_id)
+        matched = _match_named_projects(raw, pairs)
+        if matched is None:
+            raise ModelRetry(
+                f"No known project or existing directory matching {raw!r}. "
+                "Pass an absolute directory path."
+            )
+        path = matched[0]
     try:
-        tasks = TaskStore(path).list(include_done=include_done)
+        store = TaskStore(path)
+        all_tasks = store.list(include_done=True, include_archived=True)
+        tasks = [t for t in all_tasks if not t.archived and (include_done or not t.done)]
     except (OSError, TaskError) as error:
         raise ToolFailed(f"Could not read tasks for {project}: {error}") from None
     return {
         "ok": True,
         "source": "disk_fallback",
-        "project_path": str(path.resolve()),
+        "project_path": str(path),
         "count": len(tasks),
-        "tasks": [
-            {
-                "id": t.id,
-                "title": t.title,
-                "done": t.done,
-                "session_id": t.session_id,
-            }
-            for t in tasks
-        ],
+        "tasks": [serialize_task(t, all_tasks) for t in tasks],
     }
 
 
@@ -446,6 +460,8 @@ def _match_named_projects(query: str, projects: list[tuple[str, str]]) -> tuple[
 def _host_project_pairs(
     session_dir: Path | None = None,
     default_workspace: Path | None = None,
+    *,
+    profile_id: str | None = None,
 ) -> list[tuple[str, str]]:
     """Collect `(project_name, canonical_path)` pairs from hosts and `default_workspace`."""
     from pcode.tasks import resolve_project
@@ -455,8 +471,9 @@ def _host_project_pairs(
         ws_path = default_workspace.expanduser()
         if ws_path.is_dir():
             canonical = resolve_project(ws_path)
-            key = str(canonical)
-            seen[key] = canonical.name or key
+            if profile_id is None or _matches_conductor_profile(canonical, profile_id):
+                key = str(canonical)
+                seen[key] = canonical.name or key
     for entry in (
         *(e for e in discover_hosts() if not e.conductor),
         *(e for e in list_stopped(session_dir=session_dir) if not e.conductor),
@@ -467,6 +484,8 @@ def _host_project_pairs(
         if not ws_path.is_dir():
             continue
         canonical = resolve_project(ws_path)
+        if profile_id is not None and not _matches_conductor_profile(canonical, profile_id):
+            continue
         key = str(canonical)
         if key not in seen:
             seen[key] = canonical.name or key
@@ -532,7 +551,17 @@ async def _resolve_project_workspace(
                 if matched is not None:
                     workspace, app_project_path = matched
         if workspace is None:
-            pairs = await asyncio.to_thread(_host_project_pairs, session_dir, default_workspace)
+            active_profile = (
+                await asyncio.to_thread(_active_conductor_profile_id)
+                if default_workspace is None
+                else None
+            )
+            pairs = await asyncio.to_thread(
+                _host_project_pairs,
+                session_dir,
+                default_workspace,
+                profile_id=active_profile,
+            )
             matched = _match_named_projects(raw, pairs)
             if matched is not None:
                 workspace, _ = matched
@@ -1092,10 +1121,12 @@ class WorkspaceControlCapability(Capability):
             return project_root, app_project_path or str(project_root)
 
         async def _run_task_store(fn, *args, **kwargs):
-            from pcode.tasks import TaskError
+            from pcode.tasks import TaskClaimedError, TaskError
 
             try:
                 return await asyncio.to_thread(fn, *args, **kwargs)
+            except TaskClaimedError as error:
+                raise ToolFailed(str(error)) from None
             except TaskError as error:
                 raise ModelRetry(str(error)) from None
             except OSError as error:
@@ -1140,7 +1171,9 @@ class WorkspaceControlCapability(Capability):
                 {"project": project or "", "include_done": bool(include_done)},
             )
             if reply.get("detached"):
-                return await asyncio.to_thread(_fallback_tasks, project, include_done)
+                return await asyncio.to_thread(
+                    _fallback_tasks, project, include_done, session_dir=self._session_dir
+                )
             if reply.get("ok") is False:
                 raise ToolFailed(str(reply.get("error") or "Could not list tasks."))
             return reply
@@ -1296,6 +1329,7 @@ class WorkspaceControlCapability(Capability):
             title: str,
             body: str = "",
             blocked_by: list[str] | None = None,
+            discovered_from: str = "",
         ) -> dict[str, Any]:
             """Create a new Kanban board task in a project's Backlog.
 
@@ -1304,14 +1338,22 @@ class WorkspaceControlCapability(Capability):
                 title: Short, imperative summary of the task.
                 body: Optional Markdown details.
                 blocked_by: Optional list of existing task IDs that must finish first.
+                discovered_from: Optional originating project session ID (never Conductor's
+                    own session ID).
             """
             if _in_worker(ctx):
                 raise ToolFailed("create_task is only available to Conductor, not workers.")
             clean_title = title.strip()
             if not clean_title:
                 raise ModelRetry("Provide a non-empty task title.")
+            own_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+            clean_discovered = base_conversation(discovered_from.strip()) or ""
+            if clean_discovered.lower() == "self" or (own_id and clean_discovered == own_id):
+                raise ModelRetry(
+                    "Do not set `discovered_from` to Conductor's session ID; omit it or pass "
+                    "a project session ID."
+                )
             project_root, display_path = await _resolve_task_project(project)
-            discovered_from = base_conversation(getattr(ctx, "conversation_id", None)) or ""
 
             def _create():
                 from pcode.tasks import TaskStore, serialize_task
@@ -1321,7 +1363,7 @@ class WorkspaceControlCapability(Capability):
                     clean_title,
                     body=body,
                     blocked_by=blocked_by or (),
-                    discovered_from=discovered_from,
+                    discovered_from=clean_discovered,
                 )
                 all_tasks = store.list(include_done=True, include_archived=True)
                 return task.id, serialize_task(task, all_tasks, include_body=True)
@@ -1372,10 +1414,11 @@ class WorkspaceControlCapability(Capability):
                     "Provide at least one field to update "
                     "(done, title, body, blocked_by, or session_id)."
                 )
+            own_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
             resolved_session_id: str | None = None
             if session_id is not None:
-                raw_sid = session_id.strip()
-                if raw_sid.lower() == "self":
+                raw_sid = base_conversation(session_id.strip()) or ""
+                if raw_sid.lower() == "self" or (own_id and raw_sid == own_id):
                     raise ModelRetry(
                         "Cannot link a project task to Conductor; pass a project session ID "
                         "or '' to unlink."
@@ -1384,11 +1427,18 @@ class WorkspaceControlCapability(Capability):
             project_root, display_path = await _resolve_task_project(project)
 
             def _update():
-                from pcode.tasks import TaskStore, serialize_task
+                from pcode.tasks import TaskClaimedError, TaskStore, serialize_task
 
                 store = TaskStore(project_root)
+                existing = store.get(selector)
+                if (done is True or bool(resolved_session_id)) and store.has_live_claim(
+                    existing.id
+                ):
+                    raise TaskClaimedError(
+                        f"Task {existing.id} is currently being started by another process."
+                    )
                 updated = store.update(
-                    selector,
+                    existing.id,
                     title=title,
                     body=body,
                     done=done,
@@ -1425,9 +1475,15 @@ class WorkspaceControlCapability(Capability):
             project_root, display_path = await _resolve_task_project(project)
 
             def _delete():
-                from pcode.tasks import TaskStore
+                from pcode.tasks import TaskClaimedError, TaskStore
 
-                return TaskStore(project_root).delete(selector)
+                store = TaskStore(project_root)
+                existing = store.get(selector)
+                if store.has_live_claim(existing.id):
+                    raise TaskClaimedError(
+                        f"Task {existing.id} is currently being started by another process."
+                    )
+                return store.delete(existing.id)
 
             deleted = await _run_task_store(_delete)
             return {

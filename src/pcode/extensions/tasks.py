@@ -1,10 +1,12 @@
 """Agent tools for managing the project's local Kanban board (`pcode.tasks`).
 
-Project sessions and workers can list/inspect tasks (`task_list`), file follow-up
-items into Backlog (`task_create`), update or move tasks across columns
-(`task_update` — mark done, reopen, edit title/body/blockers, or link/unlink a
-session), and delete obsolete cards (`task_delete`). Changes write directly to the
-local task store, which Pcode.app watches live.
+Project sessions can list/inspect tasks (`task_list`), file follow-up items into
+Backlog (`task_create`), update or move tasks across columns (`task_update` — mark
+done, reopen, edit title/body/blockers, or link/unlink a session), and delete
+obsolete cards (`task_delete`). Delegated workers and unattended remote-profile
+hosts keep `task_list` and `task_create`, while `task_update` and `task_delete`
+stay on the parent session. Changes write directly to the local task store, which
+Pcode.app watches live.
 """
 
 from __future__ import annotations
@@ -15,13 +17,18 @@ from typing import Literal
 from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.exceptions import ToolFailed
+from pydantic_ai.tools import ToolDefinition
 
+from pcode import remote_profile
 from pcode.conversation_ids import base_conversation
-from pcode.tasks import TaskError, TaskStore, serialize_task
+from pcode.tasks import TaskClaimedError, TaskError, TaskStore, serialize_task
+from pcode.worker_channel import current_worker
 
-TaskStatusFilter = Literal["open", "backlog", "done", "all"]
+TaskStatusFilter = Literal["open", "backlog", "active", "done", "all"]
 
-INSTRUCTIONS = (
+PARENT_ONLY_TOOLS = frozenset({"task_update", "task_delete"})
+
+PARENT_INSTRUCTIONS = (
     "You can manage this project's local Kanban board directly with task_list, task_create, "
     "task_update, and task_delete (mark done or reopen, edit title/body/blockers, link to "
     "or unlink from a session, or delete obsolete items). When you spot an unrelated bug, "
@@ -30,13 +37,41 @@ INSTRUCTIONS = (
     "or derailing the current diff."
 )
 
+WORKER_INSTRUCTIONS = (
+    "You can inspect this project's local Kanban board with task_list. When you spot an "
+    "unrelated bug, follow-up cleanup, or non-blocking review finding mid-task, file it "
+    "with task_create (it lands in Backlog with discovered_from set to this session) "
+    "instead of ignoring it or derailing the current diff."
+)
+
+
+def _in_worker(ctx: RunContext) -> bool:
+    return (
+        current_worker() is not None
+        or getattr(getattr(ctx, "agent", None), "name", None) == "worker"
+    )
+
+
+class _TasksCapability(Capability):
+    """Hides parent-only task mutations when shared with a delegated worker."""
+
+    async def prepare_tools(
+        self, ctx: RunContext, tool_defs: list[ToolDefinition]
+    ) -> list[ToolDefinition]:
+        if _in_worker(ctx):
+            return [td for td in tool_defs if td.name not in PARENT_ONLY_TOOLS]
+        return tool_defs
+
 
 def setup(pcode) -> None:
     pcode.bridge_to_acp = True
+    restricted = pcode.is_worker or remote_profile.active() is not None
 
     async def _run_store(fn, *args, **kwargs):
         try:
             return await asyncio.to_thread(fn, *args, **kwargs)
+        except TaskClaimedError as error:
+            raise ToolFailed(str(error)) from None
         except TaskError as error:
             raise ModelRetry(str(error)) from None
         except OSError as error:
@@ -92,8 +127,9 @@ def setup(pcode) -> None:
             id: Optional task ID or unique prefix. When set, returns that single task
                 with its full Markdown `body` (even if done or archived).
             status: Filter when listing: `'open'` (default: Backlog and active session
-                tasks), `'backlog'` (unclaimed Backlog tasks only), `'done'` (completed
-                tasks), or `'all'` (all non-archived tasks). Ignored when `id` is set.
+                tasks), `'backlog'` (unclaimed Backlog tasks only), `'active'` (open tasks
+                linked to a session), `'done'` (completed tasks), or `'all'` (all
+                non-archived tasks). Ignored when `id` is set.
             include_body: Include each task's full Markdown `body` when listing instead
                 of a one-line `body_preview` (default False).
         """
@@ -110,6 +146,8 @@ def setup(pcode) -> None:
                 selected = [t for t in visible if t.done]
             elif status == "backlog":
                 selected = [t for t in visible if not t.done and not t.session_id]
+            elif status == "active":
+                selected = [t for t in visible if not t.done and bool(t.session_id)]
             elif status == "open":
                 selected = [t for t in visible if not t.done]
             else:
@@ -145,6 +183,10 @@ def setup(pcode) -> None:
                 unlinks any session (moving an open task back to Backlog), or pass a
                 session ID.
         """
+        if _in_worker(ctx):
+            raise ToolFailed("task_update is only available to the main session, not workers.")
+        if remote_profile.active() is not None:
+            raise ToolFailed("task_update is disabled in unattended remote-profile sessions.")
         if (
             title is None
             and body is None
@@ -166,12 +208,17 @@ def setup(pcode) -> None:
                     raise ModelRetry("This session has no saved session ID to link.")
                 resolved_session_id = me
             else:
-                resolved_session_id = raw_sid
+                resolved_session_id = base_conversation(raw_sid) or ""
 
         def _update():
             store = TaskStore(pcode.workspace)
+            existing = store.get(id)
+            if (done is True or bool(resolved_session_id)) and store.has_live_claim(existing.id):
+                raise TaskClaimedError(
+                    f"Task {existing.id} is currently being started by another process."
+                )
             updated = store.update(
-                id,
+                existing.id,
                 title=title,
                 body=body,
                 done=done,
@@ -189,23 +236,42 @@ def setup(pcode) -> None:
         Args:
             id: Task ID or unique prefix.
         """
+        if _in_worker(ctx):
+            raise ToolFailed("task_delete is only available to the main session, not workers.")
+        if remote_profile.active() is not None:
+            raise ToolFailed("task_delete is disabled in unattended remote-profile sessions.")
 
         def _delete():
             store = TaskStore(pcode.workspace)
-            return store.delete(id)
+            existing = store.get(id)
+            if store.has_live_claim(existing.id):
+                raise TaskClaimedError(
+                    f"Task {existing.id} is currently being started by another process."
+                )
+            return store.delete(existing.id)
 
         task = await _run_store(_delete)
         return {"deleted": task.id, "title": task.title}
 
-    pcode.add_capability(
-        Capability(
-            id=pcode.id,
-            tools=[
-                Tool(task_create, takes_ctx=True),
-                Tool(task_list, takes_ctx=True),
+    tools = [
+        Tool(task_create, takes_ctx=True),
+        Tool(task_list, takes_ctx=True),
+    ]
+    if not restricted:
+        tools.extend(
+            [
                 Tool(task_update, takes_ctx=True),
                 Tool(task_delete, takes_ctx=True),
-            ],
-            instructions=INSTRUCTIONS,
+            ]
+        )
+
+    def _instructions(ctx: RunContext) -> str:
+        return WORKER_INSTRUCTIONS if (restricted or _in_worker(ctx)) else PARENT_INSTRUCTIONS
+
+    pcode.add_capability(
+        _TasksCapability(
+            id=pcode.id,
+            tools=tools,
+            instructions=_instructions,
         )
     )
