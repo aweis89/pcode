@@ -226,9 +226,11 @@ struct PCodeRevealEffectTests {
         let height = view.configure(attributedText: text, width: width)
         view.frame = CGRect(x: 0, y: 0, width: width, height: ceil(height) + 16)
         let (lines, _) = view.lineFrames(limit: 4)
-        #expect(lines.count >= 3)
-        let first = try #require(lines.first)
+        // A fourth line keeps the third (the frontier line) from being the fragment's last.
+        try #require(lines.count >= 4)
+        let first = lines[0]
         let second = lines[1]
+        let third = lines[2]
 
         for effect in PCodeRevealEffect.allCases {
             view.revealEffect = effect
@@ -240,6 +242,12 @@ struct PCodeRevealEffectTests {
                 let a = pixels.data[y * pixels.bytesPerRow + 3 * 4 + 3]
                 #expect(a > 0, "Quote bar broken at row \(y) for \(effect)")
                 if a == 0 { break }
+            }
+            // ...and must not run on beside lines that haven't started revealing.
+            for y in Int(ceil(third.maxY * scale)) + 2..<pixels.height {
+                let a = pixels.data[y * pixels.bytesPerRow + 3 * 4 + 3]
+                #expect(a == 0, "Quote bar painted past the frontier at row \(y) for \(effect)")
+                if a != 0 { break }
             }
         }
     }
