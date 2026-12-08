@@ -68,9 +68,10 @@ enum PCodeNarration {
 
     /// A user message that joined a running turn, as opposed to the prompt that started it.
     /// `!command` rows share the flags, but a tool row follows them, never a reply.
+    /// A local stand-in has not reached the model yet, so nothing after it replies to it.
     static func isSteeringPrompt(_ item: PCodeTranscriptItem) -> Bool {
         guard case .prompt(_, _, let isSide) = item.payload else { return false }
-        return !isSide && !item.isMainTurnPrompt
+        return !isSide && !item.isMainTurnPrompt && !item.id.hasPrefix(PCodeLocalPrompt.idPrefix)
     }
 
     static func isToolLike(_ item: PCodeTranscriptItem) -> Bool {

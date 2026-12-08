@@ -871,6 +871,33 @@ extension PCodeTranscriptTests {
             Self.prose("turn-1-md-b-0", "Done."),
         ], groupTools: false)
         #expect(nestedInGap.items.map(\.kind) == [.prompt, .prompt, .tool, .prose, .tool, .prose])
+
+        // A stand-in for a message the host has not echoed yet is not steering the model
+        // has seen, so the note after it folds now rather than when the echo replaces it.
+        let standIn = PCodeTranscriptItem(
+            id: "\(PCodeLocalPrompt.idPrefix)1",
+            payload: .prompt(label: "", text: "Queued", isSide: false),
+            spacingAfter: 12,
+            isMainTurnPrompt: false)
+        let unsent = Self.project([
+            Self.prompt("1"),
+            standIn,
+            Self.prose("turn-1-md-a-0", "Still looking."),
+            Self.tool("t2"),
+            Self.prose("turn-1-md-b-0", "Done."),
+        ], groupTools: false)
+        #expect(unsent.items.map(\.kind) == [.prompt, .prompt, .narration, .tool, .prose])
+
+        // Two steering messages before one reply keep that one reply.
+        let twoSteers = Self.project([
+            Self.prompt("1"),
+            Self.steering("s1"),
+            Self.steering("s2"),
+            Self.prose("turn-1-md-a-0", "Answering both."),
+            Self.tool("t2"),
+            Self.prose("turn-1-md-b-0", "Done."),
+        ], groupTools: false)
+        #expect(twoSteers.items.map(\.kind) == [.prompt, .prompt, .prompt, .prose, .tool, .prose])
     }
 
     @Test @MainActor func liveSteeringReplyIsNotDemotedByTheToolsAfterIt() {
