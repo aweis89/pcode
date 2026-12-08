@@ -8,10 +8,11 @@ extension PCodeComposerSession {
     /// Hook the text view up once, when it is made.
     func wireInput(_ textView: PCodeComposerTextView) {
         textView.isMenuOpen = { [weak self] in self?.completion.isOpen ?? false }
-        textView.onTextChange = { [weak self] text, caret in
+        textView.onTextChange = { [weak self, weak textView] text, caret in
             guard let self else { return }
             self.updateDraftIndicators(for: text)
-            guard !self.settingText else { return }
+            // Vi normal-mode edits (`x`, `p`, `u`) never open the menu.
+            guard !self.settingText, textView?.viInserting ?? true else { return }
             self.completion.update(text: text, caret: caret.location)
         }
         textView.onCaretMove = { [weak self] in
@@ -24,6 +25,9 @@ extension PCodeComposerSession {
             self?.showToast("Leader: " + PCodeViLeaderBindings.hint(PCodeViLeaderBindings.load()))
         }
         textView.onViLeader = { [weak self] key in self?.runLeaderShortcut(key) }
+        textView.onViModeChange = { [weak self] mode in
+            if mode != .insert, self?.completion.isOpen == true { self?.completion.dismiss() }
+        }
         startDraftTimer()
         // Quitting closes no pane, so without this the last `interval` of typing is lost.
         terminateObserver = NotificationCenter.default.addObserver(

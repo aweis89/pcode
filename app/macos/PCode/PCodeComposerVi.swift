@@ -126,6 +126,8 @@ protocol PCodeViBuffer: AnyObject {
     func viRedo()
     /// Move the caret one wrapped row up (-1) or down (+1); false on the first or last row.
     func viMoveRow(_ delta: Int) -> Bool
+    /// Delete the character before the caret as typing's Delete does, in typing's undo step.
+    func viDeleteBackward()
 }
 
 /// One key press as the vi engine sees it.
@@ -150,7 +152,8 @@ struct PCodeViKey: Equatable {
 
     static func escape() -> PCodeViKey { PCodeViKey(text: "\u{1b}", keyCode: 53) }
 
-    var isEscape: Bool { keyCode == 53 && modifiers.isEmpty }
+    /// Escape, or Ctrl+[ as vim takes it.
+    var isEscape: Bool { (keyCode == 53 && modifiers.isEmpty) || (modifiers == .control && text == "[") }
 }
 
 /// Vi editing for the native composer, after prompt_toolkit's vi mode in the terminal:
@@ -260,7 +263,8 @@ final class PCodeViEngine {
         if length > 0, caret.length == 0, caret.location >= length {
             let range = NSRange(location: caret.location - length, length: length)
             if text.substring(with: range) == typed {
-                buffer.viReplace(range, with: "")
+                // As Delete, so `u` afterwards undoes the typing, not just this.
+                for _ in typed { buffer.viDeleteBackward() }
                 text = buffer.viText
             }
         }
@@ -308,10 +312,23 @@ final class PCodeViEngine {
             return .handled
         }
         if mods.contains(.command) || mods.contains(.control) { return .pass }
-        switch key.keyCode {
-        case 36, 76, 48, 115, 116, 117, 119, 121, 123, 124, 125, 126:
-            // Return, Tab, Home, PgUp, Fwd-Delete, End, PgDn, arrows: the composer's own.
+        let isReturn = key.keyCode == 36 || key.keyCode == 76
+        if pendingReplace, isReturn, mods.isEmpty {
+            // r<Enter> splits the line, as vim's.
+            return command("\n", buffer)
+        }
+        let composerKeys: Set<UInt16> = [36, 76, 48, 51, 115, 116, 117, 119, 121, 123, 124, 125, 126]
+        if isPending, composerKeys.contains(key.keyCode) {
+            // A half-typed command (the leader, `d`, `r`…) is dropped, never sent or completed.
             clearPending()
+            return .handled
+        }
+        switch key.keyCode {
+        case 48:
+            // Tab completes only in insert mode, as the terminal's.
+            return .handled
+        case 36, 76, 115, 116, 117, 119, 121, 123, 124, 125, 126:
+            // Return, Home, PgUp, Fwd-Delete, End, PgDn, arrows: the composer's own.
             return .pass
         case 51:
             // Delete moves left, as vim's Backspace.
@@ -453,10 +470,12 @@ final class PCodeViEngine {
         case "o":
             let end = lineEnd(caret)
             edit(buffer) { buffer.viReplace(NSRange(location: end, length: 0), with: "\n") }
+            text = buffer.viText
             return insert(at: end + 1, buffer)
         case "O":
             let start = lineStart(caret)
             edit(buffer) { buffer.viReplace(NSRange(location: start, length: 0), with: "\n") }
+            text = buffer.viText
             return insert(at: start, buffer)
         case "p", "P": paste(after: ch == "p", count: n, at: caret, buffer); return .handled
         case "r": pendingReplace = true; return .handled
@@ -566,6 +585,14 @@ final class PCodeViEngine {
                 return Motion(target: target, inclusive: true)
             }
             for _ in 0..<n { target = wordStart(from: target, big: ch == "W") }
+            // Under an operator, a word move onto a later line stops at the end of the
+            // line before (`dw` on a line's last word keeps the newline and indent).
+            if pendingOperator != nil, lineStart(target) > lineStart(caret), target > lineStart(target),
+               text.substring(with: NSRange(location: lineStart(target), length: target - lineStart(target)))
+                   .allSatisfy({ $0 == " " || $0 == "\t" })
+            {
+                target = lineStart(target) - 1
+            }
             return Motion(target: target)
         case "b", "B":
             var target = caret
@@ -659,7 +686,7 @@ final class PCodeViEngine {
             return .handled
         }
         let limit = mode == .normal ? lastCharStart(line) : lineEnd(line)
-        let target = min(line + column, max(line, limit))
+        let target = snap(min(line + column, max(line, limit)))
         let outcome = runMotion(Motion(target: target, linewise: true), from: caret, buffer)
         goalColumn = column
         return outcome
@@ -1015,8 +1042,8 @@ final class PCodeViEngine {
         var depth = 0
         var lo = caret < text.length && text.character(at: caret) == open ? caret : -1
         if lo < 0 {
+            // On a closing bracket the scan starts left of it, so it pairs with its own.
             var position = caret - 1
-            if caret < text.length, text.character(at: caret) == close { depth = 1 }
             while position >= 0 {
                 let c = text.character(at: position)
                 if c == close { depth += 1 }
@@ -1075,7 +1102,12 @@ final class PCodeViEngine {
 
     private func clampNormal(_ i: Int) -> Int {
         let at = min(max(0, i), text.length)
-        return min(at, lastCharStart(at))
+        return snap(min(at, lastCharStart(at)))
+    }
+
+    /// The start of the character holding `i`, never inside an emoji's surrogates.
+    private func snap(_ i: Int) -> Int {
+        i > 0 && i < text.length ? text.rangeOfComposedCharacterSequence(at: i).location : i
     }
 
     private func firstNonBlank(_ i: Int) -> Int {
