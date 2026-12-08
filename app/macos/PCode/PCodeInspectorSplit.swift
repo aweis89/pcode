@@ -967,6 +967,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 state: inspectorState,
                 changesStore: changesStore,
                 filesStore: filesStore,
+                pane: pane,
+                workspace: workspace,
                 actions: resolvedActions,
                 typography: typography.snapshot,
                 codeFont: typography.snapshot.diffCodeNSFont(),

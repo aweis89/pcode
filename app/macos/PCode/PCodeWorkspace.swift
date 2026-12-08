@@ -1108,6 +1108,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     @Published private(set) var rateLimitFallbackFrom = ""
     @Published private(set) var modelEffort = ""
     @Published private(set) var contextUsage = ""
+    /// What the session started with (instruction files, skills, MCP servers, sandbox,
+    /// branch), as its host last reported it (`session_context`).
+    @Published var sessionContext = PCodeSessionContext()
     /// The session host's entry while one holds this pane's session.
     @Published private(set) var hostStatus: PCodeHostStatus?
     private var resolver = PCodePaneStateResolver()
@@ -1210,6 +1213,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             if contextUsage != context { contextUsage = context }
             return
         }
+        if case .sessionContext(let context) = event {
+            if sessionContext != context { sessionContext = context }
+            return
+        }
         guard inspectorHistory.shouldApply(event, sessionID: sessionID) else {
             // The tree rereads every branch from disk (off the main thread) on `.history`,
             // which can hold branches the active history doesn't show: keep doing that.
@@ -1217,6 +1224,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             return
         }
         changesStore.apply(event)
+        if inspectorState.fileListIsAutomatic, !changesStore.sessionFiles.isEmpty {
+            inspectorState.sessionEditsBegan(hasOpenFile: filesStore.activeBuffer != nil)
+        }
         if inspectorState.isOpen {
             flushDeferredInspectorEvents()
             filesStore.apply(event)
@@ -1323,7 +1333,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private static func affectsDeferredInspectorStores(_ event: PCodeHostEvent) -> Bool {
         switch event {
         case .textDelta, .thinkingDelta, .message, .thinking, .editPreview,
-             .warning, .error, .thinkingMode, .sessionMetadata, .sessionState:
+             .warning, .error, .thinkingMode, .sessionMetadata, .sessionContext, .sessionState:
             return false
         default:
             return true
@@ -1422,6 +1432,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             )
         }
         self.inspectorState = inspectorBundle.0
+        if !resuming {
+            // Nothing to list under Session yet: start on the workspace tree.
+            MainActor.assumeIsolated { inspectorBundle.0.beginAutomaticFileList() }
+        }
         self.changesStore = inspectorBundle.1
         self.filesStore = inspectorBundle.2
         self.agentsStore = inspectorBundle.3
@@ -8011,7 +8025,7 @@ final class PCodeWorkspace: ObservableObject {
         MainActor.assumeIsolated {
             fresh.inspectorState.isOpen = pane.inspectorState.isOpen
             fresh.inspectorState.activeTab = pane.inspectorState.activeTab
-            fresh.inspectorState.fileListFilter = pane.inspectorState.fileListFilter
+            fresh.inspectorState.adoptFileList(from: pane.inspectorState)
             fresh.inspectorState.viewerMode = pane.inspectorState.viewerMode
             fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
             fresh.inspectorState.activityToolFilter = pane.inspectorState.activityToolFilter
@@ -13480,6 +13494,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         workspace.window = window
+        PCodeInspectorState.workspaceWindow = window
         syncTitlebarMetrics(for: window)
         workspace.followAppearance()
         workspace.windowVisible = { [weak window] in

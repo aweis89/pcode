@@ -3465,6 +3465,110 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
     asyncio.run(run())
 
 
+def test_session_context_reaches_transcript_observers(tmp_path, host_dir, monkeypatch):
+    """Pcode.app's session pane reads what the session started with from `session_context`."""
+    import subprocess
+
+    from pcode.host import TRANSCRIPT_OBSERVER_VERSION
+    from pcode.host_protocol import dumps, read_message
+
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    (tmp_path / "AGENTS.md").write_text("Project rules.\n")
+    skill = tmp_path / ".agents" / "skills" / "demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\ndescription: A demo skill.\n---\nBody.\n")
+
+    async def next_context(reader):
+        msg = await asyncio.wait_for(read_message(reader), timeout=5.0)
+        assert msg["method"] == "session_context"
+        return msg["args"][0]
+
+    async def run():
+        host = await start_host("ctx11111", tmp_path, Script())
+        try:
+            sandbox = "on" if host.controller.session_state()["sandbox"]["enabled"] else "off"
+            started = {
+                "instruction_files": [(tmp_path.resolve() / "AGENTS.md").as_posix()],
+                "skills": ["demo"],
+                "mcp_servers": [],
+                "sandbox": sandbox,
+                "branch": "main",
+                "worktree": False,
+            }
+            # The files and the branch are read off the event loop once the host starts.
+            await host._context_read
+
+            # An observer attaching later gets the current context in its welcome.
+            reader, writer = await asyncio.open_unix_connection(str(host.socket))
+            writer.write(
+                dumps({"type": "observe_transcript", "version": TRANSCRIPT_OBSERVER_VERSION})
+            )
+            await writer.drain()
+            ready = await read_message(reader)
+            assert ready["session_context"] == started
+
+            # `push_state` reads no files and runs no git: a branch switch shows
+            # only once something asks for a refresh (a turn ending, here by hand).
+            switch = ["git", "-C", str(tmp_path), "checkout", "-q", "-b", "topic"]
+            subprocess.run(switch, check=True)
+            host.push_state()
+            host.refresh_session_context()
+            assert await next_context(reader) == started | {"branch": "topic"}
+
+            # MCP servers follow the session state: off or failed is not enabled.
+            mcp = host.controller._mcp_state()
+            mcp["servers"] = [
+                {"name": "docs", "enabled": True, "error": ""},
+                {"name": "down", "enabled": True, "error": "Could not connect."},
+                {"name": "off", "enabled": False, "error": ""},
+            ]
+            monkeypatch.setattr(host.controller, "_mcp_state", lambda: mcp)
+            host.push_state()
+            assert (await next_context(reader))["mcp_servers"] == [
+                {"name": "docs", "enabled": True},
+                {"name": "down", "enabled": False},
+                {"name": "off", "enabled": False},
+            ]
+
+            # Unchanged, it is not sent again, by a push or by a refresh.
+            host.push_state()
+            host.refresh_session_context()
+            await host._context_read
+            host.emit("note", ("dedup sentinel",), {})
+            msg = await asyncio.wait_for(read_message(reader), timeout=2.0)
+            assert (msg["method"], msg["args"]) == ("note", ["dedup sentinel"])
+
+            writer.close()
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_session_context_is_empty_before_anything_is_known(tmp_path, host_dir):
+    """Outside a repository with nothing to load, every field has its empty default."""
+
+    async def run():
+        host = await start_host("ctx22222", tmp_path, Script())
+        try:
+            assert host.session_context({}) == {
+                "instruction_files": [],
+                "skills": [],
+                "mcp_servers": [],
+                "sandbox": "",
+                "branch": "",
+                "worktree": False,
+            }
+            await host._context_read
+            found = host.session_context(host._state)
+            assert (found["branch"], found["worktree"]) == ("", False)
+            assert (found["instruction_files"], found["skills"]) == ([], [])
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
 def test_plan_changes_reach_terminals_and_transcript_observers(tmp_path, host_dir):
     """Pcode.app shows the plan from `plan_changed` and the welcome's `plan`, not tool calls."""
     from pcode.host import TRANSCRIPT_OBSERVER_VERSION

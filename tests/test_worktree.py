@@ -107,6 +107,19 @@ def test_create_describes_and_lists(repo):
     assert "feature" in worktree.listing(repo)
 
 
+def test_location_names_the_branch_and_whether_the_checkout_is_linked(repo, tmp_path):
+    created = worktree.create(repo, "feature")
+    assert worktree.location(repo) == ("main", False)
+    assert worktree.location(created.path) == ("feature", True)
+    git(created.path, "checkout", "-q", "--detach")
+    assert worktree.location(created.path) == ("", True)
+    git(repo, "checkout", "-q", "--detach")
+    assert worktree.location(repo) == ("", False)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert worktree.location(plain) == ("", False)
+
+
 @pytest.mark.parametrize("status", ["running", "completed", "failed", "cancelled"])
 def test_task_children_and_parent_are_protected_from_generic_cleanup(repo, status):
     from pcode.task_worktrees import TaskWorktrees

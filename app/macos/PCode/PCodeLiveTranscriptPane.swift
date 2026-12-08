@@ -289,6 +289,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         resetSessionState(sessionID: normalizedSession ?? "")
         if wasAttachedToPrevious {
             onHostEvent?(.sessionMetadata(model: "", effort: "", context: "", rateLimitFallbackFrom: ""))
+            onHostEvent?(.sessionContext(PCodeSessionContext()))
         }
         connectionState = initialRelaunchAttempt > 0
             ? .relaunching(attempt: initialRelaunchAttempt, maxAttempts: maxRelaunchAttempts)
@@ -644,6 +645,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
                         context: welcome.context,
                         rateLimitFallbackFrom: welcome.rateLimitFallbackFrom))
                 }
+                if !welcome.sessionContext.isEmpty {
+                    self.onHostEvent?(.sessionContext(welcome.sessionContext))
+                }
                 var state = PCodeHostSessionState(welcome: welcome)
                 for event in welcome.catchUpCalls {
                     state.apply(event)
@@ -742,7 +746,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// details, sub-agent telemetry) leaves the settled history on screen as it was.
     static func drawsRows(_ event: PCodeHostEvent) -> Bool {
         switch event {
-        case .sessionState, .sessionMetadata, .childText, .childPlan: return false
+        case .sessionState, .sessionMetadata, .sessionContext, .childText, .childPlan: return false
         default: return true
         }
     }
