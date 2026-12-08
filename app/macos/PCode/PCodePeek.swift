@@ -2002,6 +2002,15 @@ struct PCodePeekOverlay: View {
         .id(pane.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor)
+        .onAppear {
+            guard isNativePane else { return }
+            // Open on the latest answer. Next turn, so the pane's transcript view has moved in
+            // here; the reveal runs on its next layout, at the card's size, and leaves a pane
+            // the reader scrolled away from the bottom alone.
+            DispatchQueue.main.async { [weak pane] in
+                pane?.transcriptScrollView?.transcriptDocumentView.revealLatestAnswer()
+            }
+        }
 
         return Group {
             if isNativePane {
@@ -2264,11 +2273,14 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         doc.focusesOnClick = false
         // Peek is a transient preview; mounting + overscan already measures rows scrolled into view.
         doc.offscreenMeasureRadius = 0
+        doc.holdsAtAnswers = true
         doc.onForkSessionFromTurn = onForkSessionFromTurn
         doc.setShowThinking(showThinking, animate: false)
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.loadHistory(events)
         doc.scrollToBottomAndPin()
+        // Open on the last answer, not just the bottom, once the card has a size.
+        doc.revealLatestAnswer()
         context.coordinator.lastSessionID = sessionID
         context.coordinator.lastEvents = events
         context.coordinator.lastTheme = theme
@@ -2297,6 +2309,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
             let reducer = PCodeTranscriptEventReducer(documentView: doc)
             reducer.loadHistory(events)
             doc.scrollToBottomAndPin()
+            doc.revealLatestAnswer()
         } else if coord.lastShowThinking != showThinking {
             coord.lastShowThinking = showThinking
             doc.setShowThinking(showThinking, animate: false)

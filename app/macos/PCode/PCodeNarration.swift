@@ -166,6 +166,27 @@ enum PCodeNarration {
         return Projection(items: out, narrationIDByRawItemID: map)
     }
 
+    /// The current turn's answer as displayed: the message ID and first row of its last
+    /// top-level assistant message, or nil while there is none (the turn has no message yet,
+    /// or a tool call follows its last one, making that message narration).
+    ///
+    /// Same structural rule as `project`, read from the end so it is cheap enough to ask on
+    /// every streamed frame: only the current turn's rows are scanned.
+    static func latestAnswerStart(in items: [PCodeTranscriptItem]) -> (messageID: String, index: Int)? {
+        var answer: (messageID: String, index: Int)?
+        for index in items.indices.reversed() {
+            let item = items[index]
+            if let key = messageID(for: item) {
+                if let found = answer, found.messageID != key { break }
+                answer = (key, index)
+                continue
+            }
+            if answer != nil || isTurnBoundary(item) { break }
+            if isToolLike(item) { return nil }
+        }
+        return answer
+    }
+
     /// Gap below a collapsed note, tighter than prose so a busy stretch of a turn reads compact.
     static let collapsedSpacingAfter: CGFloat = 6
 
