@@ -20,11 +20,41 @@ extension PCodeComposerSession {
             self.completion.update(text: textView.string, caret: textView.selectedRange().location)
         }
         textView.onPasteImage = { [weak self] board in self?.pasteImage(from: board) ?? false }
+        textView.onViLeaderPending = { [weak self] in
+            self?.showToast("Leader: " + PCodeViLeaderBindings.hint(PCodeViLeaderBindings.load()))
+        }
+        textView.onViLeader = { [weak self] key in self?.runLeaderShortcut(key) }
         startDraftTimer()
         // Quitting closes no pane, so without this the last `interval` of typing is lost.
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.saveDrafts() }
+    }
+
+    // MARK: Vi leader
+
+    /// The key after the vi leader: its `bindings.json` target, as the terminal runs it.
+    func runLeaderShortcut(_ key: String) {
+        guard let target = PCodeViLeaderBindings.load()[key] else {
+            showToast("Leader \(key) is unbound.")
+            return
+        }
+        switch target {
+        case "@send-mode": cycleSendMode()
+        case "@model": openModelPicker()
+        case "@effort-up": adjustEffort(1)
+        case "@effort-down": adjustEffort(-1)
+        case "@tasks": togglePlan()
+        case "@copy": submit("/copy")
+        case "@previous-session": submit("/attach -")
+        case "@side-threads": toggleBtw()
+        case "@next-side-thread": _ = nextBtwThread()
+        case let action where action.hasPrefix("@"):
+            showToast("\(action) has no counterpart in the app.")
+        default:
+            // A slash command, routed as one typed in the composer, leaving the draft alone.
+            submit(target)
+        }
     }
 
     // MARK: History and drafts
