@@ -5988,7 +5988,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         switch entry.style {
         case .inkSweep:
             guard let textView = rowView.primaryTextView else { return nil }
-            let localY = textView.convert(CGPoint(x: 0, y: visibleMaxY - 2), from: self).y
+            // Half a point of slack so a line resting exactly on the fold still counts as shown.
+            let localY = textView.convert(CGPoint(x: 0, y: visibleMaxY + 0.5), from: self).y
             return textView.inkSweepLength(aboveY: localY)
         case .curtain:
             let frame = rowView.frame
@@ -6135,8 +6136,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     }
                     let isVisible = yOffset.map { $0 < visMaxY - 2 } ?? true
                     if isPartial || isVisible {
-                        // Held at the fold is not a stall: everything on screen is revealed, and
-                        // completing the rest (below the fold, with no glide coming) shows nothing.
+                        // Held at the fold is not a stall: everything on screen is revealed. With
+                        // no glide coming, the rest completes out of sight below the fold.
                         let heldAtFold = self.revealProgressCap(for: entry, visibleMaxY: visMaxY)
                             .map { entry.progress >= $0 - 0.01 } ?? false
                         if isVisible, !heldAtFold {

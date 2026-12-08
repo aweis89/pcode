@@ -242,9 +242,9 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     private var lastLayoutWidth: CGFloat = 0
     private var lastMeasuredHeight: CGFloat = 0
     private(set) var totalInkSweepLength: CGFloat = 0
-    /// Top (this view's flipped y) and cumulative ink-sweep end of every laid-out line, cached
-    /// at layout so the per-frame reveal cap never walks layout fragments.
-    private var inkSweepLineTops: [CGFloat] = []
+    /// Bottom (this view's flipped y) and cumulative ink-sweep end of every laid-out line,
+    /// cached at layout so the per-frame reveal cap never walks layout fragments.
+    private var inkSweepLineBottoms: [CGFloat] = []
     private var inkSweepLineEnds: [CGFloat] = []
     /// Bounding rect of the first laid-out line fragment in this view's flipped coordinates.
     private(set) var firstLineFrame: CGRect = .zero
@@ -381,7 +381,7 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         firstLineFrame: CGRect,
         lastLineFrame: CGRect
     ) {
-        inkSweepLineTops.removeAll(keepingCapacity: true)
+        inkSweepLineBottoms.removeAll(keepingCapacity: true)
         inkSweepLineEnds.removeAll(keepingCapacity: true)
         if (textContentStorage.textStorage?.length ?? 0) == 0 {
             return (0, 0, .zero, .zero)
@@ -411,7 +411,7 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
                 }
                 finalLine = rect
                 // Kept non-decreasing so `inkSweepLength(aboveY:)` can binary search.
-                inkSweepLineTops.append(max(rect.minY, inkSweepLineTops.last ?? rect.minY))
+                inkSweepLineBottoms.append(max(rect.maxY, inkSweepLineBottoms.last ?? rect.maxY))
                 inkSweepLineEnds.append(totalSpan)
             }
             return true
@@ -420,20 +420,22 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         return (height, totalSpan, initialLine ?? .zero, finalLine)
     }
 
-    /// Ink-sweep frontier that uncovers exactly the lines whose top is above `y` (this view's
-    /// flipped coordinates), or `nil` when every line is. O(log lines) on the layout cache.
+    /// Ink-sweep frontier that uncovers exactly the lines lying wholly above `y` (this view's
+    /// flipped coordinates), or `nil` when every line does. A line is swept in a few frames,
+    /// so one that is only partly in view would be drawn before the rest of it scrolls up.
+    /// O(log lines) on the layout cache.
     func inkSweepLength(aboveY y: CGFloat) -> CGFloat? {
         var lo = 0
-        var hi = inkSweepLineTops.count
+        var hi = inkSweepLineBottoms.count
         while lo < hi {
             let mid = (lo + hi) / 2
-            if inkSweepLineTops[mid] < y {
+            if inkSweepLineBottoms[mid] <= y {
                 lo = mid + 1
             } else {
                 hi = mid
             }
         }
-        if lo == inkSweepLineTops.count { return nil }
+        if lo == inkSweepLineBottoms.count { return nil }
         return lo == 0 ? 0 : inkSweepLineEnds[lo - 1]
     }
 

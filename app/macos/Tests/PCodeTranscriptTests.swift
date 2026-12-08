@@ -1603,6 +1603,16 @@ struct PCodeTranscriptTests {
             _ = queue.step(dt: 1.0 / 60.0, isVisible: { _ in true }, maxProgress: { _ in 5000 })
         }
         #expect(queue.isEmpty)
+
+        // Ink sweep: a cap inside the trailing feather margin still holds the entry open.
+        queue.enqueue(itemID: "prose", style: .inkSweep, targetExtent: 400, featherMargin: 48)
+        for _ in 0..<60 {
+            _ = queue.step(dt: 1.0 / 60.0, isVisible: { _ in true }, maxProgress: { _ in 420 })
+        }
+        #expect(abs((queue.entries.first?.progress ?? 0) - 420) < 0.02)
+        let done = queue.step(dt: 1.0 / 60.0, isVisible: { _ in true })
+        #expect(done.first?.frontier == nil)
+        #expect(queue.isEmpty)
     }
 
     @Test func layoutEngineInsertAndRemoveKeepYOffsetsConsistent() {
@@ -6086,14 +6096,15 @@ struct PCodeTranscriptTests {
     }
 
     /// Streams one tall block into a short pinned pane and steps the display link, returning
-    /// how far below the visible bottom the reveal ever reached (0 = never) and whether it
-    /// finished. `revealedBottom` reports the lowest revealed point of a row, in document y.
+    /// the furthest the reveal ever got past the visible bottom (negative = stayed above it),
+    /// how many frames were sampled and held, and whether it finished. `revealedBottom`
+    /// reports the lowest revealed point of a row, in document y.
     @MainActor private static func deepestRevealBelowFold(
         paceMode: PCodeStreamingPaceMode,
         markdown: String,
         kind: PCodeTranscriptItem.Kind,
         revealedBottom: (any PCodeTranscriptRowHosting, PCodeTranscriptDocumentView) -> CGFloat?
-    ) -> (overshoot: CGFloat, heldFrames: Int, finished: Bool) {
+    ) -> (overshoot: CGFloat, samples: Int, heldFrames: Int, finished: Bool) {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 400)
@@ -6113,7 +6124,8 @@ struct PCodeTranscriptTests {
         doc.finishStreamingMessage(reveal: true)
         doc.layoutSubtreeIfNeeded()
 
-        var overshoot: CGFloat = 0
+        var overshoot = -CGFloat.infinity
+        var samples = 0
         var heldFrames = 0
         var lastProgress: CGFloat = -1
         for _ in 0..<3000 where doc.pendingRevealCount > 0 {
@@ -6131,8 +6143,9 @@ struct PCodeTranscriptTests {
                 let bottom = revealedBottom(row, doc)
             else { continue }
             overshoot = max(overshoot, bottom - fold)
+            samples += 1
         }
-        return (overshoot, heldFrames, doc.pendingRevealCount == 0)
+        return (overshoot, samples, heldFrames, doc.pendingRevealCount == 0)
     }
 
     /// A tall paragraph's ink sweep outruns the scroll glide; it must wait at the fold rather
@@ -6145,17 +6158,19 @@ struct PCodeTranscriptTests {
             kind: .prose
         ) { row, doc in
             guard let textView = row.primaryTextView, let frontier = textView.inkSweepFrontier else { return nil }
-            // Top of the lowest line the frontier has started on.
+            // Bottom of the lowest line the frontier has started on.
             var cursor: CGFloat = 0
-            var lowestTop: CGFloat?
+            var lowestBottom: CGFloat?
             for line in textView.lineFrames(limit: .max).frames {
                 guard cursor < frontier - 0.5 else { break }
-                lowestTop = line.minY
+                lowestBottom = line.maxY
                 cursor += max(1, ceil(line.width))
             }
-            return lowestTop.map { textView.convert(CGPoint(x: 0, y: $0), to: doc).y }
+            return lowestBottom.map { textView.convert(CGPoint(x: 0, y: $0), to: doc).y }
         }
-        #expect(result.overshoot <= 0, "ink sweep revealed a line \(result.overshoot)pt below the fold")
+        #expect(result.samples > 20)
+        #expect(result.overshoot <= 0.5, "ink sweep revealed a line reaching \(result.overshoot)pt below the fold")
+        #expect(result.overshoot > -40, "the sweep should keep up with the fold, not lag behind it")
         #expect(result.heldFrames > 0, "expected the sweep to outrun the glide and wait at the fold")
         #expect(result.finished)
     }
@@ -6174,7 +6189,9 @@ struct PCodeTranscriptTests {
             return row.frame.minY + CGFloat(lead) * row.bounds.height
         }
         // No held-frame check here: the curtain's cap moves with the glide every frame.
+        #expect(result.samples > 20)
         #expect(result.overshoot <= 0.5, "curtain revealed \(result.overshoot)pt below the fold")
+        #expect(result.overshoot > -40, "the curtain should reach the fold, not lag behind it")
         #expect(result.finished)
     }
 
