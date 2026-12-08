@@ -135,8 +135,30 @@ final class PCodeComposerTextView: NSTextView {
 
     func configureVi(_ settings: PCodeViSettings) {
         vi = settings.enabled ? PCodeViEngine(settings: settings) : nil
-        vi?.onModeChange = { [weak self] _ in self?.viModeChanged() }
+        guard let vi else { return }
+        vi.onModeChange = { [weak self] mode in
+            guard let self else { return }
+            // Each stay in insert mode is its own undo step, as vim's.
+            self.breakUndoCoalescing()
+            self.viModeChanged()
+            self.onViModeChange?(mode)
+        }
         viModeChanged()
+        // The block caret, like the bar, shows only in the key window.
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(viWindowKeyChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    /// Vi left or entered insert mode: the completion menu belongs to insert mode.
+    var onViModeChange: ((PCodeViEngine.Mode) -> Void)?
+
+    /// Whether keys type text: always without vi, else only in insert mode.
+    var viInserting: Bool { vi.map { $0.mode == .insert } ?? true }
+
+    @objc private func viWindowKeyChanged(_ note: Notification) {
+        if note.object as? NSWindow === window { needsDisplay = true }
     }
 
     /// A fresh prompt starts in insert mode, as the terminal's does after a send.
@@ -168,7 +190,9 @@ final class PCodeComposerTextView: NSTextView {
            let action = Self.action(
                keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
                modifiers: event.modifierFlags, onFirstLine: false, onLastLine: false, menuOpen: true),
-           [.menuAccept, .menuPrevious, .menuNext, .menuClose].contains(action)
+           [.menuAccept, .menuPrevious, .menuNext, .menuClose].contains(action),
+           // Escape in insert mode leaves it in one press; the menu closes with it.
+           !(action == .menuClose && vi.mode == .insert)
         {
             return false
         }
@@ -333,7 +357,7 @@ final class PCodeComposerTextView: NSTextView {
     /// Vi normal mode's caret: a block on the character under it (a space's width at a
     /// line's end), under TextKit 2's text so the character stays legible.
     private func drawViBlock() {
-        guard viShowsBlock, window?.firstResponder === self, let window, let font else { return }
+        guard viShowsBlock, window?.firstResponder === self, let window, window.isKeyWindow, let font else { return }
         let selection = selectedRange()
         guard selection.length == 0 else { return }
         let text = string as NSString
@@ -391,6 +415,10 @@ extension PCodeComposerTextView: PCodeViBuffer {
 
     func viRedo() {
         if undoManager?.canRedo == true { undoManager?.redo() }
+    }
+
+    func viDeleteBackward() {
+        deleteBackward(nil)
     }
 
     func viMoveRow(_ delta: Int) -> Bool {

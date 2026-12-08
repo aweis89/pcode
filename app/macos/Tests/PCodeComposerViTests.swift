@@ -32,6 +32,14 @@ private final class FakeViBuffer: PCodeViBuffer {
 
     func viEndChange() { depth -= 1 }
 
+    func viDeleteBackward() {
+        let caret = viSelection.location
+        guard caret > 0 else { return }
+        let range = (string as NSString).rangeOfComposedCharacterSequence(at: caret - 1)
+        string = (string as NSString).replacingCharacters(in: range, with: "")
+        viSelection = NSRange(location: range.location, length: 0)
+    }
+
     func viUndo() {
         guard let (text, selection) = undo.popLast() else { return }
         redo.append((string, viSelection))
@@ -346,6 +354,56 @@ struct PCodeComposerViTests {
         #expect(vi.handle(PCodeViKey(text: "\r", keyCode: 36), in: buffer) == .pass)
         #expect(vi.handle(PCodeViKey(text: "v", modifiers: .command), in: buffer) == .pass)
         #expect(vi.handle(PCodeViKey(text: "c", modifiers: .control), in: buffer) == .pass)
+    }
+
+    @Test func openLineBelowTheLastLine() {
+        let (vi, buffer) = normal("abc")
+        type("o", vi, buffer)
+        #expect(buffer.string == "abc\n")
+        #expect(buffer.viSelection.location == 4)
+    }
+
+    @Test func bracketObjectFromTheClosingBracket() {
+        let (vi, buffer) = normal("(abc)", caret: 4)
+        type("di)", vi, buffer)
+        #expect(buffer.string == "()")
+        let (vi2, nested) = normal("f(a(b)c)", caret: 5)
+        type("di)", vi2, nested)
+        #expect(nested.string == "f(a()c)")
+    }
+
+    @Test func dwBeforeAnIndentedLineKeepsIt() {
+        let (vi, buffer) = normal("one\n  two")
+        type("dw", vi, buffer)
+        #expect(buffer.string == "\n  two")
+    }
+
+    @Test func lineMovesNeverSplitAnEmoji() {
+        let (vi, buffer) = normal("ab\n😀😀", caret: 1)
+        type("jx", vi, buffer)
+        #expect(buffer.string == "ab\n😀")
+    }
+
+    @Test func pendingCommandsNeverSendOrComplete() {
+        let (vi, buffer) = normal("text", caret: 0, engine(leader: " "))
+        let enter = PCodeViKey(text: "\r", keyCode: 36)
+        let tab = PCodeViKey(text: "\t", keyCode: 48)
+        type(" ", vi, buffer)
+        #expect(vi.handle(enter, in: buffer) == .handled)
+        type("d", vi, buffer)
+        #expect(vi.handle(tab, in: buffer) == .handled)
+        #expect(!vi.isPending)
+        #expect(vi.handle(tab, in: buffer) == .handled)
+        type("r", vi, buffer)
+        #expect(vi.handle(enter, in: buffer) == .handled)
+        #expect(buffer.string == "\next")
+    }
+
+    @Test func ctrlBracketIsEscape() {
+        let vi = engine()
+        let buffer = FakeViBuffer("ab", caret: 2)
+        #expect(vi.handle(PCodeViKey(text: "[", modifiers: .control), in: buffer) == .handled)
+        #expect(vi.mode == .normal)
     }
 
     @Test func resetReturnsToInsertMode() {
