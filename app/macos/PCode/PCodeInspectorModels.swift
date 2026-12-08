@@ -1127,8 +1127,12 @@ struct PCodeInspectorHistoryWatermark {
     mutating func shouldApply(_ event: PCodeHostEvent, sessionID: String?) -> Bool {
         switch event {
         case .history(let history):
-            // `==` on arrays sharing storage (the cached disk journal) is a pointer check.
-            if let events, self.sessionID == sessionID, events == history { return false }
+            // Matches shared-storage disk preloads in O(1), and treats a host welcome whose
+            // `ToolStarted.arguments` were stripped/capped by `observer_history` as already
+            // covered by the richer disk journal.
+            if let events, self.sessionID == sessionID, PCodeHostEvent.history(events, covers: history) {
+                return false
+            }
             self.sessionID = sessionID
             events = history
             return true

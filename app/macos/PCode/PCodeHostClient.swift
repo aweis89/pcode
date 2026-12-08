@@ -182,6 +182,71 @@ enum PCodeHostEvent: Equatable {
     case thinkingMode(String)
     /// Model, effort, and context window usage for the native window titlebar (`session_metadata`).
     case sessionMetadata(model: String, effort: String, context: String, rateLimitFallbackFrom: String = "")
+
+    /// Suffix Python's `observer_history` appends when capping non-shell Activity tool arguments.
+    static let observerArgumentTruncationNote = "\n… [arguments truncated at 8 KiB]"
+
+    /// Whether `existing` (e.g. a disk preload read directly from `transcript.jsonl`) already
+    /// covers `incoming` (e.g. a host welcome built by `observer_history`, which may strip or
+    /// 8 KiB-cap `ToolStarted.arguments`). Asymmetric: a richer disk history must not be skipped
+    /// when only a stripped welcome was applied before it.
+    static func history(_ existing: [PCodeHostEvent], covers incoming: [PCodeHostEvent]) -> Bool {
+        guard existing.count == incoming.count else { return false }
+        let sharesStorage = existing.withUnsafeBufferPointer { lhs in
+            incoming.withUnsafeBufferPointer { rhs in
+                lhs.baseAddress == rhs.baseAddress && lhs.count == rhs.count
+            }
+        }
+        if sharesStorage { return true }
+        for index in existing.indices {
+            if existing[index] != incoming[index] && !existing[index].covers(incoming[index]) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Whether `self` holds all information in `other`, allowing `other` to carry stripped or
+    /// observer-truncated `ToolStarted.arguments`.
+    func covers(_ other: PCodeHostEvent) -> Bool {
+        if self == other { return true }
+        guard case .toolStarted(
+            let callID, let parentCallID, let name, let detail, let command, let purpose,
+            let existingArgs, let agent, let task, let activity, let isBackgroundJob,
+            let toolKind, let mcpServer, let mcpTool
+        ) = self,
+        case .toolStarted(
+            let otherCallID, let otherParentCallID, let otherName, let otherDetail,
+            let otherCommand, let otherPurpose, let incomingArgs, let otherAgent,
+            let otherTask, let otherActivity, let otherIsBackgroundJob,
+            let otherToolKind, let otherMCPServer, let otherMCPTool
+        ) = other else {
+            return false
+        }
+        guard callID == otherCallID,
+              parentCallID == otherParentCallID,
+              name == otherName,
+              detail == otherDetail,
+              command == otherCommand,
+              purpose == otherPurpose,
+              agent == otherAgent,
+              task == otherTask,
+              activity == otherActivity,
+              isBackgroundJob == otherIsBackgroundJob,
+              toolKind == otherToolKind,
+              mcpServer == otherMCPServer,
+              mcpTool == otherMCPTool else {
+            return false
+        }
+        return incomingArgs.isEmpty || Self.isObserverTruncated(incomingArgs, of: existingArgs)
+    }
+
+    private static func isObserverTruncated(_ incoming: String, of existing: String) -> Bool {
+        guard incoming.hasSuffix(observerArgumentTruncationNote) else { return false }
+        let prefix = incoming.dropLast(observerArgumentTruncationNote.count)
+        guard !prefix.isEmpty, existing.utf8.count > prefix.utf8.count else { return false }
+        return existing.unicodeScalars.starts(with: prefix.unicodeScalars)
+    }
 }
 
 /// Parsing helpers for displaying `session_metadata` in the native title bar.

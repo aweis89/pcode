@@ -1120,6 +1120,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private var inputSubscription: AnyCancellable?
     private var progressSubscription: AnyCancellable?
     private var browserPauseSubscription: AnyCancellable?
+    private var inspectorOpenSubscription: AnyCancellable?
     private var lastBrowserPaused = false
     private var readyFallbackWork: DispatchWorkItem?
     private var readySafetyWork: DispatchWorkItem?
@@ -1165,6 +1166,13 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     var debugActivityTimer: Timer?
     /// The history the stores above were last rebuilt from (`applyInspectorEvent`).
     var inspectorHistory = PCodeInspectorHistoryWatermark()
+    /// Events deferred for `filesStore`, `agentsStore`, and `commandsStore` while the Inspector
+    /// is closed (non-nil only after a `.history` arrived while closed). Flushed on Inspector open,
+    /// item inspection, or live background-job activity.
+    private var pendingDeferredInspectorEvents: [PCodeHostEvent]?
+    /// Whether `filesStore`, `agentsStore`, and `commandsStore` have a deferred history waiting.
+    var hasDeferredInspectorEvents: Bool { pendingDeferredInspectorEvents != nil }
+    private static let maxDeferredInspectorLiveEvents = 2_000
     /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript
     /// to a turn. False when the transcript has no such turn (yet).
     var onScrollToTurn: ((String) -> Bool)?
@@ -1208,10 +1216,96 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             return
         }
         changesStore.apply(event)
-        filesStore.apply(event)
-        agentsStore.apply(event)
-        commandsStore.apply(event)
+        if inspectorState.isOpen {
+            flushDeferredInspectorEvents()
+            filesStore.apply(event)
+            agentsStore.apply(event)
+            commandsStore.apply(event)
+        } else {
+            applyOrDeferClosedInspectorEvent(event)
+        }
         treeStore.apply(event)
+    }
+
+    @MainActor
+    func flushDeferredInspectorEvents() {
+        guard let queued = pendingDeferredInspectorEvents else { return }
+        pendingDeferredInspectorEvents = nil
+        for event in queued {
+            filesStore.apply(event)
+            agentsStore.apply(event)
+            commandsStore.apply(event)
+        }
+    }
+
+    @MainActor
+    func invalidateDeferredInspectorReplay() {
+        inspectorHistory.invalidate()
+        pendingDeferredInspectorEvents = nil
+    }
+
+    @MainActor
+    private func applyOrDeferClosedInspectorEvent(_ event: PCodeHostEvent) {
+        switch event {
+        case .history:
+            // Replace any older buffered history + live tail; the Inspector only needs the latest.
+            pendingDeferredInspectorEvents = [event]
+        case .conversationReset:
+            pendingDeferredInspectorEvents = nil
+            filesStore.apply(event)
+            agentsStore.apply(event)
+            commandsStore.apply(event)
+        default:
+            guard pendingDeferredInspectorEvents != nil else {
+                filesStore.apply(event)
+                agentsStore.apply(event)
+                commandsStore.apply(event)
+                return
+            }
+            if Self.requiresImmediateCommandsStoreUpdate(event) {
+                flushDeferredInspectorEvents()
+                filesStore.apply(event)
+                agentsStore.apply(event)
+                commandsStore.apply(event)
+                return
+            }
+            guard Self.affectsDeferredInspectorStores(event) else { return }
+            if (pendingDeferredInspectorEvents?.count ?? 0) >= Self.maxDeferredInspectorLiveEvents {
+                flushDeferredInspectorEvents()
+                filesStore.apply(event)
+                agentsStore.apply(event)
+                commandsStore.apply(event)
+            } else {
+                pendingDeferredInspectorEvents?.append(event)
+            }
+        }
+    }
+
+    /// Background job events drive the composer footer's running/failed job pills even while
+    /// the Inspector is closed, so flush before applying them.
+    private static func requiresImmediateCommandsStoreUpdate(_ event: PCodeHostEvent) -> Bool {
+        switch event {
+        case .toolStarted(let callID, _, let name, _, _, _, _, _, _, _, let isBackgroundJob, _, _, _):
+            return isBackgroundJob || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
+        case .toolSummary(let callID, _, let name, _, _, _, _, _, _, let isBackgroundJob, _, let isJobFinished, _, _, _, _, _):
+            return isBackgroundJob
+                || isJobFinished
+                || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
+        default:
+            return false
+        }
+    }
+
+    /// Whether `filesStore`, `agentsStore`, or `commandsStore` consumes `event`; streaming
+    /// text/thinking deltas and UI-only events are skipped so the deferred buffer stays small.
+    private static func affectsDeferredInspectorStores(_ event: PCodeHostEvent) -> Bool {
+        switch event {
+        case .textDelta, .thinkingDelta, .message, .thinking, .editPreview,
+             .warning, .error, .thinkingMode, .sessionMetadata, .sessionState:
+            return false
+        default:
+            return true
+        }
     }
 
     @MainActor
@@ -1221,6 +1315,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         {
             workspace.dismissDockedConductorIfNeeded()
         }
+        flushDeferredInspectorEvents()
         filesStore.ensureTreeAndIndexLoaded()
         _ = filesStore.openFile(path: path, line: line, endLine: endLine)
         inspectorState.openSource()
@@ -1305,6 +1400,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.resolver.setHost(status)
                 self.resolve()
             }
+        inspectorOpenSubscription = MainActor.assumeIsolated {
+            self.inspectorState.$isOpen
+                .removeDuplicates()
+                .filter { $0 }
+                .sink { [weak self] _ in
+                    self?.flushDeferredInspectorEvents()
+                }
+        }
         browserPauseSubscription = browserStore.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -8066,6 +8169,7 @@ final class PCodeWorkspace: ObservableObject {
         guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             dismissDockedConductorIfNeeded()
+            pane.flushDeferredInspectorEvents()
             pane.filesStore.ensureTreeAndIndexLoaded()
             pane.inspectorState.selectTab(.files)
             pane.inspectorState.isQuickOpenPresented = true

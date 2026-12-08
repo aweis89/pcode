@@ -128,6 +128,7 @@ final class PCodeSessionChangesStore: ObservableObject {
     private var bucketsByPath: [String: FileBucket] = [:]
     private var singleEditsByCallID: [String: PCodeFileDiff] = [:]
     private var previewPathByCallID: [String: String] = [:]
+    private var normalizedPathByRawPath: [String: (displayPath: String, absolutePath: String?)] = [:]
     private var sequence: Int = 0
     private struct PendingToolEdit {
         let name: String
@@ -168,6 +169,7 @@ final class PCodeSessionChangesStore: ObservableObject {
     func setSessionDirectory(_ directory: String?) {
         guard sessionDirectory != directory else { return }
         sessionDirectory = directory
+        normalizedPathByRawPath.removeAll()
         tasks.cancelAll()
         gitRefreshGeneration += 1
         isLoadingGit = false
@@ -458,6 +460,7 @@ final class PCodeSessionChangesStore: ObservableObject {
         bucketsByPath.removeAll()
         singleEditsByCallID.removeAll()
         previewPathByCallID.removeAll()
+        normalizedPathByRawPath.removeAll()
         pendingToolEditsByCallID.removeAll()
         completedEditCallIDs.removeAll()
         sequence = 0
@@ -623,6 +626,15 @@ final class PCodeSessionChangesStore: ObservableObject {
         return Int(digits)
     }
 
+    private func normalizedPath(for rawPath: String) -> (displayPath: String, absolutePath: String?) {
+        if let cached = normalizedPathByRawPath[rawPath] {
+            return cached
+        }
+        let normalized = PCodePathNormalizer.normalize(rawPath: rawPath, sessionDirectory: sessionDirectory)
+        normalizedPathByRawPath[rawPath] = normalized
+        return normalized
+    }
+
     private func handleEditPreview(
         callID: String,
         path: String,
@@ -646,7 +658,7 @@ final class PCodeSessionChangesStore: ObservableObject {
         // Ignore non-file previews such as `run_code` / `run_workflow` snippets (`kind == "code"`).
         guard kind == "edit" else { return }
 
-        let normalized = PCodePathNormalizer.normalize(rawPath: path, sessionDirectory: sessionDirectory)
+        let normalized = normalizedPath(for: path)
         guard !normalized.displayPath.isEmpty else { return }
 
         if let previousPath = previewPathByCallID[callID], previousPath != normalized.displayPath {
@@ -699,7 +711,7 @@ final class PCodeSessionChangesStore: ObservableObject {
     ) {
         guard !path.isEmpty else { return }
 
-        let normalized = PCodePathNormalizer.normalize(rawPath: path, sessionDirectory: sessionDirectory)
+        let normalized = normalizedPath(for: path)
         guard !normalized.displayPath.isEmpty else { return }
 
         let effectiveCallID: String

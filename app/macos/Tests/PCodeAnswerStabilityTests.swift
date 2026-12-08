@@ -451,4 +451,52 @@ extension PCodeTranscriptTests {
             #expect(abs(after - (tracked + 60)) <= 0.5, "content shifted at step \(step)")
         }
     }
+
+    /// Bounded background measuring only measures a neighborhood around the viewport after a
+    /// width change, leaves far-away rows unmeasured (keeping `mayHaveUnmeasured` true so later
+    /// scrolling measures them), and never shifts visible answer text.
+    @Test @MainActor func boundedOffscreenMeasuringMeasuresViewportNeighborhoodWithoutMovingVisibleText() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        doc.setItems(Self.longTranscript(220), pinToBottom: true)
+        doc.layoutSubtreeIfNeeded()
+        doc.measureOffscreenRows(budget: 10)
+        #expect(!doc.layoutEngine.mayHaveUnmeasured)
+
+        let visibleBefore = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let trackedID = doc.items[visibleBefore.upperBound - 1].id
+
+        // Narrower width: rows wrap taller; finish width settling and measure only a ±20-row window.
+        scrollView.frame.size.width = 560
+        scrollView.layoutSubtreeIfNeeded()
+        doc.finishWidthSettling()
+        let beforeY = try #require(Self.screenY(trackedID, doc, scrollView))
+
+        let measured = doc.measureOffscreenRows(budget: 10, maxDistance: 20)
+        #expect(measured > 0)
+        let afterY = try #require(Self.screenY(trackedID, doc, scrollView))
+        #expect(abs(afterY - beforeY) <= 0.5, "visible answer text must stay still while pinned")
+
+        let visibleNow = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let nearStart = max(0, visibleNow.lowerBound - 20)
+        for i in nearStart..<visibleNow.lowerBound {
+            #expect(doc.layoutEngine.entries[i].isMeasured, "row \(i) inside ±20 window should be measured")
+        }
+        #expect(!doc.layoutEngine.entries[0].isMeasured, "row 0 far outside ±20 window stays unmeasured")
+        #expect(doc.layoutEngine.mayHaveUnmeasured, "far unmeasured rows keep mayHaveUnmeasured true")
+
+        // Scrolled up near the top: measuring rows strictly below the mounted range updates
+        // total height without shifting the visible row on screen.
+        doc.unpinFromBottom()
+        let clip = scrollView.contentView
+        clip.scroll(to: CGPoint(x: 0, y: 400))
+        scrollView.reflectScrolledClipView(clip)
+        let topVisible = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let topTrackedID = doc.items[topVisible.lowerBound + 1].id
+        let topBeforeY = try #require(Self.screenY(topTrackedID, doc, scrollView))
+        let measuredTop = doc.measureOffscreenRows(budget: 10, maxDistance: 20)
+        #expect(measuredTop > 0)
+        #expect(doc.layoutEngine.entries[0].isMeasured, "scrolling near row 0 brings it into the ±20 window")
+        let topAfterY = try #require(Self.screenY(topTrackedID, doc, scrollView))
+        #expect(abs(topAfterY - topBeforeY) <= 0.5, "visible text near top must not shift")
+    }
 }

@@ -4523,7 +4523,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Responsive-scrolling hook: AppKit passes the visible rect plus its own overscan band.
     override func prepareContent(in rect: NSRect) {
         super.prepareContent(in: rect)
-        if isGlideScrolling { return }
+        if isGlideScrolling || isApplyingDocumentHeight { return }
         mountViewsUnlessCovered(in: pcodeEffectivePrepareRect(for: rect))
     }
 
@@ -5032,18 +5032,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var isMeasuringOffscreen = false
     /// Main-thread time one idle slice may spend measuring.
     static let offscreenMeasureBudget: TimeInterval = 0.004
+    /// Default row radius above and below the viewport that background idle slices pre-measure.
+    /// Keeps scrolling smooth around the reader (and re-arms automatically on scroll) without
+    /// walking an entire multi-thousand-row history after every panel resize.
+    static let defaultOffscreenMeasureRadius = 80
+    /// Row radius for background idle slices; `0` disables background offscreen measuring (e.g. Peek).
+    var offscreenMeasureRadius: Int = defaultOffscreenMeasureRadius
 
-    /// Queue an idle slice that replaces estimated heights with measured ones across the whole
-    /// transcript, so scrolling (however fast, or by page or scroller drag) never lands on a row
-    /// whose height is still a guess and would shove the content when it mounts.
+    /// Queue an idle slice that replaces estimated heights with measured ones in a bounded
+    /// window around the viewport, so scrolling near the reader never lands on a row whose
+    /// height is still a guess. Re-arms from `mountViews` whenever the viewport moves.
     private func scheduleOffscreenMeasuring(after delay: TimeInterval = 0.03) {
-        guard window != nil, layoutEngine.mayHaveUnmeasured, !isOffscreenMeasuringScheduled else { return }
+        guard offscreenMeasureRadius > 0,
+              window != nil, layoutEngine.mayHaveUnmeasured, !isOffscreenMeasuringScheduled
+        else { return }
         isOffscreenMeasuringScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.isOffscreenMeasuringScheduled = false
             // Hidden panes measure once shown (mounting schedules again).
-            guard self.window != nil, !self.isHiddenOrHasHiddenAncestor else { return }
+            guard self.offscreenMeasureRadius > 0,
+                  self.window != nil, !self.isHiddenOrHasHiddenAncestor
+            else { return }
             // Stay out of the way of frames that are animating; rows near the viewport are
             // measured by mounting anyway.
             if self.stickyBottom.isLiveScrolling || self.inLiveResize || self.isWidthSettling || self.isReloadingHistory
@@ -5052,45 +5062,68 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 self.scheduleOffscreenMeasuring(after: 0.15)
                 return
             }
-            let measured = self.measureOffscreenRows(budget: Self.offscreenMeasureBudget)
+            let result = self.measureOffscreenRowsInternal(
+                budget: Self.offscreenMeasureBudget,
+                maxDistance: self.offscreenMeasureRadius)
+            // Stop scheduling once every row in the viewport neighborhood is measured; scrolling
+            // schedules again via `mountViews` if unmeasured rows remain farther away.
+            guard !result.windowExhausted else { return }
             // Leave the run loop room between slices; back off when nothing could be measured
             // (e.g. a pane too narrow to lay out), or this would spin the main thread.
-            self.scheduleOffscreenMeasuring(after: measured > 0 ? 0.012 : 0.5)
+            self.scheduleOffscreenMeasuring(after: result.measured > 0 ? 0.012 : 0.5)
         }
     }
 
     /// Measure unmounted, unmeasured rows nearest the viewport first (above before below, since
-    /// that is where scrolling heads), for up to `budget` seconds. Rows wholly above the viewport
-    /// move the scroll origin with them, so nothing on screen shifts. Returns how many were measured.
+    /// that is where scrolling heads), for up to `budget` seconds. When `maxDistance` is set,
+    /// only rows within `maxDistance` of the visible range are considered; `nil` walks the whole
+    /// document. Rows wholly above the viewport move the scroll origin with them, so nothing on
+    /// screen shifts. Returns how many were measured.
     @discardableResult
-    func measureOffscreenRows(budget: TimeInterval) -> Int {
-        guard !isReloadingHistory, !items.isEmpty, items.count == layoutEngine.entries.count else { return 0 }
+    func measureOffscreenRows(budget: TimeInterval, maxDistance: Int? = nil) -> Int {
+        measureOffscreenRowsInternal(budget: budget, maxDistance: maxDistance).measured
+    }
+
+    private func measureOffscreenRowsInternal(
+        budget: TimeInterval,
+        maxDistance: Int?
+    ) -> (measured: Int, windowExhausted: Bool) {
+        guard !isReloadingHistory, !items.isEmpty, items.count == layoutEngine.entries.count else {
+            return (0, true)
+        }
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
-        guard availableWidth > Self.horizontalPadding * 2 + 1 else { return 0 }
+        guard availableWidth > Self.horizontalPadding * 2 + 1 else { return (0, false) }
         let column = columnMetrics(forAvailableWidth: availableWidth)
         let visible = layoutEngine.visibleRange(in: pcodeClipViewportRect)
         let deadline = Date().addingTimeInterval(budget)
         let viewportTop = enclosingScrollView?.contentView.bounds.origin.y ?? 0
         let pinned = stickyBottom.shouldProgrammaticallyPin
 
+        let lowerLimit = maxDistance.map { max(0, visible.lowerBound - max(0, $0)) } ?? 0
+        let upperLimit = maxDistance.map { min(items.count, visible.upperBound + max(0, $0)) } ?? items.count
+
         var above = min(visible.lowerBound, items.count) - 1
         var below = max(visible.upperBound, 0)
         var accumulatedScrollDelta: CGFloat = 0
         var pinnedShiftAbove: CGFloat = 0
+        var totalHeightDelta: CGFloat = 0
+        var earliestChangedIndex: Int?
         var measuredCount = 0
-        var exhausted = true
+        var windowExhausted = true
         // Paused-away slack is consumed by any growth, so growth above the viewport would
         // pull the clip back and move the rows on screen. Leave those rows to mounting then.
         let skipAbove = bottomSlack > 0
             && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
         isMeasuringOffscreen = true
-        while above >= 0 || below < items.count {
+        while above >= lowerLimit || below < upperLimit {
             if measuredCount > 0 && Date() >= deadline {
-                exhausted = false
+                windowExhausted = false
                 break
             }
             let idx: Int
-            if above >= 0 && (below >= items.count || (visible.lowerBound - above) <= 2 * (below - visible.upperBound + 1)) {
+            if above >= lowerLimit
+                && (below >= upperLimit || (visible.lowerBound - above) <= 2 * (below - visible.upperBound + 1))
+            {
                 idx = above
                 above -= 1
             } else {
@@ -5103,7 +5136,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if mountedViews[item.id] != nil || revealQueue.state(for: item.id) != nil
                 || (skipAbove && idx < visible.lowerBound)
             {
-                exhausted = false
+                windowExhausted = false
                 continue
             }
 
@@ -5123,15 +5156,27 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 measuredHeight: measured,
                 viewportTop: viewportTop + accumulatedScrollDelta,
                 isPinnedToBottom: pinned)
+            let rowHeightDelta = delta.newTotalHeight - delta.oldTotalHeight
+            if abs(rowHeightDelta) > 0.5 {
+                totalHeightDelta += rowHeightDelta
+                earliestChangedIndex = earliestChangedIndex.map { min($0, idx) } ?? idx
+            }
             accumulatedScrollDelta += delta.scrollOriginDelta
             if pinned, before.yOffset + before.height <= viewportTop + pinnedShiftAbove + 0.5 {
-                pinnedShiftAbove += delta.newTotalHeight - delta.oldTotalHeight
+                pinnedShiftAbove += rowHeightDelta
             }
             measuredCount += 1
         }
         isMeasuringOffscreen = false
-        if exhausted { layoutEngine.mayHaveUnmeasured = false }
-        guard measuredCount > 0 else { return 0 }
+        if windowExhausted && lowerLimit == 0 && upperLimit == items.count {
+            layoutEngine.mayHaveUnmeasured = false
+        }
+        guard measuredCount > 0 else { return (0, windowExhausted) }
+
+        // If every measured row matched its estimate, no frames or document height moved.
+        guard abs(totalHeightDelta) > 0.5 || abs(accumulatedScrollDelta) > 0.5 || abs(pinnedShiftAbove) > 0.5 else {
+            return (measuredCount, windowExhausted)
+        }
 
         applyDocumentHeight(
             layoutEngine.totalHeight,
@@ -5139,11 +5184,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             pinIfNeeded: pinned,
             allowSmoothGlide: false,
             pinnedShiftAbove: pinnedShiftAbove)
-        // Mounted rows below a re-measured one moved in the layout; put their frames there.
-        mountViews(in: pcodeClipViewportRect, pass: 1)
+        // Mounted rows move only when a row at or above the mounted range changed height,
+        // or when the visible range moved outside what is already mounted.
+        let postVisible = layoutEngine.visibleRange(in: pcodeClipViewportRect)
+        let mountedMoved = (earliestChangedIndex.map { $0 < lastMountedRange.upperBound } ?? false)
+            || postVisible.lowerBound < lastMountedRange.lowerBound
+            || postVisible.upperBound > lastMountedRange.upperBound
+        if mountedMoved {
+            mountViews(in: pcodeClipViewportRect, pass: 1)
+        }
         positionNewDivider()
         updateVisibleTurnIfNeeded()
-        return measuredCount
+        return (measuredCount, windowExhausted)
     }
 
     // MARK: Answers never jump upward

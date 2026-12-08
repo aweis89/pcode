@@ -609,7 +609,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
                         PCodeThinkingVisibility.remember(thinking, forHostID: welcome.hostID)
                     }
                 }
-                let historyChanged = self.shownHistory != welcome.history
+                let historyChanged = self.shownHistory.map {
+                    !PCodeHostEvent.history($0, covers: welcome.history)
+                } ?? true
                 let thinkingChanged = thinking != nil && thinking != documentView.showThinking
                 if historyChanged {
                     // `loadHistory` replaces everything; clearing first keeps a `showThinking`
@@ -626,7 +628,12 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     // directly without re-parsing the journal or animating a shift.
                     documentView.setShowThinking(thinking, animate: false)
                 }
-                self.shownHistory = welcome.catchUpCalls.isEmpty ? welcome.history : nil
+                let catchUpDrawsRows = welcome.catchUpCalls.contains(where: Self.drawsRows)
+                if catchUpDrawsRows {
+                    self.shownHistory = nil
+                } else if historyChanged {
+                    self.shownHistory = welcome.history
+                }
                 if !welcome.model.isEmpty || !welcome.effort.isEmpty || !welcome.context.isEmpty
                     || !welcome.rateLimitFallbackFrom.isEmpty {
                     self.onHostEvent?(.sessionMetadata(
@@ -651,8 +658,12 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 self.onHostEvent?(.sessionState(PCodeHostSessionDelta(busy: state.busy)))
                 // Compatibility with already-running hosts that strip `ToolStarted.arguments`
                 // from `observer_history`: hydrate the Inspector from the local journal when
-                // edit tool calls arrived without arguments and without `EditCompleted`.
-                if Self.historyNeedsDiskEditArguments(welcome.history),
+                // edit tool calls arrived without arguments and without `EditCompleted`, unless
+                // the disk preload already covered this history with full arguments.
+                let needsDiskHydration = historyChanged
+                    ? Self.historyNeedsDiskEditArguments(welcome.history)
+                    : (self.shownHistory.map(Self.historyNeedsDiskEditArguments) ?? false)
+                if needsDiskHydration,
                    let sid = (state.sessionID.isEmpty ? self.attachedSessionID : state.sessionID),
                    !sid.isEmpty {
                     self.hydrateInspectorFromJournal(
@@ -665,7 +676,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 if historyChanged {
                     documentView.scrollToBottomAndPin()
                 }
-                if historyChanged || !welcome.catchUpCalls.isEmpty {
+                if historyChanged || catchUpDrawsRows {
                     documentView.revealNewDivider(rescroll: true)
                 }
             },
@@ -723,7 +734,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
         shown: [PCodeHostEvent]?, welcome: [PCodeHostEvent],
         showThinking: Bool?, shownThinking: Bool
     ) -> Bool {
-        shown != welcome || (showThinking != nil && showThinking != shownThinking)
+        let historyChanged = shown.map { !PCodeHostEvent.history($0, covers: welcome) } ?? true
+        return historyChanged || (showThinking != nil && showThinking != shownThinking)
     }
 
     /// Whether the reducer draws anything for `event`: one that doesn't (busy state, model
@@ -1556,6 +1568,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 {
                     workspace.dismissDockedConductorIfNeeded()
                 }
+                pane.flushDeferredInspectorEvents()
                 pane.inspectorState.openAgent(callID: callID)
             }
         }
@@ -1567,6 +1580,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 {
                     workspace.dismissDockedConductorIfNeeded()
                 }
+                pane.flushDeferredInspectorEvents()
                 if pane.commandsStore.command(for: callID) != nil {
                     pane.inspectorState.openCommand(callID: callID)
                 } else if !command.isEmpty,

@@ -2262,6 +2262,8 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         let scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme)
         let doc = scrollView.transcriptDocumentView
         doc.focusesOnClick = false
+        // Peek is a transient preview; mounting + overscan already measures rows scrolled into view.
+        doc.offscreenMeasureRadius = 0
         doc.onForkSessionFromTurn = onForkSessionFromTurn
         doc.setShowThinking(showThinking, animate: false)
         let reducer = PCodeTranscriptEventReducer(documentView: doc)

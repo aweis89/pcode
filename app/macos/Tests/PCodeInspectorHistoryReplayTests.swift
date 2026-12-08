@@ -83,6 +83,131 @@ struct PCodeInspectorHistoryReplayTests {
         pane.applyInspectorEvent(.history(longer))
         #expect(Set(pane.changesStore.sessionFiles.map(\.path)) == ["a.swift", "b.swift"])
     }
+
+    @Test func historyCoversStrippedAndTruncatedObserverArguments() {
+        let longArgs = String(repeating: "a", count: 8192) + "tail-beyond-8k"
+        let truncatedArgs = String(repeating: "a", count: 8192) + PCodeHostEvent.observerArgumentTruncationNote
+        let diskHistory: [PCodeHostEvent] = [
+            .toolStarted(
+                callID: "c1", parentCallID: "", name: "mcp_srv_tool", detail: "",
+                command: "", purpose: "", arguments: longArgs, toolKind: "mcp"),
+            .toolStarted(
+                callID: "c2", parentCallID: "", name: "edit_file", detail: "a.swift",
+                command: "", purpose: "", arguments: "{\"path\":\"a.swift\"}"),
+        ]
+        let welcomeCappedAndStripped: [PCodeHostEvent] = [
+            .toolStarted(
+                callID: "c1", parentCallID: "", name: "mcp_srv_tool", detail: "",
+                command: "", purpose: "", arguments: truncatedArgs, toolKind: "mcp"),
+            .toolStarted(
+                callID: "c2", parentCallID: "", name: "edit_file", detail: "a.swift",
+                command: "", purpose: "", arguments: ""),
+        ]
+
+        // Richer disk history covers capped/stripped observer welcome.
+        #expect(PCodeHostEvent.history(diskHistory, covers: welcomeCappedAndStripped))
+        #expect(!PCodeLiveTranscriptController.welcomeNeedsRedraw(
+            shown: diskHistory, welcome: welcomeCappedAndStripped,
+            showThinking: true, shownThinking: true))
+
+        // Asymmetric: stripped welcome must NOT cover richer disk history (hydration still applies).
+        #expect(!PCodeHostEvent.history(welcomeCappedAndStripped, covers: diskHistory))
+
+        // Different arguments that are not an observer truncation do NOT match.
+        let differentArgs: [PCodeHostEvent] = [
+            .toolStarted(
+                callID: "c1", parentCallID: "", name: "mcp_srv_tool", detail: "",
+                command: "", purpose: "", arguments: "different", toolKind: "mcp"),
+            welcomeCappedAndStripped[1],
+        ]
+        #expect(!PCodeHostEvent.history(diskHistory, covers: differentArgs))
+
+        // Watermark skips redundant observer welcome after disk preload, but applies disk hydration
+        // if a stripped welcome arrived first.
+        var mark = PCodeInspectorHistoryWatermark()
+        let firstDisk = mark.shouldApply(.history(diskHistory), sessionID: "s1")
+        let secondWelcome = mark.shouldApply(.history(welcomeCappedAndStripped), sessionID: "s1")
+        #expect(firstDisk)
+        #expect(!secondWelcome)
+
+        var hydrateMark = PCodeInspectorHistoryWatermark()
+        let firstWelcome = hydrateMark.shouldApply(.history(welcomeCappedAndStripped), sessionID: "s1")
+        let secondDisk = hydrateMark.shouldApply(.history(diskHistory), sessionID: "s1")
+        #expect(firstWelcome)
+        #expect(secondDisk)
+    }
+
+    @Test @MainActor func closedInspectorDefersNonChangeStoresAndFlushesOnOpenOrBackgroundJob() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(
+            directory: dir,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "s-defer")
+        pane.inspectorState.close()
+        #expect(!pane.inspectorState.isOpen)
+
+        let history: [PCodeHostEvent] = [
+            .turnStarted(prompt: "check files", isSide: false, runID: "r1"),
+            Self.edit("e1", path: "a.swift"),
+            .toolStarted(
+                callID: "ag1", parentCallID: "", name: "delegate_task", detail: "audit",
+                command: "", purpose: "audit", arguments: "{\"task\":\"audit\"}"),
+            .toolStarted(
+                callID: "cmd1", parentCallID: "", name: "shell", detail: "echo hi",
+                command: "echo hi", purpose: ""),
+            .toolSummary(
+                callID: "cmd1", parentCallID: "", name: "shell", detail: "echo hi",
+                command: "echo hi", failed: false, elapsedSeconds: 0.1, error: "",
+                result: "hi", isBackgroundJob: false),
+            .turnEnded(status: .complete),
+        ]
+
+        pane.applyInspectorEvent(.history(history))
+        // Titlebar diff chip data is immediately available while Activity/Files replay is deferred.
+        #expect(pane.changesStore.sessionFiles.map(\.path) == ["a.swift"])
+        #expect(pane.hasDeferredInspectorEvents)
+        #expect(pane.agentsStore.agents.isEmpty)
+        #expect(pane.commandsStore.commands.isEmpty)
+
+        // Streaming text deltas and non-bg live events stay deferred while Inspector is closed.
+        pane.applyInspectorEvent(.textDelta("streaming..."))
+        pane.applyInspectorEvent(.toolStarted(
+            callID: "cmd2", parentCallID: "", name: "shell", detail: "pwd",
+            command: "pwd", purpose: ""))
+        #expect(pane.hasDeferredInspectorEvents)
+        #expect(pane.commandsStore.commands.isEmpty)
+
+        // Opening the Inspector flushes history + buffered live events synchronously.
+        pane.inspectorState.reveal()
+        #expect(!pane.hasDeferredInspectorEvents)
+        #expect(pane.agentsStore.agents.map(\.id) == ["ag1"])
+        #expect(Set(pane.commandsStore.commands.map(\.id)) == ["cmd1", "cmd2"])
+
+        // Closing again and receiving another history defers again, and a live failed background
+        // job flushes immediately so the composer footer pill still appears.
+        pane.inspectorState.close()
+        let history2 = history + [Self.edit("e2", path: "b.swift")]
+        pane.applyInspectorEvent(.history(history2))
+        #expect(pane.hasDeferredInspectorEvents)
+        pane.applyInspectorEvent(.toolSummary(
+            callID: "bg1", parentCallID: "", name: "shell", detail: "make test",
+            command: "make test", failed: true, elapsedSeconds: 1.0, error: "exit 1",
+            result: nil, isBackgroundJob: true, exitCode: 1, isJobFinished: true))
+        #expect(!pane.hasDeferredInspectorEvents)
+        #expect(pane.commandsStore.postTurnFailedJobIDs.contains("bg1"))
+
+        // Conversation reset clears deferred state cleanly.
+        pane.inspectorState.close()
+        pane.applyInspectorEvent(.history(history))
+        #expect(pane.hasDeferredInspectorEvents)
+        pane.applyInspectorEvent(.conversationReset)
+        #expect(!pane.hasDeferredInspectorEvents)
+        #expect(pane.agentsStore.agents.isEmpty)
+        #expect(pane.commandsStore.commands.isEmpty)
+    }
 }
 
 /// A native pane's transcript parked off screen when another session is shown, and reused
@@ -333,5 +458,147 @@ struct PCodeParkedTranscriptTests {
         try await Self.waitUntil { !doc.isWidthSettling }
         #expect(!doc.isWidthSettling)
         p.scroll.removeFromSuperview()
+    }
+
+    /// A live host welcome always includes a non-drawing `state` catch-up call and may cap or
+    /// strip `ToolStarted.arguments`. Neither may trigger a duplicate history load or prevent
+    /// `park()` from keeping the transcript for warm switching.
+    @Test @MainActor func liveWelcomeWithStateCatchUpAndCappedArgsStaysParkableWithoutRedraw() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "parked-live-\(UUID().uuidString.prefix(8))"
+        let dir = root.appendingPathComponent(sid)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let longArgs = String(repeating: "x", count: 8192) + "extra-on-disk"
+        let cappedArgs = String(repeating: "x", count: 8192) + PCodeHostEvent.observerArgumentTruncationNote
+        let journalLines = [
+            #"{"version": 1, "kind": "turn_started", "prompt": "check tool", "run_id": "run-0"}"#,
+            #"{"version": 1, "kind": "ToolStarted", "call_id": "c1", "name": "mcp_srv_fetch", "tool_kind": "mcp", "arguments": "\#(longArgs)", "run_id": "run-0"}"#,
+            #"{"version": 1, "kind": "ToolSummary", "call_id": "c1", "name": "mcp_srv_fetch", "failed": false, "run_id": "run-0"}"#,
+            #"{"version": 1, "kind": "Message", "markdown": "done", "run_id": "run-0"}"#,
+            #"{"version": 1, "kind": "turn_completed", "run_id": "run-0"}"#,
+        ]
+        try (journalLines.joined(separator: "\n") + "\n")
+            .write(to: dir.appendingPathComponent("transcript.jsonl"), atomically: true, encoding: .utf8)
+
+        let welcomeHistory: [[String: Any]] = [
+            ["kind": "turn_started", "prompt": "check tool", "run_id": "run-0"],
+            ["kind": "ToolStarted", "call_id": "c1", "name": "mcp_srv_fetch", "tool_kind": "mcp", "arguments": cappedArgs, "run_id": "run-0"],
+            ["kind": "ToolSummary", "call_id": "c1", "name": "mcp_srv_fetch", "failed": false, "run_id": "run-0"],
+            ["kind": "Message", "markdown": "done", "run_id": "run-0"],
+            ["kind": "turn_completed", "run_id": "run-0"],
+        ]
+        let welcomeObj: [String: Any] = [
+            "type": "ready",
+            "version": 1,
+            "id": "deadbeef",
+            "session_id": sid,
+            "state": "idle",
+            "paced_scrollback": "rows",
+            "show_thinking": "off",
+            "history": welcomeHistory,
+            "calls": [["state", [["busy": false]], [String: Any]()]],
+        ]
+        let welcomeData = try JSONSerialization.data(withJSONObject: welcomeObj)
+        let welcomeLine = String(decoding: welcomeData, as: UTF8.self) + "\n"
+
+        let sockPath = "/tmp/pcode-park-live-\(UUID().uuidString.prefix(8)).sock"
+        let server = try MockWelcomeHostSocket(path: sockPath, welcomeLine: welcomeLine)
+        defer { server.close() }
+
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: Self.theme)
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60,
+            resolveSocketPath: { _, _ in sockPath },
+            resolveShowThinking: { _, _ in false },
+            sessionRoot: root)
+        defer { controller.detach() }
+
+        var historyEventsReceived = 0
+        controller.onHostEvent = { event in
+            if case .history = event { historyEventsReceived += 1 }
+        }
+
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        try await Self.waitUntil { controller.connectionState == .connected && !doc.items.isEmpty }
+        // Only the disk preload (or single history) ran; welcome with capped args did not redraw.
+        #expect(historyEventsReceived == 1)
+
+        // Marker proves welcome did not wipe and redraw on resume either.
+        let marker = PCodeTranscriptItem(id: "park-marker", payload: .note(text: "kept", tone: .info), spacingAfter: 0)
+        doc.setItems(doc.items + [marker], pinToBottom: true)
+
+        #expect(controller.park(), "non-drawing state catch-up call must not block parking")
+        #expect(controller.isParked)
+
+        controller.attach(sessionID: sid, hostID: "deadbeef", documentView: doc)
+        try await Self.waitUntil { controller.connectionState == .connected }
+        #expect(doc.items.contains { $0.id == "park-marker" }, "resuming parked transcript must not redraw")
+        #expect(historyEventsReceived == 1, "resuming parked transcript must not replay history")
+    }
+}
+
+/// Minimal Unix socket server that sends one `welcome` line per connection and keeps the socket
+/// open until closed, so live attach/park/resume flows stay `.connected`.
+private final class MockWelcomeHostSocket: @unchecked Sendable {
+    private let path: String
+    private let fd: Int32
+    private let lock = NSLock()
+    private var clients: [Int32] = []
+    private var closed = false
+
+    init(path: String, welcomeLine: String) throws {
+        self.path = path
+        unlink(path)
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in
+            raw.copyBytes(from: Array(path.utf8))
+            raw[path.utf8.count] = 0
+        }
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bound == 0, listen(fd, 4) == 0 else {
+            Darwin.close(fd)
+            throw POSIXError(.EADDRINUSE)
+        }
+        let listener = fd
+        let payload = Array(welcomeLine.utf8)
+        Thread { [self] in
+            while true {
+                let client = accept(listener, nil, nil)
+                guard client >= 0 else { break }
+                lock.lock()
+                let isClosed = closed
+                if !isClosed { clients.append(client) }
+                lock.unlock()
+                if isClosed {
+                    Darwin.close(client)
+                    break
+                }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                _ = read(client, &buf, buf.count)
+                _ = payload.withUnsafeBytes { raw in
+                    Darwin.write(client, raw.baseAddress, raw.count)
+                }
+            }
+        }.start()
+    }
+
+    func close() {
+        lock.lock()
+        closed = true
+        let openClients = clients
+        clients.removeAll()
+        lock.unlock()
+        for c in openClients { Darwin.close(c) }
+        Darwin.shutdown(fd, SHUT_RDWR)
+        Darwin.close(fd)
+        unlink(path)
     }
 }

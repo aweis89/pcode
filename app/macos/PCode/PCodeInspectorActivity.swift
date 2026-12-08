@@ -525,7 +525,7 @@ extension PCodeSessionPane {
                     self.agentsStore.reset()
                     self.commandsStore.reset()
                 }
-                self.inspectorHistory.invalidate()
+                self.invalidateDeferredInspectorReplay()
                 for event in fresh {
                     self.agentsStore.apply(event)
                     self.commandsStore.apply(event)
