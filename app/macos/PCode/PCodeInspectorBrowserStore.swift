@@ -270,6 +270,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return tab
     }
 
+    /// Opens a link the user clicked elsewhere in the session as a user load (no agent
+    /// trust prompt), in the untouched blank placeholder if that's all there is, else in
+    /// a new active tab in the project's default profile.
+    @discardableResult
+    func openUserLink(_ url: URL) -> PCodeBrowserTab {
+        let tab = isPristineBlank ? tabs[0] : newTab()
+        selectTab(tab.id)
+        tab.open(url)
+        return tab
+    }
+
     /// True when the store has only its initial untouched blank placeholder tab and no
     /// active agent scope or pending trust prompt on it.
     var isPristineBlank: Bool {

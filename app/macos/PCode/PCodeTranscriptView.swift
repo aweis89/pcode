@@ -883,6 +883,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var onReturnFocusToComposer: (() -> Void)?
     var onInspectDiff: ((_ callID: String, _ path: String) -> Void)?
     var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)?
+    /// A clicked non-file link; returns true if handled (the session's own browser),
+    /// else the system opener takes it.
+    var onOpenWebLink: ((URL) -> Bool)?
     /// Directories that relative paths written in the transcript resolve against (the
     /// session's working directory); with none, only absolute and `~/` paths become links.
     var pathLinkBaseDirectoriesProvider: (() -> [String])?
@@ -7047,7 +7050,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if !PCodeExternalEditor.open(fileURL: url) {
                 NSSound.beep()
             }
-        } else {
+        } else if onOpenWebLink?(url) != true {
             NSWorkspace.shared.open(url)
         }
     }

@@ -2177,12 +2177,33 @@ private struct PCodeBrowserSettingsPane: View {
                 }
             }
             Divider()
+            PCodeSettingRow(label: "Open Links In") { openLinksIn }
+            Divider()
             PCodeSettingRow(label: "Agent Sites") { trust }
             Divider()
             PCodeSettingRow(label: "Search") { search }
         }
         .padding(20)
         .frame(width: 480)
+    }
+
+    // MARK: Links
+
+    private var openLinksIn: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("", selection: Binding(get: { store.openLinksIn }, set: { store.setOpenLinksIn($0) })) {
+                ForEach(PCodeBrowserLinkTarget.allCases) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            Text(store.openLinksIn == .pcode
+                ? "Web links clicked in a session open in its browser tab, using that session's profile."
+                : "Web links clicked in a session open in your macOS default browser.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: Trusted sites

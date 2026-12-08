@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Tue, 8 Dec 2026 09:52:47 -0700
+Subject: [PATCH 7/7] pcode: route clicked web links through PCodeHooks
+
+---
+ macos/Sources/Ghostty/Ghostty.App.swift | 29 ++++++++++++++++++++-----
+ 1 file changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/macos/Sources/Ghostty/Ghostty.App.swift b/macos/Sources/Ghostty/Ghostty.App.swift
+index d06a2a873..325434bcd 100644
+--- a/macos/Sources/Ghostty/Ghostty.App.swift
++++ b/macos/Sources/Ghostty/Ghostty.App.swift
+@@ -833,14 +833,21 @@ extension Ghostty {
+         ) -> Bool {
+             let action = Ghostty.Action.OpenURL(c: v)
+ 
+-            // A local file clicked in a surface may open in pcode's own viewer.
+-            // Only a file URL reaches the hook, so no target is launched from here.
++            // A local file clicked in a surface may open in pcode's own viewer,
++            // and a web link in its own browser. Only a file URL, or a web URL
++            // UntrustedURL would open directly, reaches a hook, so no other
++            // target is launched from here.
+             if let target, target.tag == GHOSTTY_TARGET_SURFACE,
+                let surface = target.target.surface,
+-               let view = surfaceView(from: surface),
+-               let fileURL = localFileURL(action),
+-               PCodeHooks.shared.openLocalFile(fileURL, from: view) {
+-                return true
++               let view = surfaceView(from: surface) {
++                if let fileURL = localFileURL(action),
++                   PCodeHooks.shared.openLocalFile(fileURL, from: view) {
++                    return true
++                }
++                if let webURL = webURL(action),
++                   PCodeHooks.shared.openWebLink(webURL, from: view) {
++                    return true
++                }
+             }
+ 
+             // OSC 8 targets are producer-controlled terminal output. Keep them
+@@ -912,6 +919,16 @@ extension Ghostty {
+             return path.hasPrefix("/") ? URL(filePath: path) : nil
+         }
+ 
++        /// The `http(s)` URL an open-URL action points at, if UntrustedURL would
++        /// open it without asking; nil for anything else.
++        private static func webURL(_ action: Ghostty.Action.OpenURL) -> URL? {
++            guard case .allow(let url) = UntrustedURL(action.url).decision,
++                  let scheme = url.scheme?.lowercased(),
++                  scheme == "http" || scheme == "https"
++            else { return nil }
++            return url
++        }
++
+         private static func openUntrustedURL(_ value: String) -> Bool {
+             let target = UntrustedURL(value)
+             switch target.decision {

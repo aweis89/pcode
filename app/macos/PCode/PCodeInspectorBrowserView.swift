@@ -175,6 +175,18 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
 
             Button {
+                tab.openInDefaultBrowser()
+            } label: {
+                Image(systemName: "safari")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .disabled(tab.defaultBrowserURL == nil)
+            .help("Open in default browser")
+            .accessibilityLabel("Open in default browser")
+
+            Button {
                 // The toolbar opens the full console; the error footer opens it filtered.
                 if !consoleOpen { consoleErrorsOnly = false }
                 consoleOpen.toggle()

@@ -128,6 +128,21 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         }
     }
 
+    /// A web link clicked in a pane's terminal opens in that pane's browser when
+    /// Open Links In is Pcode Browser, as transcript links do.
+    func openWebLink(_ url: URL, from view: Ghostty.SurfaceView) -> Bool {
+        let surface = pane(forOverlay: view) ?? view
+        return MainActor.assumeIsolated {
+            guard PCodeBrowserSettingsStore.shared.openLinksIn == .pcode,
+                  PCodeBrowserLinkTarget.isWebLink(url),
+                  let pane = PCodeWorkspaceController.existing?.workspace.pane(for: surface)
+            else { return false }
+            // Called with the renderer mutex held, as `openLocalFile` is.
+            DispatchQueue.main.async { pane.openWebLink(url) }
+            return true
+        }
+    }
+
     func handleEvent(_ payload: String, from view: Ghostty.SurfaceView) {
         view.pcodeEvent(payload)
     }
