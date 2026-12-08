@@ -156,7 +156,9 @@ struct PCodeMarkdownSettler {
 ///   in `.rows` mode): compositor-only top-to-bottom gradient mask at 10–30 rows/s (200–600 pt/s),
 ///   1.5s catch-up.
 /// - **Monotonic speed:** speed never decreases mid-reveal (`max(speed, targetSpeed)`).
-/// - **Visibility gated:** holds an entry at 0 until its top enters the visible viewport.
+/// - **Visibility gated:** holds an entry at 0 until its top enters the visible viewport, and
+///   holds its frontier at `maxProgress` (the part of a tall block above the visible bottom)
+///   until the scroll glide brings the rest into view.
 struct PCodeRevealQueue {
     enum Style: Equatable {
         case inkSweep
@@ -269,10 +271,16 @@ struct PCodeRevealQueue {
     }
 
     /// Advance the head reveal entry by `dt` seconds, gated on `isVisible(itemID)`.
+    ///
+    /// `maxProgress` caps the head's frontier (in the entry's own progress units) at what is
+    /// on screen; `nil`, or a cap past the end, lets it run to completion. A tall block's sweep
+    /// can outrun the scroll glide, so without the cap its lower lines are revealed below the
+    /// fold and then glide up already drawn.
     mutating func step(
         dt: TimeInterval,
         speedMultiplier: CGFloat = 1.0,
-        isVisible: (String) -> Bool
+        isVisible: (String) -> Bool,
+        maxProgress: (Entry) -> CGFloat? = { _ in nil }
     ) -> [StepUpdate] {
         guard !entries.isEmpty else { return [] }
         let clampedDt = CGFloat(min(max(dt, 1.0 / 240.0), 0.05))
@@ -318,7 +326,15 @@ struct PCodeRevealQueue {
 
             let totalSpan = head.targetExtent + head.featherMargin
             let distNeeded = max(0, totalSpan - head.progress)
-            let distStep = speed * remainingDt
+            var distStep = speed * remainingDt
+
+            if let cap = maxProgress(head), cap < totalSpan {
+                let room = cap - head.progress
+                // Held at the fold: no update, so the caller sees the reveal as waiting.
+                if room <= 0.01 { break }
+                // `room < distNeeded`, so this always takes the partial-advance branch below.
+                distStep = min(distStep, room)
+            }
 
             if distStep >= distNeeded {
                 let completedID = head.itemID

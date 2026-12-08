@@ -242,6 +242,10 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     private var lastLayoutWidth: CGFloat = 0
     private var lastMeasuredHeight: CGFloat = 0
     private(set) var totalInkSweepLength: CGFloat = 0
+    /// Top (this view's flipped y) and cumulative ink-sweep end of every laid-out line, cached
+    /// at layout so the per-frame reveal cap never walks layout fragments.
+    private var inkSweepLineTops: [CGFloat] = []
+    private var inkSweepLineEnds: [CGFloat] = []
     /// Bounding rect of the first laid-out line fragment in this view's flipped coordinates.
     private(set) var firstLineFrame: CGRect = .zero
     /// Bounding rect of the final laid-out line fragment in this view's flipped coordinates.
@@ -377,6 +381,8 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         firstLineFrame: CGRect,
         lastLineFrame: CGRect
     ) {
+        inkSweepLineTops.removeAll(keepingCapacity: true)
+        inkSweepLineEnds.removeAll(keepingCapacity: true)
         if (textContentStorage.textStorage?.length ?? 0) == 0 {
             return (0, 0, .zero, .zero)
         }
@@ -404,11 +410,31 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
                     initialLine = rect
                 }
                 finalLine = rect
+                // Kept non-decreasing so `inkSweepLength(aboveY:)` can binary search.
+                inkSweepLineTops.append(max(rect.minY, inkSweepLineTops.last ?? rect.minY))
+                inkSweepLineEnds.append(totalSpan)
             }
             return true
         }
         let height = maxY > 0 ? maxY : textLayoutManager.usageBoundsForTextContainer.height
         return (height, totalSpan, initialLine ?? .zero, finalLine)
+    }
+
+    /// Ink-sweep frontier that uncovers exactly the lines whose top is above `y` (this view's
+    /// flipped coordinates), or `nil` when every line is. O(log lines) on the layout cache.
+    func inkSweepLength(aboveY y: CGFloat) -> CGFloat? {
+        var lo = 0
+        var hi = inkSweepLineTops.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if inkSweepLineTops[mid] < y {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if lo == inkSweepLineTops.count { return nil }
+        return lo == 0 ? 0 : inkSweepLineEnds[lo - 1]
     }
 
     /// Frames of the first `limit` laid-out lines in this view's flipped coordinates, and

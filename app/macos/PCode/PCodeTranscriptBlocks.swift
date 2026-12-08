@@ -96,8 +96,7 @@ extension PCodeTranscriptRowHosting {
         }
 
         let h = max(1, bounds.height)
-        // Soft 1.5-row (~30pt) feather matching Ghostty Smooth's curtain reveal.
-        let featherFrac = min(0.45, 30.0 / h)
+        let featherFrac = PCodeCurtainEdge.featherFraction(rowHeight: h)
         let lead = min(1.0, clamped * (1.0 + featherFrac))
         let solidEnd = max(0.0, lead - featherFrac)
 
@@ -127,6 +126,12 @@ enum PCodeCurtainEdge {
     private static let decoratedKey = "pcode.curtain.decorated"
     /// Last applied radius / tint, so unchanged params cost no per-frame layer writes.
     private static let appliedKey = "pcode.curtain.applied"
+
+    /// Soft 1.5-row (~30pt) feather matching Ghostty Smooth's curtain reveal, as a fraction of
+    /// the row. The mask's leading (fully transparent) edge sits at `progress * (1 + fraction)`.
+    static func featherFraction(rowHeight: CGFloat) -> CGFloat {
+        min(0.45, 30.0 / max(1, rowHeight))
+    }
 
     static func layers(in layer: CALayer) -> [CALayer] {
         (layer.sublayers ?? []).filter { $0.name == blurName || $0.name == tintName }

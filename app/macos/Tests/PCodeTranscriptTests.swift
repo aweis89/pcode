@@ -1584,6 +1584,27 @@ struct PCodeTranscriptTests {
         }
     }
 
+    @Test func revealQueueHoldsHeadAtProgressCap() {
+        var queue = PCodeRevealQueue()
+        queue.enqueue(itemID: "tall", style: .curtain, targetExtent: 1000)
+
+        // A whole second of stepping still stops at the cap, and then reports no progress.
+        for _ in 0..<60 {
+            _ = queue.step(dt: 1.0 / 60.0, isVisible: { _ in true }, maxProgress: { _ in 120 })
+        }
+        #expect(abs((queue.entries.first?.progress ?? 0) - 120) < 0.02)
+        #expect(queue.step(dt: 1.0 / 60.0, isVisible: { _ in true }, maxProgress: { _ in 120 }).isEmpty)
+
+        // Raising the cap lets it move again; a cap past the end (or none) lets it finish.
+        let moved = queue.step(dt: 1.0 / 60.0, isVisible: { _ in true }, maxProgress: { _ in 125 })
+        #expect(moved.first?.curtainProgress != nil)
+        #expect(abs((queue.entries.first?.progress ?? 0) - 125) < 0.02)
+        for _ in 0..<600 where !queue.isEmpty {
+            _ = queue.step(dt: 1.0 / 60.0, isVisible: { _ in true }, maxProgress: { _ in 5000 })
+        }
+        #expect(queue.isEmpty)
+    }
+
     @Test func layoutEngineInsertAndRemoveKeepYOffsetsConsistent() {
         var engine = PCodeTranscriptLayoutEngine(topPadding: 10, bottomPadding: 10, backingScale: 2)
         engine.append(id: "a", height: 40, spacingAfter: 8)
@@ -6062,6 +6083,99 @@ struct PCodeTranscriptTests {
         doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
         #expect((doc.revealProgressForTesting(itemID: tableID) ?? .infinity) > 0)
         window.contentView = nil
+    }
+
+    /// Streams one tall block into a short pinned pane and steps the display link, returning
+    /// how far below the visible bottom the reveal ever reached (0 = never) and whether it
+    /// finished. `revealedBottom` reports the lowest revealed point of a row, in document y.
+    @MainActor private static func deepestRevealBelowFold(
+        paceMode: PCodeStreamingPaceMode,
+        markdown: String,
+        kind: PCodeTranscriptItem.Kind,
+        revealedBottom: (any PCodeTranscriptRowHosting, PCodeTranscriptDocumentView) -> CGFloat?
+    ) -> (overshoot: CGFloat, heldFrames: Int, finished: Bool) {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 400)
+        let window = NSWindow(
+            contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.bottomContentInset = 80
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.paceMode = paceMode
+        doc.setPaneActive(true)
+        doc.beginStreamingTurn(prompt: "Stream one tall block")
+        doc.beginStreamingMessage(id: "msg-tall")
+        doc.appendStreamingDelta(markdown, reveal: true)
+        doc.finishStreamingMessage(reveal: true)
+        doc.layoutSubtreeIfNeeded()
+
+        var overshoot: CGFloat = 0
+        var heldFrames = 0
+        var lastProgress: CGFloat = -1
+        for _ in 0..<3000 where doc.pendingRevealCount > 0 {
+            doc.stepDisplayLinkForTesting(dt: 1.0 / 120.0)
+            guard let idx = doc.items.firstIndex(where: { $0.kind == kind }),
+                  let progress = doc.revealProgressForTesting(itemID: doc.items[idx].id)
+            else { continue }
+            if progress > 0, progress == lastProgress { heldFrames += 1 }
+            lastProgress = progress
+            let clip = scrollView.contentView
+            let fold = doc.convert(clip.bounds, from: clip).maxY - scrollView.contentInsets.bottom
+            let rowTop = doc.layoutEngine.entries[idx].yOffset
+            guard let row = doc.subviews.lazy.compactMap({ $0 as? any PCodeTranscriptRowHosting })
+                .first(where: { abs($0.frame.minY - rowTop) < 0.5 }),
+                let bottom = revealedBottom(row, doc)
+            else { continue }
+            overshoot = max(overshoot, bottom - fold)
+        }
+        return (overshoot, heldFrames, doc.pendingRevealCount == 0)
+    }
+
+    /// A tall paragraph's ink sweep outruns the scroll glide; it must wait at the fold rather
+    /// than uncover lines under the composer dock that then glide up already drawn.
+    @Test @MainActor func inkSweepNeverRevealsLinesBelowTheFold() {
+        let sentence = "The sweep must wait for the glide to bring each line of a tall paragraph into view. "
+        let result = Self.deepestRevealBelowFold(
+            paceMode: .typed,
+            markdown: String(repeating: sentence, count: 90) + "\n\n",
+            kind: .prose
+        ) { row, doc in
+            guard let textView = row.primaryTextView, let frontier = textView.inkSweepFrontier else { return nil }
+            // Top of the lowest line the frontier has started on.
+            var cursor: CGFloat = 0
+            var lowestTop: CGFloat?
+            for line in textView.lineFrames(limit: .max).frames {
+                guard cursor < frontier - 0.5 else { break }
+                lowestTop = line.minY
+                cursor += max(1, ceil(line.width))
+            }
+            return lowestTop.map { textView.convert(CGPoint(x: 0, y: $0), to: doc).y }
+        }
+        #expect(result.overshoot <= 0, "ink sweep revealed a line \(result.overshoot)pt below the fold")
+        #expect(result.heldFrames > 0, "expected the sweep to outrun the glide and wait at the fold")
+        #expect(result.finished)
+    }
+
+    /// Same for a tall code block: the curtain's leading edge stops at the fold.
+    @Test @MainActor func curtainNeverRevealsBelowTheFold() {
+        let code = (0..<70).map { (n: Int) -> String in "let value\(n) = compute(\(n))" }.joined(separator: "\n")
+        let result = Self.deepestRevealBelowFold(
+            paceMode: .typed,
+            markdown: "```swift\n\(code)\n```\n\n",
+            kind: .codeBlock
+        ) { row, _ in
+            guard let mask = row.layer?.mask as? CAGradientLayer,
+                  let lead = mask.locations?.last?.doubleValue
+            else { return nil }
+            return row.frame.minY + CGFloat(lead) * row.bounds.height
+        }
+        // No held-frame check here: the curtain's cap moves with the glide every frame.
+        #expect(result.overshoot <= 0.5, "curtain revealed \(result.overshoot)pt below the fold")
+        #expect(result.finished)
     }
 
     @Test @MainActor func detachingFromWindowCompletesInFlightReveals() {

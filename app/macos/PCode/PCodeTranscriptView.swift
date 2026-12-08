@@ -5979,6 +5979,27 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return convert(clipView.bounds, from: clipView).maxY - scrollView.contentInsets.bottom
     }
 
+    /// How far `entry` may reveal while part of its row is still below `visibleMaxY`, in the
+    /// entry's progress units; `nil` once the whole row is in view (or it isn't mounted).
+    /// Runs every frame for the head entry, so it must stay cheap: a coordinate conversion and
+    /// a binary search over the text view's cached line tops.
+    private func revealProgressCap(for entry: PCodeRevealQueue.Entry, visibleMaxY: CGFloat) -> CGFloat? {
+        guard let rowView = mountedViews[entry.itemID] else { return nil }
+        switch entry.style {
+        case .inkSweep:
+            guard let textView = rowView.primaryTextView else { return nil }
+            let localY = textView.convert(CGPoint(x: 0, y: visibleMaxY - 2), from: self).y
+            return textView.inkSweepLength(aboveY: localY)
+        case .curtain:
+            let frame = rowView.frame
+            let visible = visibleMaxY - frame.minY
+            guard frame.height > 0, visible < frame.height else { return nil }
+            // Stop the mask's leading edge at the fold, not its solid edge.
+            let feather = PCodeCurtainEdge.featherFraction(rowHeight: frame.height)
+            return entry.targetExtent * max(0, visible) / (frame.height * (1 + feather))
+        }
+    }
+
     var isDisplayLinkRunningForTesting: Bool { displayLink != nil }
 
     func revealProgressForTesting(itemID: String) -> CGFloat? {
@@ -6074,6 +6095,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                           self.layoutEngine.entries.indices.contains(idx)
                     else { return true }
                     return self.layoutEngine.entries[idx].yOffset < visMaxY - 2
+                },
+                maxProgress: { [weak self] entry in
+                    self?.revealProgressCap(for: entry, visibleMaxY: visMaxY)
                 })
             revealMadeProgress = !updates.isEmpty
             for update in updates {
@@ -6111,7 +6135,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     }
                     let isVisible = yOffset.map { $0 < visMaxY - 2 } ?? true
                     if isPartial || isVisible {
-                        if isVisible {
+                        // Held at the fold is not a stall: everything on screen is revealed, and
+                        // completing the rest (below the fold, with no glide coming) shows nothing.
+                        let heldAtFold = self.revealProgressCap(for: entry, visibleMaxY: visMaxY)
+                            .map { entry.progress >= $0 - 0.01 } ?? false
+                        if isVisible, !heldAtFold {
                             let yDesc = yOffset.map { String(format: "%.1f", $0) } ?? "nil"
                             visibleStallDetails.append(
                                 "\(entry.itemID)(\(kindName), \(entry.style), "
