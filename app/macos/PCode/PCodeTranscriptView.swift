@@ -1122,6 +1122,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var newDividerScrollPending = false
     private var newDividerWantsScroll = false
     private var newDividerView: PCodeNewDividerView?
+    /// Following the bottom stops once the turn's answer reaches the top of the viewport, so
+    /// streaming never scrolls an unread answer out of sight (see "Answer hold"). Off by
+    /// default; live panes and Peek turn it on.
+    var holdsAtAnswers = false
+    /// The answer auto-scroll last stopped at or already passed; each answer holds once.
+    private var answerHoldDoneID: String?
+    /// The answer following is paused at, until the reader scrolls past its top or it folds.
+    private var heldAnswerID: String?
+    /// Set by `revealLatestAnswer` until the viewport has a size to place the answer in.
+    private var answerRevealPending = false
     /// The user scrolled (wheel, trackpad or the jump pill) to the transcript's end.
     var onUserScrolledToEnd: (() -> Void)?
     private var streamingMessageCounter: Int = 0
@@ -2204,7 +2214,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if let shownAt = deferSettleIfTooSoon(item, reveal: reveal) {
             return shownAt
         }
-        return applyUpsert(item, insertAt: insertAt, reveal: reveal)
+        let index = applyUpsert(item, insertAt: insertAt, reveal: reveal)
+        // A tool call after a held answer makes it narration (folded or not): follow again.
+        if heldAnswerID != nil, PCodeNarration.isToolLike(item) {
+            resumeFollowingPastHeldAnswerIfNeeded()
+        }
+        return index
     }
 
     /// Where `rawItemID` is drawn: its own row, or the group it is folded into.
@@ -3060,6 +3075,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if !settlePresentationToggle {
             markUnreadIfOverflowedWhilePaused()
         }
+        resumeFollowingPastHeldAnswerIfNeeded()
 
         // CoreAnimation polish (GPU-only, never mutates layout). Motion is measured on screen:
         // pinned to the bottom, a fold also moves the scroll origin, so document-space deltas
@@ -3989,6 +4005,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         resetSmoothGlide()
         stickyBottom.pinToBottom(isPaneActive: byReader || isPaneActive)
         setHasUnreadStreamingContent(false)
+        // Asked for the bottom: the answer on screen now must not stop the jump.
+        heldAnswerID = nil
+        answerRevealPending = false
+        answerHoldDoneID = PCodeNarration.latestAnswerStart(in: items)?.messageID
         settlingAtTrueBottom {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
             mountViews(in: pcodeClipViewportRect)
@@ -3996,6 +4016,121 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if !revealQueue.isEmpty {
             ensureDisplayLinkRunning()
         }
+        updateVisibleTurnIfNeeded()
+    }
+
+    // MARK: - Answer Hold
+
+    /// Gap kept above a held answer's first line.
+    static let answerHoldTopMargin: CGFloat = 12
+
+    /// Scroll origin that puts the row at `index` just below the top of the viewport.
+    private func answerTopOriginY(index: Int, in scrollView: NSScrollView) -> CGFloat {
+        layoutEngine.entries[index].yOffset - scrollView.contentInsets.top - Self.answerHoldTopMargin
+    }
+
+    /// Highest origin bottom-following may reach before the turn's answer would scroll above
+    /// the viewport, or nil when nothing limits it. An answer whose top is already above the
+    /// viewport has been passed, so it never holds.
+    private func answerHoldLimit(in scrollView: NSScrollView) -> (messageID: String, originY: CGFloat)? {
+        guard holdsAtAnswers,
+              let answer = PCodeNarration.latestAnswerStart(in: items),
+              answer.messageID != answerHoldDoneID,
+              layoutEngine.entries.indices.contains(answer.index)
+        else { return nil }
+        let limit = answerTopOriginY(index: answer.index, in: scrollView)
+        if scrollView.contentView.bounds.origin.y > limit + 0.5 {
+            answerHoldDoneID = answer.messageID
+            return nil
+        }
+        return (answer.messageID, limit)
+    }
+
+    /// Stop following with the answer's top at the top of the viewport. Content still streams
+    /// in below it; the "Jump to bottom" pill says so.
+    private func holdAtAnswer(_ messageID: String) {
+        answerHoldDoneID = messageID
+        heldAnswerID = messageID
+        cancelResumingDwellTimer()
+        resetSmoothGlide()
+        stickyBottom.unpinForUserAction()
+        setHasUnreadStreamingContent(true)
+    }
+
+    /// Resume following a held answer once the reader scrolls on past its top, or once it is
+    /// no longer the answer (a tool call after it folded it into narration). Scrolling up
+    /// instead hands the view to the reader like any scroll-up (`releaseAnswerHoldForReader`).
+    private func resumeFollowingPastHeldAnswerIfNeeded() {
+        guard let heldID = heldAnswerID else { return }
+        guard stickyBottom.mode == .userScrolledUp else {
+            heldAnswerID = nil
+            return
+        }
+        guard !stickyBottom.isLiveScrolling, let scrollView = enclosingScrollView else { return }
+        if let answer = PCodeNarration.latestAnswerStart(in: items), answer.messageID == heldID,
+           layoutEngine.entries.indices.contains(answer.index)
+        {
+            let limit = answerTopOriginY(index: answer.index, in: scrollView)
+            guard scrollView.contentView.bounds.origin.y > limit + 2 else { return }
+        }
+        heldAnswerID = nil
+        stickyBottom.pinToBottom(isPaneActive: isPaneActive || NSApp?.currentEvent?.type == .scrollWheel)
+        setHasUnreadStreamingContent(false)
+        let dist = distanceFromBottom(in: scrollView)
+        guard stickyBottom.mode == .pinnedToBottom, dist > 0.5 else { return }
+        if window != nil {
+            smoothGlide.startResumeGlide(offset: dist)
+            ensureDisplayLinkRunning()
+            notifyGlideActiveIfNeeded()
+        } else {
+            applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
+            mountViews(in: pcodeClipViewportRect)
+        }
+    }
+
+    /// The reader scrolled up from a held answer: it is an ordinary scroll-up from here on.
+    private func releaseAnswerHoldForReader() {
+        heldAnswerID = nil
+    }
+
+    /// Bring the latest answer into view for someone glancing at the transcript (Peek): its
+    /// first line at the top, so as much of it shows as fits, or simply the bottom when the
+    /// whole answer already fits. Waits for the viewport to have a size if it has none yet.
+    func revealLatestAnswer() {
+        answerRevealPending = true
+        resolvePendingAnswerReveal()
+    }
+
+    /// Run a `revealLatestAnswer` that was waiting for layout; a no-op otherwise.
+    func resolvePendingAnswerReveal() {
+        guard answerRevealPending, let scrollView = enclosingScrollView else { return }
+        let viewport = unobstructedViewportHeight(in: scrollView)
+        guard viewport > 0, bounds.width > 1 else { return }
+        answerRevealPending = false
+        guard let answer = PCodeNarration.latestAnswerStart(in: items),
+              layoutEngine.entries.indices.contains(answer.index)
+        else {
+            scrollToBottomAndPin()
+            return
+        }
+        finishWidthSettling()
+        unpinFromBottom()
+        // Twice: mounting replaces estimated heights above the answer with measured ones.
+        for _ in 0..<2 {
+            scrollClip(toY: answerTopOriginY(index: answer.index, in: scrollView), in: scrollView)
+            mountViews(in: pcodeClipViewportRect)
+        }
+        let answerToEnd = layoutEngine.totalHeight - layoutEngine.entries[answer.index].yOffset
+        if answerToEnd + Self.answerHoldTopMargin <= viewport {
+            // The whole answer fits: the bottom shows all of it and whatever led up to it.
+            // Its top stays on screen there, so it can still hold if it keeps streaming.
+            scrollToBottomAndPin()
+            answerHoldDoneID = nil
+            return
+        }
+        answerHoldDoneID = answer.messageID
+        heldAnswerID = answer.messageID
+        setHasUnreadStreamingContent(true)
         updateVisibleTurnIfNeeded()
     }
 
@@ -4470,6 +4605,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Explicitly unpin sticky-bottom tracking (e.g. Find jump or programmatic scroll-up).
     func unpinFromBottom() {
+        heldAnswerID = nil
         cancelResumingDwellTimer()
         resetSmoothGlide()
         stickyBottom.unpinForUserAction()
@@ -4644,6 +4780,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard let scrollView = enclosingScrollView else { return }
         let dist = distanceFromBottom(in: scrollView)
         stickyBottom.didEndLiveScroll(distanceFromBottom: dist)
+        resumeFollowingPastHeldAnswerIfNeeded()
         if stickyBottom.mode == .pinnedToBottom {
             setHasUnreadStreamingContent(false)
         } else {
@@ -4701,6 +4838,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             if movedUp && stickyBottom.mode == .userScrolledUp {
                 resetSmoothGlide()
+                releaseAnswerHoldForReader()
+            } else if !movedUp {
+                resumeFollowingPastHeldAnswerIfNeeded()
             }
             // Only the user's own scrolling: streaming follows the bottom by itself.
             if !movedUp, dist <= stickyBottom.bottomThreshold, NSApp.currentEvent?.type == .scrollWheel {
@@ -5833,7 +5973,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         lastAppliedContentHeight = newHeight
         let targetHeight = max(newHeight + bottomSlack, unobstructedH)
-        let rawOriginY: CGFloat
+        var rawOriginY: CGFloat
+        var heldAnswer: String?
         if pinIfNeeded {
             let targetBottomY = PCodeStickyBottomState.bottomOriginY(
                 documentHeight: targetHeight,
@@ -5861,6 +6002,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 smoothGlide.reset()
                 notifyGlideActiveIfNeeded()
                 rawOriginY = targetBottomY
+            }
+            if let limit = answerHoldLimit(in: scrollView), rawOriginY > limit.originY + 0.5 {
+                rawOriginY = limit.originY
+                heldAnswer = limit.messageID
             }
         } else {
             rawOriginY = clipView.bounds.origin.y + scrollOriginDelta
@@ -5899,6 +6044,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             frame.size = CGSize(width: clipView.bounds.width, height: targetHeight)
         }
         CATransaction.commit()
+        if let heldAnswer { holdAtAnswer(heldAnswer) }
     }
 
     private func distanceFromBottom(in scrollView: NSScrollView) -> CGFloat {
@@ -6018,7 +6164,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     topInset: scrollView.contentInsets.top,
                     bottomInset: scrollView.contentInsets.bottom)
                 let scale = max(window?.backingScaleFactor ?? 2.0, 1.0)
-                let desiredY = round((targetBottomY - remaining) * scale) / scale
+                var desiredY = round((targetBottomY - remaining) * scale) / scale
+                var heldAnswer: String?
+                if let limit = answerHoldLimit(in: scrollView), desiredY > limit.originY + 0.5 {
+                    desiredY = limit.originY
+                    heldAnswer = limit.messageID
+                }
+                defer { if let heldAnswer { holdAtAnswer(heldAnswer) } }
                 let clamped = clipView.constrainBoundsRect(
                     CGRect(origin: CGPoint(x: clipView.bounds.origin.x, y: desiredY), size: clipView.bounds.size))
                 if abs(clamped.origin.y - clipView.bounds.origin.y) >= (0.5 / scale) {
@@ -7815,6 +7967,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             }
             transcriptDocumentView.refreshJumpToBottomVisibility()
         }
+        transcriptDocumentView.resolvePendingAnswerReveal()
         let dissolveH: CGFloat = 28
         let bottomOffset = bottomContentInsetValue
         let dissolveY: CGFloat = isFlipped ? (bounds.height - bottomOffset - dissolveH) : bottomOffset
