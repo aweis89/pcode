@@ -467,3 +467,109 @@ def test_crlf_title_collapses_to_single_space(tmp_path):
     store = TaskStore(project, root=tmp_path / "tasks")
     task = store.create("Line one\r\nLine two")
     assert task.title == "Line one Line two"
+
+
+def test_tasks_extension_lists_updates_moves_and_deletes(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from pydantic_ai import ModelRetry
+
+    from pcode.ext import ExtensionAPI
+    from pcode.extensions import tasks as tasks_ext
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+
+    api = ExtensionAPI("tasks", project, SimpleNamespace())
+    tasks_ext.setup(api)
+    assert api.bridge_to_acp is True
+    cap = getattr(api.capabilities()[0], "wrapped", api.capabilities()[0])
+    tools = {tool.name: tool.function for tool in cap.tools}
+    assert set(tools) == {"task_create", "task_list", "task_update", "task_delete"}
+
+    ctx = SimpleNamespace(conversation_id="sess9876543210.btw-abcdef12")
+    t1 = asyncio.run(tools["task_create"](ctx, title="Fix parser", body="Line one\nLine two"))
+    t2 = asyncio.run(
+        tools["task_create"](
+            ctx, title="Follow up", body="Depends on parser", blocked_by=[t1["id"]]
+        )
+    )
+
+    # List open tasks returns body_preview by default and tracks active_blockers.
+    listed = asyncio.run(tools["task_list"](ctx))
+    assert listed["count"] == 2
+    by_id = {item["id"]: item for item in listed["tasks"]}
+    assert by_id[t1["id"]]["column"] == "backlog"
+    assert by_id[t1["id"]]["body_preview"] == "Line one"
+    assert "body" not in by_id[t1["id"]]
+    assert by_id[t2["id"]]["active_blockers"] == [t1["id"]]
+
+    # Inspect one task by unique prefix returns full body.
+    one = asyncio.run(tools["task_list"](ctx, id=t1["id"][:4]))
+    assert one["count"] == 1
+    assert one["tasks"][0]["body"] == "Line one\nLine two"
+
+    # Bind to current session ('self' strips .btw suffix) moves card out of backlog into active.
+    linked = asyncio.run(tools["task_update"](ctx, id=t1["id"][:4], session_id="self"))
+    assert linked["session_id"] == "sess9876543210"
+    assert linked["column"] == "active"
+    backlog_only = asyncio.run(tools["task_list"](ctx, status="backlog"))
+    assert [item["id"] for item in backlog_only["tasks"]] == [t2["id"]]
+
+    # Unlink back to backlog and edit title/body/blockers.
+    unlinked = asyncio.run(
+        tools["task_update"](
+            ctx,
+            id=t1["id"],
+            title="Fix parser edge case",
+            body="Updated details",
+            session_id="",
+        )
+    )
+    assert unlinked["column"] == "backlog"
+    assert unlinked["session_id"] == ""
+    assert unlinked["title"] == "Fix parser edge case"
+    assert unlinked["body"] == "Updated details"
+
+    # Self-blocking, empty updates, and 'self' with no conversation_id raise ModelRetry.
+    with pytest.raises(ModelRetry, match="cannot block itself"):
+        asyncio.run(tools["task_update"](ctx, id=t1["id"], blocked_by=[t1["id"]]))
+    with pytest.raises(ModelRetry, match="at least one field"):
+        asyncio.run(tools["task_update"](ctx, id=t1["id"]))
+    with pytest.raises(ModelRetry, match="no saved session ID"):
+        asyncio.run(
+            tools["task_update"](
+                SimpleNamespace(conversation_id=None), id=t1["id"], session_id="self"
+            )
+        )
+
+    # Mark done releases any claim, moves to done, and unblocks t2.
+    store = TaskStore(project)
+    store.claim(t1["id"])
+    assert store._claim_path(t1["id"]).exists()
+    done = asyncio.run(tools["task_update"](ctx, id=t1["id"], done=True))
+    assert done["done"] is True
+    assert done["column"] == "done"
+    assert not store._claim_path(t1["id"]).exists()
+
+    open_after = asyncio.run(tools["task_list"](ctx, status="open", include_body=True))
+    assert [item["id"] for item in open_after["tasks"]] == [t2["id"]]
+    assert open_after["tasks"][0]["active_blockers"] == []
+    assert open_after["tasks"][0]["body"] == "Depends on parser"
+
+    done_list = asyncio.run(tools["task_list"](ctx, status="done"))
+    assert [item["id"] for item in done_list["tasks"]] == [t1["id"]]
+
+    # Reopen moves back to backlog.
+    reopened = asyncio.run(tools["task_update"](ctx, id=t1["id"], done=False))
+    assert reopened["done"] is False
+    assert reopened["column"] == "backlog"
+
+    # Delete removes the task cleanly; deleting again raises ModelRetry.
+    deleted = asyncio.run(tools["task_delete"](ctx, id=t2["id"][:4]))
+    assert deleted == {"deleted": t2["id"], "title": "Follow up"}
+    with pytest.raises(ModelRetry, match="not found"):
+        asyncio.run(tools["task_delete"](ctx, id=t2["id"]))
+    assert [t.id for t in store.list()] == [t1["id"]]

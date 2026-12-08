@@ -467,12 +467,18 @@ class TaskStore:
         if done is not None:
             changes["done"] = bool(done)
         if blocked_by is not None:
-            changes["blocked_by"] = _parse_id_list(",".join(blocked_by), strict=True)
+            clean_blockers = _parse_id_list(",".join(blocked_by), strict=True)
+            if task.id in clean_blockers:
+                raise TaskError(f"Task {task.id} cannot block itself.")
+            changes["blocked_by"] = clean_blockers
         if discovered_from is not None:
             changes["discovered_from"] = _clean_single_line(discovered_from)
         if session_id is not None:
             changes["session_id"] = _clean_single_line(session_id)
-        return self.save(replace(task, **changes))
+        updated = self.save(replace(task, **changes))
+        if updated.done or updated.session_id:
+            self.release_claim(updated.id)
+        return updated
 
     def delete(self, selector: str) -> Task:
         task = self.get(selector)
@@ -681,6 +687,51 @@ def board_status(task: Task, host, blocked: bool = False) -> str:
     if blocked:
         return "blocked"
     return "backlog"
+
+
+def task_column(task: Task) -> str:
+    """Coarse board column derivable from the task file alone."""
+    if task.done:
+        return "done"
+    if task.session_id:
+        return "active"
+    return "backlog"
+
+
+def serialize_task(
+    task: Task,
+    all_tasks: Sequence[Task] = (),
+    *,
+    include_body: bool = False,
+) -> dict:
+    """JSON-friendly task summary for agent tools."""
+    by_id = {item.id: item for item in all_tasks}
+    active_blockers = [bid for bid in task.blocked_by if bid in by_id and not by_id[bid].done]
+    out: dict = {
+        "id": task.id,
+        "title": task.title,
+        "column": task_column(task),
+        "done": task.done,
+        "blocked_by": list(task.blocked_by),
+        "active_blockers": active_blockers,
+        "discovered_from": task.discovered_from,
+        "session_id": task.session_id,
+        "created_at": task.created_at,
+        "updated_at": task.updated_at,
+    }
+    if task.archived:
+        out["archived"] = True
+    if task.model:
+        out["model"] = task.model
+    if task.effort:
+        out["effort"] = task.effort
+    if include_body:
+        out["body"] = task.body
+    else:
+        preview = next((line.strip() for line in task.body.splitlines() if line.strip()), "")
+        if preview:
+            out["body_preview"] = preview[:160]
+    return out
 
 
 def _task_state_label(task: Task, all_tasks: Sequence[Task]) -> str:

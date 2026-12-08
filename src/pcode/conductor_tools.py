@@ -9,12 +9,14 @@ projects:
   docs (`search_pcode_docs`, `read_pcode_docs`) are available to both Conductor
   and its read-only fan-out workers.
 - Mutating workspace actions (`mark_sessions_read`, `mark_sessions_done`,
-  `star_sessions`, `close_workspace_panes`, `open_session`, `update_task`,
-  `create_project`, `start_session`) are parent-only and route over the host RPC channel
-  (`workspace_action`) straight to Pcode.app's `PCodeWorkspace` (with
-  `start_session` spawning project hosts directly and optionally opening them
-  in Pcode.app, and `create_project` cloning or creating the directory itself
-  before registering it through `add_project`).
+  `star_sessions`, `close_workspace_panes`, `open_session`, `create_task`,
+  `update_task`, `delete_task`, `create_project`, `start_session`) are parent-only
+  and route over the host RPC channel (`workspace_action`) straight to Pcode.app's
+  `PCodeWorkspace` (with `start_session` spawning project hosts directly and
+  optionally opening them in Pcode.app, `create_project` cloning or creating the
+  directory itself before registering it through `add_project`, and task
+  create/update/delete writing directly to the project's local task store, which
+  Pcode.app watches live).
 - Current UI scope (`All projects` vs a specific project, plus the currently
   viewed session) is injected once per user turn as a `<conductor-context>`
   text part so the cached prompt prefix never changes.
@@ -39,6 +41,7 @@ from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import ToolReturnPart, UserPromptPart
 from pydantic_ai.tools import ToolDefinition
 
+from pcode.conversation_ids import base_conversation
 from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.host_protocol import list_stopped
 from pcode.steering import run_request
@@ -122,9 +125,9 @@ defaults `prompt` to the task's title and body if omitted), `worktree`, and \
 - When the user says "this project" or "this session", use the active scope and \
 selection from `<conductor-context>` (or call `get_workspace_context`).
 - For bulk state changes (`mark_sessions_read`, `mark_sessions_done`, \
-`star_sessions`, `close_workspace_panes`, `update_task`), report clearly which \
-sessions/tasks were updated and note any that had no linked board task or were \
-skipped.
+`star_sessions`, `close_workspace_panes`, `create_task`, `update_task`, \
+`delete_task`), report clearly which sessions/tasks were updated and note any \
+that had no linked board task or were skipped.
 - Keep responses concise, structured, and scannable — lead with what needs \
 attention (questions/blockers/waiting/failed), then anything not actually done, \
 then genuinely completed items ready to mark read or done."""
@@ -146,7 +149,9 @@ PARENT_ONLY_TOOLS = frozenset(
         "star_sessions",
         "close_workspace_panes",
         "open_session",
+        "create_task",
         "update_task",
+        "delete_task",
         "create_project",
         "start_session",
     }
@@ -1067,17 +1072,69 @@ class WorkspaceControlCapability(Capability):
                 raise ToolFailed(str(reply.get("error") or "Could not read workspace context."))
             return reply
 
+        async def _resolve_task_project(project: str) -> tuple[Path, str]:
+            from pcode.tasks import resolve_project
+
+            workspace, app_project_path = await _resolve_project_workspace(
+                project,
+                _call_app,
+                session_dir=self._session_dir,
+            )
+            active_profile_id = await asyncio.to_thread(_active_conductor_profile_id)
+            if not await asyncio.to_thread(
+                _matches_conductor_profile, app_project_path or workspace, active_profile_id
+            ):
+                raise ToolFailed(
+                    f"Project {project} belongs to a different profile than the active Conductor "
+                    "profile."
+                )
+            project_root = await asyncio.to_thread(resolve_project, workspace)
+            return project_root, app_project_path or str(project_root)
+
+        async def _run_task_store(fn, *args, **kwargs):
+            from pcode.tasks import TaskError
+
+            try:
+                return await asyncio.to_thread(fn, *args, **kwargs)
+            except TaskError as error:
+                raise ModelRetry(str(error)) from None
+            except OSError as error:
+                raise ToolFailed(f"Could not access task store: {error}") from None
+
         async def list_tasks(
             ctx: RunContext,
             project: str | None = None,
             include_done: bool = False,
+            task_id: str = "",
         ) -> dict[str, Any]:
-            """List Kanban board tasks across one project or all known projects.
+            """List Kanban board tasks across projects, or read one task in full.
 
             Args:
-                project: Optional project name or path filter; omit for all projects.
+                project: Optional project name or path filter; omit for all projects
+                    (required when `task_id` is set).
                 include_done: Include tasks already marked done (default False).
+                task_id: Optional task ID or unique prefix; when set alongside `project`,
+                    returns that single task with its full Markdown `body`.
             """
+            selector = task_id.strip()
+            if selector:
+                if not (project or "").strip():
+                    raise ModelRetry("Provide `project` alongside `task_id` to read one task.")
+                project_root, display_path = await _resolve_task_project(project or "")
+
+                def _read_one():
+                    from pcode.tasks import TaskStore, serialize_task
+
+                    store = TaskStore(project_root)
+                    all_tasks = store.list(include_done=True, include_archived=True)
+                    task = store.get(selector)
+                    return serialize_task(task, all_tasks, include_body=True)
+
+                return {
+                    "ok": True,
+                    "project_path": display_path,
+                    "task": await _run_task_store(_read_one),
+                }
             reply = await _call_app(
                 "list_tasks",
                 {"project": project or "", "include_done": bool(include_done)},
@@ -1233,30 +1290,152 @@ class WorkspaceControlCapability(Capability):
                 raise ToolFailed(str(reply.get("error") or "Could not open session."))
             return reply
 
+        async def create_task(
+            ctx: RunContext,
+            project: str,
+            title: str,
+            body: str = "",
+            blocked_by: list[str] | None = None,
+        ) -> dict[str, Any]:
+            """Create a new Kanban board task in a project's Backlog.
+
+            Args:
+                project: Project name or directory path owning the task.
+                title: Short, imperative summary of the task.
+                body: Optional Markdown details.
+                blocked_by: Optional list of existing task IDs that must finish first.
+            """
+            if _in_worker(ctx):
+                raise ToolFailed("create_task is only available to Conductor, not workers.")
+            clean_title = title.strip()
+            if not clean_title:
+                raise ModelRetry("Provide a non-empty task title.")
+            project_root, display_path = await _resolve_task_project(project)
+            discovered_from = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+
+            def _create():
+                from pcode.tasks import TaskStore, serialize_task
+
+                store = TaskStore(project_root)
+                task = store.create(
+                    clean_title,
+                    body=body,
+                    blocked_by=blocked_by or (),
+                    discovered_from=discovered_from,
+                )
+                all_tasks = store.list(include_done=True, include_archived=True)
+                return task.id, serialize_task(task, all_tasks, include_body=True)
+
+            created_id, payload = await _run_task_store(_create)
+            return {
+                "ok": True,
+                "project_path": display_path,
+                "task_id": created_id,
+                **payload,
+            }
+
         async def update_task(
             ctx: RunContext,
             project: str,
             task_id: str,
-            done: bool,
+            done: bool | None = None,
+            title: str | None = None,
+            body: str | None = None,
+            blocked_by: list[str] | None = None,
+            session_id: str | None = None,
         ) -> dict[str, Any]:
-            """Mark a Kanban board task done or reopen it.
+            """Update or move a project's Kanban board task; only given fields change.
 
             Args:
                 project: Project name or directory path owning the task.
-                task_id: Task ID.
-                done: True to mark done, False to reopen.
+                task_id: Task ID or unique prefix.
+                done: `True` to mark done, `False` to reopen.
+                title: New short title.
+                body: New Markdown body (`''` clears it).
+                blocked_by: Replace blocking task IDs (`[]` clears all blockers).
+                session_id: Link a project session ID, or pass `''` to unlink and move an
+                    open task back to Backlog.
             """
             if _in_worker(ctx):
                 raise ToolFailed("update_task is only available to Conductor, not workers.")
-            params: dict[str, Any] = {
-                "project": project.strip(),
-                "task_id": task_id.strip(),
-                "done": bool(done),
+            selector = task_id.strip()
+            if not selector:
+                raise ModelRetry("Provide a task_id.")
+            if (
+                done is None
+                and title is None
+                and body is None
+                and blocked_by is None
+                and session_id is None
+            ):
+                raise ModelRetry(
+                    "Provide at least one field to update "
+                    "(done, title, body, blocked_by, or session_id)."
+                )
+            resolved_session_id: str | None = None
+            if session_id is not None:
+                raw_sid = session_id.strip()
+                if raw_sid.lower() == "self":
+                    raise ModelRetry(
+                        "Cannot link a project task to Conductor; pass a project session ID "
+                        "or '' to unlink."
+                    )
+                resolved_session_id = raw_sid
+            project_root, display_path = await _resolve_task_project(project)
+
+            def _update():
+                from pcode.tasks import TaskStore, serialize_task
+
+                store = TaskStore(project_root)
+                updated = store.update(
+                    selector,
+                    title=title,
+                    body=body,
+                    done=done,
+                    blocked_by=blocked_by,
+                    session_id=resolved_session_id,
+                )
+                all_tasks = store.list(include_done=True, include_archived=True)
+                return updated.id, serialize_task(updated, all_tasks, include_body=True)
+
+            updated_id, payload = await _run_task_store(_update)
+            return {
+                "ok": True,
+                "project_path": display_path,
+                "task_id": updated_id,
+                **payload,
             }
-            reply = await _call_app("update_task", params)
-            if reply.get("ok") is False:
-                raise ToolFailed(str(reply.get("error") or "Could not update task."))
-            return reply
+
+        async def delete_task(
+            ctx: RunContext,
+            project: str,
+            task_id: str,
+        ) -> dict[str, Any]:
+            """Permanently delete a Kanban board task from a project.
+
+            Args:
+                project: Project name or directory path owning the task.
+                task_id: Task ID or unique prefix.
+            """
+            if _in_worker(ctx):
+                raise ToolFailed("delete_task is only available to Conductor, not workers.")
+            selector = task_id.strip()
+            if not selector:
+                raise ModelRetry("Provide a task_id.")
+            project_root, display_path = await _resolve_task_project(project)
+
+            def _delete():
+                from pcode.tasks import TaskStore
+
+                return TaskStore(project_root).delete(selector)
+
+            deleted = await _run_task_store(_delete)
+            return {
+                "ok": True,
+                "project_path": display_path,
+                "deleted": deleted.id,
+                "title": deleted.title,
+            }
 
         async def search_pcode_docs(ctx: RunContext, query: str) -> str:
             """Search the installed pcode's own docs, CLI help, and settings reference.
@@ -1387,7 +1566,9 @@ class WorkspaceControlCapability(Capability):
             Tool(star_sessions, takes_ctx=True),
             Tool(close_workspace_panes, takes_ctx=True),
             Tool(open_session, takes_ctx=True),
+            Tool(create_task, takes_ctx=True),
             Tool(update_task, takes_ctx=True),
+            Tool(delete_task, takes_ctx=True),
             Tool(create_project, takes_ctx=True),
         ]
 

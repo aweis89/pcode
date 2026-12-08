@@ -107,7 +107,9 @@ def test_conductor_agent_has_investigation_and_control_tools(tmp_path: Path) -> 
         "star_sessions",
         "close_workspace_panes",
         "open_session",
+        "create_task",
         "update_task",
+        "delete_task",
         "start_session",
         "create_project",
         "delegate_task",
@@ -1639,3 +1641,91 @@ async def test_conductor_omits_and_rejects_btw() -> None:
     assert [c.text for c in completer.get_completions(Document("check +hi"), CompleteEvent())] == [
         "high"
     ]
+
+
+@pytest.mark.anyio
+async def test_conductor_task_crud_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic_ai import ModelRetry
+    from pydantic_ai.exceptions import ToolFailed
+
+    from pcode.tasks import TaskStore
+
+    project = tmp_path / "alpha"
+    project.mkdir()
+    other = tmp_path / "beta"
+    other.mkdir()
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("PCODE_PROFILE_ID", raising=False)
+
+    async def fake_workspace_action(action: str, params: dict | None = None) -> dict:
+        if action == "get_context":
+            return {
+                "ok": True,
+                "projects": [{"name": "alpha", "path": str(project)}],
+            }
+        return {"ok": True}
+
+    cap = WorkspaceControlCapability(workspace_action=fake_workspace_action)
+    tools = {t.name: t.function for t in cap.tools}
+    ctx = SimpleNamespace(
+        agent=SimpleNamespace(name="pcode-conductor"),
+        conversation_id="cond1234",
+    )
+    worker_ctx = SimpleNamespace(agent=SimpleNamespace(name="worker"), conversation_id="cond1234")
+
+    # Create by project name via get_context.
+    created = await tools["create_task"](
+        ctx, project="alpha", title="Clean up stale lock", body="Details line 1\nLine 2"
+    )
+    assert created["ok"] is True
+    assert created["column"] == "backlog"
+    assert created["discovered_from"] == "cond1234"
+    tid = created["task_id"]
+
+    # Read single task in full via list_tasks(project=..., task_id=...) — also works in workers.
+    detail = await tools["list_tasks"](worker_ctx, project="alpha", task_id=tid[:4])
+    assert detail["ok"] is True
+    assert detail["task"]["id"] == tid
+    assert detail["task"]["body"] == "Details line 1\nLine 2"
+
+    # Update title, body, blockers, session_id, and done using unique prefix.
+    updated = await tools["update_task"](
+        ctx,
+        project=str(project),
+        task_id=tid[:4],
+        title="Clean up stale lock file",
+        done=True,
+    )
+    assert updated["ok"] is True
+    assert updated["done"] is True
+    assert updated["column"] == "done"
+    assert updated["title"] == "Clean up stale lock file"
+
+    # Conductor cannot link a project card to itself ('self') or submit an empty update.
+    with pytest.raises(ModelRetry, match="Cannot link a project task to Conductor"):
+        await tools["update_task"](ctx, project="alpha", task_id=tid, session_id="self")
+    with pytest.raises(ModelRetry, match="at least one field"):
+        await tools["update_task"](ctx, project="alpha", task_id=tid)
+
+    # Workers are blocked from mutating tasks.
+    for mutating, kwargs in (
+        ("create_task", {"project": "alpha", "title": "Nope"}),
+        ("update_task", {"project": "alpha", "task_id": tid, "done": False}),
+        ("delete_task", {"project": "alpha", "task_id": tid}),
+    ):
+        with pytest.raises(ToolFailed, match="only available to Conductor"):
+            await tools[mutating](worker_ctx, **kwargs)
+
+    # Delete removes the task from disk.
+    deleted = await tools["delete_task"](ctx, project="alpha", task_id=tid[:4])
+    assert deleted["ok"] is True
+    assert deleted["deleted"] == tid
+    assert TaskStore(project).list(include_done=True) == []
+
+    # Cross-profile projects are refused.
+    monkeypatch.setattr(
+        "pcode.conductor_tools._matches_conductor_profile", lambda *_a, **_kw: False
+    )
+    with pytest.raises(ToolFailed, match="different profile"):
+        await tools["create_task"](ctx, project=str(other), title="Cross profile")
