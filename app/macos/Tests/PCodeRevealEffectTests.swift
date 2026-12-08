@@ -204,6 +204,46 @@ struct PCodeRevealEffectTests {
         }
     }
 
+    /// While a quote paragraph is mid-reveal, its left bar must already be one unbroken stroke
+    /// down to the revealed line, not cut at each line gap by the per-line reveal clips.
+    @Test @MainActor
+    func quoteBarStaysContinuousWhileParagraphReveals() throws {
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = 14
+        style.headIndent = 14
+        style.lineSpacing = 8
+        let text = NSAttributedString(
+            string: String(repeating: "Quoted words wrap across several lines here. ", count: 6),
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 14),
+                .foregroundColor: NSColor.white,
+                .paragraphStyle: style,
+                .pcodeBlockquoteDepth: 1,
+            ])
+
+        let width: CGFloat = 240
+        let view = PCodeTextKit2BlockView(frame: CGRect(x: 0, y: 0, width: width, height: 200))
+        let height = view.configure(attributedText: text, width: width)
+        view.frame = CGRect(x: 0, y: 0, width: width, height: ceil(height) + 16)
+        let (lines, _) = view.lineFrames(limit: 4)
+        #expect(lines.count >= 3)
+        let first = try #require(lines.first)
+        let second = lines[1]
+
+        for effect in PCodeRevealEffect.allCases {
+            view.revealEffect = effect
+            // Partway into the third line, so the fragment is still a partial reveal.
+            view.inkSweepFrontier = ceil(first.width) + ceil(second.width) + 30
+            let pixels = try renderAlphaMap(view: view, scale: 2)
+            let scale: CGFloat = 2
+            for y in Int(ceil(first.minY * scale))..<Int(floor(second.maxY * scale)) {
+                let a = pixels.data[y * pixels.bytesPerRow + 3 * 4 + 3]
+                #expect(a > 0, "Quote bar broken at row \(y) for \(effect)")
+                if a == 0 { break }
+            }
+        }
+    }
+
     private struct AlphaMap {
         let width: Int
         let height: Int

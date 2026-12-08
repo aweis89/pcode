@@ -114,6 +114,32 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
         return (CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY), color)
     }
 
+    /// Skip blockquote bars in `draw(at:in:)`. The ink-sweep reveal draws a partly revealed
+    /// fragment once per line, each clipped to that line's bounds, which would cut the bar at
+    /// every line gap; it sets this and draws the bar itself with `drawBlockquoteBars`.
+    var suppressesBlockquoteBars = false
+
+    /// Draw this paragraph's blockquote bars from the fragment's top down `height` points.
+    func drawBlockquoteBars(at origin: CGPoint, height: CGFloat, in context: CGContext) {
+        guard height > 0,
+              let paragraph = (textElement as? NSTextParagraph)?.attributedString, paragraph.length > 0,
+              let depth = paragraph.attribute(.pcodeBlockquoteDepth, at: 0, effectiveRange: nil) as? Int, depth > 0
+        else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setFillColor(NSColor.labelColor.withAlphaComponent(0.20).cgColor)
+        // `origin` is the fragment's origin, which TextKit 2 places at the paragraph's
+        // indent; bars sit at the column's left edge (container x = level * 14).
+        let columnX = origin.x - layoutFragmentFrame.minX
+        for level in 0..<depth {
+            let x = columnX + CGFloat(level) * 14
+            let rect = CGRect(x: x, y: origin.y, width: 3, height: height)
+            let path = CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
+            context.addPath(path)
+            context.fillPath()
+        }
+    }
+
     override func draw(at point: CGPoint, in context: CGContext) {
         if let paragraph = (textElement as? NSTextParagraph)?.attributedString, paragraph.length > 0 {
             drawDecorations(for: paragraph, at: point, in: context)
@@ -150,19 +176,8 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
         }
 
         // 3. Blockquote vertical left bars (continuous across line spacing)
-        if let depth = paragraph.attribute(.pcodeBlockquoteDepth, at: 0, effectiveRange: nil) as? Int, depth > 0 {
-            let barColor = NSColor.labelColor.withAlphaComponent(0.20)
-            context.setFillColor(barColor.cgColor)
-            // `origin` is the fragment's origin, which TextKit 2 places at the paragraph's
-            // indent; bars sit at the column's left edge (container x = level * 14).
-            let columnX = origin.x - layoutFragmentFrame.minX
-            for level in 0..<depth {
-                let x = columnX + CGFloat(level) * 14
-                let rect = CGRect(x: x, y: origin.y, width: 3, height: layoutFragmentFrame.height)
-                let path = CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
-                context.addPath(path)
-                context.fillPath()
-            }
+        if !suppressesBlockquoteBars {
+            drawBlockquoteBars(at: origin, height: layoutFragmentFrame.height, in: context)
         }
 
         // 4. Inline code rounded background pills
@@ -593,6 +608,15 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
             }
 
             // Partial fragment: draw revealed lines whole, and soft-feather the single frontier line.
+            // Per-line clips would cut quote bars at each line gap, so the bars are drawn once,
+            // unclipped, down to the last revealed line (or the whole fragment on its last line).
+            let quoteFragment = fragment as? PCodeTextLayoutFragment
+            quoteFragment?.suppressesBlockquoteBars = true
+            var revealedHeight: CGFloat = 0
+            defer {
+                quoteFragment?.suppressesBlockquoteBars = false
+                quoteFragment?.drawBlockquoteBars(at: fragFrame.origin, height: revealedHeight, in: context)
+            }
             for line in lines {
                 let lineW = max(1, ceil(line.typographicBounds.width))
                 let lineStart = cursor
@@ -604,6 +628,7 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
                 }
 
                 let lb = line.typographicBounds
+                revealedHeight = line === lines.last ? fragFrame.height : lb.maxY
                 // Extend left edge to `fragFrame.origin.x` so blockquote left accent bars are
                 // never clipped out during ink-sweep, and keep exact vertical bounds (no ±2pt
                 // overlap into adjacent lines).
