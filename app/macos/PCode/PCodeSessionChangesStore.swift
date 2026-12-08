@@ -35,6 +35,8 @@ final class PCodeSessionChangesStore: ObservableObject {
         let text: String
         let receivedAt: Date
         let sequence: Int
+        /// Re-keyed under the tool call now running it; only that call's outcome removes it.
+        var isHandedOff = false
     }
 
     private struct CompletedEditEntry {
@@ -284,8 +286,9 @@ final class PCodeSessionChangesStore: ObservableObject {
                 if !replayingHistory {
                     rebuildSessionFiles()
                 }
-            } else if failed, previewPathByCallID[callID] != nil {
-                // A handed-off preview whose call failed never becomes an edit.
+            } else if previewPathByCallID[callID] != nil {
+                // Any edit this call made has landed by its summary, so a preview still
+                // handed off to it (the call failed, or succeeded without editing) is done.
                 removePreview(callID: callID)
                 if !replayingHistory {
                     rebuildSessionFiles()
@@ -775,8 +778,13 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     /// Re-key the preview `callID` under the tool call that now runs it, keeping its place.
     private func handOffPreview(callID: String, to successor: String) -> Bool {
-        guard let path = previewPathByCallID[callID],
-              var bucket = bucketsByPath[path],
+        guard let path = previewPathByCallID[callID], bucketsByPath[path]?.activePreviews[callID] != nil else {
+            return false
+        }
+        if successor != callID {
+            removePreview(callID: successor)
+        }
+        guard var bucket = bucketsByPath[path],
               let preview = bucket.activePreviews.removeValue(forKey: callID) else { return false }
         previewPathByCallID.removeValue(forKey: callID)
         bucket.activePreviews[successor] = PreviewEntry(
@@ -785,7 +793,8 @@ final class PCodeSessionChangesStore: ObservableObject {
             absolutePath: preview.absolutePath,
             text: preview.text,
             receivedAt: preview.receivedAt,
-            sequence: preview.sequence
+            sequence: preview.sequence,
+            isHandedOff: true
         )
         bucketsByPath[path] = bucket
         previewPathByCallID[successor] = path
@@ -803,13 +812,15 @@ final class PCodeSessionChangesStore: ObservableObject {
         }
     }
 
+    /// Drop the file's anonymous previews; ones handed off to another running call stay
+    /// until that call finishes, so they keep their place in the stream.
     private func clearPreviews(forPath path: String) {
         guard var bucket = bucketsByPath[path], !bucket.activePreviews.isEmpty else { return }
-        for previewCallID in bucket.activePreviews.keys {
+        for (previewCallID, preview) in bucket.activePreviews where !preview.isHandedOff {
             previewPathByCallID.removeValue(forKey: previewCallID)
+            bucket.activePreviews.removeValue(forKey: previewCallID)
         }
-        bucket.activePreviews.removeAll()
-        if bucket.completedEdits.isEmpty {
+        if bucket.completedEdits.isEmpty && bucket.activePreviews.isEmpty {
             bucketsByPath.removeValue(forKey: path)
         } else {
             bucketsByPath[path] = bucket

@@ -128,6 +128,35 @@ struct PCodeSessionChangesStoreTests {
             callID: "c2", parentCallID: "", name: "edit_file", detail: "b.swift", command: "", failed: true,
             elapsedSeconds: 0.1, error: "target not found", result: nil, isBackgroundJob: false))
         #expect(store.sessionStreamEdits.map(\.path) == ["a.swift"])
+
+        // So does one whose call succeeds without editing anything.
+        store.apply(.editPreview(callID: "edit-preview:2", path: "c.swift", text: "+noop", kind: "edit"))
+        store.apply(.editPreview(callID: "edit-preview:2", path: "", text: "", kind: "edit", successor: "c3"))
+        store.apply(.toolSummary(
+            callID: "c3", parentCallID: "", name: "edit_file", detail: "c.swift", command: "", failed: false,
+            elapsedSeconds: 0.1, error: "", result: "No changes", isBackgroundJob: false))
+        #expect(store.sessionStreamEdits.map(\.path) == ["a.swift"])
+    }
+
+    /// Two running edits to one file: the first finishing must not drop the second's preview,
+    /// or the second lands after whatever was streamed between them.
+    @Test @MainActor
+    func completingOneEditKeepsAnotherHandedOffPreviewOnTheSameFile() {
+        let store = PCodeSessionChangesStore(sessionDirectory: "/tmp/demo-project")
+        for (index, path) in ["a.swift", "a.swift", "b.swift"].enumerated() {
+            store.apply(.editPreview(callID: "edit-preview:\(index)", path: path, text: "+wip \(index)", kind: "edit"))
+        }
+        for index in 0..<3 {
+            store.apply(.editPreview(callID: "edit-preview:\(index)", path: "", text: "", kind: "edit", successor: "c\(index)"))
+        }
+        for callID in ["c0", "c1", "c2"] {
+            let path = callID == "c2" ? "b.swift" : "a.swift"
+            store.apply(.editCompleted(
+                callID: callID, parentCallID: "", path: path, operation: "edit",
+                patch: "@@ -1,1 +1,1 @@\n-a\n+b", added: 1, removed: 1, truncated: false))
+            #expect(store.sessionStreamEdits.flatMap(\.callIDs) == ["c0", "c1", "c2"])
+        }
+        #expect(!store.sessionStreamEdits.contains { $0.isStreaming })
     }
 
     // MARK: - Aggregation & Single Edit Lookup
