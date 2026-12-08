@@ -7200,7 +7200,6 @@ final class PCodeWorkspace: ObservableObject {
             let liveActivity: PCodeSessionPane.Activity = browserWaiting ? .waiting : pane.activity
             let ack = pane.sessionID.flatMap { acknowledgedFailures[$0] }
             let isLocked = pane.sessionID.map(lockedRunningIDs.contains) ?? false
-            let hasAttn = pane.sessionID.map { sessionAttention[$0] != nil } ?? false
             return PCodeSidebarStatus.resolve(
                 paneActivity: liveActivity,
                 paneFailureReason: pane.liveFailureReason,
@@ -7209,7 +7208,7 @@ final class PCodeWorkspace: ObservableObject {
                 isLockHeld: isLocked,
                 acknowledgedToken: ack,
                 paneErrorDismissed: pane.paneErrorDismissed,
-                hasAttention: hasAttn)
+                attention: pane.sessionID.flatMap { sessionAttention[$0] })
         case .dormant(let info):
             let latest = historyByID[info.id] ?? info
             return PCodeSidebarStatus.resolve(
@@ -7217,7 +7216,7 @@ final class PCodeWorkspace: ObservableObject {
                 info: latest,
                 isLockHeld: lockedRunningIDs.contains(info.id),
                 acknowledgedToken: acknowledgedFailures[info.id],
-                hasAttention: sessionAttention[info.id] != nil)
+                attention: sessionAttention[info.id])
         case .hosted(let hosted):
             let latest = historyByID[hosted.id] ?? hosted.info
             return PCodeSidebarStatus.resolve(
@@ -7225,7 +7224,7 @@ final class PCodeWorkspace: ObservableObject {
                 info: latest,
                 isLockHeld: lockedRunningIDs.contains(hosted.id),
                 acknowledgedToken: acknowledgedFailures[hosted.id],
-                hasAttention: sessionAttention[hosted.id] != nil)
+                attention: sessionAttention[hosted.id])
         case .recent(let info):
             let latest = historyByID[info.id] ?? info
             return PCodeSidebarStatus.resolve(
@@ -7233,7 +7232,7 @@ final class PCodeWorkspace: ObservableObject {
                 info: latest,
                 isLockHeld: lockedRunningIDs.contains(info.id),
                 acknowledgedToken: acknowledgedFailures[info.id],
-                hasAttention: sessionAttention[info.id] != nil)
+                attention: sessionAttention[info.id])
         }
     }
 
@@ -9812,6 +9811,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             info: info,
             activity: state.resolution.activity,
             failureHelp: state.resolution.failureReason,
+            attention: state.resolution.attention,
             now: now,
             folderName: state.folderName,
             isSelected: state.isSelected,
@@ -9855,6 +9855,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             ageText: ageText,
             activity: state.resolution.activity,
             failureHelp: state.resolution.failureReason,
+            attention: state.resolution.attention,
             unread: state.unread,
             isSelected: false,
             isPeeked: state.isPeeked,
@@ -11227,6 +11228,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var info: PCodeSessionInfo?
     var activity: PCodeSessionPane.Activity
     var failureHelp: String? = nil
+    var attention: PCodeSessionAttention? = nil
     var now: Date = Date()
     var folderName: String? = nil
     var isSelected = false
@@ -11263,6 +11265,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 ageText: PCodeWorkspace.relativeTime(responseDate, now: now),
                 activity: activity,
                 failureHelp: failureHelp,
+                attention: attention,
                 unread: pane.unseen,
                 isSelected: isSelected,
                 isPeeked: isPeeked,
@@ -11337,7 +11340,7 @@ private struct PCodeMaxWidthLayout: Layout {
 /// and hover … button.
 ///
 /// The leading slot is the row's one status mark: the running spinner, the waiting or
-/// failed dot, or the accent unread dot (`PCodeSidebarRowLayout.showsUnreadDot`). An
+/// failed dot, a `notify_user` kind's glyph, or the accent unread dot (`PCodeSidebarRowLayout.showsUnreadDot`). An
 /// unread row's title is full contrast; a read row is slightly dimmed. At rest the title
 /// reaches as far right as possible next to compact trailing metadata (pin indicator and
 /// age). On hover, action buttons overlay the trailing edge while the title smoothly fades
@@ -11353,6 +11356,8 @@ private struct PCodeSessionRow<Actions: View>: View {
     var activity: PCodeSessionPane.Activity?
     /// Optional tooltip override when `activity == .failed`.
     var failureHelp: String? = nil
+    /// The `notify_user` flag a waiting row is waiting on: its kind picks the mark.
+    var attention: PCodeSessionAttention? = nil
     /// A finished response not yet read here.
     var unread = false
     var isSelected = false
@@ -11642,7 +11647,8 @@ private struct PCodeSessionRow<Actions: View>: View {
                 PCodeUnreadDot(size: compact ? 5.5 : 7)
                     .help("Unread response")
             } else {
-                PCodeActivityIndicator(activity: activity, failureHelp: failureHelp, compact: compact)
+                PCodeActivityIndicator(
+                    activity: activity, failureHelp: failureHelp, attention: attention, compact: compact)
             }
         }
         .frame(width: slot, height: slot)
@@ -12493,29 +12499,39 @@ private struct PCodeProjectLauncher: View {
 
 /// A session's conversation status: a turn running is an accent dot with an orbiting arc,
 /// waiting on user input is amber, failed/incomplete is red, and idle draws nothing.
+/// Waiting on a `notify_user` flag draws that kind's glyph in its colour instead of the
+/// amber dot (question, blocked, incomplete), since a dot this small can't carry three
+/// colours apart and red already means a failed turn.
 /// It shares the row's leading slot with the unread dot and takes precedence: a busy or
 /// failed row with an unread response shows its activity, and only its full-contrast
 /// title says it is unread.
 struct PCodeActivityIndicator: View {
     var activity: PCodeSessionPane.Activity?
     var failureHelp: String? = nil
+    var attention: PCodeSessionAttention? = nil
     var compact: Bool = false
 
     var body: some View {
         let dotSize: CGFloat = compact ? 5.5 : 6
-        switch activity {
-        case .running?:
+        switch (activity, attention) {
+        case (.running?, _):
             PCodeRunningDot()
                 .accessibilityLabel("Running")
-        case .waiting?:
+        case (.waiting?, let attention?):
+            Image(systemName: attention.symbolName)
+                .font(.system(size: compact ? 9 : 10.5, weight: .semibold))
+                .foregroundStyle(attention.tintColor)
+                .help(attention.statusHelp)
+                .accessibilityLabel(attention.statusHelp)
+        case (.waiting?, nil):
             Circle().fill(Color.orange).frame(width: dotSize, height: dotSize)
                 .help("Waiting for your input")
                 .accessibilityLabel("Waiting for input")
-        case .failed?:
+        case (.failed?, _):
             Circle().fill(Color.red).frame(width: dotSize, height: dotSize)
                 .help(failureHelp ?? "Failed or incomplete turn")
                 .accessibilityLabel(failureHelp ?? "Failed or incomplete turn")
-        case .idle?, nil:
+        case (.idle?, _), (nil, _):
             Color.clear
                 .accessibilityHidden(true)
         }
@@ -13213,8 +13229,12 @@ private struct PCodeActiveSessionTitleContent: View {
         let resolution = workspace.statusResolution(for: .pane(pane))
         return HStack(spacing: 7) {
             if resolution.activity != .idle {
-                PCodeActivityIndicator(activity: resolution.activity, failureHelp: resolution.failureReason)
-                    .frame(width: 10, height: 10)
+                PCodeActivityIndicator(
+                    activity: resolution.activity,
+                    failureHelp: resolution.failureReason,
+                    attention: resolution.attention
+                )
+                .frame(width: 10, height: 10)
             }
 
             Text(title)

@@ -114,18 +114,46 @@ struct PCodeNotificationsTests {
         let json = #"{"id":"sess-1","workspace":"/tmp/demo","updated":"2026-12-04T22:00:00Z","turns":2,"status":"failed"}"#
         let info = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
         let token = PCodeSidebarStatus.failureToken(turns: 2, status: "failed")
+        let attn = PCodeSessionAttention(id: "a1", sessionID: "sess-1", kind: "blocked", message: "No token")
         let resolved = PCodeSidebarStatus.resolve(
             info: info,
             acknowledgedToken: token,
-            hasAttention: true
+            attention: attn
         )
         #expect(resolved.activity == .waiting)
+        #expect(resolved.attention == attn)
+
+        // An unacknowledged failure outranks the flag: the row is a failed turn's red dot.
+        let failed = PCodeSidebarStatus.resolve(info: info, attention: attn)
+        #expect(failed.activity == .failed)
+        #expect(failed.attention == nil)
+    }
+
+    /// The sidebar mark draws a waiting row's flag by kind, so the resolution carries it
+    /// only while the row is waiting: a running turn shows the spinner.
+    @Test func resolutionCarriesAttentionOnlyWhileWaiting() {
+        let attn = PCodeSessionAttention(
+            id: "a1", sessionID: "sess-1", kind: "incomplete", message: "Could not push")
+        #expect(PCodeSidebarStatus.resolve(attention: attn).attention == attn)
+        // A live prompt with the flag still up keeps the flag's mark.
+        #expect(PCodeSidebarStatus.resolve(paneActivity: .waiting, attention: attn).attention == attn)
+        let running = PCodeSidebarStatus.resolve(paneActivity: .running, attention: attn)
+        #expect(running.activity == .running)
+        #expect(running.attention == nil)
+        #expect(PCodeSidebarStatus.resolve(paneActivity: .waiting).attention == nil)
+    }
+
+    @Test func attentionKindsHaveDistinctMarks() {
+        let kinds = ["question", "blocked", "incomplete"]
+        #expect(Set(kinds.map(PCodeSessionAttention.symbolName(forKind:))).count == kinds.count)
+        #expect(Set(kinds.map(PCodeSessionAttention.tintColor(forKind:))).count == kinds.count)
+        let attn = PCodeSessionAttention(
+            id: "a1", sessionID: "s", kind: "blocked", message: "No token", question: "Add one?")
+        #expect(attn.statusHelp == "Blocked: No token — Add one?")
+        #expect(PCodeNeedsYouReason.attention(kind: "incomplete", message: "").label == "Incomplete")
     }
 
     @Test func sidebarStatusAndBoardIncludeAttention() {
-        let resolved = PCodeSidebarStatus.resolve(hasAttention: true)
-        #expect(resolved.activity == .waiting)
-
         let attn = PCodeSessionAttention(
             id: "a1",
             sessionID: "sess-1",
@@ -134,6 +162,9 @@ struct PCodeNotificationsTests {
             question: "A or B?",
             options: ["A", "B"]
         )
+        let resolved = PCodeSidebarStatus.resolve(attention: attn)
+        #expect(resolved.activity == .waiting)
+
         let snap = PCodeBoardSessionSnapshot(
             sessionID: "sess-1",
             paneID: nil,

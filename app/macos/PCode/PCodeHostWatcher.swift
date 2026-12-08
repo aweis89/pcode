@@ -364,6 +364,9 @@ enum PCodeSidebarStatus {
         let isFailureAcknowledged: Bool
         /// Short human-readable explanation for tooltips and inline banners when failed.
         let failureReason: String?
+        /// The `notify_user` flag a `.waiting` row is waiting on, so its status mark can
+        /// say which kind it is. Nil while running or failed, which outrank it.
+        var attention: PCodeSessionAttention? = nil
     }
 
     /// Activity implied purely by `session.json`'s `status` plus whether any live process holds it.
@@ -406,7 +409,30 @@ enum PCodeSidebarStatus {
         isLockHeld: Bool = false,
         acknowledgedToken: String? = nil,
         paneErrorDismissed: Bool = false,
-        hasAttention: Bool = false
+        attention: PCodeSessionAttention? = nil
+    ) -> Resolution {
+        var resolution = resolveActivity(
+            paneActivity: paneActivity,
+            paneFailureReason: paneFailureReason,
+            host: host,
+            info: info,
+            isLockHeld: isLockHeld,
+            acknowledgedToken: acknowledgedToken,
+            paneErrorDismissed: paneErrorDismissed,
+            hasAttention: attention != nil)
+        if resolution.activity == .waiting { resolution.attention = attention }
+        return resolution
+    }
+
+    private static func resolveActivity(
+        paneActivity: PCodeSessionPane.Activity?,
+        paneFailureReason: String?,
+        host: PCodeHostStatus?,
+        info: PCodeSessionInfo?,
+        isLockHeld: Bool,
+        acknowledgedToken: String?,
+        paneErrorDismissed: Bool,
+        hasAttention: Bool
     ) -> Resolution {
         if paneActivity == .waiting || host?.waitingForUser == true {
             return Resolution(

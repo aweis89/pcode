@@ -74,7 +74,13 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         kind == "question" || kind == "blocked" || kind == "incomplete"
     }
 
-    var label: String {
+    var label: String { Self.label(forKind: kind) }
+    var symbolName: String { Self.symbolName(forKind: kind) }
+    var tintColor: Color { Self.tintColor(forKind: kind) }
+
+    /// How each kind reads, by name, glyph and colour. The sidebar status mark, the
+    /// board and the banners all draw from these, so a kind looks the same everywhere.
+    static func label(forKind kind: String) -> String {
         switch kind {
         case "question": return "Question"
         case "blocked": return "Blocked"
@@ -84,7 +90,7 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         }
     }
 
-    var symbolName: String {
+    static func symbolName(forKind kind: String) -> String {
         switch kind {
         case "question": return "questionmark.circle.fill"
         case "blocked": return "hand.raised.fill"
@@ -94,7 +100,7 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         }
     }
 
-    var tintColor: Color {
+    static func tintColor(forKind kind: String) -> Color {
         switch kind {
         case "question": return .orange
         case "blocked": return .red
@@ -102,6 +108,11 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         case "info": return .accentColor
         default: return .orange
         }
+    }
+
+    /// The status mark's tooltip and accessibility label: the kind, then what was said.
+    var statusHelp: String {
+        summaryLine.isEmpty ? label : "\(label): \(summaryLine)"
     }
 
     /// Compact one-line summary for cards and tooltips.

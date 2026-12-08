@@ -134,13 +134,7 @@ enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     var label: String {
         switch self {
         case .waiting: return "Waiting"
-        case .attention(let kind, _):
-            switch kind {
-            case "question": return "Question"
-            case "blocked": return "Blocked"
-            case "incomplete": return "Incomplete"
-            default: return "Needs you"
-            }
+        case .attention(let kind, _): return PCodeSessionAttention.label(forKind: kind)
         case .failed: return "Failed"
         case .unread: return "Unread"
         case .review: return "Review"

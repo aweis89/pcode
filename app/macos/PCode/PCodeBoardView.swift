@@ -480,9 +480,15 @@ private struct PCodeBoardCardView: View {
                 .scaleEffect(0.7)
                 .frame(width: 10, height: 10)
         case .needsYou:
-            Circle()
-                .fill(needsYouColor)
-                .frame(width: 8, height: 8)
+            if case .attention(let kind, _) = card.needsYouReason {
+                Image(systemName: PCodeSessionAttention.symbolName(forKind: kind))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(needsYouColor)
+            } else {
+                Circle()
+                    .fill(needsYouColor)
+                    .frame(width: 8, height: 8)
+            }
         case .done:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 10))
@@ -493,12 +499,7 @@ private struct PCodeBoardCardView: View {
     private var needsYouColor: Color {
         switch card.needsYouReason {
         case .waiting: return .orange
-        case .attention(let kind, _):
-            switch kind {
-            case "blocked": return .red
-            case "incomplete": return .yellow
-            default: return .orange
-            }
+        case .attention(let kind, _): return PCodeSessionAttention.tintColor(forKind: kind)
         case .failed: return .red
         case .unread: return .accentColor
         case .review, .none: return .green
