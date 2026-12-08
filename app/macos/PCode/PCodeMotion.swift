@@ -389,7 +389,7 @@ struct PCodePeekRevealClipShape: Shape {
 /// Transient, hit-test-free Core Animation overlay rendered *only* inside the main session pane
 /// during a Peek -> Active Scrollback handoff (never over the right-hand inspector/activity panel).
 ///
-/// Runs the entire reveal (`CAShapeLayer` outer scrim morph + `CALayer` card border expansion)
+/// Runs the entire reveal (`CAShapeLayer` outer scrim morph opening from the card's rect)
 /// directly on the WindowServer GPU render server from frame 0, so heavy main-thread work
 /// (mounting the pane, reflowing transcript rows, waking the host) never drops frames or stalls
 /// the animation.
@@ -397,7 +397,6 @@ struct PCodePeekRevealOverlay: NSViewRepresentable {
     let token: UUID
     let detailWidth: CGFloat
     let wasTerminalPane: Bool
-    let borderColor: NSColor
     let surfaceBackground: NSColor
     let showsOuterVeil: Bool
     let startCornerRadius: CGFloat
@@ -466,7 +465,6 @@ final class PCodePeekRevealHostView: NSView {
         let token: UUID
         let detailWidth: CGFloat
         let wasTerminalPane: Bool
-        let borderColor: NSColor
         let surfaceBackground: NSColor
         let showsOuterVeil: Bool
         let startCornerRadius: CGFloat
@@ -475,7 +473,6 @@ final class PCodePeekRevealHostView: NSView {
     }
 
     private let veilLayer = CAShapeLayer()
-    private let frameLayer = CALayer()
     private let reduceMotionLayer = CALayer()
 
     private var pendingConfig: Config?
@@ -496,17 +493,10 @@ final class PCodePeekRevealHostView: NSView {
         veilLayer.opacity = 0
         veilLayer.isHidden = true
 
-        frameLayer.borderWidth = 1
-        frameLayer.cornerCurve = .continuous
-        frameLayer.backgroundColor = nil
-        frameLayer.opacity = 0
-        frameLayer.isHidden = true
-
         reduceMotionLayer.opacity = 0
         reduceMotionLayer.isHidden = true
 
         layer?.addSublayer(veilLayer)
-        layer?.addSublayer(frameLayer)
         layer?.addSublayer(reduceMotionLayer)
         updateBackingScale()
     }
@@ -526,7 +516,6 @@ final class PCodePeekRevealHostView: NSView {
             token: overlay.token,
             detailWidth: overlay.detailWidth,
             wasTerminalPane: overlay.wasTerminalPane,
-            borderColor: overlay.borderColor,
             surfaceBackground: overlay.surfaceBackground,
             showsOuterVeil: overlay.showsOuterVeil,
             startCornerRadius: overlay.startCornerRadius,
@@ -541,7 +530,6 @@ final class PCodePeekRevealHostView: NSView {
             fallbackWork = nil
             startedToken = nil
             veilLayer.removeAllAnimations()
-            frameLayer.removeAllAnimations()
             reduceMotionLayer.removeAllAnimations()
             needsLayout = true
             startIfReady()
@@ -568,7 +556,6 @@ final class PCodePeekRevealHostView: NSView {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         layer?.contentsScale = scale
         veilLayer.contentsScale = scale
-        frameLayer.contentsScale = scale
         reduceMotionLayer.contentsScale = scale
     }
 
@@ -593,7 +580,6 @@ final class PCodePeekRevealHostView: NSView {
             completedToken = active
         }
         veilLayer.removeAllAnimations()
-        frameLayer.removeAllAnimations()
         reduceMotionLayer.removeAllAnimations()
     }
 
@@ -629,10 +615,8 @@ final class PCodePeekRevealHostView: NSView {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             veilLayer.removeAllAnimations()
-            frameLayer.removeAllAnimations()
             reduceMotionLayer.removeAllAnimations()
             veilLayer.isHidden = true
-            frameLayer.isHidden = true
             reduceMotionLayer.isHidden = true
             CATransaction.commit()
             DispatchQueue.main.async { [weak self] in
@@ -641,10 +625,8 @@ final class PCodePeekRevealHostView: NSView {
             return
         }
 
-        var borderCGColor = config.borderColor.cgColor
         var surfaceCGColor = config.surfaceBackground.cgColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            borderCGColor = config.borderColor.cgColor
             surfaceCGColor = config.surfaceBackground.cgColor
         }
         let scrimCGColor = NSColor.black.withAlphaComponent(0.28).cgColor
@@ -660,10 +642,6 @@ final class PCodePeekRevealHostView: NSView {
             width: max(1, bounds.width - insets.leading - insets.trailing),
             height: max(1, bounds.height - insets.top - insets.bottom)
         )
-        let endBounds = CGRect(origin: .zero, size: bounds.size)
-        let endCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-        let startBounds = CGRect(origin: .zero, size: startRect.size)
-        let startCenter = CGPoint(x: startRect.midX, y: startRect.midY)
 
         let timing = PCodeMotion.easeOutCubic
         let fadeTiming = PCodeMotion.easeOut
@@ -673,12 +651,10 @@ final class PCodePeekRevealHostView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         veilLayer.removeAllAnimations()
-        frameLayer.removeAllAnimations()
         reduceMotionLayer.removeAllAnimations()
 
         if config.reduceMotion {
             veilLayer.isHidden = true
-            frameLayer.isHidden = true
             reduceMotionLayer.isHidden = false
             reduceMotionLayer.frame = bounds
             reduceMotionLayer.backgroundColor = surfaceCGColor
@@ -699,13 +675,6 @@ final class PCodePeekRevealHostView: NSView {
             } else {
                 veilLayer.isHidden = true
             }
-
-            frameLayer.isHidden = false
-            frameLayer.borderColor = borderCGColor
-            frameLayer.bounds = endBounds
-            frameLayer.position = endCenter
-            frameLayer.cornerRadius = 0
-            frameLayer.opacity = 0
         }
         CATransaction.commit()
 
@@ -748,34 +717,6 @@ final class PCodePeekRevealHostView: NSView {
                 veilFade.timingFunction = fadeTiming
                 veilLayer.add(veilFade, forKey: "peekVeilFade")
             }
-
-            let boundsAnim = CABasicAnimation(keyPath: "bounds")
-            boundsAnim.fromValue = NSValue(rect: startBounds)
-            boundsAnim.toValue = NSValue(rect: endBounds)
-            boundsAnim.duration = duration
-            boundsAnim.timingFunction = timing
-            frameLayer.add(boundsAnim, forKey: "peekFrameBounds")
-
-            let positionAnim = CABasicAnimation(keyPath: "position")
-            positionAnim.fromValue = NSValue(point: startCenter)
-            positionAnim.toValue = NSValue(point: endCenter)
-            positionAnim.duration = duration
-            positionAnim.timingFunction = timing
-            frameLayer.add(positionAnim, forKey: "peekFramePosition")
-
-            let radiusAnim = CABasicAnimation(keyPath: "cornerRadius")
-            radiusAnim.fromValue = config.startCornerRadius
-            radiusAnim.toValue = CGFloat(0)
-            radiusAnim.duration = duration
-            radiusAnim.timingFunction = timing
-            frameLayer.add(radiusAnim, forKey: "peekFrameRadius")
-
-            let frameFade = CABasicAnimation(keyPath: "opacity")
-            frameFade.fromValue = Float(1)
-            frameFade.toValue = Float(0)
-            frameFade.duration = fadeDuration
-            frameFade.timingFunction = fadeTiming
-            frameLayer.add(frameFade, forKey: "peekFrameFade")
         }
         CATransaction.commit()
 
