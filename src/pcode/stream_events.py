@@ -130,8 +130,11 @@ def refusal_text(opening: str, details: dict | None) -> str:
     details = details or {}
     text = opening
     # The provider's own words, which pcode prints: no terminal controls.
-    reason = strip_controls(str(details.get("refusal") or "")).strip()
-    category = strip_controls(str(details.get("refusal_category") or "")).strip()
+    # Strings only, capped: anything else could be a whole provider body.
+    reason, category = (
+        strip_controls(value).strip()[:500] if isinstance(value, str) else ""
+        for value in (details.get("refusal"), details.get("refusal_category"))
+    )
     if reason or category:
         text += "\n" + (f"{category}: " if category else "") + (reason or "no reason given")
     # The classifier judges the conversation, so the same prompt again usually

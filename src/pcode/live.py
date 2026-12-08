@@ -2285,7 +2285,7 @@ def content_filter_message(error: ContentFilterError) -> str:
     try:
         responses = json.loads(error.body or "")
         details = responses[0].get("provider_details")
-    except ValueError, TypeError, LookupError, AttributeError:
+    except Exception:  # noqa: BLE001 - describing an error must not raise (RecursionError too).
         pass
     return refusal_text(
         "The provider's content filter refused this request. Not a login or connection "
