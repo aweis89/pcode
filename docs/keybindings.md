@@ -226,6 +226,27 @@ with `pcode config unset vi_key_prefix` and restart. See
 [Optional vi editing](commands.md#optional-vi-editing) for further editing and
 newline details.
 
+### Vi editing in Pcode.app
+
+Pcode.app's composer follows the same settings: `editing_mode vi`,
+`vi_escape_sequence`, `vi_wrapped_rows`, and `vi_key_prefix`. They apply to
+session panes opened after you change them. The composer starts in insert mode
+and returns to it after each send. Normal mode shows a block caret.
+
+Normal and visual mode support counts and the common motions (`h j k l w b e W B
+E 0 ^ $ gg G f F t T ; ,`), the `d`, `c` and `y` operators with text objects
+(`iw aw i" a' i( a{ i[ i<` and the rest), plus `dd cc yy D C Y x X s S p P r ~ J
+u` and Ctrl+R. `v` and `V` select characters and lines, and a mouse selection
+acts as a visual one. Enter still sends, and Escape in normal mode closes the
+/btw side chat.
+
+After the leader, the next key runs its entry from `bindings.json`, so `/bind`
+changes apply in the app too, read at each press. A toast lists what the leader
+can do. Slash-command targets run as if typed in the composer, without touching
+your draft. Most actions map to their app counterparts (`@model` opens the model
+picker, `@tasks` toggles the plan). `@thinking` and `@commands` have none in the
+app. Pressing the leader again, Escape, or Ctrl+C dismisses it.
+
 ## Storage and when changes apply
 
 Bindings are user-wide, not project settings. `/bind` and `/unbind` save to

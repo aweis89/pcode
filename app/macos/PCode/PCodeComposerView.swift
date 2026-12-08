@@ -19,6 +19,9 @@ import SwiftUI
 /// | Ctrl+Q | open or close the /btw side chat |
 /// | Ctrl+\ | next /btw thread (Escape closes the side chat) |
 ///
+/// With `editing_mode vi`, `PCodeViEngine` takes keys first: normal, visual and insert
+/// modes, `vi_escape_sequence`, and the `vi_key_prefix` leader for `bindings.json` shortcuts.
+///
 /// Ctrl+D is left to `NSTextView` (delete forward): the terminal's "exit on an empty
 /// prompt" has no place in a pane you close with ⌘W, and its busy-cancel is Ctrl+C's.
 ///
@@ -120,7 +123,72 @@ final class PCodeComposerTextView: NSTextView {
         return nil
     }
 
+    // MARK: Vi mode
+
+    /// Vi editing (`editing_mode vi`), or nil for the macOS and Emacs-style keys.
+    private(set) var vi: PCodeViEngine?
+    /// The key pressed after the vi leader (`vi_key_prefix`).
+    var onViLeader: ((String) -> Void)?
+    /// The vi leader was pressed: show what can follow it.
+    var onViLeaderPending: (() -> Void)?
+    private var viCaretColor = NSColor.textColor
+
+    func configureVi(_ settings: PCodeViSettings) {
+        vi = settings.enabled ? PCodeViEngine(settings: settings) : nil
+        vi?.onModeChange = { [weak self] _ in self?.viModeChanged() }
+        viModeChanged()
+    }
+
+    /// A fresh prompt starts in insert mode, as the terminal's does after a send.
+    func resetViMode() {
+        vi?.reset()
+    }
+
+    private var viShowsBlock: Bool { vi.map { $0.mode != .insert } ?? false }
+
+    /// Normal mode hides the bar caret for a block drawn over the character (`draw(_:)`).
+    private func viModeChanged() {
+        super.insertionPointColor = viShowsBlock ? .clear : viCaretColor
+        needsDisplay = true
+    }
+
+    override var insertionPointColor: NSColor? {
+        get { super.insertionPointColor }
+        set {
+            viCaretColor = newValue ?? .textColor
+            super.insertionPointColor = viShowsBlock ? .clear : newValue
+        }
+    }
+
+    /// True when vi took the key.
+    private func handleVi(_ event: NSEvent) -> Bool {
+        guard let vi, !hasMarkedText() else { return false }
+        // The completion menu keeps its keys (Tab, arrows, Escape, Ctrl+N/P/L).
+        if isMenuOpen(),
+           let action = Self.action(
+               keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
+               modifiers: event.modifierFlags, onFirstLine: false, onLastLine: false, menuOpen: true),
+           [.menuAccept, .menuPrevious, .menuNext, .menuClose].contains(action)
+        {
+            return false
+        }
+        switch vi.handle(PCodeViKey(event: event), in: self) {
+        case .pass:
+            return false
+        case .handled:
+            needsDisplay = true
+        case .action(let action):
+            _ = onAction?(action)
+        case .leaderPending:
+            onViLeaderPending?()
+        case .leader(let key):
+            onViLeader?(key)
+        }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
+        if handleVi(event) { return }
         // An input method composing text gets every key, Return included.
         if !hasMarkedText(),
            let action = Self.action(
@@ -203,6 +271,7 @@ final class PCodeComposerTextView: NSTextView {
     ) {
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         if !stillSelecting { onCaretMove?() }
+        if viShowsBlock { needsDisplay = true }
     }
 
     /// Where the character at `location` starts, in this view's coordinates: the
@@ -261,13 +330,75 @@ final class PCodeComposerTextView: NSTextView {
         return abs(caret.midY - target.midY) < max(2, caret.height / 2)
     }
 
+    /// Vi normal mode's caret: a block on the character under it (a space's width at a
+    /// line's end), under TextKit 2's text so the character stays legible.
+    private func drawViBlock() {
+        guard viShowsBlock, window?.firstResponder === self, let window, let font else { return }
+        let selection = selectedRange()
+        guard selection.length == 0 else { return }
+        let text = string as NSString
+        let onCharacter = selection.location < text.length && text.character(at: selection.location) != 10
+        let range = onCharacter ? text.rangeOfComposedCharacterSequence(at: selection.location) : selection
+        let screen = firstRect(forCharacterRange: range, actualRange: nil)
+        guard screen != .zero else { return }
+        var rect = convert(window.convertFromScreen(screen), from: nil)
+        let space = (" " as NSString).size(withAttributes: [.font: font]).width
+        if !onCharacter || rect.width < 1 { rect.size.width = space }
+        viCaretColor.withAlphaComponent(0.45).setFill()
+        rect.fill()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        drawViBlock()
         guard string.isEmpty, !placeholder.isEmpty, let font else { return }
         let origin = NSPoint(
             x: textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 0),
             y: textContainerOrigin.y)
         (placeholder as NSString).draw(at: origin, withAttributes: [.font: font, .foregroundColor: placeholderColor])
+    }
+}
+
+extension PCodeComposerTextView: PCodeViBuffer {
+    var viText: NSString { string as NSString }
+
+    var viSelection: NSRange {
+        get { selectedRange() }
+        set {
+            setSelectedRange(newValue)
+            scrollRangeToVisible(newValue)
+        }
+    }
+
+    func viReplace(_ range: NSRange, with text: String) {
+        guard shouldChangeText(in: range, replacementString: text) else { return }
+        replaceCharacters(in: range, with: text)
+        didChangeText()
+    }
+
+    func viBeginChange() {
+        breakUndoCoalescing()
+        undoManager?.beginUndoGrouping()
+    }
+
+    func viEndChange() {
+        undoManager?.endUndoGrouping()
+    }
+
+    func viUndo() {
+        if undoManager?.canUndo == true { undoManager?.undo() }
+    }
+
+    func viRedo() {
+        if undoManager?.canRedo == true { undoManager?.redo() }
+    }
+
+    func viMoveRow(_ delta: Int) -> Bool {
+        // On the first or last row moveUp/moveDown would jump to the text's edge instead.
+        if delta < 0 ? caretOnFirstLine : caretOnLastLine { return false }
+        let before = selectedRange()
+        if delta < 0 { moveUp(nil) } else { moveDown(nil) }
+        return selectedRange() != before
     }
 }
 
@@ -310,6 +441,7 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.placeholder = "Message pcode… (⇧↩ for newline)"
         textView.setAccessibilityLabel("Message")
+        textView.configureVi(PCodeViSettings(preferences: PCodePreferences.load()))
         documentView = textView
         textView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(

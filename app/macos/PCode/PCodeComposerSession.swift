@@ -1917,6 +1917,7 @@ final class PCodeComposerSession: ObservableObject {
             textView.string = ""
             textView.didChangeText()
         }
+        textView.resetViMode()
         editor.reportHeight()
     }
 

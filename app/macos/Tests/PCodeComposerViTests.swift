@@ -1,0 +1,356 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Ghostty
+
+/// A plain string the vi engine edits, with a one-level-per-change undo stack.
+private final class FakeViBuffer: PCodeViBuffer {
+    var string: String
+    var viSelection: NSRange
+    var undo: [(String, NSRange)] = []
+    var redo: [(String, NSRange)] = []
+    var rowMoves = true
+    private var depth = 0
+
+    init(_ text: String, caret: Int = 0) {
+        string = text
+        viSelection = NSRange(location: caret, length: 0)
+    }
+
+    var viText: NSString { string as NSString }
+
+    func viReplace(_ range: NSRange, with text: String) {
+        if depth == 0 { undo.append((string, viSelection)) }
+        string = (string as NSString).replacingCharacters(in: range, with: text)
+        viSelection = NSRange(location: range.location + (text as NSString).length, length: 0)
+    }
+
+    func viBeginChange() {
+        if depth == 0 { undo.append((string, viSelection)) }
+        depth += 1
+    }
+
+    func viEndChange() { depth -= 1 }
+
+    func viUndo() {
+        guard let (text, selection) = undo.popLast() else { return }
+        redo.append((string, viSelection))
+        string = text
+        viSelection = selection
+    }
+
+    func viRedo() {
+        guard let (text, selection) = redo.popLast() else { return }
+        undo.append((string, viSelection))
+        string = text
+        viSelection = selection
+    }
+
+    /// Logical lines stand in for wrapped rows.
+    func viMoveRow(_ delta: Int) -> Bool {
+        let text = viText
+        let caret = viSelection.location
+        let lineStart = text.lineRange(for: NSRange(location: caret, length: 0)).location
+        if delta < 0 {
+            guard lineStart > 0 else { return false }
+            let previous = text.lineRange(for: NSRange(location: lineStart - 1, length: 0))
+            viSelection = NSRange(location: min(previous.location + caret - lineStart, lineStart - 1), length: 0)
+        } else {
+            let line = text.lineRange(for: NSRange(location: caret, length: 0))
+            guard NSMaxRange(line) < text.length || (NSMaxRange(line) == text.length && string.hasSuffix("\n")) else {
+                return false
+            }
+            viSelection = NSRange(location: min(NSMaxRange(line) + caret - lineStart, text.length), length: 0)
+        }
+        return true
+    }
+}
+
+struct PCodeComposerViTests {
+    private func engine(
+        leader: String? = nil, escape: String? = nil, wrappedRows: Bool = false
+    ) -> PCodeViEngine {
+        PCodeViEngine(settings: PCodeViSettings(
+            enabled: true, leader: leader, escapeSequence: escape, wrappedRows: wrappedRows))
+    }
+
+    /// Escape to normal mode, then type `keys` one character at a time.
+    @discardableResult
+    private func type(
+        _ keys: String, _ vi: PCodeViEngine, _ buffer: FakeViBuffer, now: TimeInterval = 0
+    ) -> [PCodeViEngine.Outcome] {
+        keys.map { vi.handle(PCodeViKey(text: String($0)), in: buffer, now: now) }
+    }
+
+    private func normal(_ text: String, caret: Int = 0, _ vi: PCodeViEngine? = nil) -> (PCodeViEngine, FakeViBuffer) {
+        let vi = vi ?? engine()
+        let buffer = FakeViBuffer(text, caret: caret)
+        _ = vi.handle(.escape(), in: buffer)
+        buffer.viSelection = NSRange(location: caret, length: 0)
+        return (vi, buffer)
+    }
+
+    @Test func settingsFollowThePreferences() {
+        let settings = PCodeViSettings(preferences: [
+            "editing_mode": "vi", "vi_key_prefix": "<space>", "vi_escape_sequence": "jk", "vi_wrapped_rows": "off",
+        ])
+        #expect(settings == PCodeViSettings(enabled: true, leader: " ", escapeSequence: "jk", wrappedRows: false))
+        let defaults = PCodeViSettings(preferences: [:])
+        #expect(!defaults.enabled)
+        #expect(defaults.leader == nil)
+        #expect(defaults.escapeSequence == nil)
+        #expect(defaults.wrappedRows)
+        #expect(PCodeViSettings.leader(",") == ",")
+        #expect(PCodeViSettings.leader("off") == nil)
+        #expect(PCodeViSettings.leader("ab") == nil)
+    }
+
+    @Test func leaderBindingsLayerUserOverrides() {
+        let merged = PCodeViLeaderBindings.merged(["s": "/compact", "q": NSNull(), "x": "@model", "bad": 3])
+        #expect(merged["s"] == "/compact")
+        #expect(merged["q"] == nil)
+        #expect(merged["x"] == "@model")
+        #expect(merged["bad"] == nil)
+        #expect(merged["l"] == "@model")
+        #expect(PCodeViLeaderBindings.hint(["s": "@send-mode", "t": "@thinking", "z": "/show-edits"])
+            == "s send mode · z /show-edits")
+    }
+
+    @Test func escapeLeavesInsertModeOneCharacterBack() {
+        let vi = engine()
+        let buffer = FakeViBuffer("hello", caret: 5)
+        #expect(vi.handle(.escape(), in: buffer) == .handled)
+        #expect(vi.mode == .normal)
+        #expect(buffer.viSelection.location == 4)
+    }
+
+    @Test func insertModePassesKeysThrough() {
+        let vi = engine()
+        let buffer = FakeViBuffer("")
+        #expect(type("dd", vi, buffer) == [.pass, .pass])
+        #expect(vi.mode == .insert)
+    }
+
+    @Test func escapeSequenceTakesBackItsFirstKey() {
+        let vi = engine(escape: "jj")
+        let buffer = FakeViBuffer("hi", caret: 2)
+        // The first j is typed (the text view inserts it); the second finishes the sequence.
+        #expect(vi.handle(PCodeViKey(text: "j"), in: buffer, now: 0) == .pass)
+        buffer.viReplace(NSRange(location: 2, length: 0), with: "j")
+        #expect(vi.handle(PCodeViKey(text: "j"), in: buffer, now: 0.2) == .handled)
+        #expect(buffer.string == "hi")
+        #expect(vi.mode == .normal)
+        #expect(buffer.viSelection.location == 1)
+    }
+
+    @Test func slowEscapeSequenceIsJustTyping() {
+        let vi = engine(escape: "jj")
+        let buffer = FakeViBuffer("", caret: 0)
+        #expect(vi.handle(PCodeViKey(text: "j"), in: buffer, now: 0) == .pass)
+        buffer.viReplace(NSRange(location: 0, length: 0), with: "j")
+        #expect(vi.handle(PCodeViKey(text: "j"), in: buffer, now: 5) == .pass)
+        #expect(vi.mode == .insert)
+    }
+
+    @Test func wordMotions() {
+        let (vi, buffer) = normal("one two.three  four")
+        type("w", vi, buffer)
+        #expect(buffer.viSelection.location == 4)
+        type("w", vi, buffer)
+        #expect(buffer.viSelection.location == 7)
+        type("W", vi, buffer)
+        #expect(buffer.viSelection.location == 15)
+        type("b", vi, buffer)
+        #expect(buffer.viSelection.location == 8)
+        type("e", vi, buffer)
+        #expect(buffer.viSelection.location == 12)
+        type("0", vi, buffer)
+        #expect(buffer.viSelection.location == 0)
+        type("$", vi, buffer)
+        #expect(buffer.viSelection.location == 18)
+    }
+
+    @Test func countsRepeatMotions() {
+        let (vi, buffer) = normal("a b c d e")
+        type("3w", vi, buffer)
+        #expect(buffer.viSelection.location == 6)
+        type("2h", vi, buffer)
+        #expect(buffer.viSelection.location == 4)
+    }
+
+    @Test func findMotionsAndRepeat() {
+        let (vi, buffer) = normal("a,b,c,d")
+        type("f,", vi, buffer)
+        #expect(buffer.viSelection.location == 1)
+        type(";", vi, buffer)
+        #expect(buffer.viSelection.location == 3)
+        type(",", vi, buffer)
+        #expect(buffer.viSelection.location == 1)
+        type("tc", vi, buffer)
+        #expect(buffer.viSelection.location == 3)
+        type("Fa", vi, buffer)
+        #expect(buffer.viSelection.location == 0)
+    }
+
+    @Test func deleteWordAndLine() {
+        let (vi, buffer) = normal("one two three")
+        type("dw", vi, buffer)
+        #expect(buffer.string == "two three")
+        type("d$", vi, buffer)
+        #expect(buffer.string == "")
+        let (vi2, lines) = normal("a\nb\nc", caret: 2)
+        type("dd", vi2, lines)
+        #expect(lines.string == "a\nc")
+        #expect(lines.viSelection.location == 2)
+        type("dd", vi2, lines)
+        #expect(lines.string == "a")
+    }
+
+    @Test func dwOnTheLastWordKeepsTheNewline() {
+        let (vi, buffer) = normal("one\ntwo")
+        type("dw", vi, buffer)
+        #expect(buffer.string == "\ntwo")
+    }
+
+    @Test func changeWordEntersInsertMode() {
+        let (vi, buffer) = normal("one two")
+        type("cw", vi, buffer)
+        #expect(buffer.string == " two")
+        #expect(vi.mode == .insert)
+        #expect(buffer.viSelection.location == 0)
+    }
+
+    @Test func textObjects() {
+        let (vi, buffer) = normal("say \"hello there\" now", caret: 7)
+        type("ci\"", vi, buffer)
+        #expect(buffer.string == "say \"\" now")
+        #expect(vi.mode == .insert)
+        let (vi2, parens) = normal("f(a, (b), c)", caret: 3)
+        type("da(", vi2, parens)
+        #expect(parens.string == "f")
+        let (vi3, words) = normal("one two three", caret: 5)
+        type("diw", vi3, words)
+        #expect(words.string == "one  three")
+        let (vi4, around) = normal("one two three", caret: 5)
+        type("daw", vi4, around)
+        #expect(around.string == "one three")
+    }
+
+    @Test func yankAndPaste() {
+        let (vi, buffer) = normal("ab")
+        type("yl", vi, buffer)
+        type("p", vi, buffer)
+        #expect(buffer.string == "aab")
+        let (vi2, lines) = normal("one\ntwo")
+        type("yyjp", vi2, lines)
+        #expect(lines.string == "one\ntwo\none")
+        #expect(lines.viSelection.location == 8)
+        type("P", vi2, lines)
+        #expect(lines.string == "one\ntwo\none\none")
+    }
+
+    @Test func xReplaceToggleAndJoin() {
+        let (vi, buffer) = normal("abc\n  def")
+        type("x", vi, buffer)
+        #expect(buffer.string == "bc\n  def")
+        type("rz", vi, buffer)
+        #expect(buffer.string == "zc\n  def")
+        type("~", vi, buffer)
+        #expect(buffer.string == "Zc\n  def")
+        type("J", vi, buffer)
+        #expect(buffer.string == "Zc def")
+    }
+
+    @Test func insertCommands() {
+        let (vi, buffer) = normal("mid", caret: 1)
+        type("A", vi, buffer)
+        #expect(vi.mode == .insert)
+        #expect(buffer.viSelection.location == 3)
+        let (vi2, open) = normal("a\nb")
+        type("o", vi2, open)
+        #expect(open.string == "a\n\nb")
+        #expect(open.viSelection.location == 2)
+        #expect(vi2.mode == .insert)
+    }
+
+    @Test func undoAndRedo() {
+        let (vi, buffer) = normal("one two")
+        type("dw", vi, buffer)
+        #expect(buffer.string == "two")
+        type("u", vi, buffer)
+        #expect(buffer.string == "one two")
+        _ = vi.handle(PCodeViKey(text: "r", modifiers: .control), in: buffer)
+        #expect(buffer.string == "two")
+    }
+
+    @Test func visualModeDeletesAndYanks() {
+        let (vi, buffer) = normal("hello world")
+        type("vee", vi, buffer)
+        #expect(vi.mode == .visual)
+        #expect(buffer.viSelection == NSRange(location: 0, length: 11))
+        type("d", vi, buffer)
+        #expect(buffer.string == "")
+        #expect(vi.mode == .normal)
+        let (vi2, lines) = normal("a\nb\nc")
+        type("Vjd", vi2, lines)
+        #expect(lines.string == "c")
+    }
+
+    @Test func mouseSelectionInNormalModeActsAsVisual() {
+        let (vi, buffer) = normal("hello world")
+        buffer.viSelection = NSRange(location: 0, length: 5)
+        type("d", vi, buffer)
+        #expect(buffer.string == " world")
+    }
+
+    @Test func jAndKMoveLinesThenRecallHistory() {
+        let (vi, buffer) = normal("ab\ncd", caret: 1)
+        #expect(type("j", vi, buffer) == [.handled])
+        #expect(buffer.viSelection.location == 4)
+        #expect(type("j", vi, buffer) == [.action(.historyNext)])
+        type("k", vi, buffer)
+        #expect(type("k", vi, buffer) == [.action(.historyPrevious)])
+    }
+
+    @Test func wrappedRowsUseTheTextViewsRows() {
+        let (vi, buffer) = normal("ab\ncd", caret: 0, engine(wrappedRows: true))
+        #expect(type("j", vi, buffer) == [.handled])
+        #expect(buffer.viSelection.location == 3)
+        #expect(type("j", vi, buffer) == [.action(.historyNext)])
+    }
+
+    @Test func leaderWaitsForTheNextKey() {
+        let (vi, buffer) = normal("text", caret: 0, engine(leader: " "))
+        #expect(type(" ", vi, buffer) == [.leaderPending])
+        #expect(type("s", vi, buffer) == [.leader("s")])
+        // The leader again (or Ctrl+C) dismisses it.
+        #expect(type("  ", vi, buffer) == [.leaderPending, .handled])
+        #expect(type("l", vi, buffer) == [.handled])
+        #expect(type(" ", vi, buffer) == [.leaderPending])
+        #expect(vi.handle(PCodeViKey(text: "c", modifiers: .control), in: buffer) == .handled)
+        #expect(!vi.isPending)
+        // Not a leader in insert mode.
+        type("i", vi, buffer)
+        #expect(type(" ", vi, buffer) == [.pass])
+    }
+
+    @Test func escapeInNormalModeIsTheComposersOnceNothingIsPending() {
+        let (vi, buffer) = normal("text")
+        type("d", vi, buffer)
+        #expect(vi.handle(.escape(), in: buffer) == .handled)
+        #expect(vi.handle(.escape(), in: buffer) == .pass)
+    }
+
+    @Test func returnAndCommandKeysPassThrough() {
+        let (vi, buffer) = normal("text")
+        #expect(vi.handle(PCodeViKey(text: "\r", keyCode: 36), in: buffer) == .pass)
+        #expect(vi.handle(PCodeViKey(text: "v", modifiers: .command), in: buffer) == .pass)
+        #expect(vi.handle(PCodeViKey(text: "c", modifiers: .control), in: buffer) == .pass)
+    }
+
+    @Test func resetReturnsToInsertMode() {
+        let (vi, _) = normal("text")
+        vi.reset()
+        #expect(vi.mode == .insert)
+    }
+}
