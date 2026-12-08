@@ -618,9 +618,8 @@ struct PCodeQuickOpenOverlay: View {
                                             .fill(isHighlighted ? Color.accentColor.opacity(isDark ? 0.24 : 0.15) : Color.clear)
                                     )
                                     .contentShape(Rectangle())
-                                    // No `.id(idx)`: it would replace the ForEach's path identity with
-                                    // the row index, and the lazy stack then keeps drawing the rows it
-                                    // first showed while `matches` changes underneath them.
+                                    // No `.id(idx)`: a nested index id makes the lazy stack reuse cells
+                                    // 0…n with the content they first showed while `matches` changes.
                                     .onTapGesture {
                                         open(relPath)
                                     }
@@ -632,6 +631,13 @@ struct PCodeQuickOpenOverlay: View {
                         .onChange(of: selectionIndex) { newIndex in
                             if matches.indices.contains(newIndex) {
                                 proxy.scrollTo(matches[newIndex], anchor: .center)
+                            }
+                        }
+                        // A new query resets the selection to 0, which may not change
+                        // `selectionIndex`; bring the first row back into view.
+                        .onChange(of: matches) { newMatches in
+                            if let first = newMatches.first {
+                                proxy.scrollTo(first, anchor: .top)
                             }
                         }
                     }

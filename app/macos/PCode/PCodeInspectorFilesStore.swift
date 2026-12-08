@@ -710,9 +710,12 @@ final class PCodeInspectorFilesStore: ObservableObject {
         }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
+        // An unmerged path is listed once per stage; quick open keys rows by path,
+        // so keep the first of each.
+        var seen = Set<String>()
         var files: [String] = []
         data.split(separator: 0).forEach { slice in
-            if let path = String(data: Data(slice), encoding: .utf8), !path.isEmpty {
+            if let path = String(data: Data(slice), encoding: .utf8), !path.isEmpty, seen.insert(path).inserted {
                 files.append(path)
             }
         }
