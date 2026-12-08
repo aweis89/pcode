@@ -10,7 +10,7 @@ Pcode.app dims mid-turn assistant prose, softens settled tool pills, renders sub
 - Older saved sessions have no `ResponseEnd` records at all.
 - During a live turn, the app already has the full ordered list of raw transcript rows (`rawItems`).
 
-Instead, the app uses a pure structural projection (`PCodeNarration.project`): an assistant message is intermediary if and only if a tool-like row follows it before the turn ends. That behaves identically across live streaming, disk replay, and pre-boundary journals.
+Instead, the app uses a pure structural projection (`PCodeNarration.project`): an assistant message is intermediary if a tool-like row follows it before the turn ends, unless it is the reply to a mid-turn steering message (below). That behaves identically across live streaming, disk replay, and pre-boundary journals.
 
 ## Projection pipeline and file map
 
@@ -43,6 +43,7 @@ Key files:
 - Only top-level (`depth == 0`) assistant Markdown rows (`.prose`, `.codeBlock`, `.table`, `.answerActions`) participate. Rows belonging to one message share an ID prefix before the last `-` (`turn-<t>-md-<block>-<n>` on replay, `<msg>-b<n>` while streaming).
 - `PCodeNarration.project` scans `rawItems` backward to compute `toolAfter[i]`. A `.prompt` (including mid-turn steering) or `.continuation` resets the scan.
 - Messages with `toolAfter == true` collapse to one `.narration` row (`narration-<messageID>`, suffixed `#2` etc. if a late delta split the message). Messages with `toolAfter == false` (final answers, tool-less turns, and streaming messages before a tool starts) pass through untouched.
+- **Replies to steering are answers.** The first message after a steering prompt (a non-side `.prompt` with `isMainTurnPrompt == false`) passes through untouched even when tools follow it, as long as no top-level tool row sits between the prompt and the message. The user asked something mid-turn and this is the reply; the model going back to work afterwards doesn't make it a note. If the model's first move after the steering was a tool call, later text is a note as usual.
 - A collapsed note shows up to two lines of the opening prose dimmed like thinking, with a trailing fade mask when clamped; if the message opens with code or a table, it renders a one-line stand-in (`lang: \`first line\`` or `Col A · Col B`). Clicking expands it in place as a `"Show less"` header above the message's original rows.
 
 ### Rows that do not count as tool calls

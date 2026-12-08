@@ -818,4 +818,78 @@ extension PCodeTranscriptTests {
         store2.apply(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "live fail → j2 · exit 1", command: "live", failed: false, elapsedSeconds: 2, error: "", result: "[j2 · exit 1 · 2s]", isBackgroundJob: true, exitCode: 1, isJobFinished: true))
         #expect(store2.postTurnFailedJobIDs.count == 1)
     }
+
+    private static func steering(_ id: String) -> PCodeTranscriptItem {
+        PCodeTranscriptItem(
+            id: "turn-1-steer-\(id)",
+            payload: .prompt(label: "", text: "What does that leave?", isSide: false),
+            spacingAfter: 12,
+            isMainTurnPrompt: false)
+    }
+
+    @Test func replyToSteeringStaysAnAnswerWhenTheModelGoesBackToWork() {
+        let raw: [PCodeTranscriptItem] = [
+            Self.prompt("1"),
+            Self.prose("turn-1-md-a-0", "Dropping it now."),
+            Self.tool("t1"),
+            Self.steering("s1"),
+            Self.prose("turn-1-md-b-0", "Here is where that leaves things."),
+            Self.prose("turn-1-md-b-1", "Now rerunning."),
+            Self.tool("t2"),
+            Self.prose("turn-1-md-c-0", "Checking the output."),
+            Self.tool("t3"),
+            Self.prose("turn-1-md-d-0", "Done."),
+        ]
+        let projected = Self.project(raw, groupTools: false)
+        // The reply keeps both of its rows; the notes on either side of it still fold.
+        #expect(projected.items.map(\.id) == [
+            "turn-1-prompt", "narration-turn-1-md-a", "call-t1", "turn-1-steer-s1",
+            "turn-1-md-b-0", "turn-1-md-b-1", "call-t2", "narration-turn-1-md-c", "call-t3", "turn-1-md-d-0",
+        ])
+        #expect(projected.narrationIDByRawItemID["turn-1-md-b-0"] == nil)
+    }
+
+    @Test func messageAfterSteeringIsANoteOnceAToolCallCameFirst() {
+        // The model answered the steering with a tool call, so the text after it is a note
+        // like any other. A sub-agent's nested call in the gap is not the model's own.
+        let carriedOn = Self.project([
+            Self.prompt("1"),
+            Self.steering("s1"),
+            Self.tool("t1"),
+            Self.prose("turn-1-md-a-0", "Looking further."),
+            Self.tool("t2"),
+            Self.prose("turn-1-md-b-0", "Done."),
+        ], groupTools: false)
+        #expect(carriedOn.items.map(\.kind) == [.prompt, .prompt, .tool, .narration, .tool, .prose])
+
+        let nestedInGap = Self.project([
+            Self.prompt("1"),
+            Self.steering("s1"),
+            Self.tool("n1", depth: 1),
+            Self.prose("turn-1-md-a-0", "Yes, and here is why."),
+            Self.tool("t2"),
+            Self.prose("turn-1-md-b-0", "Done."),
+        ], groupTools: false)
+        #expect(nestedInGap.items.map(\.kind) == [.prompt, .prompt, .tool, .prose, .tool, .prose])
+    }
+
+    @Test @MainActor func liveSteeringReplyIsNotDemotedByTheToolsAfterIt() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Fix it", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Looking."), reveal: false)
+        reducer.apply(.toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "make", command: "make", purpose: ""), reveal: false)
+        reducer.apply(.user(text: "where does that leave us?"), reveal: false)
+        reducer.apply(.message(markdown: "It leaves three reasons."), reveal: false)
+        reducer.apply(.toolStarted(callID: "c2", parentCallID: "", name: "shell", detail: "rerun", command: "rerun", purpose: ""), reveal: false)
+
+        let kinds = doc.items.filter { $0.kind == .prose || $0.kind == .narration }.map(\.kind)
+        #expect(kinds == [.narration, .prose])
+        #expect(doc.items.contains { $0.plainText == "It leaves three reasons." && $0.kind == .prose })
+    }
 }

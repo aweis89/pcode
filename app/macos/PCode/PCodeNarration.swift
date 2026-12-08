@@ -24,6 +24,10 @@ struct PCodeNarrationPayload: Equatable {
 /// it is when at least one tool call or edit row follows it before the turn ends. The turn's
 /// last message (nothing tool-like after it) is the answer and passes through untouched, as
 /// does every message until a tool row shows up after it.
+///
+/// One message with tools after it is still an answer: the first one written after a mid-turn
+/// steering message, with no tool call in between. The user spoke and this is the reply, even
+/// when the model then goes back to work.
 enum PCodeNarration {
     struct Projection {
         let items: [PCodeTranscriptItem]
@@ -60,6 +64,13 @@ enum PCodeNarration {
         case .prompt, .continuation: return true
         default: return false
         }
+    }
+
+    /// A user message that joined a running turn, as opposed to the prompt that started it.
+    /// `!command` rows share the flags, but a tool row follows them, never a reply.
+    static func isSteeringPrompt(_ item: PCodeTranscriptItem) -> Bool {
+        guard case .prompt(_, _, let isSide) = item.payload else { return false }
+        return !isSide && !item.isMainTurnPrompt
     }
 
     static func isToolLike(_ item: PCodeTranscriptItem) -> Bool {
@@ -99,10 +110,19 @@ enum PCodeNarration {
         out.reserveCapacity(count)
         var map: [String: String] = [:]
         var chunkCountByID: [String: Int] = [:]
+        // True from a steering prompt until its reply, or until a tool call shows the model
+        // carried on without one. A sub-agent's nested calls say nothing about that.
+        var awaitingSteeringReply = false
         var index = 0
         while index < count {
             guard let key = messageID(for: rawItems[index]) else {
-                out.append(rawItems[index])
+                let item = rawItems[index]
+                if isSteeringPrompt(item) {
+                    awaitingSteeringReply = true
+                } else if isTurnBoundary(item) || (item.depth == 0 && isToolLike(item)) {
+                    awaitingSteeringReply = false
+                }
+                out.append(item)
                 index += 1
                 continue
             }
@@ -112,7 +132,9 @@ enum PCodeNarration {
             }
             let rows = rawItems[index..<end]
             index = end
-            guard toolAfter[end - 1] else {
+            let repliesToSteering = awaitingSteeringReply
+            awaitingSteeringReply = false
+            guard toolAfter[end - 1], !repliesToSteering else {
                 out.append(contentsOf: rows)
                 continue
             }
