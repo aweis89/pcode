@@ -3,7 +3,7 @@
 Use `/bind` to put any slash command, extension command, or built-in `@action` on a prompt shortcut key:
 
 ```text
-/bind T /show-thinking off
+/bind k /show-thinking off
 /bind r /reflect
 /bind e @copy
 ```

@@ -51,8 +51,8 @@ live Peek card when focused.
 | `Ctrl+\` | Cycle to the next `/side` thread |
 | `⌥⌘3` | Open the conversation tree (`/tree`) |
 
-Only five terminal `Ctrl` chords carry over to the native composer (`Ctrl+J`,
-`Ctrl+C`, `Ctrl+S`, `Ctrl+Q`, `Ctrl+\`, plus `Ctrl+Return`). Standard macOS
+Only six terminal `Ctrl` chords carry over to the native composer (`Ctrl+J`,
+`Ctrl+C`, `Ctrl+S`, `Ctrl+Q`, `Ctrl+\`, and `Ctrl+Return`). Standard macOS
 `Ctrl` text keys (`Ctrl+A`, `Ctrl+E`, `Ctrl+K`, `Ctrl+D`) keep their native
 behavior. For vi editing (`editing_mode vi`) and leader bindings, see
 [vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp).
@@ -70,7 +70,7 @@ When focus is inside **Files**, `⌘L` and `⌘O` act on the open file or diff.
 | `⌘`-click | Jump to definition when a language server is running |
 | `⇧⌘T` | Quick-add a new Backlog task |
 | `⌘E` | Toggle Edit / Preview in a task sheet |
-| `⌘Return` | Start a task in a new worktree session (from its start prompt box or schedule sheet) |
+| `⌘Return` | Start a task in a new worktree session (from its start prompt box), or save a schedule sheet |
 
 ## Customizing shortcuts
 

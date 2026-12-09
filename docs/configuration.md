@@ -19,7 +19,7 @@ pcode config reset                # Remove all saved defaults
 
 Inside a session, bare `/config` opens the searchable settings editor (or [Pcode Settings](app/settings.md) in Pcode.app, also `⌘,`), where you can inspect effective sources and switch between user and project scope. Direct subcommands (`/config list`, `get`, `set`, `unset`, `diff`, `reset`, `project ...`) work with tab completion too.
 
-**Most config edits take effect on the next launch.** To change an active session and save the default immediately, use `/theme`, `/effort`, `/model`, `/autocompact`, or `/sandbox`. Layout settings (`attach_tasks`, `attach_activity`, `tasks_max_height`, `tasks_min_rows`, `tasks_min_columns`, `task_style`, `frame_style`, `tool_glyphs`, `tool_max_lines`, `tool_linger_seconds`, `show_hints`, `live_edits`) also apply immediately via `/config`. CLI flags like `--theme` and `--model` never overwrite saved defaults.
+**Most config edits take effect on the next launch.** To change an active session and save the default immediately, use `/theme`, `/effort`, `/model`, or `/autocompact` (for the sandbox, `/sandbox on|off` toggles only the current session and `/sandbox default on|off` saves the default for new sessions). Layout settings (`attach_tasks`, `attach_activity`, `tasks_max_height`, `tasks_min_rows`, `tasks_min_columns`, `task_style`, `frame_style`, `tool_glyphs`, `tool_max_lines`, `tool_linger_seconds`, `show_hints`, `live_edits`) also apply immediately via `/config`. CLI flags like `--theme` and `--model` never overwrite saved defaults.
 
 ## Model provider filter
 

@@ -5,10 +5,10 @@ beside the main conversation **while it is running**. It starts from a
 snapshot of the current context without interrupting or steering the main turn,
 and stays out of the main history unless you choose to bring it in.
 
-Side threads are not just read-only Q&A. A side thread runs on the full agent
-with tools, can fan one question out to up to four models at once, can debate
-your main session's live turn, and can hand off side work into brand-new
-sessions in this repo or another while main keeps coding.
+A side thread runs on the full agent with tools, can fan one question out to up
+to four models at once, can debate your main session's live turn, and can hand
+off side work into brand-new sessions in this repo or another while main keeps
+coding.
 
 ![A side thread running in parallel against the conversation's context](assets/screenshots/btw.svg)
 
@@ -59,14 +59,17 @@ it directly:
   thread reviews its work.
 - `read_session("self")` reads newer saved turns from the journal (works in
   unhosted sessions too).
-- `ask_host("self", question)` asks a headless question against main's latest
-  context without mutating main.
+- `ask_host("self", question)` (on hosted sessions) asks a headless question
+  against main's latest context without mutating main.
 - `send_to_host(target="self", prompt=..., wait=False)` delivers a summary or
   handoff message to main once the side reply settles.
 - `send_to_host(target="self", prompt=..., wait=True)` (on hosted sessions)
   sends a message to main immediately, waits for its reply, and hands it back
-  to the side thread so the two can debate a design over up to **6 round
-  trips** in a single side turn.
+  to the side thread so the two can debate a design.
+
+Live self-round-trips (`ask_host("self", ...)` and
+`send_to_host(target="self", wait=True)`) require a hosted session and share a
+cap of **6 round trips** per side turn so autonomous discussions stay bounded.
 
 Messages delivered from a side thread appear in the main transcript with a
 `From side thread` header so they stay distinct from your own prompts.
@@ -170,7 +173,7 @@ bare `/side` or `Ctrl+Q` opens the full-screen viewer.
 | `/copy` | `Ctrl+Y` | Pick a question, answer, quote, or code block to copy |
 | `/links` | `Ctrl+O` | Open a link from the thread |
 | `/stop` | `Ctrl+K` | Stop running side threads |
-| `/close` | `Esc` / `Ctrl+Q` | Close the drawer or popup |
+| `/close` (drawer only) | `Esc` / `Ctrl+Q` | Close the drawer or popup |
 
 In the popup, `Ctrl+R` focuses the follow-up editor, `Tab` moves between panes,
 and `Ctrl+/` opens the full key help. To keep finished side answers from

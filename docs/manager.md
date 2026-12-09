@@ -79,7 +79,9 @@ top of a team, the team's worker model wins over `manager_worker_model`.
   optionally sends the first request.
 - `/manager status` shows why it's on, every worker's state, review status, and
   tokens, budget used, worker model, and worktree isolation.
-- `/manager off` turns it off.
+- `/manager off` turns it off for the current session. To disable manager mode
+  and automatic self-entry permanently, run `/extensions off manager` and
+  `/reload`.
 
 Manager mode persists in `.pcode/manager/` across `/reload` and restarts until
 turned off (the live worker list and token counter reset on reload/restart). It

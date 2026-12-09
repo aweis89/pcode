@@ -10,7 +10,7 @@ CLI, `shfmt`, and [delta](https://dandavison.github.io/delta/) for
 [richer terminal diffs](transcript.md#diffs-with-delta):
 
 ```sh
-brew install --cask aweis89/tap/pcode
+brew install --cask aweis89/tap/pcode    # upgrade later with: brew upgrade --cask aweis89/tap/pcode
 ```
 
 Open **Pcode** from Applications or Spotlight for a native workspace window with
@@ -169,6 +169,9 @@ pcode -p --continue "And the tests for those?"
 
 Combine with `--attach` to script a running background session; see
 [scripting a running host](sessions.md#scripting-a-running-host).
+
+For shell tab-completion (including live `--attach` session IDs), run
+`pcode --completions zsh` (also supports `bash` and `fish`).
 
 ## Run from source
 

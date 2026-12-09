@@ -151,7 +151,7 @@ Excerpts and queries are sent to that embedding provider (best-effort redaction 
 
 ## Conductor: orchestrating other sessions
 
-**Every ordinary session** (not just Pcode.app's dedicated [Conductor](app/conductor.md), `⌥⌘K`) ships with the bundled `conductor` extension enabled by default, letting any session or [`/side`](side-questions.md) thread inspect, query, start, steer, and stop other sessions across repositories:
+**Every ordinary session** (alongside Pcode.app's dedicated [Conductor](app/conductor.md), `⌥⌘K`) ships with the bundled `conductor` extension enabled by default, letting any session or [`/side`](side-questions.md) thread inspect, query, start, steer, and stop other sessions across repositories:
 
 | Tool | Who can call it | What it does |
 | --- | --- | --- |

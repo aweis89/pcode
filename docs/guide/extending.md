@@ -61,10 +61,12 @@ def setup(pcode):
 ### Overriding bundled extensions
 
 Many built-in pcode features are bundled extensions (`conductor`, `manager`,
-`reflect`, `plan_mode`, `sandbox`, `web_research`, `browser`, `schedules`, and
-`session_history` are enabled by default; `workflows` and `ponytail` are opt-in
-via `/extensions on NAME`). Run `/extensions` to see every loaded extension and
-what it contributes, or `/extensions off NAME` to disable one.
+`reflect`, `plan_mode`, `tasks`, `notify`, `web_research`, `browser`,
+`schedules`, and `session_history` are enabled by default; `workflows` and
+`ponytail` are opt-in via `/extensions on NAME`; `sandbox` stays loaded and is
+toggled with `/sandbox on|off` rather than `/extensions off`). Run
+`/extensions` to see every loaded extension and what it contributes, or
+`/extensions off NAME` to disable one.
 
 Dropping a file with the same name in `~/.config/pcode/extensions/` or
 `.pcode/extensions/` replaces the bundled extension completely, letting you

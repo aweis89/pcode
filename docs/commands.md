@@ -7,8 +7,8 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | Group | Commands |
 | --- | --- |
 | **App** | `/help` (`/commands`), `/config`, `/bind`, `/unbind`, `/quit` (`/exit`) |
-| **Model** | `/model`, `/team`, `/effort`, `/advisor`, `/login`, `/logout`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
-| **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox` |
+| **Model** | `/model`, `/team`, `/chain`, `/effort`, `/advisor`, `/login`, `/logout`, `/accounts`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
+| **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
 | **Extensions** | `/plan`, `/manager`, `/reflect`, `/browser`, `/allow-writes`, `/ponytail`, `/skill:NAME` |
@@ -20,7 +20,9 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/help` (or `/commands`): grouped command list and shortcuts.
 - `/config [list | diff | path | get KEY | set KEY VALUE | unset KEY | reset | project ...]`: inspect or edit user and project defaults; bare opens the interactive settings editor (or Pcode Settings in Pcode.app). See [Configuration](configuration.md).
 - `/bind` and `/unbind KEY`: map any slash command, extension command, or built-in `@action` to a prompt key, or disable a default. See [Keybindings](keybindings.md).
-- `/login [claude|openai-codex|antigravity]` and `/logout [openai-codex]`: sign in via browser (defaults to the current model's provider, or `claude`). `claude` and `openai-codex` logins also work mid-turn without interrupting a running job; `antigravity` needs an idle session. `anthropic:` uses `ANTHROPIC_API_KEY` and has no sign-in. See [Signing in](providers.md#signing-in).
+- `/login [claude|openai-codex|antigravity|google-cloud|PROVIDER@PROFILE]` and `/logout [openai-codex|PROVIDER@PROFILE]`: sign in via browser (defaults to the current model's provider, or `claude`), or save a named account profile (works for API providers too, e.g. `/login anthropic@personal`). `claude` and `openai-codex` logins also work mid-turn without interrupting a running job; `antigravity` needs an idle session. See [Signing in](providers.md#signing-in).
+- `/accounts`: list saved named accounts and profiles.
+- `/chain [list | add NAME MODEL ... | show NAME | remove NAME | use NAME]`: manage named cross-provider rate-limit fallback chains (`chain:NAME`). See [Fallback chains](providers.md#fallback-chains-model-teams-and-advisor).
 - `/model`: searchable picker for configured providers, fallback chains (`chain:NAME`), and model teams (`team:NAME`). Keeps the conversation and applies from the next request even mid-turn.
   - **One-turn inline override:** put `$PROVIDER:MODEL` anywhere in a prompt (with optional `+EFFORT`, such as `fix this $openai:gpt-5+high`) or a bare `+EFFORT` word. That turn runs on that model/effort and the next prompt returns to the conversation's model. `$` autocompletes model names. Unmatched `$` tokens (`$HOME`, `$opus`) stay literal text. One-turn overrides queue as their own turn rather than steering a running turn, start without the conversation's prompt cache, and skip automatic compaction.
 - `/team [list | add NAME LEAD WORKER | show NAME | remove NAME | use NAME | off]`: manage named lead-plus-worker [model teams](model-teams.md#model-teams).
@@ -42,6 +44,8 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/usage [claude|openai-codex|antigravity|all]`: check 5-hour/weekly plan limits and spend for subscription providers (no admin key needed; plain API keys aren't covered).
 - `/worktree [status|merge|resolve|finish|remove|list|clean]`: manage this session's git worktree ([details](workspace.md#one-git-worktree-per-session)).
 - `/sandbox [on|off|default on|default off]`: inspect or toggle the filesystem and shell sandbox live for this session, or change the default for new sessions. See [Tool permissions](tools.md#tool-permissions).
+- `/todo [TITLE]`: open **Project Tasks** to browse, start, or take Backlog tasks in this session, or pass a title to file a new task directly. See [Task Board](app/board.md).
+- `/trust [yes|no|reset]`: inspect or update whether this repository's `.pcode/extensions` and `worktree-setup` are trusted. See [Repository trust](configuration.md#trusting-a-repositorys-own-code).
 - `/allow-writes [--project|--global] [PATH]`: grant write access outside the workspace for this session, this repo, or every session; bare shows the current sandbox policy.
 - `/plan [request|status|off]`: discuss a change and maintain a written plan in `.pcode/plans/` before implementing. Approve in chat to start implementing.
 - `/manager [on [request]|off|status]`: coordinator mode that delegates pieces to workers and reviews every result (`/extensions off manager` disables it). See [Manager mode](manager.md).
