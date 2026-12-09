@@ -2171,8 +2171,10 @@ class SessionController:
                 await self.refresh_live_model_async(changed_provider="google-cloud")
                 if not self._can_auto_continue_auth("google-cloud"):
                     return
+                # Nothing in the transcript said a sign-in happened (it ran in
+                # another terminal), so say why the turn is starting again.
                 self._auto_continue_after_auth(
-                    "Google Cloud credentials refreshed; continuing from the last checkpoint…"
+                    "Google Cloud credentials refreshed; retrying the last request."
                 )
                 return
         except asyncio.CancelledError:
@@ -2181,9 +2183,14 @@ class SessionController:
             if self._auth_watch_task is asyncio.current_task():
                 self._auth_watch_task = None
 
-    def _auto_continue_after_auth(
-        self, message: str = "Continuing from the last checkpoint…"
-    ) -> bool:
+    def _auto_continue_after_auth(self, message: str = "") -> bool:
+        """Retry the failed turn once its provider is signed in again.
+
+        After `/login` the sign-in's own "Signed in" note already explains the
+        retry, and the retried turn marks itself (a continuation divider in the
+        app, the prompt echoed again in the terminal), so `message` is only for
+        a sign-in that happened out of sight.
+        """
         if not self.model or not hasattr(self.runtime, "resend_prompt"):
             return False
         try:
@@ -2191,7 +2198,8 @@ class SessionController:
         except ValueError:
             return False
         self.activity.failed_auth_provider = ""
-        self.view.note(message)
+        if message:
+            self.view.note(message)
         return True
 
     def cancel_asides(self) -> int:
@@ -2948,11 +2956,15 @@ class SessionController:
             # A cancel is something the user asked for, so it has nothing worth
             # pointing at. Name the traceback file rather than the directory it
             # sits in: the frames are the point of looking.
-            if failure:
+            # An expired sign-in says what to do in its own message and is
+            # recovered from by signing in, so its frames add nothing.
+            if failure and not self.activity.failed_auth_provider:
+                from pcode.diagnostics import home_relative
+
                 directory = runtime.session.directory
                 errors = directory / "errors.log"
                 target = errors if errors.exists() else directory
-                self.view.note(f"Session and diagnostics: {target}")
+                self.view.note(f"Diagnostics: {home_relative(target)}")
             if runtime.recovery_blocked:
                 self.view.warning(runtime.recovery_blocked)
         return not (cancelled or failure)
@@ -6812,12 +6824,12 @@ class SessionController:
 
     def command_failed(self, name: str, error: Exception) -> None:
         """Report a slash command that raised, with frames saved for diagnosis."""
-        from pcode.diagnostics import stale_install
+        from pcode.diagnostics import home_relative, stale_install
 
         self.view.error(error_message(error, unexpected=f"{name} failed"))
         if hint := stale_install():
             self.view.warning(hint)
         saved = getattr(self.runtime, "session", None)
         if saved is not None and (path := saved.record_error(error, run_id=name)):
-            self.view.note(f"Session and diagnostics: {path}")
+            self.view.note(f"Diagnostics: {home_relative(path)}")
         self.view.session_changed()

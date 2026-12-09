@@ -529,4 +529,33 @@ extension PCodeTranscriptTests {
         let afterY = try #require(Self.screenY(trackedID, doc, scrollView))
         #expect(abs(afterY - beforeY) <= 0.5, "0.5pt offscreen deltas shifted visible text from \(beforeY) to \(afterY)")
     }
+
+    /// An expired sign-in, signed in again and retried: once the retry completes, its error
+    /// note turns calm. Only the colour changes, so the answer below it stays put.
+    @Test @MainActor func resolvedSignInErrorNeverMovesTheAnswer() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
+        Self.failLive(reducer, "Example credentials expired. Sign in again with `/login example`.")
+        reducer.apply(.note("Signing in to Example in the browser (Ctrl+C cancels)."), reveal: false)
+        reducer.apply(.note("Signed in to Example."), reveal: false)
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r2", continuation: .retry), reveal: false)
+        reducer.apply(.message(markdown: "Fixed it."), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        let errorID = try #require(doc.items.first(where: { $0.kind == .note })?.id)
+        let errorIdx = try #require(doc.indexOfItem(id: errorID))
+        let errorHeight = doc.layoutEngine.entries[errorIdx].height
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerY = try #require(Self.screenY(answerID, doc, scrollView))
+
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        guard case .note(_, let tone) = try #require(doc.item(withID: errorID)).payload else {
+            Issue.record("error row is no longer a note")
+            return
+        }
+        #expect(tone == .resolvedError)
+        #expect(abs(doc.layoutEngine.entries[errorIdx].height - errorHeight) < 0.5)
+        #expect(abs(try #require(Self.screenY(answerID, doc, scrollView)) - answerY) < 0.5)
+    }
 }

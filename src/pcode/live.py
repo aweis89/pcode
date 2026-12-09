@@ -2396,9 +2396,7 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
     from pcode.google_cloud_login import GOOGLE_CLOUD_LOGIN_HINT, is_google_refresh_error
 
     if is_google_refresh_error(error):
-        return (
-            f"Google Cloud credentials expired and need reauthentication. {GOOGLE_CLOUD_LOGIN_HINT}"
-        )
+        return f"Google Cloud credentials expired. {GOOGLE_CLOUD_LOGIN_HINT}"
     if "Credential" in name or "Authentication" in name:
         return f"Authentication failed ({name}). Refresh your provider login and restart."
     if (quota := quota_message(error)) is not None:

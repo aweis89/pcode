@@ -4479,6 +4479,8 @@ enum PCodeNoteTone: String, Equatable {
     case info
     case warning
     case error
+    /// An error a later retry got past: kept for the record, drawn calm (`markErrorNotesResolved`).
+    case resolvedError
 }
 
 final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
@@ -4506,6 +4508,13 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
         textView.selectedRange = range
     }
 
+    /// Bare URLs at least this long show as a short link (`host/path…`) rather than wrapping
+    /// over several lines; the link itself still opens the whole URL.
+    static let shortLinkThreshold = 60
+    private static let shortLinkLength = 40
+    private static let inlineCodeRegex = try! NSRegularExpression(pattern: #"`([^`\n]+)`"#)
+    private static let bareURLRegex = try! NSRegularExpression(pattern: #"https?://[^\s<>"`]+"#)
+
     static func attributedText(
         for text: String,
         tone: PCodeNoteTone,
@@ -4514,7 +4523,7 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
     ) -> NSAttributedString {
         let color: NSColor
         switch tone {
-        case .info:
+        case .info, .resolvedError:
             color = theme.secondaryForeground
         case .warning:
             color = theme.isDark
@@ -4528,13 +4537,61 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
         paragraph.minimumLineHeight = lineHeight
         paragraph.maximumLineHeight = lineHeight
         paragraph.lineBreakMode = .byWordWrapping
-        return NSAttributedString(
-            string: text,
-            attributes: [
-                .font: typography.proseNSFont(scale: Self.fontScale),
-                .foregroundColor: color,
-                .paragraphStyle: paragraph,
-            ])
+        let base: [NSAttributedString.Key: Any] = [
+            .font: typography.proseNSFont(scale: Self.fontScale),
+            .foregroundColor: color,
+            .paragraphStyle: paragraph,
+        ]
+        var code = base
+        code[.font] = PCodeTypographySnapshot.withoutLigatures(
+            typography.codeNSFont(scale: Self.fontScale * typography.inlineCodeScale))
+        code[.pcodeInlineCodeFill] = theme.inlineCodeFill
+
+        // Notes are plain text, not Markdown (paths and globs are full of `*` and `_`), but
+        // `code` spans and links read better drawn than spelled out, as in an answer.
+        let result = NSMutableAttributedString()
+        let ns = text as NSString
+        var cursor = 0
+        for match in inlineCodeRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            appendLinkifying(ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)),
+                             attributes: base, theme: theme, to: result)
+            result.append(NSAttributedString(string: ns.substring(with: match.range(at: 1)), attributes: code))
+            cursor = NSMaxRange(match.range)
+        }
+        appendLinkifying(ns.substring(from: cursor), attributes: base, theme: theme, to: result)
+        return result
+    }
+
+    private static func appendLinkifying(
+        _ text: String,
+        attributes: [NSAttributedString.Key: Any],
+        theme: PCodeTranscriptTheme,
+        to result: NSMutableAttributedString
+    ) {
+        let ns = text as NSString
+        var cursor = 0
+        for match in bareURLRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            var raw = ns.substring(with: match.range)
+            while let last = raw.last, ".,;:!?)".contains(last) { raw.removeLast() }
+            guard let url = URL(string: raw), url.host != nil else { continue }
+            result.append(NSAttributedString(
+                string: ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor)),
+                attributes: attributes))
+            var link = attributes
+            link[.link] = url
+            link[.foregroundColor] = theme.linkColor
+            result.append(NSAttributedString(string: shortLinkLabel(for: raw, url: url), attributes: link))
+            cursor = match.range.location + (raw as NSString).length
+        }
+        result.append(NSAttributedString(string: ns.substring(from: cursor), attributes: attributes))
+    }
+
+    /// `https://accounts.example.com/o/oauth2/auth?client_id=…` reads as
+    /// `accounts.example.com/o/oauth2/auth…`; a short URL is shown as written.
+    static func shortLinkLabel(for raw: String, url: URL) -> String {
+        guard raw.count >= shortLinkThreshold, let host = url.host else { return raw }
+        let label = host + url.path
+        return label.count > shortLinkLength ? String(label.prefix(shortLinkLength)) + "…" : label + "…"
     }
 
     func configure(
