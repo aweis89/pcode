@@ -40,9 +40,10 @@ def home_relative(path: Path) -> str:
     second wrapped line on the user's own home directory.
     """
     try:
-        return f"~/{Path(path).relative_to(Path.home())}"
+        relative = Path(path).relative_to(Path.home())
     except ValueError:
         return str(path)
+    return "~" if relative == Path(".") else f"~/{relative}"
 
 
 _TOKEN = re.compile(

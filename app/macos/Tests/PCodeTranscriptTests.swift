@@ -8463,8 +8463,7 @@ extension PCodeTranscriptTests {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
         reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
-        reducer.apply(.error("Example credentials expired."), reveal: false)
-        reducer.apply(.turnEnded(status: .failed, error: nil), reveal: false)
+        Self.failLive(reducer, "Example credentials expired.")
         let notes = { doc.items.filter { $0.kind == .note } }
         #expect(notes().map(\.spacingAfter) == [PCodeTranscriptDocumentView.turnEndSpacing])
         reducer.apply(.note("Signing in to Example in the browser."), reveal: false)
@@ -8482,5 +8481,60 @@ extension PCodeTranscriptTests {
         // A note after a finished turn is left as it was.
         reducer.apply(.note("Context switched."), reveal: false)
         #expect(notes().last?.spacingAfter == 4)
+    }
+
+    /// What a host sends when a turn fails: the error, its `turn_outcome` push, then an
+    /// `after_turn` with no outcome (which decodes as complete).
+    @MainActor static func failLive(_ reducer: PCodeTranscriptEventReducer, _ error: String) {
+        reducer.apply(.error(error), reveal: false)
+        reducer.apply(.sessionState(PCodeHostSessionDelta(turnOutcome: "failed")), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+    }
+
+    private static func noteTone(_ id: String, _ doc: PCodeTranscriptDocumentView) -> PCodeNoteTone? {
+        guard case .note(_, let tone) = doc.item(withID: id)?.payload else { return nil }
+        return tone
+    }
+
+    /// A retry that fails again leaves the first failure red; one that succeeds calms it. A
+    /// side thread ending in between settles nothing.
+    @Test @MainActor func onlyASuccessfulRetryCalmsTheFailure() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
+        Self.failLive(reducer, "Example credentials expired.")
+        let firstError = try #require(doc.items.last(where: { $0.kind == .note })?.id)
+        // The live failure ends as one: no status badge, as in a replay.
+        #expect(!doc.items.contains { $0.kind == .status })
+
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r2", continuation: .retry), reveal: false)
+        Self.failLive(reducer, "Example credentials expired.")
+        #expect(Self.noteTone(firstError, doc) == .error)
+
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r3", continuation: .retry), reveal: false)
+        reducer.apply(.turnStarted(prompt: "Quick side?", isSide: true, runID: "s1"), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        reducer.apply(.message(markdown: "Fixed it."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        let errors = doc.items.filter { $0.kind == .note }.map(\.id)
+        // The second failure is the one the successful retry got past; the first was already
+        // superseded by it and stays as it was.
+        #expect(Self.noteTone(errors.last!, doc) == .resolvedError)
+        #expect(Self.noteTone(firstError, doc) == .error)
+    }
+
+    /// A regenerated answer doesn't retry a failure, so it calms nothing.
+    @Test @MainActor func regenerateDoesNotCalmAFailure() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
+        Self.failLive(reducer, "Something broke.")
+        let errorID = try #require(doc.items.last(where: { $0.kind == .note })?.id)
+        reducer.apply(.turnStarted(prompt: "", isSide: false, runID: "r2", continuation: .regenerate), reveal: false)
+        reducer.apply(.message(markdown: "Again."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        #expect(Self.noteTone(errorID, doc) == .error)
     }
 }

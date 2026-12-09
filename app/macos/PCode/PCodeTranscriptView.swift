@@ -3899,11 +3899,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         upsertItem(item, reveal: true)
     }
 
-    /// Finalize the current streaming turn with its terminal status.
-    /// Change one displayed row's trailing gap in place.
+    /// Change one displayed row's trailing gap in place. A bottom row with no raw item of its
+    /// own (a group) keeps the gap on the last raw item, so regrouping doesn't lose it.
     private func setSpacingAfter(_ spacing: CGFloat, ofItemID id: String) {
         guard let index = itemIndexByID[id] else { return }
-        if let rawIdx = rawItemIndexByID[id] {
+        let isBottom = index == items.count - 1
+        if let rawIdx = rawItemIndexByID[id] ?? (isBottom ? rawItems.indices.last : nil) {
             rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(spacing)
         }
         items[index] = items[index].withSpacingAfter(spacing)
@@ -3941,6 +3942,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
+    /// Finalize the current streaming turn with its terminal status.
     func finishStreamingTurn(
         status: PCodePeekTurn.Status,
         reveal: Bool = true,
@@ -6714,6 +6716,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             wholeItemText: { idx in
                 if case .narration(let note) = items[idx].payload, !note.isExpanded {
                     return fullPlainTextForNarration(id: items[idx].id, note: note)
+                }
+                // A whole note copies as written, so a shortened sign-in link copies whole.
+                if case .note(let text, _) = items[idx].payload {
+                    return text
                 }
                 return nil
             })

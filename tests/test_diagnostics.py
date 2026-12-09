@@ -311,3 +311,4 @@ def test_home_relative_shortens_paths_under_home(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     assert home_relative(tmp_path / "state" / "errors.log") == "~/state/errors.log"
     assert home_relative(Path("/elsewhere/errors.log")) == "/elsewhere/errors.log"
+    assert home_relative(tmp_path) == "~"

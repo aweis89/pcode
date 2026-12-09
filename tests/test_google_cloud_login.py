@@ -174,6 +174,7 @@ def test_google_cloud_login_runs_gcloud_and_filters_output(tmp_path):
         'echo "\x1b[32mYour browser has been opened to visit:\x1b[0m"\n'
         'echo "https://accounts.google.com/o/oauth2/auth?example=1"\n'
         'echo "internal debug noise"\n'
+        'echo "WARNING: Cannot add the quota project."\n'
         'echo "Credentials saved to file: [/tmp/adc.json]"\n',
     )
     notes: list[str] = []
@@ -181,7 +182,8 @@ def test_google_cloud_login_runs_gcloud_and_filters_output(tmp_path):
     assert (tmp_path / "args").read_text().strip() == "auth application-default login"
     # Only the link survives: the rest is noise once the sign-in works.
     assert notes == [
-        "If the browser didn't open, sign in at https://accounts.google.com/o/oauth2/auth?example=1"
+        "If the browser didn't open, sign in at https://accounts.google.com/o/oauth2/auth?example=1",
+        "WARNING: Cannot add the quota project.",
     ]
 
 

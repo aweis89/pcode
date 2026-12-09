@@ -80,6 +80,15 @@ enum PCodeContinuationKind: String, Equatable, Sendable {
     /// Continuing unsolicited provider background work (`agy acp`).
     case background
 
+    /// Whether this continuation tries again past the previous turn's failure; a regenerated
+    /// answer or a provider's background work does not.
+    var retriesAFailure: Bool {
+        switch self {
+        case .checkpoint, .retry, .interruptedTools: return true
+        case .regenerate, .background: return false
+        }
+    }
+
     /// Concise, user-facing label shown in the transcript continuation divider.
     var label: String {
         switch self {
@@ -778,6 +787,12 @@ final class PCodeTranscriptEventReducer {
     /// When the retry completes, its failure is history: the notes turn calm.
     private var failureNoteIDs: [String] = []
     private var retriedFailureNoteIDs: [String] = []
+    /// The host's `turn_outcome`, from its state pushes. A live `after_turn` carries no
+    /// outcome (it decodes as complete), and the host pushes `"failed"` before it, so this
+    /// is how a live failure ends as one, as it does when replayed from the journal.
+    private var hostTurnOutcome = ""
+    /// Whether the turn running now is a side thread's, whose end says nothing about a retry.
+    private var currentTurnIsSide = false
     private var activeThinkingID: String?
     private var activeThinkingText: String = ""
     /// Wall-clock start of the live thinking block (nil while replaying history).
@@ -821,6 +836,8 @@ final class PCodeTranscriptEventReducer {
         emittedErrorNoteInCurrentTurn = false
         failureNoteIDs.removeAll()
         retriedFailureNoteIDs.removeAll()
+        hostTurnOutcome = ""
+        currentTurnIsSide = false
         activeThinkingID = nil
         activeThinkingText = ""
         activeThinkingStartedAt = nil
@@ -874,8 +891,10 @@ final class PCodeTranscriptEventReducer {
             streamedTextInCurrentMessage = false
             turnAlreadyTerminated = false
             emittedErrorNoteInCurrentTurn = false
+            hostTurnOutcome = ""
+            currentTurnIsSide = isSide
             if !isSide {
-                retriedFailureNoteIDs = continuation == nil ? [] : failureNoteIDs
+                retriedFailureNoteIDs = continuation?.retriesAFailure == true ? failureNoteIDs : []
                 failureNoteIDs.removeAll()
             }
             if let continuation, !isSide {
@@ -1375,7 +1394,9 @@ final class PCodeTranscriptEventReducer {
             // Display-only for the Inspector Activity tab; does not create a transcript item.
             break
 
-        case .turnEnded(let status, let errorText):
+        case .turnEnded(let reportedStatus, let errorText):
+            let status: PCodePeekTurn.Status =
+                reportedStatus == .complete && hostTurnOutcome == "failed" ? .failed : reportedStatus
             settleActiveThinking(in: doc, reveal: reveal)
             finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             activeShellModeCallID = nil
@@ -1406,10 +1427,14 @@ final class PCodeTranscriptEventReducer {
             }
             let suppressFailedBadge = status == .failed && emittedErrorNoteInCurrentTurn
             doc.finishStreamingTurn(status: status, reveal: reveal, suppressStatusBadge: suppressFailedBadge)
-            if status == .complete {
-                doc.markErrorNotesResolved(retriedFailureNoteIDs)
+            if !currentTurnIsSide {
+                if status == .complete && !emittedErrorNoteInCurrentTurn {
+                    doc.markErrorNotesResolved(retriedFailureNoteIDs)
+                }
+                retriedFailureNoteIDs.removeAll()
             }
-            retriedFailureNoteIDs.removeAll()
+            currentTurnIsSide = false
+            hostTurnOutcome = ""
 
         case .user(let text, let source):
             // `!command` shell mode emits `user` outside a model turn; a steering
@@ -1504,9 +1529,14 @@ final class PCodeTranscriptEventReducer {
         case .error(let text):
             appendNote(text, tone: .error, reveal: reveal, in: doc)
 
-        case .sessionState, .sessionChanged, .sessionMetadata, .sessionContext, .childText, .childPlan:
-            // Session state, titlebar metadata, session context, and live child-worker telemetry:
-            // not transcript content.
+        case .sessionState(let delta):
+            if let outcome = delta.turnOutcome {
+                hostTurnOutcome = outcome
+            }
+
+        case .sessionChanged, .sessionMetadata, .sessionContext, .childText, .childPlan:
+            // Session changes, titlebar metadata, session context, and live child-worker
+            // telemetry: not transcript content.
             break
 
         case .thinkingMode(let mode):

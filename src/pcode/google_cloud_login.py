@@ -244,10 +244,14 @@ async def google_cloud_login(
             async for raw in process.stdout:
                 line = ESCAPES.sub("", raw.decode("utf-8", "replace")).strip()
                 # Only the sign-in link is worth showing, for when no browser
-                # opened. The rest ("Your browser has been opened", where the
-                # credentials went, the quota project) is noise once it works.
+                # opened, and gcloud's warnings (one that could not set the
+                # quota project explains later quota errors). The rest ("Your
+                # browser has been opened", where the credentials went) is
+                # noise once it works.
                 if line.startswith("https://"):
                     notify(f"If the browser didn't open, sign in at {line}")
+                elif line.startswith("WARNING:"):
+                    notify(line)
             code = await process.wait()
     except TimeoutError:
         raise LoginError(f"Google Cloud sign-in timed out. Run {RETRY} to try again.") from None
