@@ -305,6 +305,15 @@ struct PCodeSidebarRowPropsTests {
         display.flush()
         #expect(shown.isEmpty)
 
+        // Shown but still highlighted (its session is slow to open): a click tries again.
+        selection.choose("s:slow") { shown.append("slow") }
+        display.flush()
+        selection.choose("s:slow") { shown.append("slow again") }
+        display.flush()
+        #expect(shown == ["slow", "slow again"])
+        selection.settle()
+        shown = []
+
         // A row with no key (nothing to highlight) is shown at once.
         selection.choose("") { shown.append("blank") }
         #expect(shown == ["blank"])
@@ -324,7 +333,7 @@ struct PCodeSidebarRowPropsTests {
 
     /// The point of deferring: with the real run loop, a hosted view has redrawn with
     /// the new highlight by the time the session switch starts.
-    @Test func hostedViewRedrawsBeforeTheSwitchRuns() async {
+    @Test(.timeLimit(.minutes(1))) func hostedViewRedrawsBeforeTheSwitchRuns() async {
         let selection = PCodePendingSelection()
         var drawn: [String?] = []
         let window = NSWindow(

@@ -16,6 +16,8 @@ final class PCodePendingSelection: ObservableObject {
     private let afterDisplay: (@escaping () -> Void) -> Void
     /// Counts choices, so one overtaken by a later click is dropped unshown.
     private var generation = 0
+    /// Whether the latest choice is still waiting for its turn to be shown.
+    private var scheduled = false
 
     init(afterDisplay: @escaping (@escaping () -> Void) -> Void = PCodePendingSelection.afterDisplay) {
         self.afterDisplay = afterDisplay
@@ -23,14 +25,19 @@ final class PCodePendingSelection: ObservableObject {
 
     /// Highlight `key`'s row now and run `show` after that is displayed. A second click
     /// on a row already on its way does nothing; a click on another row replaces it.
+    /// Once `show` has run, a click on a row still highlighted (its session is slow to
+    /// open) tries again, so no row is ever left unclickable.
     func choose(_ key: String, then show: @escaping () -> Void) {
         guard !key.isEmpty else { return show() }
-        guard rowKey != key else { return }
+        guard rowKey != key || !scheduled else { return }
         rowKey = key
         generation += 1
+        scheduled = true
         let chosen = generation
         afterDisplay { [weak self] in
-            guard let self, self.generation == chosen, self.rowKey == key else { return }
+            guard let self, self.generation == chosen else { return }
+            self.scheduled = false
+            guard self.rowKey == key else { return }
             show()
         }
     }

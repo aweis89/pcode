@@ -5715,10 +5715,15 @@ final class PCodeWorkspace: ObservableObject {
                     guard let self else { return }
                     self.waking.remove(sessionID)
                     self.releasing[sessionID] = nil
-                    guard self.peek.target?.sessionID == sessionID else { return }
+                    // A click on the row while this waited (`choose`) is answered here:
+                    // `wake` left the session to this open.
+                    let key = PCodeUnread.key(sessionID: sessionID, paneID: nil)
+                    let clicked = self.pendingSelection.rowKey == key
+                    defer { self.pendingSelection.settle(key) }
+                    guard clicked || self.peek.target?.sessionID == sessionID else { return }
                     let latest = self.historyByID[sessionID] ?? info
-                    guard let pane = self.open(latest, select: false) else { return }
-                    onReady(pane)
+                    guard let pane = self.open(latest, select: clicked) else { return }
+                    if !clicked { onReady(pane) }
                 }
             }
             return
@@ -7784,6 +7789,10 @@ final class PCodeWorkspace: ObservableObject {
             // Closed in the moment since the click.
             if case .pane(let pane) = row, !self.panes.contains(where: { $0 === pane }) {
                 return self.pendingSelection.settle(key)
+            }
+            // Opened since the click (a dormant row woken by Peek): show that pane.
+            if let id = row.sessionID, let pane = self.panes.first(where: { $0.sessionID == id }) {
+                return self.select(pane)
             }
             self.activate(row)
             // Selecting settles it. Still pending, the session didn't open, unless it is
