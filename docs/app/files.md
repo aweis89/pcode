@@ -40,10 +40,11 @@ The pin button in the viewer toolbar (**Follow incoming edits**, on by default) 
 
 A fresh session starts with the file list on **All** (the workspace tree) and shows a session start view in place of an empty diff. Depending on what the session has done so far, it lists:
 
+- **Plan**, the agent's checklist with its progress, as soon as it has one (the same plan as the composer's meter and the [Activity](activity.md) tab).
 - **Read by the agent** (up to 12 files, newest first) once the agent starts reading code; click any row to open that file in **Source**.
 - **Start on a backlog task** (up to 5 unstarted, unblocked tasks on a blank session, with a link to [the Task Board](board.md) if there are more; experimental, enabled in **Settings** › **General**).
 - **Already changed** if the git repo already has uncommitted or branch changes, with a **Show** action that switches straight to **Branch**.
-- **This session**, summarizing the model and effort, sandbox state, loaded skills, MCP servers, and clickable instruction files (`AGENTS.md`, `CLAUDE.md`, and similar).
+- **This session**, summarizing the model and effort, sandbox state, every loaded skill, enabled MCP servers, and clickable instruction files (`AGENTS.md`, `CLAUDE.md`, and similar).
 
 As soon as the session's first edit lands, the list switches to **Session** automatically unless you already picked a list segment or opened a file to read.
 

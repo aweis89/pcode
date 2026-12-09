@@ -218,6 +218,37 @@ catalog too, since Anthropic would fail every request over a name it doesn't kno
 run advisor is looked up again each turn, so after a `/logout` it's left out of
 the turn instead of failing it.
 
+## Model teams
+
+A model team pairs a **lead** model (which plans, delegates, and checks results)
+with a **worker** model (which runs delegated tasks by default). It is useful when
+you want a stronger model steering the session while a faster or cheaper model
+handles implementation and broad exploration:
+
+```text
+❯ /team add duo anthropic:claude-opus-5-5 openai:gpt-5.4
+Saved model team team:duo: anthropic:claude-opus-5-5 -> openai:gpt-5.4.
+❯ /model team:duo
+Team team:duo: anthropic:claude-opus-5-5 leads; workers run on openai:gpt-5.4. Continuing the current conversation.
+```
+
+- Pick a team anywhere you pick the session model: `/model team:NAME`, the
+  `/model` picker, `/team use NAME`, or `pcode -m team:NAME`.
+- The session runs on the lead model, and any `delegate_task` call for a worker
+  with no explicit `model` uses the team's worker model instead. Explicit worker
+  models still win, and side questions or nested workers are untouched.
+- Picking a plain model or a fallback chain clears the team. `/team off` drops
+  the team while staying on its lead model.
+- Each side can be a single model (`provider:model`, `provider@profile:model`,
+  `provider@*:model`) or a fallback chain (`chain:NAME`), but teams cannot nest.
+- Your default team is saved alongside `model` (and per profile), so new sessions
+  start on it. Existing sessions record their team's lead and worker, so `/resume`
+  and background hosts restore it even if the team is later edited or removed.
+- Switching to or from a team does not change the tool list or system prompt, so
+  the prompt cache prefix stays intact.
+- Teams cannot be used where a single model is required (`/btw`, `/advisor`,
+  `/subagents`, fallback chains, rate-limit backups, or `$MODEL` overrides).
+
 ## Claude Code provider
 
 A `claude:` model uses your Claude subscription through Claude Code's own login,

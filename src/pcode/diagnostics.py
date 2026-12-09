@@ -33,6 +33,19 @@ def stale_install() -> str | None:
     return f"pcode's source changed since this session started. {RESTART}" if changed else None
 
 
+def home_relative(path: Path) -> str:
+    """`path` written from `~` when it lives under the home directory.
+
+    Diagnostics paths sit deep in `~/.local/state`; the absolute form spends a
+    second wrapped line on the user's own home directory.
+    """
+    try:
+        relative = Path(path).relative_to(Path.home())
+    except ValueError:
+        return str(path)
+    return "~" if relative == Path(".") else f"~/{relative}"
+
+
 _TOKEN = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|"
     r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b"

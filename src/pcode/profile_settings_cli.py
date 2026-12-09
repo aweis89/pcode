@@ -200,9 +200,10 @@ def env_list(resolved: ResolvedProfile) -> int:
 
 
 def fallback_catalog(resolved: ResolvedProfile) -> int:
-    """Available models and `/chain`s for `resolved`, for Pcode.app's backup picker."""
+    """Available models, `/chain`s, and `/team`s for `resolved`, for Pcode.app's Settings."""
     from pcode.fallback_chains import list_chains
     from pcode.models import PROVIDERS, active_providers, latest_models, model_catalog
+    from pcode.teams import list_teams
 
     providers = active_providers(None)
     catalog = model_catalog(providers, None)
@@ -212,11 +213,16 @@ def fallback_catalog(resolved: ResolvedProfile) -> int:
     latest_set = set(latest)
     ordered = [*latest, *(m for m in catalog if m not in latest_set)]
     chains = [{"name": name, "members": members} for name, members in list_chains().items()]
+    teams = [
+        {"name": team.name, "lead": team.lead, "worker": team.worker}
+        for team in list_teams().values()
+    ]
     return _print(
         {
             "profile_id": resolved.profile.id,
             "profile_name": resolved.profile.name,
             "chains": chains,
+            "teams": teams,
             "models": ordered,
             "providers": dict(PROVIDERS),
         }
@@ -261,10 +267,21 @@ def run(resolved: ResolvedProfile, action: str, args: list[str]) -> int | None:
                 return 0
             case "fallback-catalog", []:
                 return fallback_catalog(resolved)
+            case "team-save", [name, lead, worker]:
+                from pcode.teams import save_team
+
+                save_team(name, lead, worker)
+                return 0
+            case "team-remove", [name]:
+                from pcode.teams import remove_team
+
+                if not remove_team(name):
+                    return _fail(f"No model team named {name}.")
+                return 0
     except ValueError as error:
         return _fail(str(error))
     except KeyboardInterrupt:
         return _fail("Cancelled.", 130)
-    if action.startswith(("mcp-", "env-", "fallback-")):
+    if action.startswith(("mcp-", "env-", "fallback-", "team-")):
         return _fail(f"Invalid arguments for {action}.", 2)
     return None

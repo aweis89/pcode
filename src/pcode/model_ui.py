@@ -18,9 +18,28 @@ def model_items(models: Iterable[str], current: str | None = None) -> list[PickI
     """
     from pcode.accounts import parse_model_spec
     from pcode.fallback_chains import is_chain_spec
+    from pcode.teams import is_team_spec, list_teams, parse_team_name
 
+    teams = None
     items = []
     for model in models:
+        if is_team_spec(model):
+            if teams is None:
+                teams = list_teams()
+            name = parse_team_name(model) or ""
+            team = teams.get(name)
+            detail = f"{team.lead} → {team.worker}" if team is not None else ""
+            extra = f"\n{team.lead} {team.worker}" if team is not None else ""
+            items.append(
+                PickItem(
+                    model,
+                    f"Team · {name}",
+                    detail=detail,
+                    marker="current" if model == current else "",
+                    search=f"{model}\nteam {name}{extra}",
+                )
+            )
+            continue
         if is_chain_spec(model):
             name = model.removeprefix("chain:")
             items.append(
@@ -59,10 +78,13 @@ def model_items(models: Iterable[str], current: str | None = None) -> list[PickI
 
 
 def custom_pattern() -> str:
-    """A typed `provider:model-id`, `provider@profile:model-id`, or `chain:name` row.
+    """A typed `provider:model-id`, `provider@profile:model-id`, `chain:name`, or `team:name` row.
 
     Any supported provider, not only configured ones: the key may be exported
     after launch, and infer_model reports a missing key clearly.
     """
     providers = "|".join(re.escape(provider) for provider in sorted(PROVIDERS))
-    return rf"(?:(?:{providers})(?:@(?:[A-Za-z0-9_-]+|\*))?:[A-Za-z0-9_.:/-]+|chain:[A-Za-z0-9_-]+)"
+    return (
+        rf"(?:(?:{providers})(?:@(?:[A-Za-z0-9_-]+|\*))?:[A-Za-z0-9_.:/-]+"
+        r"|(?:chain|team):[A-Za-z0-9_-]+)"
+    )

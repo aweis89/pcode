@@ -734,6 +734,35 @@ struct PCodeNativeSessionPaneContent: View {
         return pane.rateLimitFallbackFrom
     }
 
+    private var activeTeam: PCodeModelTeamInfo? {
+        if !session.state.model.isEmpty {
+            return session.state.team
+        }
+        return pane.team
+    }
+
+    static func modelPillTooltip(
+        model: String,
+        team: PCodeModelTeamInfo?,
+        rateLimitFallbackFrom: String,
+        interactive: Bool
+    ) -> String {
+        let isFallback = !rateLimitFallbackFrom.isEmpty
+        if let team {
+            if isFallback {
+                let base = "Team \(team.spec) (\(team.lead) → \(team.worker)), switched from \(rateLimitFallbackFrom) due to rate limit"
+                return interactive ? "\(base) — click to change model (⌘L / /model)" : base
+            }
+            let base = "Team \(team.spec): \(team.lead) → \(team.worker)"
+            return interactive ? "\(base) — click to change model (⌘L / /model)" : base
+        }
+        if isFallback {
+            let base = "Switched from \(rateLimitFallbackFrom) due to rate limit"
+            return interactive ? "\(base) — click to change model (⌘L / /model)" : base
+        }
+        return interactive ? "Switch model (⌘L / /model) — \(model)" : model
+    }
+
     private var activeEffort: String {
         !session.state.effort.isEmpty ? session.state.effort : pane.modelEffort
     }
@@ -1098,13 +1127,18 @@ struct PCodeNativeSessionPaneContent: View {
             if !modelParts.name.isEmpty {
                 let fallbackFrom = activeRateLimitFallbackFrom
                 let isRateLimitFallback = !fallbackFrom.isEmpty
+                let team = activeTeam
                 let modelLabel = HStack(spacing: 3.5) {
                     if isRateLimitFallback {
                         Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 8.5, weight: .semibold))
                             .foregroundStyle(Color.orange.opacity(0.9))
                     }
-                    if let provider = modelParts.provider {
+                    if team != nil {
+                        Image(systemName: "person.2")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary.opacity(0.75))
+                    } else if let provider = modelParts.provider {
                         Text(provider)
                             .font(.system(size: 10.5, weight: .regular))
                             .foregroundStyle(.secondary.opacity(0.65))
@@ -1117,6 +1151,16 @@ struct PCodeNativeSessionPaneContent: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .layoutPriority(1)
+                    if let team {
+                        Text("→")
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(.secondary.opacity(0.55))
+                        Text(team.shortWorker)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(.secondary.opacity(0.85))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     if interactive {
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 8, weight: .semibold))
@@ -1144,9 +1188,12 @@ struct PCodeNativeSessionPaneContent: View {
                 )
                 .contentShape(Capsule())
 
-                let modelHelp = isRateLimitFallback
-                    ? "Switched from \(fallbackFrom) due to rate limit — click to change model (⌘L / /model)"
-                    : "Switch model (⌘L / /model) — \(activeModel)"
+                let modelHelp = Self.modelPillTooltip(
+                    model: activeModel,
+                    team: team,
+                    rateLimitFallbackFrom: fallbackFrom,
+                    interactive: interactive
+                )
 
                 if interactive {
                     Button { session.openModelPicker() } label: { modelLabel }
@@ -1172,11 +1219,7 @@ struct PCodeNativeSessionPaneContent: View {
                         }
                 } else {
                     modelLabel
-                        .help(
-                            isRateLimitFallback
-                                ? "Switched from \(fallbackFrom) due to rate limit"
-                                : activeModel
-                        )
+                        .help(modelHelp)
                 }
             }
 
@@ -2972,6 +3015,7 @@ struct PCodeClosedSessionComposerTray: View {
 
                     if !modelParts.name.isEmpty {
                         let isRateLimitFallback = !seed.rateLimitFallbackFrom.isEmpty
+                        let team = seed.team
                         Button { onWake(.openModelPicker) } label: {
                             HStack(spacing: 3.5) {
                                 if isRateLimitFallback {
@@ -2979,7 +3023,11 @@ struct PCodeClosedSessionComposerTray: View {
                                         .font(.system(size: 8.5, weight: .semibold))
                                         .foregroundStyle(Color.orange.opacity(0.9))
                                 }
-                                if let provider = modelParts.provider {
+                                if team != nil {
+                                    Image(systemName: "person.2")
+                                        .font(.system(size: 9, weight: .medium))
+                                        .foregroundStyle(.secondary.opacity(0.75))
+                                } else if let provider = modelParts.provider {
                                     Text(provider)
                                         .font(.system(size: 10.5, weight: .regular))
                                         .foregroundStyle(.secondary.opacity(0.65))
@@ -2992,6 +3040,16 @@ struct PCodeClosedSessionComposerTray: View {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                     .layoutPriority(1)
+                                if let team {
+                                    Text("→")
+                                        .font(.system(size: 10, weight: .regular))
+                                        .foregroundStyle(.secondary.opacity(0.55))
+                                    Text(team.shortWorker)
+                                        .font(.system(size: 10.5, weight: .regular))
+                                        .foregroundStyle(.secondary.opacity(0.85))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.system(size: 8, weight: .semibold))
                                     .foregroundStyle(.secondary.opacity(0.5))
@@ -3019,9 +3077,12 @@ struct PCodeClosedSessionComposerTray: View {
                         }
                         .buttonStyle(.plain)
                         .help(
-                            isRateLimitFallback
-                                ? "Switched from \(seed.rateLimitFallbackFrom) due to rate limit — click to change model (⌘L / /model)"
-                                : "Switch model (⌘L / /model) — \(seed.model)"
+                            PCodeNativeSessionPaneContent.modelPillTooltip(
+                                model: seed.model,
+                                team: team,
+                                rateLimitFallbackFrom: seed.rateLimitFallbackFrom,
+                                interactive: true
+                            )
                         )
                     }
 

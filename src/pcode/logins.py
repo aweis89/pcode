@@ -250,19 +250,13 @@ class Logins:
         )
 
         try:
-            self.view.note(
-                "Signing in to Google Cloud with `gcloud auth application-default login`. "
-                f"Finish in the browser ({cancel})."
-            )
+            self.view.note(f"Signing in to Google Cloud in the browser ({cancel}).")
             await google_cloud_login(self.view.note)
             agent = getattr(self.controller.runtime, "agent", None)
             if agent is not None:
                 reset_google_cloud_credentials(agent.model)
             await self.controller.refresh_live_model_async(changed_provider="google-cloud")
-            self.view.note(
-                "Signed in to Google Cloud ADC. Next turn uses the new credentials; "
-                "pcode stores nothing."
-            )
+            self.view.note("Signed in to Google Cloud (credentials stay with gcloud).")
             return True
         except asyncio.CancelledError:
             self.view.note("Google Cloud sign-in cancelled.")

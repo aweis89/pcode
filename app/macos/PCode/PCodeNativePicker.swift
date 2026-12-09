@@ -221,12 +221,27 @@ struct PCodeNativePickerView: View {
     }
 
     /// A model row's name over its provider: `anthropic:claude-x` is "claude-x" over
-    /// "Anthropic"; a typed custom id says so.
+    /// "Anthropic", `team:duo` is "duo" over "Team · lead → worker"; a typed custom id says so.
     static func modelText(_ row: PCodePicker.Row) -> RowText {
         let parts = row.id.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return defaultText(row) }
-        let provider = PCodeNativeCommands.providerNames[parts[0]] ?? parts[0]
         let custom = row.marker == PCodePicker.customMarker
+        if parts[0] == "team" {
+            let subtitle: String
+            if custom {
+                subtitle = "Custom team"
+            } else if row.detail.isEmpty || row.detail == "Model team" {
+                subtitle = "Model team"
+            } else {
+                let compact = row.detail
+                    .components(separatedBy: " → ")
+                    .map(PCodeModelTeamInfo.shortModelName)
+                    .joined(separator: " → ")
+                subtitle = "Team · \(compact)"
+            }
+            return RowText(title: parts[1], subtitle: subtitle)
+        }
+        let provider = PCodeNativeCommands.providerNames[parts[0]] ?? parts[0]
         return RowText(title: parts[1], subtitle: custom ? "Custom model · \(provider)" : provider)
     }
 

@@ -76,12 +76,9 @@ struct PCodePlanStepList: View {
     /// which is narrower and has nothing else to show.
     var lineLimit = 1
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The rows' measured height; nil until laid out, when one line each is the estimate.
     @State private var contentHeight: CGFloat?
-
-    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
         let rows = PCodePlanProgress.rows(items)
@@ -89,32 +86,22 @@ struct PCodePlanStepList: View {
         let natural = contentHeight ?? CGFloat(rows.count) * PCodePlanProgress.sectionRowHeight
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                        stepRow(row.item, depth: row.depth)
-                            .id(Self.rowID(row.item, index: index))
-                    }
-                }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-                    let firstMeasure = contentHeight == nil
-                    contentHeight = newHeight
-                    if firstMeasure && newHeight > maxHeight {
-                        DispatchQueue.main.async {
-                            reveal(focusID, in: rows, with: proxy, animated: false)
+                PCodePlanStepRows(items: items, lineLimit: lineLimit)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                        let firstMeasure = contentHeight == nil
+                        contentHeight = newHeight
+                        if firstMeasure && newHeight > maxHeight {
+                            DispatchQueue.main.async {
+                                reveal(focusID, in: rows, with: proxy, animated: false)
+                            }
                         }
                     }
-                }
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: min(natural, maxHeight))
             .onAppear { reveal(focusID, in: rows, with: proxy, animated: false) }
             .onChange(of: focusID) { _, id in reveal(id, in: rows, with: proxy, animated: true) }
         }
-    }
-
-    /// Step ids come from the model; an empty or repeated one still needs its own row id.
-    private static func rowID(_ item: PCodePlanItem, index: Int) -> String {
-        item.id.isEmpty ? "row-\(index)" : item.id
     }
 
     private func reveal(
@@ -126,6 +113,34 @@ struct PCodePlanStepList: View {
         } else {
             proxy.scrollTo(id, anchor: .center)
         }
+    }
+}
+
+/// The plan's steps at their full height, one row each, tagged with their step id for a
+/// scroller around them. `PCodePlanStepList` is these in a capped scroller; a page that
+/// scrolls by itself (the Files tab's start page) shows them bare.
+struct PCodePlanStepRows: View {
+    let items: [PCodePlanItem]
+    /// Lines a step's text may take.
+    var lineLimit = 1
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        let rows = PCodePlanProgress.rows(items)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                stepRow(row.item, depth: row.depth)
+                    .id(Self.rowID(row.item, index: index))
+            }
+        }
+    }
+
+    /// Step ids come from the model; an empty or repeated one still needs its own row id.
+    private static func rowID(_ item: PCodePlanItem, index: Int) -> String {
+        item.id.isEmpty ? "row-\(index)" : item.id
     }
 
     private func stepRow(_ item: PCodePlanItem, depth: Int) -> some View {

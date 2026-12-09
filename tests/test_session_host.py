@@ -3432,6 +3432,7 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
             assert msg["args"][0] == {
                 "model": "anthropic:claude-sonnet",
                 "rate_limit_fallback_from": "claude:claude-opus-4-6",
+                "team": None,
                 "effort": "high",
                 "context": "12k/200k",
             }

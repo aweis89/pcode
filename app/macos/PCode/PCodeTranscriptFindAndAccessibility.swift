@@ -391,6 +391,7 @@ extension PCodeTranscriptDocumentView {
             case .info: return (.staticText, "Note", "System note", false)
             case .warning: return (.staticText, "Warning", "Warning", false)
             case .error: return (.staticText, "Error", "Error", false)
+            case .resolvedError: return (.staticText, "Error", "Resolved error", false)
             }
         case .status(let status):
             return (.staticText, "Status", PCodeStatusRowView.displayLabel(for: status), false)

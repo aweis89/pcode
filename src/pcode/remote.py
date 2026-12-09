@@ -204,6 +204,7 @@ COMPLETERS = frozenset(
         "model_list_completions",
         "model_command_completions",
         "chain_completions",
+        "team_completions",
         "accounts_completions",
         "login_completions",
         "advisor_completions",
@@ -246,6 +247,7 @@ class RemoteController:
     model_list_completions = SessionController.model_list_completions
     model_command_completions = SessionController.model_command_completions
     chain_completions = SessionController.chain_completions
+    team_completions = SessionController.team_completions
     accounts_completions = SessionController.accounts_completions
     login_completions = SessionController.login_completions
     advisor_completions = SessionController.advisor_completions
@@ -269,6 +271,7 @@ class RemoteController:
         self.state: dict = {}
         self.model: str | None = None
         self.rate_limit_fallback_from: str | None = None
+        self.team = None
         self.workspace = Path.cwd()
         self.session_dir: Path | None = None
         self.save_sessions = True
@@ -434,8 +437,11 @@ class RemoteController:
 
     def apply_state(self, state: dict) -> None:
         self.state = state
+        from pcode.teams import Team
+
         self.model = state.get("model")
         self.rate_limit_fallback_from = state.get("rate_limit_fallback_from") or None
+        self.team = Team.from_dict(state.get("team"))
         self.workspace = Path(state.get("workspace") or self.workspace)
         was_pending = self.startup_pending
         self.startup_pending = bool(state.get("startup_pending"))

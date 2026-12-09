@@ -28,7 +28,7 @@ from pcode.auth import LoginError
 LOGIN_TIMEOUT_SECONDS = 300.0
 RETRY = "/login google-cloud"
 GOOGLE_CLOUD_LOGIN_HINT = (
-    "Run `/login google-cloud` (or `gcloud auth application-default login`) to reauthenticate."
+    "Sign in again with `/login google-cloud` (or `gcloud auth application-default login`)."
 )
 ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]")
 REMOTE_VARIABLES = ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "NO_BROWSER")
@@ -243,13 +243,14 @@ async def google_cloud_login(
             assert process.stdout is not None
             async for raw in process.stdout:
                 line = ESCAPES.sub("", raw.decode("utf-8", "replace")).strip()
-                if not line:
-                    continue
-                if (
-                    line.startswith(("https://", "Your browser has been opened"))
-                    or "Credentials saved to file:" in line
-                    or "Quota project" in line
-                ):
+                # Only the sign-in link is worth showing, for when no browser
+                # opened, and gcloud's warnings (one that could not set the
+                # quota project explains later quota errors). The rest ("Your
+                # browser has been opened", where the credentials went) is
+                # noise once it works.
+                if line.startswith("https://"):
+                    notify(f"If the browser didn't open, sign in at {line}")
+                elif line.startswith("WARNING:"):
                     notify(line)
             code = await process.wait()
     except TimeoutError:

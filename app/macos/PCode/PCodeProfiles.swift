@@ -305,11 +305,148 @@ struct PCodeFallbackChainInfo: Decodable, Equatable, Identifiable, Sendable {
     var spec: String { "chain:\(name)" }
 }
 
-/// Models and `/chain`s available as rate-limit backups for a profile.
+/// One model team (a lead model plus a worker model) from `fallback-catalog`,
+/// `session_state`, `session.json`, or `<config_dir>/teams.json`.
+struct PCodeModelTeamInfo: Codable, Hashable, Equatable, Identifiable, Sendable {
+    let name: String
+    let lead: String
+    let worker: String
+
+    var id: String { name }
+    var spec: String { "team:\(name)" }
+
+    /// Short display form of a model spec: strips the `provider:` prefix unless
+    /// it starts with `chain:` (matching `src/pcode/app.py`'s toolbar).
+    static func shortModelName(_ spec: String) -> String {
+        if !spec.hasPrefix("chain:"), let colon = spec.firstIndex(of: ":") {
+            return String(spec[spec.index(after: colon)...])
+        }
+        return spec
+    }
+
+    /// Short display form of `worker` matching `src/pcode/app.py`'s toolbar.
+    var shortWorker: String {
+        Self.shortModelName(worker)
+    }
+
+    init(name: String, lead: String, worker: String) {
+        self.name = name
+        self.lead = lead
+        self.worker = worker
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, lead, worker
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let name = try container.decode(String.self, forKey: .name)
+        let lead = try container.decode(String.self, forKey: .lead)
+        let worker = try container.decode(String.self, forKey: .worker)
+        guard !name.isEmpty, !lead.isEmpty, !worker.isEmpty else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Model team name, lead, and worker must be non-empty."
+                )
+            )
+        }
+        self.name = name
+        self.lead = lead
+        self.worker = worker
+    }
+
+    /// Parse one team dictionary (`{"name", "lead", "worker"}`) from a
+    /// `JSONSerialization` payload (`session_state`, `session_metadata`, `ready`).
+    static func decode(_ raw: Any?) -> PCodeModelTeamInfo? {
+        guard let dict = raw as? [String: Any],
+              let name = dict["name"] as? String, !name.isEmpty,
+              let lead = dict["lead"] as? String, !lead.isEmpty,
+              let worker = dict["worker"] as? String, !worker.isEmpty
+        else { return nil }
+        return PCodeModelTeamInfo(name: name, lead: lead, worker: worker)
+    }
+
+    /// Parse a list of team dictionaries from a `JSONSerialization` payload,
+    /// skipping malformed entries.
+    static func decodeList(_ raw: Any?) -> [PCodeModelTeamInfo] {
+        guard let items = raw as? [Any] else { return [] }
+        return items.compactMap(decode)
+    }
+
+    /// Load configured teams from `<config_dir>/teams.json` if the file exists and
+    /// holds a `"teams"` object (`nil` when absent or unreadable; empty array when
+    /// present with no valid teams). Sorted by name; malformed entries are skipped.
+    static func loadTeamsFromDiskIfPresent(
+        configDir: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [PCodeModelTeamInfo]? {
+        let dir = configDir ?? PCodeProfileStore.defaultConfigDirURL(env: environment)
+        let url = dir.appendingPathComponent("teams.json")
+        guard let data = try? Data(contentsOf: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawTeams = root["teams"] as? [String: Any]
+        else { return nil }
+        var teams: [PCodeModelTeamInfo] = []
+        for (name, value) in rawTeams {
+            guard PCodeProfileStore.isValidTeamName(name),
+                  let entry = value as? [String: Any],
+                  let rawLead = entry["lead"] as? String,
+                  let rawWorker = entry["worker"] as? String
+            else { continue }
+            let lead = rawLead.trimmingCharacters(in: .whitespacesAndNewlines)
+            let worker = rawWorker.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard PCodeProfileStore.isValidFallbackSpec(lead),
+                  PCodeProfileStore.isValidFallbackSpec(worker)
+            else { continue }
+            teams.append(PCodeModelTeamInfo(name: name, lead: lead, worker: worker))
+        }
+        return teams.sorted { $0.name < $1.name }
+    }
+
+    /// Load configured teams from `<config_dir>/teams.json`, sorted by name,
+    /// skipping malformed entries.
+    static func loadTeamsFromDisk(
+        configDir: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [PCodeModelTeamInfo] {
+        loadTeamsFromDiskIfPresent(configDir: configDir, environment: environment) ?? []
+    }
+}
+
+/// Models and `/chain`s available as rate-limit backups for a profile, plus
+/// its model teams.
 struct PCodeFallbackCatalog: Decodable, Equatable, Sendable {
     let chains: [PCodeFallbackChainInfo]
     let models: [String]
     let providers: [String: String]
+    /// Absent from older `pcode` versions.
+    let teams: [PCodeModelTeamInfo]
+
+    init(
+        chains: [PCodeFallbackChainInfo],
+        models: [String],
+        providers: [String: String],
+        teams: [PCodeModelTeamInfo] = []
+    ) {
+        self.chains = chains
+        self.models = models
+        self.providers = providers
+        self.teams = teams
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case chains, models, providers, teams
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        chains = try container.decode([PCodeFallbackChainInfo].self, forKey: .chains)
+        models = try container.decode([String].self, forKey: .models)
+        providers = try container.decode([String: String].self, forKey: .providers)
+        teams = try container.decodeIfPresent([PCodeModelTeamInfo].self, forKey: .teams) ?? []
+    }
 }
 
 /// Output of one `pcode` CLI run.
@@ -381,6 +518,8 @@ final class PCodeProfileStore: ObservableObject {
     @Published private(set) var fallbackCatalogByProfile: [UUID: PCodeFallbackCatalog] = [:]
     @Published private(set) var loadingFallbackCatalogProfiles: Set<UUID> = []
     @Published private(set) var fallbackCatalogErrorByProfile: [UUID: String] = [:]
+    /// Last failed `team-save`/`team-remove` per profile (stderr of the CLI).
+    @Published private(set) var teamErrorByProfile: [UUID: String] = [:]
 
     var profiles: [PCodeProfile] { config.profiles }
 
@@ -1191,10 +1330,61 @@ final class PCodeProfileStore: ObservableObject {
             guard self.profile(id: profileID) != nil else { return }
             if output.status == 0, let catalog = Self.parseFallbackCatalogJSON(output.stdout) {
                 self.fallbackCatalogByProfile[profileID] = catalog
+                // Teams live globally in `<config_dir>/teams.json`, so keep other
+                // cached profiles' team lists in sync when any profile refreshes.
+                for (otherID, existing) in self.fallbackCatalogByProfile
+                    where otherID != profileID && existing.teams != catalog.teams {
+                    self.fallbackCatalogByProfile[otherID] = PCodeFallbackCatalog(
+                        chains: existing.chains,
+                        models: existing.models,
+                        providers: existing.providers,
+                        teams: catalog.teams
+                    )
+                }
             } else {
                 self.fallbackCatalogErrorByProfile[profileID] =
                     output.errorMessage ?? "Could not load available models."
             }
+        }
+    }
+
+    // MARK: - Model teams
+
+    /// Create or replace team `name` via `team-save`, then reload the catalog.
+    /// Returns the CLI's error message on failure. Pass `recordError: false`
+    /// when a sheet renders the returned error inline.
+    @discardableResult
+    func saveTeam(
+        name: String, lead: String, worker: String, profileID: UUID, recordError: Bool = true
+    ) -> Task<String?, Never> {
+        runTeamCommand(["team-save", name, lead, worker], profileID: profileID, recordError: recordError)
+    }
+
+    @discardableResult
+    func removeTeam(_ name: String, profileID: UUID) -> Task<String?, Never> {
+        runTeamCommand(["team-remove", name], profileID: profileID, recordError: true)
+    }
+
+    func clearTeamError(for profileID: UUID) {
+        teamErrorByProfile.removeValue(forKey: profileID)
+    }
+
+    private func runTeamCommand(
+        _ action: [String], profileID: UUID, recordError: Bool
+    ) -> Task<String?, Never> {
+        if recordError { clearTeamError(for: profileID) }
+        return Task { @MainActor [weak self] in
+            guard let self else { return nil }
+            let output = await self.runProfileCLI(action, profileID: profileID, serial: true)
+            let error = output.status == 0 ? nil : (output.errorMessage ?? "\(action[0]) failed.")
+            guard self.profile(id: profileID) != nil else { return error }
+            if let error {
+                if recordError { self.teamErrorByProfile[profileID] = error }
+            }
+            if error == nil || recordError {
+                await self.refreshFallbackCatalog(for: profileID).value
+            }
+            return error
         }
     }
 
@@ -1336,8 +1526,21 @@ final class PCodeProfileStore: ObservableObject {
         "ovhcloud", "sambanova", "snowflake", "together", "vercel", "vllm", "xai", "zai",
     ]
 
-    /// Valid rate-limit backup entry: `provider:model`, `provider@profile:model`,
-    /// `provider@*:model`, or `chain:NAME` (no whitespace, known provider).
+    /// Chain and team names: letters, digits, `_` or `-`, starting with a letter
+    /// or digit; at most 64 characters.
+    nonisolated static func isValidChainName(_ name: String) -> Bool {
+        name.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z"#, options: .regularExpression) != nil
+    }
+
+    /// Model team names follow the chain-name rule.
+    nonisolated static func isValidTeamName(_ name: String) -> Bool {
+        isValidChainName(name)
+    }
+
+    /// Valid rate-limit backup entry or team member: `provider:model`,
+    /// `provider@profile:model`, `provider@*:model`, or `chain:NAME` (no
+    /// whitespace, known provider). `team:NAME` is never valid here: teams can't
+    /// be backups or members of another team.
     nonisolated static func isValidFallbackSpec(
         _ raw: String,
         knownProviders: Set<String>? = nil
@@ -1345,9 +1548,9 @@ final class PCodeProfileStore: ObservableObject {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed == raw else { return false }
         guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return false }
+        if trimmed.hasPrefix("team:") { return false }
         if trimmed.hasPrefix("chain:") {
-            let name = String(trimmed.dropFirst("chain:".count))
-            return name.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z"#, options: .regularExpression) != nil
+            return isValidChainName(String(trimmed.dropFirst("chain:".count)))
         }
         guard let colon = trimmed.firstIndex(of: ":") else { return false }
         let head = String(trimmed[..<colon])
@@ -1402,6 +1605,11 @@ final class PCodeProfileStore: ObservableObject {
         let label = catalog?.providers[provider] ?? fallbackProviderLabels[provider] ?? provider
         let subtitle = account.map { "\(label) (@\($0))" } ?? label
         return (model, subtitle, false)
+    }
+
+    /// A team row: `team:NAME` over `lead → worker`.
+    nonisolated static func formatTeamDisplay(_ team: PCodeModelTeamInfo) -> (title: String, subtitle: String) {
+        (team.spec, "\(team.lead) → \(team.worker)")
     }
 
     /// MCP server names: a letter, then letters, digits, `_` or `-`; at most 32 characters.

@@ -47,17 +47,21 @@ extension PCodeNativeCommands {
     ]
 
     /// The providers a locally built model picker accepts custom ids for: each
-    /// `provider:` prefix in `models`, in order, plus `chain`.
-    static func modelProviders(_ models: [String]) -> [String] {
+    /// `provider:` prefix in `models`, in order, plus `team` (when `includeTeams`) and `chain`.
+    static func modelProviders(_ models: [String], includeTeams: Bool = true) -> [String] {
         var providers: [String] = []
         var seen: Set<String> = []
         for entry in models {
             if let colon = entry.firstIndex(of: ":") {
                 let prefix = String(entry[..<colon])
+                if !includeTeams && prefix == "team" { continue }
                 if !prefix.isEmpty, seen.insert(prefix).inserted {
                     providers.append(prefix)
                 }
             }
+        }
+        if includeTeams, seen.insert("team").inserted {
+            providers.append("team")
         }
         if seen.insert("chain").inserted {
             providers.append("chain")
@@ -66,13 +70,29 @@ extension PCodeNativeCommands {
     }
 
     /// The model picker, as `pcode.model_ui` builds it: one row per model labelled
-    /// `Provider · model`, matched by id or by provider and model name, the current
-    /// one marked, and a typed `provider:model-id` offered as a row of its own.
-    static func modelList(_ models: [String], providers: [String], current: String?) -> [String: Any] {
+    /// `Provider · model` (or `Team · name` with `lead → worker` detail for teams),
+    /// matched by id or by provider and model name, the current one marked, and a
+    /// typed `provider:model-id` offered as a row of its own.
+    static func modelList(
+        _ models: [String], providers: [String], current: String?,
+        teams: [PCodeModelTeamInfo] = []
+    ) -> [String: Any] {
+        let teamsByName = Dictionary(teams.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         let items = models.map { model -> [String: Any] in
             let parts = model.split(separator: ":", maxSplits: 1).map(String.init)
             let provider = parts.first ?? model
             let name = parts.count > 1 ? parts[1] : ""
+            if provider == "team" {
+                let team = teamsByName[name]
+                let detail = team.map { "\($0.lead) → \($0.worker)" } ?? "Model team"
+                let search = [model, "team \(name)", team?.lead ?? "", team?.worker ?? ""].filter { !$0.isEmpty }
+                return pickItem(
+                    id: model,
+                    label: "Team · \(name)",
+                    detail: detail,
+                    marker: model == current ? "current" : "",
+                    search: search)
+            }
             let shown = providerNames[provider] ?? provider
             return pickItem(
                 id: model, label: "\(shown) · \(name)", marker: model == current ? "current" : "",
@@ -236,15 +256,20 @@ extension PCodeNativeCommands {
 
     /// Rows from what the client already mirrors, shown until `session_overview` answers.
     static func sessionRows(state: PCodeHostClientState, hostID: String?) -> [InfoRow] {
-        let rows: [(String, String)] = [
+        var rows: [(String, String)] = [
             ("Model", state.model),
+        ]
+        if let team = state.team {
+            rows.append(("Team", "\(team.spec): \(team.lead) → \(team.worker)"))
+        }
+        rows.append(contentsOf: [
             ("Effort", state.effort),
             ("Context", state.context),
             ("Session", state.sessionID),
             ("Title", state.sessionTitle),
             ("Workspace", state.workspace),
             ("Thinking", state.thinkingMode),
-        ]
+        ])
         return hostRows(hostID: hostID) + rows.filter { !$0.1.isEmpty }.map { InfoRow(label: $0.0, value: $0.1) }
     }
 

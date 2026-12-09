@@ -607,6 +607,8 @@ struct PCodeHostClientState: Equatable {
     // session_state
     var model = ""
     var rateLimitFallbackFrom = ""
+    var team: PCodeModelTeamInfo? = nil
+    var teams: [PCodeModelTeamInfo] = []
     var effort = ""
     var context = ""
     var workspace = ""
@@ -650,6 +652,10 @@ struct PCodeHostClientState: Equatable {
     mutating func applySession(_ state: [String: Any]) {
         model = (state["model"] as? String) ?? ""
         rateLimitFallbackFrom = (state["rate_limit_fallback_from"] as? String) ?? ""
+        team = PCodeModelTeamInfo.decode(state["team"])
+        if state.keys.contains("teams") {
+            teams = PCodeModelTeamInfo.decodeList(state["teams"])
+        }
         effort = (state["effort"] as? String) ?? ""
         context = ((state["context"] as? String) ?? "")
             .trimmingCharacters(in: .whitespaces)

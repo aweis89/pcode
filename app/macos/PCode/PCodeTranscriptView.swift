@@ -1118,6 +1118,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var smoothGlide = PCodeSmoothScrollGlide()
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
     private var streamingTurnCounter: Int = 0
+    /// The last row of a failed turn whose status badge its error note replaced, with the
+    /// spacing it had before taking the turn's closing gap (`upsertNote`).
+    private var failedTurnTail: (id: String, spacingAfter: CGFloat)?
+    /// The gap that closes a turn that ended without an answer.
+    static let turnEndSpacing: CGFloat = 22
     /// What the user had seen when this session was opened unread (`showNewDivider`).
     private var newDividerPosition: PCodeNewDivider.Position?
     /// The first new raw row, resolved from `newDividerPosition` for the rows loaded now.
@@ -1622,6 +1627,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         rowPeek.cancel()
         notifySearchContentWillChange()
         lastTurnAnswer = nil
+        failedTurnTail = nil
         expandedGroupIDs.removeAll(keepingCapacity: false)
         expandedNoteIDs.removeAll(keepingCapacity: false)
         absorbPulseByGroupID.removeAll(keepingCapacity: false)
@@ -3440,6 +3446,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
+        failedTurnTail = nil
         let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
         let resolvedLabel = !label.isEmpty
             ? label
@@ -3470,6 +3477,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
+        failedTurnTail = nil
         let item = PCodeTranscriptItem(
             id: "stream-turn-\(streamingTurnCounter)-continuation",
             payload: .continuation(kind),
@@ -3891,6 +3899,49 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         upsertItem(item, reveal: true)
     }
 
+    /// Change one displayed row's trailing gap in place. A bottom row with no raw item of its
+    /// own (a group) keeps the gap on the last raw item, so regrouping doesn't lose it.
+    private func setSpacingAfter(_ spacing: CGFloat, ofItemID id: String) {
+        guard let index = itemIndexByID[id] else { return }
+        let isBottom = index == items.count - 1
+        if let rawIdx = rawItemIndexByID[id] ?? (isBottom ? rawItems.indices.last : nil) {
+            rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(spacing)
+        }
+        items[index] = items[index].withSpacingAfter(spacing)
+        layoutEngine.updateSpacingAfter(at: index, spacingAfter: spacing)
+        mountViews(in: pcodeClipViewportRect)
+    }
+
+    /// Add a pcode note. Notes that follow a failed turn straight away (a sign-in, its link,
+    /// its outcome) are part of that turn's story, so they join its block: the turn's closing
+    /// gap moves below the newest note instead of splitting the block in two. Only the bottom
+    /// row changes, so nothing above it moves.
+    func upsertNote(_ item: PCodeTranscriptItem, reveal: Bool) {
+        guard let tail = failedTurnTail,
+              items.last?.id == tail.id,
+              itemIndexByID[item.id] == nil
+        else {
+            upsertItem(item, reveal: reveal)
+            return
+        }
+        setSpacingAfter(tail.spacingAfter, ofItemID: tail.id)
+        failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
+        upsertItem(item.withSpacingAfter(Self.turnEndSpacing), reveal: reveal)
+    }
+
+    /// Calm the error notes of a failure a later retry got past (an expired sign-in, once
+    /// signed in again and retried): still there to read, no longer shouting. Only the colour
+    /// changes, never the text or font, so the rows keep their height and the answer below
+    /// them stays put.
+    func markErrorNotesResolved(_ ids: [String]) {
+        for id in ids {
+            guard let rawIdx = rawItemIndexByID[id],
+                  case .note(let text, .error) = rawItems[rawIdx].payload
+            else { continue }
+            upsertItem(rawItems[rawIdx].withPayload(.note(text: text, tone: .resolvedError)), reveal: false)
+        }
+    }
+
     /// Finalize the current streaming turn with its terminal status.
     func finishStreamingTurn(
         status: PCodePeekTurn.Status,
@@ -3909,13 +3960,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     payload: .status(status),
                     spacingAfter: 22)
                 upsertItem(item, reveal: reveal)
-            } else if let lastIdx = items.indices.last {
-                if let lastRawIdx = rawItemIndexByID[items[lastIdx].id] ?? rawItems.indices.last {
-                    rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(22)
-                }
-                items[lastIdx] = items[lastIdx].withSpacingAfter(22)
-                layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 22)
-                mountViews(in: pcodeClipViewportRect)
+            } else if let last = items.last {
+                failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
+                setSpacingAfter(Self.turnEndSpacing, ofItemID: last.id)
             }
         } else {
             if let answer,
@@ -6670,6 +6717,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 if case .narration(let note) = items[idx].payload, !note.isExpanded {
                     return fullPlainTextForNarration(id: items[idx].id, note: note)
                 }
+                // A whole note copies as written, so a shortened sign-in link copies whole.
+                if case .note(let text, _) = items[idx].payload {
+                    return text
+                }
                 return nil
             })
             .replacingOccurrences(of: "\u{2028}", with: "\n")
@@ -7029,8 +7080,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 : PCodeDiffCardView.summaryLine(for: payload)
         case .thinking(let thinking):
             return cachedThinkingAttributedString(for: item.id, thinking: thinking).string
-        case .note(let text, _):
-            return text
+        case .note(let text, let tone):
+            return cachedNoteAttributedString(for: item.id, text: text, tone: tone).string
         case .status(let status):
             return cachedStatusAttributedString(for: item.id, status: status).string
         case .continuation(let kind):

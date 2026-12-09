@@ -288,7 +288,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         documentView.paceMode = paceMode
         resetSessionState(sessionID: normalizedSession ?? "")
         if wasAttachedToPrevious {
-            onHostEvent?(.sessionMetadata(model: "", effort: "", context: "", rateLimitFallbackFrom: ""))
+            onHostEvent?(.sessionMetadata(model: "", effort: "", context: "", rateLimitFallbackFrom: "", team: nil))
             onHostEvent?(.sessionContext(PCodeSessionContext()))
         }
         connectionState = initialRelaunchAttempt > 0
@@ -638,12 +638,13 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     self.shownHistory = welcome.history
                 }
                 if !welcome.model.isEmpty || !welcome.effort.isEmpty || !welcome.context.isEmpty
-                    || !welcome.rateLimitFallbackFrom.isEmpty {
+                    || !welcome.rateLimitFallbackFrom.isEmpty || welcome.team != nil {
                     self.onHostEvent?(.sessionMetadata(
                         model: welcome.model,
                         effort: welcome.effort,
                         context: welcome.context,
-                        rateLimitFallbackFrom: welcome.rateLimitFallbackFrom))
+                        rateLimitFallbackFrom: welcome.rateLimitFallbackFrom,
+                        team: welcome.team))
                 }
                 if !welcome.sessionContext.isEmpty {
                     self.onHostEvent?(.sessionContext(welcome.sessionContext))

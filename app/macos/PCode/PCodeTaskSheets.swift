@@ -858,7 +858,8 @@ struct PCodeTaskModelPill: View {
         .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
-            defaultModel = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath).model
+            let seed = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath)
+            defaultModel = seed.team?.spec ?? seed.model
         }
         .onDisappear { picker?.cancel() }
     }
@@ -877,7 +878,14 @@ struct PCodeTaskModelPill: View {
         // The click that closed the popover also lands here: don't reopen it.
         guard Date().timeIntervalSince(dismissedAt) > 0.3 else { return }
         onOpen()
-        var models = PCodeCatalogStore().load(workspace: projectPath)?.models ?? []
+        let snapshot = PCodeCatalogStore().load(workspace: projectPath)
+        var models = snapshot?.models ?? []
+        let teams = PCodeModelTeamInfo.loadTeamsFromDiskIfPresent() ?? snapshot?.teams ?? []
+        models.removeAll { $0.hasPrefix("team:") }
+        let teamSpecs = teams.map(\.spec)
+        if !teamSpecs.isEmpty {
+            models.insert(contentsOf: teamSpecs, at: 0)
+        }
         let current = shown.isEmpty ? nil : shown
         if let current, !models.contains(current) {
             models.insert(current, at: 0)
@@ -887,7 +895,7 @@ struct PCodeTaskModelPill: View {
             if picker === next { picker = nil }
         }
         let list = PCodeNativeCommands.modelList(
-            models, providers: PCodeNativeCommands.modelProviders(models), current: current)
+            models, providers: PCodeNativeCommands.modelProviders(models), current: current, teams: teams)
         next.showLocal(list) { id, _ in
             guard let id, !id.isEmpty else { return }
             // Re-picking the default keeps following it rather than pinning today's value.
@@ -1016,9 +1024,16 @@ struct PCodeTaskEffortPill: View {
     }
 
     private static func resolve(model: String, projectPath: String) -> (model: String, inherited: String) {
-        let resolved = model.isEmpty
+        let raw = model.isEmpty
             ? PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath).model
             : model
+        let resolved: String
+        if raw.hasPrefix("team:") {
+            let name = String(raw.dropFirst("team:".count))
+            resolved = PCodeModelTeamInfo.loadTeamsFromDisk().first { $0.name == name }?.lead ?? raw
+        } else {
+            resolved = raw
+        }
         let saved = PCodeSessionSeed.effort(forModel: resolved, workspace: projectPath, projectPath: projectPath)
         return (resolved, PCodeTask.efforts.contains(saved) ? saved : "default")
     }

@@ -258,6 +258,16 @@ class PreviewApp:
             if saved_session is not None and saved_session.info.model == model
             else None
         )
+        if (
+            saved_session is not None
+            and saved_session.info.model == model
+            and saved_session.info.team
+        ):
+            from pcode.teams import Team
+
+            self.controller.team = Team.from_dict(saved_session.info.team)
+        else:
+            self.controller.team = None
         self.initial_prompt = initial_prompt
         # Consumed by the first saved session so it shares its ID with the
         # worktree created for it; later `/new` sessions get their own.
@@ -659,6 +669,7 @@ class PreviewApp:
     runtime = _controller_attribute("runtime")
     model = _controller_attribute("model")
     rate_limit_fallback_from = _controller_attribute("rate_limit_fallback_from")
+    team = _controller_attribute("team")
     workspace = _controller_attribute("workspace")
     session_dir = _controller_attribute("session_dir")
     save_sessions = _controller_attribute("save_sessions")
@@ -3529,6 +3540,11 @@ class PreviewApp:
         width = get_app().output.get_size().columns
         location = plain(location_label(self.workspace, self.branch), limit=None)
         model = self.model if self.model else "preview"
+        if self.model and self.team is not None:
+            worker = self.team.worker
+            if ":" in worker and not worker.startswith("chain:"):
+                worker = worker.partition(":")[2]
+            model = f"{self.model} → {worker}"
         if self.model and (effort := self.current_effort()) != "n/a":
             model += f" ({effort})"
         # Read left to right and cut from the right: the path leads, then send
@@ -4351,7 +4367,11 @@ class PreviewApp:
                 )
                 saved = getattr(self.runtime, "session", None)
                 if saved is not None:
-                    self.transcript.note(f"Session and diagnostics: {saved.directory}")
+                    from pcode.diagnostics import home_relative
+
+                    self.transcript.note(
+                        f"Session and diagnostics: {home_relative(saved.directory)}"
+                    )
                 return False
         reply.settle()
         self.controller.report_finished_jobs()
@@ -5096,7 +5116,9 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 and _wt.main_checkout(workspace) is not None
             ):
                 worktree_arg = True
-        model = saved_model or args.model or load_preferences().get("model")
+        from pcode.preferences import default_startup_model
+
+        model = saved_model or args.model or default_startup_model(load_preferences())
         try:
             spawn_kwargs = {
                 "identity": app_host_id(),
@@ -5400,8 +5422,9 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     from pcode.dock import editor_only_requested
 
     launch_workspace = args.workspace or Path.cwd()
+    launch_prefs = load_preferences(workspace=launch_workspace)
     has_model = bool(
-        args.model or args.resume or load_preferences(workspace=launch_workspace).get("model")
+        args.model or args.resume or launch_prefs.get("model") or launch_prefs.get("team")
     )
     hosted = (
         args.attach is not None
@@ -5475,9 +5498,11 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
         set_project_root(workspace)
         apply_profile_env(workspace)
+        from pcode.preferences import default_startup_model
+
         # A task's own model beats the saved default, so that fallback waits for the claim.
         if not args.resume and not args.model and not args.task:
-            args.model = load_preferences().get("model")
+            args.model = default_startup_model(load_preferences())
         if rejected := rejected_project_keys():
             print(
                 f"pcode: ignoring user-only settings in .pcode/preferences.json: "
@@ -5501,7 +5526,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             if not args.prompt:
                 args.prompt = claimed_task.prompt_text()
             if not args.model:
-                args.model = claimed_task.model or load_preferences().get("model")
+                args.model = claimed_task.model or default_startup_model(load_preferences())
             if (
                 worktree_arg is None
                 and not args.no_worktree

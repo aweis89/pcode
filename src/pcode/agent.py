@@ -910,7 +910,11 @@ def side_model(name: str, effort: str = "", session=None) -> SideModel:
     belong to another model or provider.
     """
     from pcode.models import has_provider, qualify_model
+    from pcode.teams import refuse_team
 
+    # Every single-model choice comes through here: /btw, `$MODEL`, workers,
+    # subagent_models, a local advisor.
+    refuse_team(name)
     name = qualify_model(name, session)
     try:
         return _side_model(name, effort)

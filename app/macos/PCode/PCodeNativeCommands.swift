@@ -340,7 +340,8 @@ enum PCodeNativeCommands {
     /// Returns the picker so the caller can `cancel()` it if the pane closes first.
     @discardableResult
     static func chooseModel(
-        values: [String], providers: [String], current: String?, context: Context,
+        values: [String], providers: [String], current: String?,
+        teams: [PCodeModelTeamInfo] = [], context: Context,
         completion: @escaping (String?) -> Void
     ) -> PCodePicker {
         let picker = PCodePicker()
@@ -352,7 +353,7 @@ enum PCodeNativeCommands {
         }
         // A pick calls `onPick` then `onClosed`; a cancel only `onClosed`.
         picker.onClosed = { finish(nil) }
-        picker.showLocal(modelList(values, providers: providers, current: current)) { id, _ in finish(id) }
+        picker.showLocal(modelList(values, providers: providers, current: current, teams: teams)) { id, _ in finish(id) }
         // A list the picker couldn't read would leave nothing to cancel: answer now.
         guard picker.payload != nil else {
             finish(nil)

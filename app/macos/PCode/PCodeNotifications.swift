@@ -822,8 +822,9 @@ struct PCodeSessionAttentionBanner: View {
     }
 }
 
-/// Wrapping flow layout for one-click suggested answer chips so every option stays visible.
-private struct PCodeChipFlowLayout: Layout {
+/// Wrapping flow layout for chips, so every one stays visible: the one-click suggested
+/// answers here, and the names on the Files tab's start page.
+struct PCodeChipFlowLayout: Layout {
     var spacing: CGFloat = 6
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

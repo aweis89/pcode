@@ -643,7 +643,342 @@ struct PCodeSessionSeedTests {
 
         controller.dismiss(restoreFocus: false)
         #expect(emissions == 4)
+        #expect(controller.target == nil)
         #expect(mirror.target == nil)
         #expect(!mirror.isPeeked(taskID: "t-1", projectPath: "/tmp/proj"))
+    }
+
+    // MARK: - Model teams: SessionInfo, LoadCache, Seed, Composer & Pane
+
+    @Test func sessionInfoAndLoadCachePersistTeam() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessionsRoot = root.appendingPathComponent("sessions", isDirectory: true)
+        let indexURL = root.appendingPathComponent("session-index.json")
+        let duo = PCodeModelTeamInfo(
+            name: "duo",
+            lead: "claude:claude-opus-4-6",
+            worker: "openai-codex:gpt-5.4"
+        )
+
+        try writeJSON([
+            "id": "sess-team",
+            "workspace": "/tmp/demo",
+            "updated": "2026-12-01T10:00:00Z",
+            "turns": 3,
+            "model": "claude:claude-opus-4-6",
+            "team": [
+                "name": "duo",
+                "lead": "claude:claude-opus-4-6",
+                "worker": "openai-codex:gpt-5.4",
+            ],
+        ], to: sessionsRoot.appendingPathComponent("sess-team/session.json"))
+
+        let first = PCodeSessionInfo.LoadCache(indexURL: indexURL, persistingFor: sessionsRoot)
+        let loaded1 = first.infos(root: sessionsRoot)
+        first.flush()
+        #expect(loaded1.count == 1)
+        #expect(loaded1[0].team == duo)
+
+        let second = PCodeSessionInfo.LoadCache(indexURL: indexURL, persistingFor: sessionsRoot)
+        let loaded2 = second.infos(root: sessionsRoot)
+        #expect(second.decodes == 0)
+        #expect(loaded2.count == 1)
+        #expect(loaded2[0].team == duo)
+
+        // Malformed team in session.json degrades gracefully to nil instead of failing decode.
+        let malformed = try decodeSessionInfo([
+            "id": "sess-bad-team",
+            "workspace": "/tmp/demo",
+            "updated": "2026-12-01T10:00:00Z",
+            "turns": 1,
+            "team": ["name": "", "lead": "claude:a", "worker": "openai:b"],
+        ])
+        #expect(malformed.team == nil)
+    }
+
+    @Test func seedResolvesTeamFromSavedInfoAndLayeredPreferences() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cfg = root.appendingPathComponent("config", isDirectory: true)
+        let workspace = root.appendingPathComponent("repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+
+        let workProfileID = UUID()
+        try writeJSON([
+            "profiles": [
+                ["id": PCodeProfile.defaultID.uuidString, "name": "Default", "directories": []],
+                ["id": workProfileID.uuidString, "name": "Work", "directories": [workspace.path]],
+            ],
+            "project_overrides": [String: String](),
+        ], to: cfg.appendingPathComponent("profiles.json"))
+
+        try writeJSON([
+            "version": 1,
+            "teams": [
+                "duo": [
+                    "lead": "claude:claude-opus-4-6",
+                    "worker": "openai-codex:gpt-5.4",
+                ],
+                "fast": [
+                    "lead": "openai:gpt-5",
+                    "worker": "chain:cheap",
+                ],
+            ],
+        ], to: cfg.appendingPathComponent("teams.json"))
+
+        try writeJSON([
+            "model": "claude:claude-opus-4-6",
+            "team": "duo",
+            "model_efforts": [
+                "claude:claude-opus-4-6": "high",
+                "openai:gpt-5": "xhigh",
+            ],
+        ], to: cfg.appendingPathComponent("preferences.json"))
+
+        // Profile clears team with null -> fresh session has no team.
+        try writeJSON([
+            "model": "openai:gpt-5",
+            "team": NSNull(),
+        ], to: cfg.appendingPathComponent("profiles/\(workProfileID.uuidString.lowercased())/preferences.json"))
+
+        // Project sets team "fast" -> trusted-project-only!
+        try writeJSON([
+            "model": "openai:gpt-5",
+            "team": "fast",
+        ], to: workspace.appendingPathComponent(".pcode/preferences.json"))
+
+        let untrusted = PCodeSessionSeed.load(
+            directory: workspace.path,
+            projectPath: workspace.path,
+            info: nil,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { _ in false }
+        )
+        #expect(untrusted.model == "openai:gpt-5")
+        #expect(untrusted.team == nil)
+        #expect(untrusted.effort == "xhigh")
+
+        let trusted = PCodeSessionSeed.load(
+            directory: workspace.path,
+            projectPath: workspace.path,
+            info: nil,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { _ in true }
+        )
+        #expect(trusted.model == "openai:gpt-5")
+        #expect(trusted.team == PCodeModelTeamInfo(name: "fast", lead: "openai:gpt-5", worker: "chain:cheap"))
+        #expect(trusted.effort == "xhigh")
+
+        // A trusted project that overrides only `model` drops any lower-layer `team`.
+        try writeJSON([
+            "model": "claude:claude-opus-4-6",
+            "team": "duo",
+        ], to: cfg.appendingPathComponent("preferences.json"))
+        let plainModelRepo = root.appendingPathComponent("plain-model-repo", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: plainModelRepo.appendingPathComponent(".pcode", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try writeJSON(
+            ["model": "openai:gpt-5.4"],
+            to: plainModelRepo.appendingPathComponent(".pcode/preferences.json")
+        )
+        let projectPlain = PCodeSessionSeed.load(
+            directory: plainModelRepo.path,
+            projectPath: plainModelRepo.path,
+            info: nil,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { _ in true }
+        )
+        #expect(projectPlain.model == "openai:gpt-5.4")
+        #expect(projectPlain.team == nil)
+
+        // Default profile with only "team" set (no "model") expands to team.lead and computes lead effort.
+        let otherRepo = root.appendingPathComponent("other", isDirectory: true)
+        try FileManager.default.createDirectory(at: otherRepo, withIntermediateDirectories: true)
+        try writeJSON([
+            "team": "duo",
+            "model_efforts": ["claude:claude-opus-4-6": "high"],
+        ], to: cfg.appendingPathComponent("preferences.json"))
+        let teamOnly = PCodeSessionSeed.load(
+            directory: otherRepo.path,
+            projectPath: otherRepo.path,
+            info: nil,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { _ in false }
+        )
+        #expect(teamOnly.model == "claude:claude-opus-4-6")
+        #expect(teamOnly.team == PCodeModelTeamInfo(name: "duo", lead: "claude:claude-opus-4-6", worker: "openai-codex:gpt-5.4"))
+        #expect(teamOnly.effort == "high")
+
+        // Resumed session keeps its recorded team, or nil if it ran on a plain model.
+        let resumedWithTeam = try decodeSessionInfo([
+            "id": "s-team",
+            "workspace": otherRepo.path,
+            "updated": "2026-12-01T00:00:00Z",
+            "turns": 2,
+            "model": "openai:gpt-5",
+            "team": ["name": "fast", "lead": "openai:gpt-5", "worker": "chain:cheap"],
+        ])
+        let seedResumed = PCodeSessionSeed.load(
+            directory: otherRepo.path,
+            projectPath: otherRepo.path,
+            info: resumedWithTeam,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { _ in false }
+        )
+        #expect(seedResumed.model == "openai:gpt-5")
+        #expect(seedResumed.team == PCodeModelTeamInfo(name: "fast", lead: "openai:gpt-5", worker: "chain:cheap"))
+
+        let resumedPlain = try decodeSessionInfo([
+            "id": "s-plain",
+            "workspace": otherRepo.path,
+            "updated": "2026-12-01T00:00:00Z",
+            "turns": 2,
+            "model": "claude:claude-opus-4-6",
+        ])
+        let seedPlain = PCodeSessionSeed.load(
+            directory: otherRepo.path,
+            projectPath: otherRepo.path,
+            info: resumedPlain,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { _ in false }
+        )
+        #expect(seedPlain.model == "claude:claude-opus-4-6")
+        #expect(seedPlain.team == nil)
+    }
+
+    @Test @MainActor func composerHandlesTeamSelectionDiskSyncAndConductorExclusion() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let duo = PCodeModelTeamInfo(
+            name: "duo",
+            lead: "claude:claude-opus-4-6",
+            worker: "openai-codex:gpt-5.4"
+        )
+        let fast = PCodeModelTeamInfo(
+            name: "fast",
+            lead: "openai:gpt-5",
+            worker: "chain:cheap"
+        )
+        let store = PCodeCatalogStore(directory: dir.appendingPathComponent("catalog"))
+        store.save(
+            PCodeCommandCatalog.Snapshot(
+                models: ["team:stale", "chain:cheap", "claude:claude-opus-4-6", "openai:gpt-5"],
+                teams: [duo]
+            ),
+            workspace: dir.path
+        )
+
+        var diskTeams: [PCodeModelTeamInfo]? = [duo, fast]
+        let seed = PCodeSessionSeed(
+            model: "claude:claude-opus-4-6",
+            team: duo,
+            effort: "high"
+        )
+        let session = PCodeComposerSession(
+            directory: dir.path,
+            resumeSessionID: "sess-team",
+            launchHostID: "deadbeef",
+            seed: seed,
+            catalogStore: store,
+            history: PCodePromptHistory(drafts: nil),
+            loadDiskTeams: { diskTeams }
+        )
+        defer { session.stop() }
+        let pane = PCodeSessionPane(
+            composer: session,
+            directory: dir.path,
+            projectPath: dir.path,
+            sessionID: "sess-team"
+        )
+
+        #expect(session.state.team == duo)
+        #expect(pane.team == duo)
+        // Disk teams replace stale catalog teams and lead ahead of chains & models.
+        #expect(session.cachedTeams() == [duo, fast])
+        #expect(session.cachedModelChoices() == [
+            "team:duo", "team:fast", "chain:cheap", "claude:claude-opus-4-6", "openai:gpt-5",
+        ])
+
+        // Startup-pending session_state without team preserves seeded team when model matches.
+        session.receive("session_state", [[
+            "model": "claude:claude-opus-4-6",
+            "team": NSNull(),
+            "effort": "default",
+            "startup_pending": true,
+            "commands": [],
+            "models": [],
+        ]], [:])
+        #expect(session.state.team == duo)
+        #expect(pane.team == duo)
+
+        // Switching from `team:duo` back to its own lead model is NOT a no-op!
+        session.selectModel("claude:claude-opus-4-6")
+        #expect(session.state.model == "claude:claude-opus-4-6")
+        #expect(session.state.team == nil)
+        #expect(session.pendingModel == "claude:claude-opus-4-6")
+        #expect(pane.team == nil)
+
+        // Picking `team:fast` sets lead model and team optimistically and queues `/model team:fast`.
+        session.selectModel("team:fast")
+        #expect(session.state.model == "openai:gpt-5")
+        #expect(session.state.team == fast)
+        #expect(session.pendingModel == "team:fast")
+        #expect(pane.team == fast)
+
+        // Deleting all teams on disk (`[]`) immediately drops teams from cachedTeams,
+        // while keeping the active team row visible if still selected.
+        diskTeams = []
+        #expect(session.cachedTeams().isEmpty)
+        #expect(session.cachedModelChoices().first == "team:fast")
+        #expect(!session.cachedModelChoices().contains("team:duo"))
+
+        // Absent disk file (`nil`) falls back to catalog snapshot teams.
+        diskTeams = nil
+        #expect(session.cachedTeams() == [duo])
+
+        // Conductor ignores seeded teams and excludes `team:` from choices and selection.
+        let conductor = PCodeComposerSession(
+            directory: dir.path,
+            resumeSessionID: nil,
+            launchHostID: "cafebabe",
+            seed: seed,
+            catalogStore: store,
+            history: PCodePromptHistory(drafts: nil),
+            isConductor: true,
+            loadDiskTeams: { [duo, fast] }
+        )
+        defer { conductor.stop() }
+        #expect(conductor.state.team == nil)
+        #expect(!conductor.cachedModelChoices().contains { $0.hasPrefix("team:") })
+        conductor.selectModel("team:fast")
+        #expect(conductor.state.team == nil)
+        #expect(conductor.pendingModel == nil)
+
+        // Model pill tooltip formatting for team and team+fallback.
+        #expect(
+            PCodeNativeSessionPaneContent.modelPillTooltip(
+                model: "claude:claude-opus-4-6",
+                team: duo,
+                rateLimitFallbackFrom: "",
+                interactive: true
+            ) == "Team team:duo: claude:claude-opus-4-6 → openai-codex:gpt-5.4 — click to change model (⌘L / /model)"
+        )
+        #expect(
+            PCodeNativeSessionPaneContent.modelPillTooltip(
+                model: "antigravity:gemini-4-neon",
+                team: duo,
+                rateLimitFallbackFrom: "claude:claude-opus-4-6",
+                interactive: true
+            ).contains("team:duo")
+        )
     }
 }

@@ -297,6 +297,9 @@ class AgentRuntime:
         self.retained_notice = lambda text: None
         # Copies session settings (the /advisor choice) into the manifest a turn saves.
         self.record_settings: Callable[[SessionInfo], None] = lambda info: None
+        # The session's model team (`pcode.teams.Team`), set by the controller
+        # before each turn; None runs the conversation without one.
+        self.team = None
         # A session title reported by a model that names its own sessions (`antigravity:`).
         self.title_notice = lambda title: None
         # Callback invoked when `antigravity:` emits unsolicited post-turn updates.
@@ -2041,6 +2044,9 @@ class AgentRuntime:
                     AbandonedDelegations(context.abandoned_delegations),
                 ]
             )
+            # The team's worker default and the lead's reminder; no tools or
+            # instructions, so the cached prompt prefix is the same either way.
+            + self._team_capabilities()
             + [
                 context.checkpoint,
                 TokenAccounting(record=self.totals.add),
@@ -2066,6 +2072,11 @@ class AgentRuntime:
                 else [FollowAgent(lambda: self.agent, context)]
             )
         )
+
+    def _team_capabilities(self) -> list:
+        from pcode.teams import TeamCapability
+
+        return [TeamCapability(lambda: self.team)]
 
     async def _translator(
         self, context: TurnContext, agent: Agent, *, provider_continuation: bool = False
@@ -2396,9 +2407,7 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
     from pcode.google_cloud_login import GOOGLE_CLOUD_LOGIN_HINT, is_google_refresh_error
 
     if is_google_refresh_error(error):
-        return (
-            f"Google Cloud credentials expired and need reauthentication. {GOOGLE_CLOUD_LOGIN_HINT}"
-        )
+        return f"Google Cloud credentials expired. {GOOGLE_CLOUD_LOGIN_HINT}"
     if "Credential" in name or "Authentication" in name:
         return f"Authentication failed ({name}). Refresh your provider login and restart."
     if (quota := quota_message(error)) is not None:
