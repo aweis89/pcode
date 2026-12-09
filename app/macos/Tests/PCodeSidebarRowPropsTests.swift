@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -211,5 +212,134 @@ struct PCodeSidebarRowPropsTests {
         #expect(make(.recent(info), source, forkEntry: entry(depth: 1, collapsed: true)) != base)
         #expect(make(.recent(info), source, forkEntry: entry(depth: 2, collapsed: false)) != base)
         #expect(make(.recent(info), source) != base)
+    }
+
+    // MARK: Pending selection
+
+    @Test func pendingRowDrawsSelectedInPlaceOfTheSelectedPane() throws {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(
+            directory: dir, resumeSessionID: nil, launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "p1")
+        let recent = try makeInfo("r1")
+        let source = FakeSource()
+        source.selected = pane.id
+        func make(_ row: PCodeSidebarRow, pending: String?) -> PCodeSidebarRowProps {
+            PCodeSidebarRowProps.make(
+                row: row, source: source, isPeeked: { _, _ in false }, pendingRowKey: pending, now: now)
+        }
+
+        #expect(make(.pane(pane), pending: nil).state.isSelected)
+        #expect(!make(.recent(recent), pending: nil).state.isSelected)
+
+        // A click on the recent row: it takes the highlight before any pane exists for it.
+        let key = PCodeSidebarRow.recent(recent).key
+        #expect(make(.recent(recent), pending: key).state.isSelected)
+        #expect(make(.dormant(recent), pending: key).state.isSelected)
+        #expect(!make(.pane(pane), pending: key).state.isSelected)
+        // Only the two rows involved change, so only they redraw.
+        let other = try makeInfo("r2")
+        #expect(make(.recent(other), pending: key) == make(.recent(other), pending: nil))
+    }
+
+    /// Collects the deferred work so a test decides when "the highlight is on screen".
+    private final class Display {
+        var pending: [() -> Void] = []
+        func flush() {
+            let work = pending
+            pending = []
+            work.forEach { $0() }
+        }
+    }
+
+    @Test func choosingHighlightsFirstAndShowsAfterDisplay() {
+        let display = Display()
+        let selection = PCodePendingSelection(afterDisplay: { display.pending.append($0) })
+        var shown: [String] = []
+
+        selection.choose("s:a") { shown.append("a") }
+        #expect(selection.rowKey == "s:a")
+        #expect(shown.isEmpty)
+
+        display.flush()
+        #expect(shown == ["a"])
+        // Still highlighted until the selection settles it.
+        #expect(selection.rowKey == "s:a")
+        selection.settle()
+        #expect(selection.rowKey == nil)
+    }
+
+    @Test func repeatedAndOvertakenClicksShowOnce() {
+        let display = Display()
+        let selection = PCodePendingSelection(afterDisplay: { display.pending.append($0) })
+        var shown: [String] = []
+
+        // The impatient second click on the same row is not a second switch.
+        selection.choose("s:a") { shown.append("a") }
+        selection.choose("s:a") { shown.append("a again") }
+        // Another row before the first is shown: only the last one is.
+        selection.choose("s:b") { shown.append("b") }
+        #expect(selection.rowKey == "s:b")
+        display.flush()
+        #expect(shown == ["b"])
+
+        // Back to a row that was overtaken works once the earlier choice settled.
+        selection.settle()
+        selection.choose("s:a") { shown.append("a") }
+        display.flush()
+        #expect(shown == ["b", "a"])
+    }
+
+    @Test func settlingAnotherRowOrBeforeDisplayIsHandled() {
+        let display = Display()
+        let selection = PCodePendingSelection(afterDisplay: { display.pending.append($0) })
+        var shown: [String] = []
+
+        selection.choose("s:a") { shown.append("a") }
+        // A keyed settle for some other row leaves this one pending.
+        selection.settle("s:other")
+        #expect(selection.rowKey == "s:a")
+        // Selected some other way (a shortcut) before the click's turn came: dropped.
+        selection.settle()
+        display.flush()
+        #expect(shown.isEmpty)
+
+        // A row with no key (nothing to highlight) is shown at once.
+        selection.choose("") { shown.append("blank") }
+        #expect(shown == ["blank"])
+        #expect(selection.rowKey == nil)
+    }
+
+    /// Stands in for the sidebar: records each key its body is evaluated with.
+    private struct Probe: View {
+        @ObservedObject var selection: PCodePendingSelection
+        let drawn: (String?) -> Void
+
+        var body: some View {
+            drawn(selection.rowKey)
+            return Color.clear
+        }
+    }
+
+    /// The point of deferring: with the real run loop, a hosted view has redrawn with
+    /// the new highlight by the time the session switch starts.
+    @Test func hostedViewRedrawsBeforeTheSwitchRuns() async {
+        let selection = PCodePendingSelection()
+        var drawn: [String?] = []
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Probe(selection: selection) { drawn.append($0) })
+        window.orderBack(nil)
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(drawn.last == .some(nil))
+
+        let drawnAtSwitch: [String?] = await withCheckedContinuation { continuation in
+            selection.choose("s:a") { continuation.resume(returning: drawn) }
+        }
+        #expect(drawnAtSwitch.last == "s:a")
     }
 }

@@ -72,6 +72,9 @@ struct PCodeSidebarRowProps: Equatable {
         row: PCodeSidebarRow,
         source: PCodeSidebarRowPropsSource,
         isPeeked: (_ paneID: UUID?, _ sessionID: String?) -> Bool,
+        /// The row a click chose whose session isn't shown yet (`PCodePendingSelection`):
+        /// it draws as selected in place of the selected session's row.
+        pendingRowKey: String? = nil,
         now: Date,
         folderName: String? = nil,
         forkEntry: PCodeSidebarForkTree.Entry? = nil
@@ -106,6 +109,7 @@ struct PCodeSidebarRowProps: Equatable {
                 subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
                 ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now))
         }
+        if let pendingRowKey { isSelected = row.key == pendingRowKey }
         let state = State(
             sessionID: sessionID,
             content: content,

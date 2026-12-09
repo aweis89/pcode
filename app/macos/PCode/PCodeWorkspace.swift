@@ -2288,6 +2288,8 @@ final class PCodeWorkspace: ObservableObject {
     /// Dedicated publisher for `peek.target` so sidebar rows can outline the peeked item
     /// without firing `PCodeWorkspace.objectWillChange`.
     let peekTargetMirror: PCodePeekTargetMirror
+    /// The sidebar row a click chose, highlighted ahead of its session being shown.
+    let pendingSelection = PCodePendingSelection()
     /// Transient handoff when a peeked session is clicked/opened into the active scrollback.
     @Published private(set) var peekPromotion: PCodePeekPromotion?
     let usageStore = PCodeUsageStore()
@@ -6733,6 +6735,7 @@ final class PCodeWorkspace: ObservableObject {
                 guard let self else { return }
                 self.waking.remove(sessionID)
                 self.releasing[sessionID] = nil
+                defer { self.pendingSelection.settle(PCodeUnread.key(sessionID: sessionID, paneID: nil)) }
                 guard let info = self.dormant.first(where: { $0.id == sessionID }) else { return }
                 self.open(self.historyByID[sessionID] ?? info)
             }
@@ -7771,6 +7774,24 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// A click on `row` in the sidebar: its highlight moves at once, and the session is
+    /// shown (`activate`) once that is on screen, so a slow switch still answers the click.
+    func choose(_ row: PCodeSidebarRow) {
+        if case .pane(let pane) = row, pane.id == selected { return select(pane) }
+        let key = row.key
+        pendingSelection.choose(key) { [weak self] in
+            guard let self else { return }
+            // Closed in the moment since the click.
+            if case .pane(let pane) = row, !self.panes.contains(where: { $0 === pane }) {
+                return self.pendingSelection.settle(key)
+            }
+            self.activate(row)
+            // Selecting settles it. Still pending, the session didn't open, unless it is
+            // a dormant one waiting for its old host to go (`wake` settles that).
+            if row.sessionID.map(self.waking.contains) != true { self.pendingSelection.settle(key) }
+        }
+    }
+
     /// Next/Previous Unread: the next unread session after the selected one, in sidebar
     /// order (the filter's order while it is on), wrapping around.
     func selectUnread(forward: Bool) {
@@ -7894,6 +7915,7 @@ final class PCodeWorkspace: ObservableObject {
             revealFork(sessionID: parent)
         }
         selected = pane.id
+        pendingSelection.settle()
         conductorPreviousResponder = nil
         // Docked Conductor takes the right edge `/btw` uses, so don't leave a hidden drawer open
         // on the newly selected pane (its Side pill would look active and swallow the first click).
@@ -9456,6 +9478,7 @@ private struct PCodeSidebarView: View {
             PCodeUnreadRowsView(
                 workspace: workspace,
                 peekTarget: workspace.peekTargetMirror,
+                pendingSelection: workspace.pendingSelection,
                 rows: rows,
                 now: now,
                 rowMenu: { rowMenu($0) }
@@ -9713,6 +9736,7 @@ private struct PCodeNudge: ViewModifier {
 private struct PCodeUnreadRowsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
+    @ObservedObject var pendingSelection: PCodePendingSelection
     let rows: [(row: PCodeSidebarRow, folder: String)]
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
@@ -9727,6 +9751,7 @@ private struct PCodeUnreadRowsView<RowMenu: View>: View {
                         row: entry.row,
                         source: workspace,
                         isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
+                        pendingRowKey: pendingSelection.rowKey,
                         now: now,
                         folderName: entry.folder
                     ),
@@ -9766,19 +9791,19 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             switch row {
             case .pane(let pane): paneRow(pane).transition(.identity)
             case .dormant(let info): sessionRow(
-                onSelect: { workspace.wake(info.id) },
+                onSelect: { workspace.choose(row) },
                 onTogglePin: { workspace.toggleStar(info.id) },
                 onArchive: { workspace.archive(info: info) },
                 peekTarget: { workspace.peekTarget(for: info) }
             ).transition(.identity)
             case .hosted(let hosted): sessionRow(
-                onSelect: { workspace.open(hosted.info) },
+                onSelect: { workspace.choose(row) },
                 onTogglePin: { workspace.toggleStar(hosted.id) },
                 onArchive: nil,
                 peekTarget: { workspace.peekTarget(for: hosted) }
             ).transition(.identity)
             case .recent(let info): sessionRow(
-                onSelect: { workspace.open(info) },
+                onSelect: { workspace.choose(row) },
                 onTogglePin: { workspace.toggleStar(info.id) },
                 onArchive: { workspace.archive(info: info) },
                 peekTarget: { workspace.peekTarget(for: info) }
@@ -9807,7 +9832,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             isPinned: state.isPinned,
             scheduleTitle: state.scheduleTitle,
             forkEntry: props.forkEntry,
-            onSelect: { workspace.select(pane) },
+            onSelect: { workspace.choose(row) },
             // Read the id on click: closures aren't compared by the row's `==`.
             onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
             onToggleForkCollapse: onToggleForkCollapse,
@@ -9845,7 +9870,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
             unread: state.unread,
-            isSelected: false,
+            isSelected: state.isSelected,
             isPeeked: state.isPeeked,
             isPinned: state.isPinned,
             scheduleTitle: state.scheduleTitle,
@@ -9939,6 +9964,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         PCodeFolderRowsView(
                             workspace: workspace,
                             peekTarget: workspace.peekTargetMirror,
+                            pendingSelection: workspace.pendingSelection,
                             group: group,
                             displayItems: displayItems,
                             orderKeys: orderKeys,
@@ -9980,6 +10006,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     PCodeFolderRowsView(
                         workspace: workspace,
                         peekTarget: workspace.peekTargetMirror,
+                        pendingSelection: workspace.pendingSelection,
                         group: group,
                         displayItems: displayItems,
                         orderKeys: orderKeys,
@@ -10240,6 +10267,8 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
     /// Observed here, not by each row: a Peek change re-resolves this folder's row props
     /// and redraws only the rows whose `isPeeked` flipped.
     @ObservedObject var peekTarget: PCodePeekTargetMirror
+    /// Likewise: a click's highlight redraws the row it lands on and the one it leaves.
+    @ObservedObject var pendingSelection: PCodePendingSelection
     let group: PCodeProjectGroup
     let displayItems: [PCodeSidebarFolderItem]
     let orderKeys: [String]
@@ -10312,6 +10341,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             row: entry.row,
                             source: workspace,
                             isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
+                            pendingRowKey: pendingSelection.rowKey,
                             now: now,
                             forkEntry: entry
                         ),
