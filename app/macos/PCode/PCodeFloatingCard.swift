@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import GhosttyKit
 import SwiftUI
 
@@ -154,12 +155,15 @@ struct PCodeCardPalette: Equatable {
 
     /// From the app's Ghostty config, remembered until the config changes.
     static func of(_ config: Ghostty.Config) -> PCodeCardPalette {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
         if let cached = cache, cached.config === config { return cached.palette }
         let palette = PCodeCardPalette(base: PCodePickTheme.Base(config), border: PCodeRGB(config.splitDividerColor))
         cache = (config, palette)
         return palette
     }
 
+    private static let cacheLock = NSLock()
     private static var cache: (config: Ghostty.Config, palette: PCodeCardPalette)?
 }
 
@@ -263,13 +267,20 @@ struct PCodeCardFonts: Equatable {
 
     /// For the typography setting now, made at most once per setting.
     static var current: PCodeCardFonts {
-        let snapshot = PCodeTypography.shared.snapshot
+        forSnapshot(PCodeTypography.shared.snapshot)
+    }
+
+    /// For a specific typography snapshot, cached under a lock.
+    static func forSnapshot(_ snapshot: PCodeTypographySnapshot) -> PCodeCardFonts {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
         if let cached, cached.snapshot == snapshot { return cached }
         let fonts = PCodeCardFonts(typography: snapshot)
         cached = fonts
         return fonts
     }
 
+    private static let cacheLock = NSLock()
     private static var cached: PCodeCardFonts?
 }
 
@@ -357,8 +368,7 @@ private struct PCodeCardSurfaceModifier: ViewModifier {
         content
             .environment(\.pcodeCardStyle, style)
             .font(style.fonts.font(.body))
-            .foregroundStyle(palette.foreground.color)
-            .tint(palette.accent.color)
+            .foregroundStyle(palette.foreground.color, palette.secondary.color, palette.tertiary.color)
             .background(fill)
             .clipShape(shape)
             .overlay(
@@ -538,9 +548,14 @@ private struct PCodeCardMenuKeyboard: ViewModifier {
                 return .handled
             }
             .onKeyPress(.return) {
-                guard let focused else { return .ignored }
+                guard let focused, focused >= 0, focused < count else { return .ignored }
                 onAccept(focused)
                 return .handled
+            }
+            .onChange(of: count) { _, newCount in
+                if let current = focused, current >= newCount {
+                    focused = newCount > 0 ? newCount - 1 : nil
+                }
             }
             .onAppear { hasFocus = true }
     }
@@ -728,18 +743,25 @@ final class PCodeFloatingCardModel: ObservableObject {
     @Published var style: PCodeCardStyle?
     @Published var edge: PCodeFloatingPlacement.Edge = .above
     @Published var growthAnchor: UnitPoint = .bottomLeading
+    /// Bumped on every `show()`, so a fast close-and-reopen starts with fresh `@State`.
+    @Published var presentationID = 0
     var onSize: ((CGSize) -> Void)?
 }
 
 private struct PCodeFloatingCardRoot: View {
     @ObservedObject var model: PCodeFloatingCardModel
+    @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let hidden = PCodeMotion.popoverHiddenState(upward: model.edge == .above, reduceMotion: reduceMotion)
         Group {
-            if let content = model.content, let style = model.style {
+            if let content = model.content, let baseStyle = model.style {
+                let style = PCodeCardStyle(
+                    palette: baseStyle.palette,
+                    fonts: PCodeCardFonts.forSnapshot(typography.snapshot))
                 content
+                    .id(model.presentationID)
                     .pcodeCardSurface(style)
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { model.onSize?($0) }
             }
@@ -822,6 +844,11 @@ final class PCodeFloatingPanel: NSPanel {
         return false
     }
 
+    /// File > Close (`⌘W`) sends `close:`: close the card, never the session underneath.
+    @IBAction func close(_ sender: Any?) {
+        controller?.close(animated: true, notify: true)
+    }
+
     override func performClose(_ sender: Any?) {
         controller?.close(animated: true, notify: true)
     }
@@ -839,6 +866,21 @@ final class PCodeFloatingPanel: NSPanel {
 /// VoiceOver focus a popover window gets.
 @MainActor
 final class PCodeFloatingCardController: ObservableObject {
+    /// At most one floating card stays open at a time, so opening another via shortcut
+    /// or pill never leaves two cards stacked or corrupts focus restoration.
+    private static weak var active: PCodeFloatingCardController?
+
+    /// Closes the active floating card if it belongs to `window` (or any window when nil).
+    @discardableResult
+    static func dismissActive(in window: NSWindow? = nil) -> Bool {
+        guard let current = active, current.isOpen else { return false }
+        if let window, current.panel?.parent !== window, current.anchor?.window !== window {
+            return false
+        }
+        current.close(animated: true, notify: true)
+        return true
+    }
+
     weak var anchor: NSView?
     var options = PCodeFloatingCardOptions()
     var onDismiss: (() -> Void)?
@@ -848,24 +890,43 @@ final class PCodeFloatingCardController: ObservableObject {
     private let model = PCodeFloatingCardModel()
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
-    /// Bumped on every show and close, so a late exit doesn't hide a card shown again.
+    private var framePosters: [(NSView, Bool)] = []
+    private var configCancellable: AnyCancellable?
+    /// Bumped on every show and close, so a late exit or cancelled show becomes a no-op.
     private var generation = 0
     private var cardSize: CGSize = .zero
     /// The side chosen when the card opened, kept while it stays open.
     private var placedEdge: PCodeFloatingPlacement.Edge?
     private(set) var isOpen = false
+    /// Whether the SwiftUI owner currently wants this card shown.
+    private var wantOpen = false
+    /// Whether `show()` is waiting for SwiftUI's first non-zero geometry report.
+    private var awaitingInitialSize = false
     /// The window the keyboard was in before the card took it.
     private weak var returnWindow: NSWindow?
 
+    /// Exposed for unit tests.
+    var panelForTesting: PCodeFloatingPanel? { panel }
+    var presentationIDForTesting: Int { model.presentationID }
+
     deinit {
         let panel = panel, monitors = monitors, observers = observers
-        MainActor.assumeIsolated {
+        let framePosters = framePosters, configCancellable = configCancellable
+        let teardown = {
+            configCancellable?.cancel()
             monitors.forEach(NSEvent.removeMonitor)
             observers.forEach(NotificationCenter.default.removeObserver)
+            for (view, posted) in framePosters { view.postsFrameChangedNotifications = posted }
             if let panel {
+                panel.ignoresMouseEvents = true
                 panel.parent?.removeChildWindow(panel)
                 panel.orderOut(nil)
             }
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { teardown() }
+        } else {
+            DispatchQueue.main.async { teardown() }
         }
     }
 
@@ -875,48 +936,94 @@ final class PCodeFloatingCardController: ObservableObject {
     /// From SwiftUI's update: show, refresh or close.
     func update(content: AnyView?) {
         if let content {
+            wantOpen = true
             model.content = content
-            model.style = PCodeCardStyle.appOrDefault
-            guard !isOpen, !showPending else { return }
+            refreshStyle()
+            if isOpen {
+                reposition(deferModelUpdates: true)
+                return
+            }
+            guard !showPending else { return }
             // Out of the update that asked for it (another hosting view's layout
             // mustn't run inside it), still before this frame is drawn.
             showPending = true
+            generation += 1
+            let expected = generation
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.showPending = false
-                guard !self.isOpen, self.model.content != nil else { return }
+                guard self.generation == expected, self.wantOpen, !self.isOpen, self.model.content != nil else { return }
                 self.show()
             }
         } else {
+            wantOpen = false
             showPending = false
-            if isOpen { close(animated: true, notify: false) }
+            awaitingInitialSize = false
+            if isOpen {
+                close(animated: true, notify: false)
+            } else if panel?.isVisible != true {
+                generation += 1
+                model.content = nil
+            }
         }
     }
 
     func anchorMoved() {
         guard isOpen else { return }
-        reposition()
+        reposition(deferModelUpdates: true)
+    }
+
+    private func refreshStyle() {
+        let style = PCodeCardStyle.appOrDefault
+        if model.style != style { model.style = style }
+        panel?.appearance = NSAppearance(named: style.palette.isLight ? .aqua : .darkAqua)
     }
 
     private func show() {
+        guard wantOpen, model.content != nil else { return }
         guard let anchor, let parent = anchor.window else {
             // Not in a window yet (opened as its control appears): try once it is.
+            let expected = generation
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.isOpen, self.model.content != nil, self.anchor?.window != nil else { return }
+                guard let self, self.generation == expected, self.wantOpen, !self.isOpen,
+                      self.model.content != nil, self.anchor?.window != nil else { return }
                 self.show()
             }
             return
         }
+        if let previous = Self.active, previous !== self {
+            previous.close(animated: false, notify: true)
+        }
         let panel = self.panel ?? makePanel()
         generation += 1
         isOpen = true
+        Self.active = self
         placedEdge = nil
-        returnWindow = NSApp.keyWindow === panel ? returnWindow : NSApp.keyWindow
+        awaitingInitialSize = false
+        if let key = NSApp.keyWindow, key !== panel, !(key is PCodeFloatingPanel), key.isVisible {
+            returnWindow = key
+        } else {
+            returnWindow = parent
+        }
+        model.presentationID += 1
         model.shown = false
+        refreshStyle()
+        panel.ignoresMouseEvents = false
         // A fresh root, so the hosting view takes the new content now and can be measured.
         host?.rootView = PCodeFloatingCardRoot(model: model)
         host?.layoutSubtreeIfNeeded()
         cardSize = measuredCardSize()
+        if cardSize.width > 0, cardSize.height > 0 {
+            present(panel: panel, parent: parent)
+        } else {
+            // Wait for SwiftUI's first geometry pass rather than flashing a 0x0 panel at (0, 0).
+            awaitingInitialSize = true
+            installMonitors(parent: parent)
+        }
+    }
+
+    private func present(panel: PCodeFloatingPanel, parent: NSWindow) {
+        awaitingInitialSize = false
         reposition()
         if panel.parent !== parent {
             panel.parent?.removeChildWindow(panel)
@@ -935,14 +1042,42 @@ final class PCodeFloatingCardController: ObservableObject {
     /// Closes the card. `notify` reports it to the owner (a click outside, Esc),
     /// which sets its binding false; a close the owner asked for doesn't.
     func close(animated: Bool, notify: Bool) {
-        guard isOpen else { return }
+        wantOpen = false
+        showPending = false
+        awaitingInitialSize = false
+        guard isOpen else {
+            if !animated {
+                generation += 1
+                if Self.active === self { Self.active = nil }
+                configCancellable?.cancel()
+                configCancellable = nil
+                removeMonitors()
+                restoreKeyboard()
+                if let panel {
+                    panel.ignoresMouseEvents = true
+                    panel.parent?.removeChildWindow(panel)
+                    panel.orderOut(nil)
+                }
+                model.shown = false
+                model.content = nil
+            }
+            return
+        }
         isOpen = false
         generation += 1
         let current = generation
+        if Self.active === self { Self.active = nil }
+        configCancellable?.cancel()
+        configCancellable = nil
+        panel?.ignoresMouseEvents = true
         removeMonitors()
         restoreKeyboard()
         if notify { onDismiss?() }
-        guard let panel else { return }
+        guard let panel else {
+            model.shown = false
+            model.content = nil
+            return
+        }
         let finish = { [weak self] in
             guard let self, self.generation == current else { return }
             panel.parent?.removeChildWindow(panel)
@@ -971,9 +1106,15 @@ final class PCodeFloatingCardController: ObservableObject {
         host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
         model.onSize = { [weak self] size in
-            guard let self, self.isOpen, size != self.cardSize else { return }
+            guard let self, self.isOpen, size.width > 0, size.height > 0 else { return }
+            if self.awaitingInitialSize, let panel = self.panel, let parent = self.anchor?.window {
+                self.cardSize = size
+                self.present(panel: panel, parent: parent)
+                return
+            }
+            guard size != self.cardSize else { return }
             self.cardSize = size
-            self.reposition()
+            self.reposition(deferModelUpdates: true)
         }
         self.panel = panel
         self.host = host
@@ -982,13 +1123,15 @@ final class PCodeFloatingCardController: ObservableObject {
 
     private func measuredCardSize() -> CGSize {
         guard let host else { return .zero }
-        let fitting = host.intrinsicContentSize
         let margin = 2 * PCodeFloatingCard.shadowMargin
-        return CGSize(width: max(0, fitting.width - margin), height: max(0, fitting.height - margin))
+        let intrinsic = host.intrinsicContentSize
+        let raw = intrinsic.width > margin && intrinsic.height > margin ? intrinsic : host.fittingSize
+        return CGSize(width: max(0, raw.width - margin), height: max(0, raw.height - margin))
     }
 
-    private func reposition() {
-        guard let panel, let anchor, let window = anchor.window, cardSize.width > 0 else { return }
+    private func reposition(deferModelUpdates: Bool = false) {
+        guard let panel, let anchor, let window = anchor.window,
+              cardSize.width > 0, cardSize.height > 0 else { return }
         let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let screen = window.screen ?? NSScreen.main
         let bounds = (screen?.visibleFrame ?? window.frame)
@@ -997,9 +1140,20 @@ final class PCodeFloatingCardController: ObservableObject {
             size: cardSize, anchor: anchorRect, preferred: placedEdge ?? options.edge,
             alignment: options.alignment, bounds: bounds)
         placedEdge = placed.edge
-        model.edge = placed.edge
-        model.growthAnchor = PCodeFloatingPlacement.growthAnchor(
+        let newGrowthAnchor = PCodeFloatingPlacement.growthAnchor(
             frame: placed.frame, anchor: anchorRect, edge: placed.edge)
+        let applyModel = { [weak self] in
+            guard let self else { return }
+            if self.model.edge != placed.edge { self.model.edge = placed.edge }
+            if self.model.growthAnchor != newGrowthAnchor { self.model.growthAnchor = newGrowthAnchor }
+        }
+        if deferModelUpdates {
+            if model.edge != placed.edge || model.growthAnchor != newGrowthAnchor {
+                DispatchQueue.main.async(execute: applyModel)
+            }
+        } else {
+            applyModel()
+        }
         let margin = PCodeFloatingCard.shadowMargin
         let frame = placed.frame.insetBy(dx: -margin, dy: -margin)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
@@ -1013,7 +1167,24 @@ final class PCodeFloatingCardController: ObservableObject {
         }
         monitors = [mouse].compactMap { $0 }
         let center = NotificationCenter.default
-        observers = [
+        let reposition: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.reposition(deferModelUpdates: true) }
+        }
+        if let anchor {
+            var views: [NSView] = []
+            var current: NSView? = anchor.superview
+            while let view = current {
+                views.append(view)
+                current = view.superview
+            }
+            framePosters = views.map { ($0, $0.postsFrameChangedNotifications) }
+            for view in views {
+                view.postsFrameChangedNotifications = true
+                observers.append(center.addObserver(
+                    forName: NSView.frameDidChangeNotification, object: view, queue: .main, using: reposition))
+            }
+        }
+        observers.append(contentsOf: [
             center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.close(animated: false, notify: true) }
             },
@@ -1023,10 +1194,31 @@ final class PCodeFloatingCardController: ObservableObject {
             center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: parent, queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.close(animated: false, notify: true) }
             },
-            center.addObserver(forName: NSWindow.didResizeNotification, object: parent, queue: .main) {
-                [weak self] _ in MainActor.assumeIsolated { self?.reposition() }
-            },
-        ]
+            center.addObserver(forName: NSWindow.didResizeNotification, object: parent, queue: .main, using: reposition),
+            center.addObserver(forName: NSWindow.didMoveNotification, object: parent, queue: .main, using: reposition),
+            center.addObserver(forName: NSWindow.didChangeScreenNotification, object: parent, queue: .main, using: reposition),
+        ])
+        if let panel {
+            observers.append(center.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
+            ) { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self, self.isOpen, let panel = self.panel else { return }
+                    guard !PCodeMenuTracking.shared.isMenuOpen else { return }
+                    guard let key = NSApp.keyWindow, key !== panel,
+                          !self.isOwned(key), key.level != .popUpMenu else { return }
+                    self.close(animated: true, notify: true)
+                }
+            })
+        }
+        if let ghostty = (NSApp.delegate as? AppDelegate)?.ghostty {
+            configCancellable = ghostty.$config
+                .dropFirst()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.refreshStyle()
+                }
+        }
     }
 
     private func removeMonitors() {
@@ -1034,21 +1226,62 @@ final class PCodeFloatingCardController: ObservableObject {
         monitors = []
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        for (view, posted) in framePosters { view.postsFrameChangedNotifications = posted }
+        framePosters = []
     }
 
+    /// Re-targets a mouse event that was caught by a panel's transparent shadow rim
+    /// back onto `target` at the same screen location.
+    static func retargetMouseEvent(_ event: NSEvent, to target: NSWindow, screenPoint: NSPoint) -> NSEvent? {
+        let location = target.convertPoint(fromScreen: screenPoint)
+        return NSEvent.mouseEvent(
+            with: event.type,
+            location: location,
+            modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp,
+            windowNumber: target.windowNumber,
+            context: nil,
+            eventNumber: event.eventNumber,
+            clickCount: event.clickCount,
+            pressure: event.pressure)
+    }
+
+    /// Exposed for unit tests.
+    func handleMouseDown(_ event: NSEvent) -> NSEvent? { mouseDown(event) }
+
     /// A click outside closes the card. A click on its own control closes it and is
-    /// eaten, so the control's toggle doesn't open it again.
+    /// eaten, so the control's toggle doesn't open it again. A click caught by the
+    /// transparent shadow rim over a neighboring control closes the card and forwards
+    /// the click to the parent window so switching pills takes one click.
     private func mouseDown(_ event: NSEvent) -> NSEvent? {
         guard isOpen, let panel else { return event }
+        // An NSMenu opened from inside the card (e.g. MCP "..." menu or field context menu).
+        if PCodeMenuTracking.shared.isMenuOpen || event.window?.level == .popUpMenu {
+            return event
+        }
         if event.window === panel {
             // The transparent rim around the card is outside it.
             let card = panel.contentView?.bounds.insetBy(
                 dx: PCodeFloatingCard.shadowMargin, dy: PCodeFloatingCard.shadowMargin) ?? .zero
             if card.contains(event.locationInWindow) { return event }
+            let screenPoint = panel.convertPoint(toScreen: event.locationInWindow)
+            let parentWindow = panel.parent ?? anchor?.window
+            if let anchor, let anchorWindow = anchor.window {
+                let anchorScreen = anchorWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+                if anchorScreen.contains(screenPoint) {
+                    close(animated: true, notify: true)
+                    return nil
+                }
+            }
             close(animated: true, notify: true)
+            if let parentWindow, parentWindow.frame.contains(screenPoint),
+               let forwarded = Self.retargetMouseEvent(event, to: parentWindow, screenPoint: screenPoint)
+            {
+                NSApp.postEvent(forwarded, atStart: true)
+            }
             return nil
         }
-        // A menu or sheet the card opened is part of it.
+        // A sheet or child window the card opened is part of it.
         if let window = event.window, isOwned(window) { return event }
         if let anchor, event.window === anchor.window,
            anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil))
@@ -1071,7 +1304,10 @@ final class PCodeFloatingCardController: ObservableObject {
 
     private func restoreKeyboard() {
         guard let panel, NSApp.keyWindow === panel else { return }
-        let target = returnWindow ?? panel.parent
-        target?.makeKey()
+        if let target = returnWindow, target.isVisible, !(target is PCodeFloatingPanel) {
+            target.makeKey()
+        } else if let parent = panel.parent, parent.isVisible {
+            parent.makeKey()
+        }
     }
 }

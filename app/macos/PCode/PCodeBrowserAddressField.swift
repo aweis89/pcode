@@ -476,8 +476,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             mouseMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
             ) { [weak self] event in
-                MainActor.assumeIsolated { self?.mouseDown(event) }
-                return event
+                MainActor.assumeIsolated { self?.mouseDown(event) ?? event }
             }
         }
 
@@ -490,14 +489,31 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             mouseMonitor = nil
         }
 
-        /// A click outside the field and the dropdown (Back, a sidebar tab, the page) closes it.
-        private func mouseDown(_ event: NSEvent) {
-            guard let field, suggestions != nil, !(panel?.owns(event.window) ?? false) else { return }
+        /// A click outside the field and the dropdown card (Back, a sidebar tab, the page)
+        /// closes it. A click caught by the dropdown's transparent shadow rim is forwarded
+        /// to the parent window so neighboring controls still work in one click.
+        private func mouseDown(_ event: NSEvent) -> NSEvent? {
+            guard let field, suggestions != nil else { return event }
+            if let panel, panel.owns(event.window) {
+                if panel.containsCard(event) { return event }
+                let screenPoint = panel.convertPointToScreen(event.locationInWindow)
+                let parentWindow = field.window
+                closeDropdown()
+                if let parentWindow, parentWindow.frame.contains(screenPoint),
+                   let forwarded = PCodeFloatingCardController.retargetMouseEvent(
+                       event, to: parentWindow, screenPoint: screenPoint)
+                {
+                    NSApp.postEvent(forwarded, atStart: true)
+                    return nil
+                }
+                return nil
+            }
             if event.window === field.window,
                field.bounds.contains(field.convert(event.locationInWindow, from: nil)) {
-                return
+                return event
             }
             closeDropdown()
+            return event
         }
     }
 }
@@ -539,6 +555,9 @@ private final class SuggestionPanel {
         pick: @escaping (Int) -> Void,
         hover: @escaping (Int, Bool) -> Void
     ) {
+        let style = PCodeCardStyle.appOrDefault
+        window.appearance = NSAppearance(named: style.palette.isLight ? .aqua : .darkAqua)
+        window.ignoresMouseEvents = false
         host.rootView = PCodeBrowserSuggestionList(model: model, pick: pick, hover: hover)
         let fieldRect = parent.convertToScreen(field.convert(field.bounds, to: nil))
         let margin = PCodeFloatingCard.shadowMargin
@@ -565,7 +584,20 @@ private final class SuggestionPanel {
     /// Whether `window` is the dropdown's own panel.
     func owns(_ window: NSWindow?) -> Bool { window === self.window }
 
+    /// Whether a mouse event on the panel landed inside the visible card (not its shadow rim).
+    func containsCard(_ event: NSEvent) -> Bool {
+        guard event.window === window else { return false }
+        let card = window.contentView?.bounds.insetBy(
+            dx: PCodeFloatingCard.shadowMargin, dy: PCodeFloatingCard.shadowMargin) ?? .zero
+        return card.contains(event.locationInWindow)
+    }
+
+    func convertPointToScreen(_ point: NSPoint) -> NSPoint {
+        window.convertPoint(toScreen: point)
+    }
+
     func dismiss() {
+        window.ignoresMouseEvents = true
         parent?.removeChildWindow(window)
         parent = nil
         window.orderOut(nil)

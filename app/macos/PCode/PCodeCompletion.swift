@@ -162,7 +162,6 @@ struct PCodeCompletionList: View {
     let selected: Int?
     /// Changes whenever the list does, to scroll the selection back into view.
     let revision: Int
-    let style: PCodeCardStyle
     let rowHeight: CGFloat
     /// The name column's width, worked out with the card's frame (not here, per redraw).
     let textWidth: CGFloat
@@ -286,7 +285,7 @@ struct PCodeCompletionLayer: View {
                         let style = completion.style(config: ghostty.config)
                         let frame = Self.frame(menu, cursor: cursor, fonts: style.fonts, in: size)
                         let isAbove = frame.maxY <= cursor.minY + 1
-                        list(menu, style: style, rowHeight: Self.rowHeight(cursor: cursor),
+                        list(menu, rowHeight: Self.rowHeight(cursor: cursor),
                              textWidth: Self.textWidth(menu.items.map(\.text), fonts: style.fonts, cursor: cursor))
                             .frame(width: frame.width, height: frame.height)
                             .pcodeCardSurface(style)
@@ -307,14 +306,13 @@ struct PCodeCompletionLayer: View {
         }
     }
 
-    private func list(_ menu: PCodeCompletion.Menu, style: PCodeCardStyle, rowHeight: CGFloat,
+    private func list(_ menu: PCodeCompletion.Menu, rowHeight: CGFloat,
                       textWidth: CGFloat) -> some View
     {
         PCodeCompletionList(
             rows: menu.items.map { ($0.text, $0.meta) },
             selected: menu.selected,
             revision: menu.seq,
-            style: style,
             rowHeight: rowHeight,
             textWidth: textWidth,
             onAccept: { completion.accept($0) })

@@ -80,6 +80,9 @@ final class PCodeMenuTracking {
         }
     }
 
+    /// Whether any `NSMenu` is currently open.
+    var isMenuOpen: Bool { depth > 0 }
+
     /// Runs `block` now if no menu is open, otherwise after the last one finishes dispatching.
     func whenNoMenuOpen(_ block: @escaping () -> Void) {
         if depth == 0 { block() } else { waiters.append(block) }

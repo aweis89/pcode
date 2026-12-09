@@ -5,7 +5,7 @@ import Testing
 @testable import Ghostty
 
 /// The shared floating card: where it goes beside its control, and its colors.
-@Suite
+@Suite(.serialized)
 struct PCodeFloatingCardTests {
     /// A screen in AppKit's y-up coordinates.
     private static let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
@@ -194,5 +194,174 @@ struct PCodeFloatingCardTests {
         // Shortcut chords (such as ⌘⇧K) still reach the parent window.
         #expect(panel.performKeyEquivalent(with: try keyEvent(code: 40, chars: "k", mods: [.command, .shift])))
         #expect(parent.forwardedKeyCodes == [40])
+    }
+
+    // MARK: Controller lifecycle, ⌘W, mouseDown & palette edge cases
+
+    @MainActor
+    private func makeHostWindow() -> (window: NSWindow, anchor: NSView) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 500, height: 400),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        let anchor = NSView(frame: NSRect(x: 80, y: 40, width: 100, height: 24))
+        window.contentView?.addSubview(anchor)
+        return (window, anchor)
+    }
+
+    @MainActor
+    private func drainMainQueue() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    @MainActor
+    @Test func rapidShowThenCancelDoesNotOpenAZombieCard() async {
+        let (window, anchor) = makeHostWindow()
+        defer { window.orderOut(nil) }
+        let controller = PCodeFloatingCardController()
+        controller.anchor = anchor
+        controller.update(content: AnyView(Text("Hello").frame(width: 120, height: 40)))
+        controller.update(content: nil)
+        await drainMainQueue()
+        await drainMainQueue()
+        #expect(!controller.isOpen)
+        #expect(controller.panelForTesting?.isVisible != true)
+    }
+
+    @MainActor
+    @Test func closeCommandClosesTheFloatingCardAndSingleActiveCardHolds() async {
+        let (window, anchor) = makeHostWindow()
+        defer { window.orderOut(nil) }
+        let first = PCodeFloatingCardController()
+        first.anchor = anchor
+        var firstDismissed = 0
+        first.onDismiss = { firstDismissed += 1 }
+        first.update(content: AnyView(Text("First").frame(width: 140, height: 50)))
+        await drainMainQueue()
+        #expect(first.isOpen)
+        let firstPanel = first.panelForTesting
+        #expect(firstPanel != nil)
+        #expect(firstPanel?.appearance != nil)
+
+        // Opening a second card dismisses the first so two never stack.
+        let second = PCodeFloatingCardController()
+        second.anchor = anchor
+        var secondDismissed = 0
+        second.onDismiss = { secondDismissed += 1 }
+        second.update(content: AnyView(Text("Second").frame(width: 140, height: 50)))
+        await drainMainQueue()
+        #expect(!first.isOpen)
+        #expect(firstDismissed == 1)
+        #expect(second.isOpen)
+
+        // File > Close (⌘W -> close:) closes the floating card rather than falling through.
+        second.panelForTesting?.close(nil)
+        #expect(!second.isOpen)
+        #expect(secondDismissed == 1)
+        // Forced teardown clears an in-flight animated exit immediately.
+        second.close(animated: false, notify: false)
+        #expect(second.panelForTesting?.parent == nil)
+    }
+
+    @MainActor
+    @Test func fastReopenBumpsPresentationIDAndDismissActiveMatchesWindow() async {
+        let (window, anchor) = makeHostWindow()
+        let otherWindow = NSWindow(
+            contentRect: NSRect(x: 700, y: 100, width: 200, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        defer {
+            window.orderOut(nil)
+            otherWindow.orderOut(nil)
+        }
+        let controller = PCodeFloatingCardController()
+        controller.anchor = anchor
+        controller.update(content: AnyView(Text("Card").frame(width: 120, height: 40)))
+        await drainMainQueue()
+        let firstID = controller.presentationIDForTesting
+        #expect(firstID == 1)
+
+        // dismissActive ignores unrelated windows and closes when the parent matches.
+        #expect(!PCodeFloatingCardController.dismissActive(in: otherWindow))
+        #expect(controller.isOpen)
+        #expect(PCodeFloatingCardController.dismissActive(in: window))
+        #expect(!controller.isOpen)
+
+        // Reopening within the exit animation bumps presentationID so SwiftUI resets @State.
+        controller.update(content: AnyView(Text("Card").frame(width: 120, height: 40)))
+        await drainMainQueue()
+        #expect(controller.isOpen)
+        #expect(controller.presentationIDForTesting == firstID + 1)
+        controller.close(animated: false, notify: false)
+    }
+
+    @MainActor
+    @Test func mouseDownHandlesInsideAnchorOutsideAndPopUpMenu() async throws {
+        let (window, anchor) = makeHostWindow()
+        let menuWindow = NSWindow(
+            contentRect: NSRect(x: 200, y: 200, width: 120, height: 80),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        menuWindow.level = .popUpMenu
+        defer {
+            window.orderOut(nil)
+            menuWindow.orderOut(nil)
+        }
+        let controller = PCodeFloatingCardController()
+        controller.anchor = anchor
+        var dismissed = 0
+        controller.onDismiss = { dismissed += 1 }
+        controller.update(content: AnyView(Text("Card").frame(width: 160, height: 60)))
+        await drainMainQueue()
+        let panel = try #require(controller.panelForTesting)
+
+        func click(in target: NSWindow, at point: NSPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: target.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+
+        // Click inside the card passes through without dismissing.
+        let insideCenter = NSPoint(x: panel.frame.width / 2, y: panel.frame.height / 2)
+        #expect(controller.handleMouseDown(try click(in: panel, at: insideCenter)) != nil)
+        #expect(controller.isOpen)
+
+        // Click inside an NSMenu popup window does not dismiss the card.
+        #expect(controller.handleMouseDown(try click(in: menuWindow, at: NSPoint(x: 20, y: 20))) != nil)
+        #expect(controller.isOpen)
+
+        // Click on the anchor closes the card and consumes the event (toggle semantics).
+        let anchorPoint = anchor.convert(NSPoint(x: 10, y: 10), to: nil)
+        #expect(controller.handleMouseDown(try click(in: window, at: anchorPoint)) == nil)
+        #expect(!controller.isOpen)
+        #expect(dismissed == 1)
+
+        // Reopen and verify a click outside closes and passes the event through.
+        controller.close(animated: false, notify: false)
+        controller.update(content: AnyView(Text("Card").frame(width: 160, height: 60)))
+        await drainMainQueue()
+        #expect(controller.isOpen)
+        let outsidePoint = NSPoint(x: 400, y: 350)
+        #expect(controller.handleMouseDown(try click(in: window, at: outsidePoint)) != nil)
+        #expect(!controller.isOpen)
+        #expect(dismissed == 2)
+        controller.close(animated: false, notify: false)
+    }
+
+    @Test func paletteEdgeCasesHandleEmptyPaletteAndCustomStyle() {
+        let bareDark = PCodePickTheme.Base(
+            background: PCodeRGB(red: 0.08, green: 0.09, blue: 0.10),
+            foreground: PCodeRGB(red: 0.9, green: 0.9, blue: 0.9))
+        let barePalette = PCodeCardPalette(base: bareDark, border: nil)
+        #expect(barePalette.accent.contrast(with: barePalette.surface) >= PCodeCardPalette.minimumSecondaryContrast)
+        #expect(barePalette.border != barePalette.surface)
+
+        let customDim = PCodeRGB(red: 0.55, green: 0.60, blue: 0.65)
+        let customAccent = PCodeRGB(red: 0.25, green: 0.75, blue: 0.85)
+        let customSelected = PCodeRGB(red: 0.20, green: 0.55, blue: 0.75)
+        let style = PCodePickStyle(accent: customAccent, selected: customSelected, dim: customDim)
+        let styled = PCodeCardPalette(base: bareDark, border: nil, style: style)
+        #expect(styled.secondary == customDim)
+        #expect(styled.accent == customAccent)
+        #expect(styled.selection == styled.surface.mixed(with: customSelected, 0.24))
     }
 }

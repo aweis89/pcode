@@ -835,6 +835,13 @@ struct PCodeTaskModelPill: View {
             }
             .buttonStyle(.plain)
             .help(model.isEmpty ? "Start with the default model; click to choose one" : "Start with \(model)")
+            .pickerPopover(picker, dismiss: dismiss) { picker in
+                PCodeNativePickerView(
+                    picker: picker, title: "Model", icon: "cpu", shortcut: nil,
+                    placeholder: "Search, or provider:model-id", showsNote: false,
+                    rowText: PCodeNativePickerView.modelText)
+                    .frame(width: 300)
+            }
 
             if !model.isEmpty {
                 Button { model = "" } label: {
@@ -850,13 +857,6 @@ struct PCodeTaskModelPill: View {
         .padding(.vertical, 3.5)
         .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
         .fixedSize(horizontal: false, vertical: true)
-        .pickerPopover(picker, dismiss: dismiss) { picker in
-            PCodeNativePickerView(
-                picker: picker, title: "Model", icon: "cpu", shortcut: nil,
-                placeholder: "Search, or provider:model-id", showsNote: false,
-                rowText: PCodeNativePickerView.modelText)
-                .frame(width: 300)
-        }
         .onAppear {
             defaultModel = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath).model
         }

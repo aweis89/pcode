@@ -1288,7 +1288,10 @@ private struct PCodeBtwThreadPickerPopover: View {
             count: summaries.count,
             focused: $focused,
             start: summaries.firstIndex { $0.id == activeThreadID },
-            onAccept: { onSelect(summaries[$0].id) })
+            onAccept: { index in
+                guard summaries.indices.contains(index) else { return }
+                onSelect(summaries[index].id)
+            })
     }
 
     private func row(_ summary: PCodeAsideThreadSummary, index: Int) -> some View {

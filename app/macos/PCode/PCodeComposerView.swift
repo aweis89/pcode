@@ -2067,6 +2067,7 @@ private struct PCodePlanPopover: View {
 /// sign-in/error actions, default-on preferences, and quick access to `mcp.json`.
 private struct PCodeMCPPopover: View {
     @ObservedObject var session: PCodeComposerSession
+    @Environment(\.pcodeCardStyle) private var cardStyle
 
     private var mcp: PCodeMCPState { session.mcpState }
     private var isConnected: Bool { session.connection == .attached }
@@ -2152,7 +2153,7 @@ private struct PCodeMCPPopover: View {
                     Button("Enable All") { session.enableAllMCP() }
                         .buttonStyle(.plain)
                         .cardFont(.body, weight: .medium)
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(cardStyle?.palette.accent.color ?? Color.accentColor)
                         .disabled(mcp.busy)
                 } else if session.composerStatus.busy {
                     Text("Changes apply on next model request")
@@ -2375,7 +2376,6 @@ struct PCodeComposerCompletionLayer: View {
                         rows: completion.rows.map { ($0.display, $0.meta) },
                         selected: completion.selected,
                         revision: completion.revision,
-                        style: style,
                         rowHeight: rowHeight,
                         textWidth: PCodeCompletionLayer.textWidth(completion.rows.map(\.display), fonts: style.fonts),
                         onAccept: onAccept)
@@ -2522,6 +2522,7 @@ private struct PCodeSandboxPopover: View {
     @State private var grantPath = ""
     @State private var grantScope: PCodeSandboxGrantScope = .session
     @State private var cachedSuggestions: [String] = []
+    @Environment(\.pcodeCardStyle) private var cardStyle
 
     private var sandbox: PCodeSandboxState { session.sandboxState }
 
@@ -2615,10 +2616,7 @@ private struct PCodeSandboxPopover: View {
             PCodeCardDivider()
 
             VStack(alignment: .leading, spacing: 8) {
-                Toggle(isOn: Binding(
-                    get: { sandbox.enabled },
-                    set: { session.setSandboxEnabled($0) }
-                )) {
+                HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Sandbox this session")
                             .cardFont(.body, weight: .medium)
@@ -2628,26 +2626,37 @@ private struct PCodeSandboxPopover: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: Binding(
+                        get: { sandbox.enabled },
+                        set: { session.setSandboxEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(sandbox.locked)
+                    .accessibilityLabel("Sandbox this session")
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .disabled(sandbox.locked)
 
-                Toggle(isOn: Binding(
-                    get: { sandbox.defaultEnabled },
-                    set: { session.setSandboxDefault($0) }
-                )) {
+                HStack(alignment: .center, spacing: 8) {
                     Text("Default for new sessions")
                         .cardFont(.body)
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: Binding(
+                        get: { sandbox.defaultEnabled },
+                        set: { session.setSandboxDefault($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .accessibilityLabel("Default for new sessions")
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
             }
 
             if sandbox.enabled {
                 PCodeCardDivider()
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("Writable roots")
                         .cardFont(.detail, weight: .semibold)
                         .foregroundStyle(.secondary)
@@ -2686,6 +2695,11 @@ private struct PCodeSandboxPopover: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .frame(maxHeight: 96)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: PCodeFloatingCard.rowRadius, style: .continuous)
+                                .fill(cardStyle?.palette.field ?? Color.primary.opacity(0.06)))
                     }
 
                     Picker("", selection: $grantScope) {

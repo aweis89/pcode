@@ -13646,6 +13646,9 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             workspace.ghostty.requestClose(surface: overlay)
             return
         }
+        if MainActor.assumeIsolated({ PCodeFloatingCardController.dismissActive(in: window) }) {
+            return
+        }
         if MainActor.assumeIsolated({ workspace.dismissTopmostPopup() }) {
             return
         }
