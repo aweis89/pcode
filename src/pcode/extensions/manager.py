@@ -25,6 +25,7 @@ from typing import Literal
 from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
+from pydantic_ai.tools import ToolDefinition
 
 import pcode.isolated_delegation as iso
 from pcode import worker_channel
@@ -79,6 +80,26 @@ def _field(item, name: str):
 
 def _status(value) -> str:
     return str(getattr(value, "value", value) or "")
+
+
+def _in_worker(ctx: RunContext) -> bool:
+    return (
+        worker_channel.current_worker() is not None
+        or getattr(getattr(ctx, "agent", None), "name", None) == "worker"
+    )
+
+
+class _ManagerCapability(Capability):
+    """Shared-mode workers inherit the parent's extensions; none of these tools are theirs."""
+
+    async def prepare_tools(
+        self, ctx: RunContext, tool_defs: list[ToolDefinition]
+    ) -> list[ToolDefinition]:
+        return [] if _in_worker(ctx) else tool_defs
+
+
+def _instructions(ctx: RunContext) -> str:
+    return "" if _in_worker(ctx) else INSTRUCTIONS
 
 
 def setup(pcode) -> None:
@@ -293,14 +314,14 @@ def setup(pcode) -> None:
         )
 
     pcode.add_capability(
-        Capability(
+        _ManagerCapability(
             id=pcode.id,
             tools=[
                 Tool(enter_manager_mode, takes_ctx=False),
                 Tool(exit_manager_mode, takes_ctx=False),
                 Tool(review_worker, takes_ctx=True),
             ],
-            instructions=INSTRUCTIONS,
+            instructions=_instructions,
         )
     )
 
