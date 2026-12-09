@@ -110,7 +110,7 @@ See [orchestrating other sessions](../sessions.md#conductor-orchestrating-other-
 You can point Conductor at a single project like `acme-api` whenever you want a focused view of that repo's agents:
 
 1. Hover the `acme-api` header in the sidebar and click the sparkles button (**Open Conductor for acme-api**), or open the project's `…` menu and choose **Open in Conductor**.
-2. To switch scope later, click the scope chip on the left of Conductor's header and pick **All projects** or any project in that profile. You can also set the default starting scope in **Settings > General > Conductor** under **Scope** (**All projects** or **Current project**).
+2. To switch scope later, click the scope chip on the left of Conductor's header and pick **All projects** or any project in that profile. Opening Conductor with `⌥⌘K` or the title-bar button always starts it on **All projects**.
 
 When Conductor is scoped to `acme-api`, its header counts (**unread**, **running**, **needs you**), quick actions, **Mark all N unread as read**, and **Summarize Inbox** all target `acme-api` (you can still name another project in a prompt if needed).
 

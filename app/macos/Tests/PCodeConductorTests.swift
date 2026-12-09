@@ -614,7 +614,7 @@ struct PCodeConductorTests {
     }
 
     @Test
-    func conductorGlobalOpenFollowsActiveProjectProfileWhenIdleAndPreservesRunningTurn() {
+    func conductorGlobalOpenScopesToAllProjectsAndFollowsActiveProfileWhenIdle() {
         let workID = UUID()
         let deletedID = UUID()
         let workProfile = PCodeProfile(id: workID, name: "Work", directories: ["/tmp/work"])
@@ -623,23 +623,23 @@ struct PCodeConductorTests {
             projectOverrides: ["/tmp/override-work": workID]
         )
 
-        // Idle on Default profile while viewing a Work pane -> switch to Work and clear stale pin.
+        // Idle on Default profile while viewing a Work pane -> switch to Work, scoped to all projects.
         let switchToWork = PCodeConductor.resolveGlobalOpenTarget(
             currentProfileID: PCodeProfile.defaultID,
             activeWindowProjectPath: "/tmp/work/api",
             isConductorRunning: false,
             config: config
         )
-        #expect(switchToWork == .init(profileID: workID, clearExplicitProject: true))
+        #expect(switchToWork == .init(profileID: workID, scopeToAllProjects: true))
 
-        // Idle on Work profile while viewing a Default pane -> switch back to Default and clear pin.
+        // Idle on Work profile while viewing a Default pane -> switch back to Default, all projects.
         let switchToDefault = PCodeConductor.resolveGlobalOpenTarget(
             currentProfileID: workID,
             activeWindowProjectPath: "/tmp/personal/pcode",
             isConductorRunning: false,
             config: config
         )
-        #expect(switchToDefault == .init(profileID: PCodeProfile.defaultID, clearExplicitProject: true))
+        #expect(switchToDefault == .init(profileID: PCodeProfile.defaultID, scopeToAllProjects: true))
 
         // Explicit project override resolves to its overridden profile.
         let overrideTarget = PCodeConductor.resolveGlobalOpenTarget(
@@ -648,25 +648,25 @@ struct PCodeConductorTests {
             isConductorRunning: false,
             config: config
         )
-        #expect(overrideTarget == .init(profileID: workID, clearExplicitProject: true))
+        #expect(overrideTarget == .init(profileID: workID, scopeToAllProjects: true))
 
-        // Same profile still clears any stale folder pin so `.currentProject` follows the active project.
+        // Same profile still resets to all projects: the global toggle is never project-scoped.
         let sameProfile = PCodeConductor.resolveGlobalOpenTarget(
             currentProfileID: workID,
             activeWindowProjectPath: "/tmp/work/web",
             isConductorRunning: false,
             config: config
         )
-        #expect(sameProfile == .init(profileID: workID, clearExplicitProject: true))
+        #expect(sameProfile == .init(profileID: workID, scopeToAllProjects: true))
 
-        // No active project (nil or empty string) keeps the last profile and existing pin.
+        // No active project (nil or empty string) keeps the last profile, still all projects.
         let noActiveProject = PCodeConductor.resolveGlobalOpenTarget(
             currentProfileID: workID,
             activeWindowProjectPath: nil,
             isConductorRunning: false,
             config: config
         )
-        #expect(noActiveProject == .init(profileID: workID, clearExplicitProject: false))
+        #expect(noActiveProject == .init(profileID: workID, scopeToAllProjects: true))
 
         let emptyActiveProject = PCodeConductor.resolveGlobalOpenTarget(
             currentProfileID: workID,
@@ -674,7 +674,7 @@ struct PCodeConductorTests {
             isConductorRunning: false,
             config: config
         )
-        #expect(emptyActiveProject == .init(profileID: workID, clearExplicitProject: false))
+        #expect(emptyActiveProject == .init(profileID: workID, scopeToAllProjects: true))
 
         // Deleted saved profile falls back to Default when no active project is present.
         let deletedFallback = PCodeConductor.resolveGlobalOpenTarget(
@@ -683,16 +683,16 @@ struct PCodeConductorTests {
             isConductorRunning: false,
             config: config
         )
-        #expect(deletedFallback == .init(profileID: PCodeProfile.defaultID, clearExplicitProject: false))
+        #expect(deletedFallback == .init(profileID: PCodeProfile.defaultID, scopeToAllProjects: true))
 
-        // Running turn is never interrupted by switching profiles or clearing its pin.
+        // Running turn is never interrupted by switching profiles or changing its scope.
         let runningGuard = PCodeConductor.resolveGlobalOpenTarget(
             currentProfileID: workID,
             activeWindowProjectPath: "/tmp/personal/pcode",
             isConductorRunning: true,
             config: config
         )
-        #expect(runningGuard == .init(profileID: workID, clearExplicitProject: false))
+        #expect(runningGuard == .init(profileID: workID, scopeToAllProjects: false))
 
         // Deleted profile still falls back to Default even while running.
         let runningDeleted = PCodeConductor.resolveGlobalOpenTarget(
@@ -701,7 +701,7 @@ struct PCodeConductorTests {
             isConductorRunning: true,
             config: config
         )
-        #expect(runningDeleted == .init(profileID: PCodeProfile.defaultID, clearExplicitProject: false))
+        #expect(runningDeleted == .init(profileID: PCodeProfile.defaultID, scopeToAllProjects: false))
     }
 
     @Test

@@ -76,7 +76,6 @@ Configure defaults for [Conductor](conductor.md) (`⌥⌘K`) without changing yo
 | --- | --- | --- |
 | Model field and menu | Empty (default session model) | Type a `provider:model` name or pick one from the dropdown; choose **Use default session model** to clear (`conductor_model`) |
 | **Effort** | **Default** | **Default**, **Low**, **Medium**, **High**, or **XHigh** (`conductor_effort`) |
-| **Scope** | **All projects** | Starting scope when opening Conductor: **All projects** or **Current project** |
 | **Profile** | **Default** | Shown once you have more than one profile; selects which profile's credentials and projects Conductor uses (`conductor_profile`) |
 
 ### Task Board

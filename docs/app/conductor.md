@@ -18,7 +18,7 @@ sessions it manages.
 
 | To open Conductor | Do this | Scope you get |
 | --- | --- | --- |
-| From anywhere | `⌥⌘K`, **View > Conductor**, or the sparkles button in the title bar | The scope you used last (**All projects** the first time) |
+| From anywhere | `⌥⌘K`, **View > Conductor**, or the sparkles button in the title bar | **All projects** |
 | For one project | Hover the project's header in the sidebar and click the sparkles button (**Open Conductor for acme-api**), or choose **Open in Conductor** from the project's menu | That project |
 | From the Task Board | **Summarize Inbox** on the [board](board.md) | The board's project |
 
@@ -27,13 +27,11 @@ The scope chip at the left of Conductor's header shows where it is pointed:
 **All projects** and then every project in Conductor's profile.
 
 When you open Conductor with `⌥⌘K` and it is not in the middle of a turn, it
-follows the window: it switches to the profile of the project you are looking
-at, and if its scope is a project, that project becomes the one in view (the
-open Task Board's project, otherwise the selected session's). Opening it from a
-project's header always pins that project.
-
-You can also set the starting scope in **Settings > General > Conductor**, under
-**Scope**: **All projects** or **Current project**.
+opens across **All projects**, whatever you were looking at before, and
+switches to the profile of the project in view (the open Task Board's project,
+otherwise the selected session's). If a turn is running, it keeps its current
+scope so the turn isn't redirected. Opening it from a project's header always
+pins that project.
 
 ### What the scope changes
 
