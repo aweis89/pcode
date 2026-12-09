@@ -13597,7 +13597,18 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
 
     /// Resizing across `PCodeInspectorState.openByDefaultMinWindowWidth` opens or closes
     /// every session's inspector by the same rule a new session starts with.
+    /// A drag waits for `windowDidEndLiveResize`, so wobbling across the threshold
+    /// doesn't flap the panel and reflow the transcript mid-drag.
     func windowDidResize(_ notification: Notification) {
+        guard window?.inLiveResize != true else { return }
+        applyInspectorSizeClass()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        applyInspectorSizeClass()
+    }
+
+    private func applyInspectorSizeClass() {
         guard let width = window?.frame.width else { return }
         let compact = PCodeInspectorState.isCompactWindow(width: width)
         defer { lastWindowWasCompact = compact }
