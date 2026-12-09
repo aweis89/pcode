@@ -408,7 +408,7 @@ struct PCodeSettingsView: View {
                                 PCodeConductor.saveProfileID(next)
                                 conductorModelChoices = PCodeCatalogStore().catalog(
                                     workspace: PCodeConductor.directoryPath(profileID: next)
-                                ).snapshot.models
+                                ).snapshot.models.filter { !$0.hasPrefix("team:") }
                                 PCodeWorkspaceController.existing?.workspace.setConductorProfile(next)
                             }
                         }
@@ -475,7 +475,7 @@ struct PCodeSettingsView: View {
             conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? PCodeProfile.defaultID
             conductorModelChoices = PCodeCatalogStore().catalog(
                 workspace: PCodeConductor.directoryPath(profileID: conductorProfileID)
-            ).snapshot.models
+            ).snapshot.models.filter { !$0.hasPrefix("team:") }
             experimental.reload()
             if allFamilies.isEmpty {
                 let discovered = PCodeTypography.discoverSystemFontFamilies()
@@ -1024,6 +1024,10 @@ private struct PCodeProfilesSettingsPane: View {
 
                 Divider()
 
+                PCodeProfileTeamsSection(store: store, profile: selectedProfile)
+
+                Divider()
+
                 PCodeProfileMCPSection(store: store, profile: selectedProfile)
 
                 Divider()
@@ -1357,17 +1361,25 @@ private struct PCodeProfileFallbacksSection: View {
     }
 }
 
-/// Picker sheet for adding backup models (`provider:model`) or `/chain`s to a profile.
-private struct PCodeAddFallbackSheet: View {
+/// Searchable list of a profile's available models and `/chain`s, plus a field
+/// for typing any valid spec. Shared by the backup sheet and the team sheet.
+/// `team:` specs are never listed or accepted.
+private struct PCodeModelSpecPicker: View {
     @ObservedObject var store: PCodeProfileStore
     let profileID: UUID
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
+    @Binding var query: String
+    /// Label on the button that takes the typed spec, and on unchosen rows.
+    let actionTitle: String
+    /// Label on rows already chosen.
+    let chosenTitle: String
+    let isChosen: (String) -> Bool
+    /// A non-error note that also blocks taking the typed spec (for example a duplicate).
+    var blockedNotice: (String) -> String? = { _ in nil }
+    let onPick: (String) -> Void
+    var listHeight: CGFloat = 240
 
     private var catalog: PCodeFallbackCatalog? { store.fallbackCatalogByProfile[profileID] }
     private var isLoading: Bool { store.loadingFallbackCatalogProfiles.contains(profileID) }
-    private var existing: Set<String> { Set(store.profile(id: profileID)?.fallbackModels ?? []) }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var knownProviders: Set<String> {
@@ -1377,15 +1389,18 @@ private struct PCodeAddFallbackSheet: View {
         return PCodeProfileStore.knownProviderNames
     }
 
-    private var canAddCustom: Bool {
+    private var canTakeCustom: Bool {
         PCodeProfileStore.isValidFallbackSpec(trimmedQuery, knownProviders: knownProviders)
-            && !existing.contains(trimmedQuery)
+            && blockedNotice(trimmedQuery) == nil
     }
 
     private var customNotice: (text: String, isError: Bool)? {
         guard !trimmedQuery.isEmpty else { return nil }
-        if existing.contains(trimmedQuery) {
-            return ("\(trimmedQuery) is already in this profile's backups.", false)
+        if let note = blockedNotice(trimmedQuery) {
+            return (note, false)
+        }
+        if trimmedQuery.hasPrefix("team:") {
+            return ("A team can't be used here. Pick a model or chain:NAME.", true)
         }
         if trimmedQuery.contains(":"),
            !PCodeProfileStore.isValidFallbackSpec(trimmedQuery, knownProviders: knownProviders)
@@ -1410,7 +1425,7 @@ private struct PCodeAddFallbackSheet: View {
     }
 
     private var filteredModels: [String] {
-        let all = catalog?.models ?? []
+        let all = (catalog?.models ?? []).filter { !$0.hasPrefix("team:") }
         guard !trimmedQuery.isEmpty else { return all }
         let needle = trimmedQuery.lowercased()
         let providers = catalog?.providers ?? PCodeProfileStore.fallbackProviderLabels
@@ -1426,16 +1441,13 @@ private struct PCodeAddFallbackSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Add Rate-Limit Backup")
-                .font(.headline)
-
             HStack(spacing: 6) {
                 TextField("Search models or /chains, or type provider:model", text: $query)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit { addCustomIfValid() }
-                Button("Add") { addCustomIfValid() }
-                    .disabled(!canAddCustom)
-                    .help("Add typed model or chain spec")
+                    .onSubmit { takeCustomIfValid() }
+                Button(actionTitle) { takeCustomIfValid() }
+                    .disabled(!canTakeCustom)
+                    .help("Use typed model or chain spec")
             }
 
             if let notice = customNotice {
@@ -1461,7 +1473,7 @@ private struct PCodeAddFallbackSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 220)
+                    .frame(maxWidth: .infinity, minHeight: listHeight - 20)
                 } else if let err = store.fallbackCatalogErrorByProfile[profileID], catalog == nil {
                     VStack(spacing: 8) {
                         Text("Could not load available models")
@@ -1476,7 +1488,7 @@ private struct PCodeAddFallbackSheet: View {
                             .disabled(isLoading)
                     }
                     .padding(16)
-                    .frame(maxWidth: .infinity, minHeight: 220)
+                    .frame(maxWidth: .infinity, minHeight: listHeight - 20)
                 } else if filteredChains.isEmpty, filteredModels.isEmpty {
                     VStack(spacing: 6) {
                         Text(trimmedQuery.isEmpty ? "No active models found for this profile." : "No matching models or chains.")
@@ -1488,7 +1500,7 @@ private struct PCodeAddFallbackSheet: View {
                             .multilineTextAlignment(.center)
                     }
                     .padding(16)
-                    .frame(maxWidth: .infinity, minHeight: 220)
+                    .frame(maxWidth: .infinity, minHeight: listHeight - 20)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -1520,24 +1532,11 @@ private struct PCodeAddFallbackSheet: View {
                             }
                         }
                     }
-                    .frame(height: 240)
+                    .frame(height: listHeight)
                 }
             }
             .background(PCodeSettingsListBackground())
-
-            HStack {
-                if let count = store.profile(id: profileID)?.fallbackModels.count, count > 0 {
-                    Text("\(count) backup\(count == 1 ? "" : "s") configured")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
         }
-        .padding(20)
-        .frame(width: 440)
         .onAppear {
             if !isLoading {
                 store.refreshFallbackCatalog(for: profileID)
@@ -1556,13 +1555,9 @@ private struct PCodeAddFallbackSheet: View {
     }
 
     private func pickerRow(spec: String, title: String, subtitle: String, isChain: Bool) -> some View {
-        let added = existing.contains(spec)
+        let chosen = isChosen(spec)
         return Button {
-            if added {
-                store.removeFallbackModel(spec, from: profileID)
-            } else {
-                store.addFallbackModel(spec, to: profileID)
-            }
+            onPick(spec)
         } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -1586,12 +1581,12 @@ private struct PCodeAddFallbackSheet: View {
                     }
                 }
                 Spacer(minLength: 8)
-                if added {
-                    Label("Added", systemImage: "checkmark.circle.fill")
+                if chosen {
+                    Label(chosenTitle, systemImage: "checkmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(Color.accentColor)
                 } else {
-                    Text("Add")
+                    Text(actionTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1604,10 +1599,358 @@ private struct PCodeAddFallbackSheet: View {
         .help(spec)
     }
 
-    private func addCustomIfValid() {
-        guard canAddCustom else { return }
-        store.addFallbackModel(trimmedQuery, to: profileID)
+    private func takeCustomIfValid() {
+        guard canTakeCustom else { return }
+        onPick(trimmedQuery)
         query = ""
+    }
+}
+
+/// Picker sheet for adding backup models (`provider:model`) or `/chain`s to a profile.
+private struct PCodeAddFallbackSheet: View {
+    @ObservedObject var store: PCodeProfileStore
+    let profileID: UUID
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var existing: Set<String> { Set(store.profile(id: profileID)?.fallbackModels ?? []) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add Rate-Limit Backup")
+                .font(.headline)
+
+            PCodeModelSpecPicker(
+                store: store,
+                profileID: profileID,
+                query: $query,
+                actionTitle: "Add",
+                chosenTitle: "Added",
+                isChosen: { existing.contains($0) },
+                blockedNotice: { spec in
+                    existing.contains(spec) ? "\(spec) is already in this profile's backups." : nil
+                },
+                onPick: { spec in
+                    if existing.contains(spec) {
+                        store.removeFallbackModel(spec, from: profileID)
+                    } else {
+                        store.addFallbackModel(spec, to: profileID)
+                    }
+                }
+            )
+
+            HStack {
+                if let count = store.profile(id: profileID)?.fallbackModels.count, count > 0 {
+                    Text("\(count) backup\(count == 1 ? "" : "s") configured")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+}
+
+// MARK: Profiles > Model Teams
+
+/// Named lead/worker model pairs, picked as `team:NAME` in the model picker
+/// (`pcode --profile-auth team-save` / `team-remove`).
+private struct PCodeProfileTeamsSection: View {
+    @ObservedObject var store: PCodeProfileStore
+    let profile: PCodeProfile
+
+    /// `nil` = closed; `.some(nil)` = adding; `.some(team)` = editing that team.
+    @State private var sheetTeam: PCodeModelTeamInfo??
+
+    private var catalog: PCodeFallbackCatalog? { store.fallbackCatalogByProfile[profile.id] }
+    private var isLoading: Bool { store.loadingFallbackCatalogProfiles.contains(profile.id) }
+    private var teams: [PCodeModelTeamInfo] { catalog?.teams ?? [] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PCodeSectionHeader(
+                title: "Model Teams",
+                isLoading: isLoading,
+                refreshHelp: "Refresh teams and available models",
+                refresh: { store.refreshFallbackCatalog(for: profile.id) }
+            )
+
+            PCodeSectionFootnote(
+                "A lead model plans and checks the work while a second model carries it out. Pick a team in the model picker as team:NAME."
+            )
+
+            if !teams.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(teams.enumerated()), id: \.element.id) { idx, team in
+                        if idx > 0 { Divider() }
+                        teamRow(team)
+                    }
+                }
+                .background(PCodeSettingsListBackground())
+            } else if catalog != nil {
+                PCodeSectionFootnote("No model teams yet. Add one to pair a lead model with a worker model.")
+            }
+
+            HStack {
+                Button("Add Team…") {
+                    if catalog == nil, !isLoading {
+                        store.refreshFallbackCatalog(for: profile.id)
+                    }
+                    store.clearTeamError(for: profile.id)
+                    sheetTeam = .some(nil)
+                }
+                .controlSize(.small)
+                Spacer()
+            }
+
+            if let err = store.teamErrorByProfile[profile.id] {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+            } else if let err = store.fallbackCatalogErrorByProfile[profile.id] {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+            }
+        }
+        .sheet(isPresented: optionalPresence($sheetTeam)) {
+            if let editing = sheetTeam {
+                PCodeTeamSheet(store: store, profileID: profile.id, editing: editing)
+            }
+        }
+    }
+
+    private func teamRow(_ team: PCodeModelTeamInfo) -> some View {
+        let display = PCodeProfileStore.formatTeamDisplay(team)
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Image(systemName: "person.2")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(display.title)
+                        .font(.callout.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Text(display.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .help("Lead: \(team.lead)\nWorker: \(team.worker)")
+
+            Spacer(minLength: 4)
+
+            Button {
+                store.clearTeamError(for: profile.id)
+                sheetTeam = .some(team)
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.caption)
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.borderless)
+            .help("Edit team")
+            .accessibilityLabel("Edit \(display.title)")
+
+            Button {
+                store.removeTeam(team.name, profileID: profile.id)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Remove team")
+            .accessibilityLabel("Remove \(display.title)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+}
+
+/// Add or edit one model team: a name plus a lead and a worker spec, each picked
+/// from the profile's models and `/chain`s.
+private struct PCodeTeamSheet: View {
+    @ObservedObject var store: PCodeProfileStore
+    let profileID: UUID
+    /// The team being edited (name fixed), or `nil` when adding.
+    let editing: PCodeModelTeamInfo?
+
+    private enum Role: String, CaseIterable, Identifiable {
+        case lead = "Lead"
+        case worker = "Worker"
+        var id: String { rawValue }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var lead = ""
+    @State private var worker = ""
+    @State private var role: Role = .lead
+    @State private var query = ""
+    @State private var saving = false
+    @State private var saveError: String?
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var existingNames: Set<String> {
+        Set((store.fallbackCatalogByProfile[profileID]?.teams ?? []).map(\.name))
+    }
+    private var knownProviders: Set<String> {
+        let catalogProviders = store.fallbackCatalogByProfile[profileID]?.providers.keys
+        return PCodeProfileStore.knownProviderNames.union(catalogProviders.map(Array.init) ?? [])
+    }
+
+    private var nameNotice: (text: String, isError: Bool)? {
+        guard editing == nil, !trimmedName.isEmpty else { return nil }
+        if !PCodeProfileStore.isValidTeamName(trimmedName) {
+            return ("Use letters, digits, - or _, starting with a letter or digit (up to 64 characters).", true)
+        }
+        if existingNames.contains(trimmedName) {
+            return ("team:\(trimmedName) already exists. Saving will replace it.", false)
+        }
+        return nil
+    }
+
+    private var canSave: Bool {
+        !saving
+            && PCodeProfileStore.isValidTeamName(trimmedName)
+            && PCodeProfileStore.isValidFallbackSpec(lead, knownProviders: knownProviders)
+            && PCodeProfileStore.isValidFallbackSpec(worker, knownProviders: knownProviders)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(editing == nil ? "Add Model Team" : "Edit team:\(editing?.name ?? "")")
+                .font(.headline)
+
+            if editing == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Team name", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                    if let notice = nameNotice {
+                        PCodeSectionFootnote(notice.text, color: notice.isError ? .red : .secondary)
+                    }
+                }
+            }
+
+            VStack(spacing: 0) {
+                roleRow(.lead, spec: lead, caption: "Plans, delegates and checks the work")
+                Divider()
+                roleRow(.worker, spec: worker, caption: "Carries out the delegated work")
+            }
+            .background(PCodeSettingsListBackground())
+
+            Picker("Choosing", selection: $role) {
+                ForEach(Role.allCases) { Text("Choose \($0.rawValue)").tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            PCodeModelSpecPicker(
+                store: store,
+                profileID: profileID,
+                query: $query,
+                actionTitle: "Use",
+                chosenTitle: "Selected",
+                isChosen: { $0 == (role == .lead ? lead : worker) },
+                onPick: pick,
+                listHeight: 200
+            )
+
+            if let saveError {
+                PCodeSectionFootnote(saveError, color: .red)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(saving ? "Saving…" : "Save") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSave)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .onAppear {
+            if let editing {
+                name = editing.name
+                lead = editing.lead
+                worker = editing.worker
+            }
+        }
+    }
+
+    private func roleRow(_ rowRole: Role, spec: String, caption: String) -> some View {
+        let selected = role == rowRole
+        return Button {
+            role = rowRole
+        } label: {
+            HStack(spacing: 8) {
+                Text(rowRole.rawValue)
+                    .font(.callout.weight(.semibold))
+                    .frame(width: 52, alignment: .leading)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(spec.isEmpty ? "Not chosen" : spec)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(spec.isEmpty ? HierarchicalShapeStyle.tertiary : HierarchicalShapeStyle.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                if selected {
+                    Image(systemName: "chevron.down.circle.fill")
+                        .foregroundStyle(Color.accentColor)
+                        .help("Choosing from the list below")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choose \(rowRole.rawValue.lowercased()) model")
+    }
+
+    private func pick(_ spec: String) {
+        switch role {
+        case .lead:
+            lead = spec
+            if worker.isEmpty { role = .worker }
+        case .worker:
+            worker = spec
+        }
+        query = ""
+    }
+
+    private func save() {
+        guard canSave else { return }
+        saving = true
+        saveError = nil
+        let task = store.saveTeam(name: trimmedName, lead: lead, worker: worker, profileID: profileID)
+        Task { @MainActor in
+            let error = await task.value
+            saving = false
+            if let error {
+                saveError = error
+                // Shown here instead; don't leave it behind under the section too.
+                store.clearTeamError(for: profileID)
+            } else {
+                dismiss()
+            }
+        }
     }
 }
 

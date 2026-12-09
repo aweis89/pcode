@@ -6,6 +6,7 @@ import Foundation
 struct PCodeSessionSeed: Equatable {
     var model: String = ""
     var rateLimitFallbackFrom: String = ""
+    var team: PCodeModelTeamInfo? = nil
     var effort: String = ""
     var context: String = ""
     var sandbox: PCodeSandboxState = PCodeSandboxState()
@@ -21,6 +22,7 @@ struct PCodeSessionSeed: Equatable {
         "advisor_model",
         "subagent_models",
         "manager_worker_model",
+        "team",
     ]
     private static let userOnlySettings: Set<String> = [
         "project_extensions",
@@ -36,6 +38,7 @@ struct PCodeSessionSeed: Equatable {
         "advisor_model",
         "subagent_models",
         "manager_worker_model",
+        "team",
         "effort",
     ]
 
@@ -71,10 +74,37 @@ struct PCodeSessionSeed: Equatable {
             projectTrusted: trusted
         )
 
-        let model = resolveModel(
+        var model = resolveModel(
             savedModel: info?.model,
             mergedPrefs: merged
         )
+        var team: PCodeModelTeamInfo? = nil
+        if model.hasPrefix("team:") {
+            let teamName = String(model.dropFirst("team:".count))
+            if let resolved = PCodeModelTeamInfo.loadTeamsFromDisk(
+                configDir: cfgDir,
+                environment: environment
+            ).first(where: { $0.name == teamName }) {
+                team = resolved
+                model = resolved.lead
+            }
+        } else if let info {
+            if let savedTeam = info.team, info.model == model {
+                team = savedTeam
+            }
+        } else if let rawTeam = (merged["team"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawTeam.isEmpty {
+            let mergedModel = (merged["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if model == mergedModel || model.isEmpty {
+                if let resolved = PCodeModelTeamInfo.loadTeamsFromDisk(
+                    configDir: cfgDir,
+                    environment: environment
+                ).first(where: { $0.name == rawTeam }) {
+                    team = resolved
+                    model = resolved.lead
+                }
+            }
+        }
         let rateLimitFallbackFrom = (info?.model == model) ? (info?.rateLimitFallbackFrom ?? "") : ""
         let effort = resolveEffort(
             forModel: model,
@@ -98,6 +128,7 @@ struct PCodeSessionSeed: Equatable {
         return PCodeSessionSeed(
             model: model,
             rateLimitFallbackFrom: rateLimitFallbackFrom,
+            team: team,
             effort: effort,
             context: context,
             sandbox: sandbox,
@@ -257,7 +288,7 @@ struct PCodeSessionSeed: Equatable {
 
     private static func isValidPreferenceValue(_ value: Any, forKey key: String) -> Bool {
         switch key {
-        case "model":
+        case "model", "team":
             guard let str = value as? String else { return false }
             return !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case "effort":

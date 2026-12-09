@@ -360,4 +360,49 @@ struct PCodeCommandCatalogTests {
         #expect(PCodeCatalogStore.fileName(for: "/tmp") == PCodeCatalogStore.fileName(for: "/private/tmp"))
         #expect(name != PCodeCatalogStore.fileName(for: "/tmp/b"))
     }
+
+    @Test func snapshotDecodesAndPersistsTeamsLeniently() throws {
+        let json = """
+        {
+          "commands": [{"name": "/model", "description": "Switch model"}],
+          "models": ["team:duo", "chain:fast", "anthropic:claude-opus-4-6"],
+          "teams": [
+            {"name": "duo", "lead": "claude:claude-opus-4-6", "worker": "openai-codex:gpt-5.4"},
+            {"name": "", "lead": "claude:a", "worker": "openai:b"},
+            {"name": "broken"},
+            "garbage"
+          ]
+        }
+        """
+        let obj = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let snapshot = try #require(PCodeCommandCatalog.Snapshot(sessionState: obj))
+        let duo = PCodeModelTeamInfo(name: "duo", lead: "claude:claude-opus-4-6", worker: "openai-codex:gpt-5.4")
+        #expect(snapshot.teams == [duo])
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-catalog-teams-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PCodeCatalogStore(directory: directory)
+        #expect(store.save(snapshot, workspace: "/tmp/team-ws"))
+        let loaded = try #require(store.load(workspace: "/tmp/team-ws"))
+        #expect(loaded.teams == [duo])
+        #expect(loaded.models == ["team:duo", "chain:fast", "anthropic:claude-opus-4-6"])
+    }
+
+    @Test func modelCompletionsAndBtwExcludeTeams() {
+        let models = ["team:duo", "chain:fast", "anthropic:claude-opus-4-6", "openai:gpt-5"]
+        let btw = PCodeCommand("/btw", "Side question", aliases: ["/side"], freeArguments: true, models: true)
+        let catalog = PCodeCommandCatalog(snapshot: .init(commands: [btw], models: models))
+
+        #expect(texts(catalog.completions(before: "check $")) == [
+            "$chain:fast", "$anthropic:claude-opus-4-6", "$openai:gpt-5",
+        ])
+        #expect(catalog.completions(before: "check $team").isEmpty)
+        #expect(catalog.completions(before: "/btw $duo").isEmpty)
+
+        let btwCatalog = PCodeCommandCatalog.btw(hasThread: true, models: models)
+        #expect(btwCatalog.snapshot.models == ["chain:fast", "anthropic:claude-opus-4-6", "openai:gpt-5"])
+        #expect(btwCatalog.completions(before: "ask $team").isEmpty)
+        #expect(texts(btwCatalog.completions(before: "ask $gpt")) == ["$openai:gpt-5"])
+    }
 }

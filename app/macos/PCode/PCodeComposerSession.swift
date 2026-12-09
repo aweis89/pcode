@@ -187,8 +187,13 @@ final class PCodeComposerSession: ObservableObject {
     /// briefly across `boot()`'s initial `push_state()` so pills don't flicker back to the
     /// old boot model before `consume_commands()` executes `/model` and `/effort`.
     private var awaitingConfigModel: String?
+    /// Expected team when `awaitingConfigModel` is set: `nil` = not tracking team,
+    /// `.some(nil)` = expecting plain model (no team), `.some(team)` = expecting `team`.
+    private var awaitingConfigTeam: PCodeModelTeamInfo?? = nil
     private var awaitingConfigEffort: String?
     private var awaitingConfigClearWork: DispatchWorkItem?
+    /// Reads `<config_dir>/teams.json` if present (`nil` when absent); injectable for tests.
+    private let loadDiskTeams: () -> [PCodeModelTeamInfo]?
     /// One-shot popover to open on mount (used when waking a closed Peek session from a toolbar pill).
     enum PendingPopover: Equatable {
         case model
@@ -392,12 +397,14 @@ final class PCodeComposerSession: ObservableObject {
         catalogStore: PCodeCatalogStore = PCodeCatalogStore(),
         history: PCodePromptHistory? = nil,
         isConductor: Bool = false,
-        conductorProfileID: UUID? = nil
+        conductorProfileID: UUID? = nil,
+        loadDiskTeams: (() -> [PCodeModelTeamInfo]?)? = nil
     ) {
         self.directory = directory
         self.projectPath = projectPath
         self.isConductor = isConductor
         self.conductorProfileID = conductorProfileID
+        self.loadDiskTeams = loadDiskTeams ?? { PCodeModelTeamInfo.loadTeamsFromDiskIfPresent() }
         self.resumeSessionID = resumeSessionID
         self.pendingFork = fork
         self.pendingTaskID = taskID
@@ -425,6 +432,7 @@ final class PCodeComposerSession: ObservableObject {
         var initialState = PCodeHostClientState()
         initialState.model = resolvedSeed.model
         initialState.rateLimitFallbackFrom = resolvedSeed.rateLimitFallbackFrom
+        initialState.team = isConductor ? nil : resolvedSeed.team
         initialState.effort = resolvedSeed.effort
         initialState.context = resolvedSeed.context
         initialState.mcp = resolvedSeed.mcp
@@ -880,6 +888,7 @@ final class PCodeComposerSession: ObservableObject {
         let welcomeSession = welcome["session"] as? [String: Any]
         let welcomeModel = (welcomeSession?["model"] as? String) ?? ""
         let welcomeFallback = (welcomeSession?["rate_limit_fallback_from"] as? String) ?? ""
+        let welcomeTeam = PCodeModelTeamInfo.decode(welcomeSession?["team"])
         if let welcomeSession { applySessionState(welcomeSession) }
         var next = state
         next.failedAuthProvider = ""
@@ -915,7 +924,7 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         offerForkDraft((welcome["draft"] as? String) ?? "")
-        flushPendingConfig(welcomeModel: welcomeModel, welcomeFallback: welcomeFallback)
+        flushPendingConfig(welcomeModel: welcomeModel, welcomeFallback: welcomeFallback, welcomeTeam: welcomeTeam)
         flushPendingSandbox()
         if pendingPromptAfterReset != nil, state.busy || !state.startupError.isEmpty {
             pendingPromptAfterReset = nil
@@ -952,13 +961,21 @@ final class PCodeComposerSession: ObservableObject {
 
     /// Flush pre-attach model/effort picks ahead of queued prompts so prompts run on the
     /// user's chosen model and effort.
-    private func flushPendingConfig(welcomeModel: String, welcomeFallback: String = "") {
+    private func flushPendingConfig(
+        welcomeModel: String,
+        welcomeFallback: String = "",
+        welcomeTeam: PCodeModelTeamInfo? = nil
+    ) {
         guard let client, connection == .attached else { return }
         let stillBooting = state.startupPending
         if let chosenModel = pendingModel {
             pendingModel = nil
-            if chosenModel != welcomeModel || !welcomeFallback.isEmpty {
-                if stillBooting { holdAwaitingConfig(model: chosenModel) }
+            let welcomeChoice = welcomeTeam?.spec ?? welcomeModel
+            if chosenModel != welcomeChoice || !welcomeFallback.isEmpty {
+                if stillBooting {
+                    let resolved = resolveModelChoice(chosenModel)
+                    holdAwaitingConfig(model: resolved.model, team: resolved.team, trackTeam: true)
+                }
                 deliver(.command("/model \(chosenModel)", marksSent: false), to: client)
             }
         }
@@ -969,12 +986,19 @@ final class PCodeComposerSession: ObservableObject {
         }
     }
 
-    private func holdAwaitingConfig(model: String? = nil, effort: String? = nil) {
+    private func holdAwaitingConfig(
+        model: String? = nil,
+        team: PCodeModelTeamInfo? = nil,
+        trackTeam: Bool = false,
+        effort: String? = nil
+    ) {
         if let model { awaitingConfigModel = model }
+        if trackTeam { awaitingConfigTeam = .some(team) }
         if let effort { awaitingConfigEffort = effort }
         awaitingConfigClearWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.awaitingConfigModel = nil
+            self?.awaitingConfigTeam = nil
             self?.awaitingConfigEffort = nil
             self?.awaitingConfigClearWork = nil
         }
@@ -1122,11 +1146,13 @@ final class PCodeComposerSession: ObservableObject {
         let before = state.sessionID
         let previousModel = state.model
         let previousRateLimitFallbackFrom = state.rateLimitFallbackFrom
+        let previousTeam = state.team
         let previousEffort = state.effort
         let previousContext = state.context
         let previousMCP = state.mcp
         var next = state
         next.applySession(session)
+        if isConductor { next.team = nil }
         // Preserve disk-seeded metadata while the host is still running startup_pending
         // (and preserve pending/in-flight model/effort picks until the host applies them).
         if next.startupPending {
@@ -1135,6 +1161,12 @@ final class PCodeComposerSession: ObservableObject {
                !previousRateLimitFallbackFrom.isEmpty,
                next.model == previousModel {
                 next.rateLimitFallbackFrom = previousRateLimitFallbackFrom
+            }
+            if !isConductor,
+               next.team == nil,
+               let previousTeam,
+               next.model == previousModel {
+                next.team = previousTeam
             }
             // `controller.current_effort()` returns `"default"` while `agent is None`;
             // keep the disk-seeded effort until runtime initialization completes.
@@ -1149,13 +1181,26 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         if let pendingModel, !pendingModel.isEmpty {
-            next.model = pendingModel
+            let resolved = resolveModelChoice(pendingModel)
+            next.model = resolved.model
+            next.team = isConductor ? nil : resolved.team
             next.rateLimitFallbackFrom = ""
         } else if let awaiting = awaitingConfigModel {
-            if !next.startupPending && next.model == awaiting && next.rateLimitFallbackFrom.isEmpty {
+            let modelMatches = next.model == awaiting || next.team?.spec == awaiting
+            let teamMatches: Bool
+            if let expectedTeam = awaitingConfigTeam {
+                teamMatches = next.team?.name == expectedTeam?.name
+            } else {
+                teamMatches = true
+            }
+            if !next.startupPending && modelMatches && teamMatches && next.rateLimitFallbackFrom.isEmpty {
                 awaitingConfigModel = nil
+                awaitingConfigTeam = nil
             } else {
                 next.model = awaiting
+                if let expectedTeam = awaitingConfigTeam {
+                    next.team = isConductor ? nil : expectedTeam
+                }
                 next.rateLimitFallbackFrom = ""
             }
         }
@@ -1428,6 +1473,33 @@ final class PCodeComposerSession: ObservableObject {
         send(.command("/model", marksSent: false))
     }
 
+    /// Configured model teams: disk `teams.json` when present (so teams added, edited,
+    /// or removed in Settings appear immediately in ⌘L), else live `session_state["teams"]`
+    /// when ready, else `PCodeCatalogStore`'s cached snapshot.
+    func cachedTeams() -> [PCodeModelTeamInfo] {
+        if let disk = loadDiskTeams() {
+            return disk
+        }
+        if connection == .attached, !state.startupPending, sessionState.keys.contains("teams") {
+            return PCodeModelTeamInfo.decodeList(sessionState["teams"])
+        }
+        if !state.teams.isEmpty {
+            return state.teams
+        }
+        return completion.catalog.snapshot.teams
+    }
+
+    /// Resolve a picker choice (`team:NAME` or plain model) into optimistic `(model, team)`.
+    private func resolveModelChoice(_ choice: String) -> (model: String, team: PCodeModelTeamInfo?) {
+        if !isConductor, choice.hasPrefix("team:") {
+            let name = String(choice.dropFirst("team:".count))
+            let team = cachedTeams().first { $0.name == name }
+                ?? (state.team?.name == name ? state.team : nil)
+            return (team?.lead ?? choice, team)
+        }
+        return (choice, nil)
+    }
+
     /// Model suggestions currently available locally: live `session_state` when ready,
     /// else `PCodeCatalogStore`'s cached snapshot (per-workspace or global fallback).
     func cachedModelChoices() -> [String] {
@@ -1438,19 +1510,47 @@ final class PCodeComposerSession: ObservableObject {
         } else {
             models = completion.catalog.snapshot.models
         }
-        if !state.model.isEmpty, !models.contains(state.model) {
+        if isConductor {
+            models.removeAll { $0.hasPrefix("team:") }
+            if !state.model.isEmpty, !models.contains(state.model) {
+                models.insert(state.model, at: 0)
+            }
+            return models
+        }
+        let teams = cachedTeams()
+        models.removeAll { $0.hasPrefix("team:") }
+        let teamSpecs = teams.map(\.spec)
+        if !teamSpecs.isEmpty {
+            models.insert(contentsOf: teamSpecs, at: 0)
+        }
+        if let activeTeam = state.team {
+            if !models.contains(activeTeam.spec) {
+                models.insert(activeTeam.spec, at: 0)
+            }
+            if !state.model.isEmpty, !models.contains(state.model) {
+                models.append(state.model)
+            }
+        } else if !state.model.isEmpty, !models.contains(state.model) {
             models.insert(state.model, at: 0)
         }
         return models
     }
 
     private func openLocalModelPicker(models: [String]) {
-        let current = state.model.isEmpty ? nil : state.model
+        let current = isConductor
+            ? (state.model.isEmpty ? nil : state.model)
+            : (state.team?.spec ?? (state.model.isEmpty ? nil : state.model))
+        var teams = isConductor ? [] : cachedTeams()
+        if !isConductor, let activeTeam = state.team,
+           !teams.contains(where: { $0.name == activeTeam.name }) {
+            teams.append(activeTeam)
+        }
         cancelWithoutRefocus(modelPicker)
         modelPicker = PCodeNativeCommands.chooseModel(
             values: models,
-            providers: PCodeNativeCommands.modelProviders(models),
+            providers: PCodeNativeCommands.modelProviders(models, includeTeams: !isConductor),
             current: current,
+            teams: teams,
             context: .live(session: self, client: client)
         ) { [weak self] choice in
             guard let self else { return }
@@ -1465,17 +1565,21 @@ final class PCodeComposerSession: ObservableObject {
     func selectModel(_ rawModel: String) {
         let choice = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !choice.isEmpty else { return }
-        guard choice != state.model || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else { return }
+        if isConductor && choice.hasPrefix("team:") { return }
+        let currentChoice = state.team?.spec ?? state.model
+        guard choice != currentChoice || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else { return }
+        let resolved = resolveModelChoice(choice)
         var next = state
-        next.model = choice
+        next.model = resolved.model
+        next.team = isConductor ? nil : resolved.team
         next.rateLimitFallbackFrom = ""
         if isConductor {
             let ownEffort = PCodeConductor.loadEffort()
-            next.effort = PCodeSessionSeed.supportsEffort(model: choice) ? ownEffort : "n/a"
+            next.effort = PCodeSessionSeed.supportsEffort(model: next.model) ? ownEffort : "n/a"
             PCodeConductor.saveModel(choice)
         } else {
             next.effort = PCodeSessionSeed.effort(
-                forModel: choice,
+                forModel: next.model,
                 workspace: directory,
                 projectPath: projectPath
             )
@@ -1486,9 +1590,10 @@ final class PCodeComposerSession: ObservableObject {
         if let client, connection == .attached {
             pendingModel = nil
             if state.startupPending {
-                holdAwaitingConfig(model: choice)
+                holdAwaitingConfig(model: resolved.model, team: next.team, trackTeam: true)
             } else {
                 awaitingConfigModel = nil
+                awaitingConfigTeam = nil
             }
             deliver(.command("/model \(choice)", marksSent: false), to: client)
         } else {

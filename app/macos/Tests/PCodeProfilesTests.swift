@@ -384,6 +384,182 @@ struct PCodeProfilesTests {
         let decoded = try JSONDecoder().decode(PCodeProfilesConfig.self, from: Data(mixedJSON.utf8))
         #expect(decoded.defaultProfile.fallbackModels == ["claude:claude-opus-4-6"])
     }
+
+    @Test func fallbackCatalogDecodesTeamsWhenPresentAndDefaultsToEmpty() throws {
+        // Older pcode: no "teams" key.
+        let old = try #require(PCodeProfileStore.parseFallbackCatalogJSON(
+            #"{"chains":[],"models":["claude:claude-opus-4-6"],"providers":{"claude":"Claude Code"}}"#
+        ))
+        #expect(old.teams.isEmpty)
+        #expect(old.models == ["claude:claude-opus-4-6"])
+
+        let current = try #require(PCodeProfileStore.parseFallbackCatalogJSON(
+            #"{"chains":[{"name":"fast","members":["claude:claude-opus-4-6"]}],"models":[],"providers":{},"teams":[{"name":"duo","lead":"claude:claude-opus-4-6","worker":"chain:fast"}]}"#
+        ))
+        #expect(current.teams == [
+            PCodeModelTeamInfo(name: "duo", lead: "claude:claude-opus-4-6", worker: "chain:fast"),
+        ])
+        #expect(current.teams.first?.spec == "team:duo")
+    }
+
+    @Test func teamNamesAndMembersValidate() {
+        #expect(PCodeProfileStore.isValidTeamName("duo"))
+        #expect(PCodeProfileStore.isValidTeamName("9-lives_2"))
+        #expect(PCodeProfileStore.isValidTeamName(String(repeating: "a", count: 64)))
+        #expect(!PCodeProfileStore.isValidTeamName(""))
+        #expect(!PCodeProfileStore.isValidTeamName("-lead"))
+        #expect(!PCodeProfileStore.isValidTeamName("_lead"))
+        #expect(!PCodeProfileStore.isValidTeamName("my team"))
+        #expect(!PCodeProfileStore.isValidTeamName("a.b"))
+        #expect(!PCodeProfileStore.isValidTeamName(String(repeating: "a", count: 65)))
+
+        // Teams are neither team members nor rate-limit backups.
+        #expect(!PCodeProfileStore.isValidFallbackSpec("team:duo"))
+        #expect(!PCodeProfileStore.isValidFallbackSpec("team:duo", knownProviders: ["team", "claude"]))
+        #expect(PCodeProfileStore.isValidFallbackSpec("chain:fast"))
+        #expect(PCodeProfileStore.isValidFallbackSpec("openai-codex@*:gpt-5.4"))
+    }
+
+    @Test func addFallbackModelRejectsTeams() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-teams-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = PCodeProfileStore(
+            fileURL: dir.appendingPathComponent("profiles.json"),
+            configDirURL: dir,
+            cliRunner: FakeProfileCLI().run,
+            onDelete: { _ in }
+        )
+        let work = store.addProfile(name: "Work")
+        store.addFallbackModel("team:duo", to: work.id)
+        #expect(store.profile(id: work.id)?.fallbackModels == [])
+    }
+
+    @Test func formatsTeamDisplay() {
+        let team = PCodeModelTeamInfo(name: "duo", lead: "claude:claude-opus-4-6", worker: "chain:fast")
+        let display = PCodeProfileStore.formatTeamDisplay(team)
+        #expect(display.title == "team:duo")
+        #expect(display.subtitle == "claude:claude-opus-4-6 → chain:fast")
+    }
+
+    @Test func teamCommandsFollowCLIContractAndRefreshCatalog() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-teams-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cli = FakeProfileCLI()
+        let store = PCodeProfileStore(
+            fileURL: dir.appendingPathComponent("profiles.json"),
+            configDirURL: dir,
+            cliRunner: cli.run,
+            onDelete: { _ in }
+        )
+        let work = store.addProfile(name: "Work")
+        let suffix = ["--profile", work.id.uuidString]
+
+        cli.respond(
+            to: "fallback-catalog",
+            stdout: #"{"chains":[],"models":[],"providers":{},"teams":[{"name":"duo","lead":"claude:claude-opus-4-6","worker":"openai-codex:gpt-5.4"}]}"#
+        )
+        let saveError = await store.saveTeam(
+            name: "duo", lead: "claude:claude-opus-4-6", worker: "openai-codex:gpt-5.4", profileID: work.id
+        ).value
+        #expect(saveError == nil)
+        #expect(cli.calls.map(\.args) == [
+            ["--profile-auth", "team-save", "duo", "claude:claude-opus-4-6", "openai-codex:gpt-5.4"] + suffix,
+            ["--profile-auth", "fallback-catalog"] + suffix,
+        ])
+        #expect(store.fallbackCatalogByProfile[work.id]?.teams.map(\.name) == ["duo"])
+        #expect(store.teamErrorByProfile[work.id] == nil)
+
+        // Failure surfaces the CLI's last stderr line and still refreshes.
+        cli.respond(to: "team-remove", stdout: "", stderr: "Error: no team named 'nope'\n", status: 1)
+        let removeError = await store.removeTeam("nope", profileID: work.id).value
+        #expect(removeError == "Error: no team named 'nope'")
+        #expect(store.teamErrorByProfile[work.id] == "Error: no team named 'nope'")
+        #expect(cli.calls.suffix(2).map(\.args) == [
+            ["--profile-auth", "team-remove", "nope"] + suffix,
+            ["--profile-auth", "fallback-catalog"] + suffix,
+        ])
+
+        store.clearTeamError(for: work.id)
+        #expect(store.teamErrorByProfile[work.id] == nil)
+    }
+
+    @Test func modelTeamHelpersDecodeShortWorkerAndLoadFromDisk() throws {
+        let duo = PCodeModelTeamInfo(
+            name: "duo",
+            lead: "claude:claude-opus-4-6",
+            worker: "openai-codex:gpt-5.4"
+        )
+        // Codable + Hashable round-trip.
+        let encoded = try JSONEncoder().encode(duo)
+        let decoded = try JSONDecoder().decode(PCodeModelTeamInfo.self, from: encoded)
+        #expect(decoded == duo)
+        #expect(Set([duo, decoded]).count == 1)
+
+        // shortWorker matches Python's toolbar formatting.
+        #expect(duo.shortWorker == "gpt-5.4")
+        #expect(PCodeModelTeamInfo(name: "a", lead: "claude:x", worker: "openai-codex@work:gpt-5.4").shortWorker == "gpt-5.4")
+        #expect(PCodeModelTeamInfo(name: "b", lead: "claude:x", worker: "chain:fast").shortWorker == "chain:fast")
+        #expect(PCodeModelTeamInfo(name: "c", lead: "claude:x", worker: "bedrock:us.anthropic.claude-3:0").shortWorker == "us.anthropic.claude-3:0")
+        #expect(PCodeModelTeamInfo(name: "d", lead: "claude:x", worker: "plain").shortWorker == "plain")
+
+        // JSONSerialization decode / decodeList.
+        #expect(PCodeModelTeamInfo.decode([
+            "name": "duo",
+            "lead": "claude:claude-opus-4-6",
+            "worker": "openai-codex:gpt-5.4",
+        ]) == duo)
+        #expect(PCodeModelTeamInfo.decode(NSNull()) == nil)
+        #expect(PCodeModelTeamInfo.decode(["name": "", "lead": "claude:a", "worker": "openai:b"]) == nil)
+        #expect(PCodeModelTeamInfo.decode(["name": "duo", "lead": "claude:a"]) == nil)
+
+        let list = PCodeModelTeamInfo.decodeList([
+            ["name": "duo", "lead": "claude:a", "worker": "openai:b"],
+            ["name": "", "lead": "claude:a", "worker": "openai:b"],
+            "not-a-dict",
+            ["name": "fast", "lead": "anthropic:a", "worker": "chain:cheap"],
+        ])
+        #expect(list.map(\.name) == ["duo", "fast"])
+
+        // Disk loader: absent -> nil from IfPresent, [] from loadTeamsFromDisk.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-teams-disk-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        #expect(PCodeModelTeamInfo.loadTeamsFromDiskIfPresent(configDir: dir) == nil)
+        #expect(PCodeModelTeamInfo.loadTeamsFromDisk(configDir: dir).isEmpty)
+
+        // Present empty file -> empty array (non-nil, authoritative).
+        let teamsURL = dir.appendingPathComponent("teams.json")
+        try Data(#"{"version": 1, "teams": {}}"#.utf8).write(to: teamsURL)
+        #expect(PCodeModelTeamInfo.loadTeamsFromDiskIfPresent(configDir: dir) == [])
+
+        // Sorted by name, skipping malformed entries (bad name, team-as-member, unknown provider, missing fields).
+        let payload = """
+        {
+          "version": 1,
+          "teams": {
+            "zebra": {"lead": "claude:claude-opus-4-6", "worker": "chain:fast"},
+            "alpha": {"lead": "openai:gpt-5", "worker": "anthropic:claude-haiku-4-5"},
+            "-bad": {"lead": "openai:gpt-5", "worker": "openai:gpt-5"},
+            "nested": {"lead": "team:alpha", "worker": "openai:gpt-5"},
+            "unknown-provider": {"lead": "bogus:model", "worker": "openai:gpt-5"},
+            "missing": {"lead": "openai:gpt-5"},
+            "not-a-dict": "oops"
+          }
+        }
+        """
+        try Data(payload.utf8).write(to: teamsURL)
+        let loaded = PCodeModelTeamInfo.loadTeamsFromDisk(configDir: dir)
+        #expect(loaded == [
+            PCodeModelTeamInfo(name: "alpha", lead: "openai:gpt-5", worker: "anthropic:claude-haiku-4-5"),
+            PCodeModelTeamInfo(name: "zebra", lead: "claude:claude-opus-4-6", worker: "chain:fast"),
+        ])
+    }
 }
 
 /// Records `pcode` CLI calls and answers them by action name (args[1]).

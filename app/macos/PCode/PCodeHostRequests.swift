@@ -27,10 +27,16 @@ enum PCodeHostRequests {
             let values = (args.first as? [String]) ?? []
             let providers = (args.count > 1 ? args[1] as? [String] : nil) ?? []
             let current = args.count > 2 ? args[2] as? String : nil
+            var teams = session.isConductor ? [] : session.cachedTeams()
+            if !session.isConductor, let activeTeam = session.state.team,
+               !teams.contains(where: { $0.name == activeTeam.name }) {
+                teams.append(activeTeam)
+            }
             // Replaced by the new one, so the composer mustn't take the keyboard back.
             session.cancelWithoutRefocus(session.modelPicker)
             session.modelPicker = PCodeNativeCommands.chooseModel(
                 values: values, providers: providers, current: current,
+                teams: teams,
                 context: .live(session: session, client: client)
             ) { [weak session] choice in
                 session?.modelPicker = nil

@@ -1046,19 +1046,23 @@ struct PCodeBtwSideChatCard: View {
         }
         guard !justDismissed("model") else { return }
         session.btwCompletion.close()
-        let choices = session.cachedModelChoices()
+        let choices = session.cachedModelChoices().filter { !$0.hasPrefix("team:") }
         let picker = PCodePicker()
         picker.onClosed = { [weak picker] in
             if let picker, modelPicker === picker { modelPicker = nil }
         }
         let list = PCodeNativeCommands.modelList(
-            choices, providers: PCodeNativeCommands.modelProviders(choices), current: effectiveModel)
+            choices,
+            providers: PCodeNativeCommands.modelProviders(choices, includeTeams: false),
+            current: effectiveModel)
         picker.showLocal(list) { id, _ in
             let choice = (id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !choice.isEmpty else { return }
             // Only `provider:model` reaches the host as a target (`btwTargetWord`).
             guard PCodeComposerSession.btwTargetWord(model: choice, effort: nil) != nil else {
-                session.btwError = "Pick a model as provider:model (\(choice) names no provider)."
+                session.btwError = choice.hasPrefix("team:")
+                    ? "\(choice) is a model team and can't be used in /btw; pick a single model."
+                    : "Pick a model as provider:model (\(choice) names no provider)."
                 return
             }
             // What would run anyway sends nothing, so the thread keeps its session.

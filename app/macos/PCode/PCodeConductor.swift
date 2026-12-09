@@ -267,6 +267,8 @@ enum PCodeConductor {
     ) -> PCodeSessionSeed {
         let dir = ensureDirectoryExists(profileID: profileID, environment: environment)
         var seed = PCodeSessionSeed.load(directory: dir, projectPath: nil)
+        // Conductor keeps its own single model; teams are for project sessions.
+        seed.team = nil
         let ownModel = loadModel(environment: environment)
         if !ownModel.isEmpty {
             seed.model = ownModel

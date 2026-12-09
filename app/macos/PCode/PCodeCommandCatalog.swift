@@ -114,14 +114,23 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         /// Dynamic argument lists by command name (`/mcp`, `/jobs`, ...).
         var arguments: [String: [String]] = [:]
         var skills: [String] = []
-        /// For `$MODEL` completion.
+        /// For `$MODEL` completion and local `/model` picker.
         var models: [String] = []
+        /// Configured model teams (`[{"name", "lead", "worker"}]`), for picker display.
+        var teams: [PCodeModelTeamInfo] = []
 
-        init(commands: [PCodeCommand] = [], arguments: [String: [String]] = [:], skills: [String] = [], models: [String] = []) {
+        init(
+            commands: [PCodeCommand] = [],
+            arguments: [String: [String]] = [:],
+            skills: [String] = [],
+            models: [String] = [],
+            teams: [PCodeModelTeamInfo] = []
+        ) {
             self.commands = commands
             self.arguments = arguments
             self.skills = skills
             self.models = models
+            self.teams = teams
         }
 
         init(from decoder: Decoder) throws {
@@ -131,12 +140,13 @@ struct PCodeCommandCatalog: Equatable, Sendable {
             arguments = values.lossyLists(.arguments)
             skills = values.lossyStrings(.skills)
             models = values.lossyStrings(.models)
+            teams = values.lossyArray(.teams)
         }
 
         /// From a `session_state` payload already parsed with `JSONSerialization`;
         /// nil when it holds no catalog.
         init?(sessionState: [String: Any]) {
-            let parts = sessionState.filter { ["commands", "arguments", "skills", "models"].contains($0.key) }
+            let parts = sessionState.filter { ["commands", "arguments", "skills", "models", "teams"].contains($0.key) }
             guard parts["commands"] != nil, JSONSerialization.isValidJSONObject(parts),
                   let data = try? JSONSerialization.data(withJSONObject: parts),
                   let decoded = try? JSONDecoder().decode(Snapshot.self, from: data) else { return nil }
@@ -324,6 +334,7 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         let needle = PCodePickMatch.casefold(fragment)
         let length = (word as NSString).length
         return snapshot.models
+            .filter { !$0.hasPrefix("team:") }
             .filter { needle.isEmpty || PCodePickMatch.casefold($0).contains(needle) }
             .map { Completion(text: "$" + $0, replaceLength: length, display: $0, meta: "") }
     }
@@ -416,7 +427,8 @@ struct PCodeCommandCatalog: Equatable, Sendable {
     /// actions when a thread is shown) and `$model`/`+effort` completion from `models`.
     static func btw(hasThread: Bool, models: [String] = []) -> PCodeCommandCatalog {
         let commands = hasThread ? (btwThreadCommands + btwBaseCommands) : btwBaseCommands
-        return PCodeCommandCatalog(snapshot: Snapshot(models: models), overrideCommands: commands)
+        let singleModels = models.filter { !$0.hasPrefix("team:") }
+        return PCodeCommandCatalog(snapshot: Snapshot(models: singleModels), overrideCommands: commands)
     }
 }
 
@@ -455,7 +467,12 @@ struct PCodeCatalogStore: Sendable {
     /// Write `snapshot` for `workspace` and (unless `updateLast` is false) as the global last one. Best effort.
     @discardableResult
     func save(_ snapshot: PCodeCommandCatalog.Snapshot, workspace: String, updateLast: Bool = true) -> Bool {
-        let kept = PCodeCommandCatalog.Snapshot(commands: snapshot.commands, arguments: snapshot.arguments, models: snapshot.models)
+        let kept = PCodeCommandCatalog.Snapshot(
+            commands: snapshot.commands,
+            arguments: snapshot.arguments,
+            models: snapshot.models,
+            teams: snapshot.teams
+        )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let data = try? encoder.encode(kept) else { return false }
