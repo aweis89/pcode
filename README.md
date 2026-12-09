@@ -68,7 +68,7 @@ Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web 
 <details>
 <summary>See cross-provider sub-agents in Activity and Conductor's Summarize Inbox</summary>
 
-| Cross-provider sub-agents & live commands (`⌥⌘2`) | Conductor scoped to one project (`⌥⌘K`) |
+| Cross-provider sub-agents & live commands (`⌥⌘2`) | Conductor (`⌥⌘K`), here scoped to one project |
 | --- | --- |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/activity-overview-dark.png" /><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/activity-overview-light.png" /><img alt="Activity tab with gemini-4-neon and gpt-6.2-sol sub-agents" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/activity-overview-dark.png" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/conductor-summarize-inbox-dark.png" /><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/conductor-summarize-inbox-light.png" /><img alt="Docked Conductor running Summarize Inbox on acme-api" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/conductor-summarize-inbox-dark.png" /></picture> |
 
