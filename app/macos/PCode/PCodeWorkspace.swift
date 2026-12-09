@@ -7385,6 +7385,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Toggle whether `section`'s rows are hidden in the folder at `projectPath`.
     func toggleStatusSectionCollapsed(_ section: PCodeSidebarSectionKind, projectPath: String) {
+        guard section.isCollapsible else { return }
         peek.clearHoverAndUnpinned()
         var kinds = collapsedStatusSections[projectPath] ?? []
         if kinds.remove(section) == nil {
@@ -7480,7 +7481,8 @@ final class PCodeWorkspace: ObservableObject {
                 waitingSince: activityTracker.waitingSince[row.key],
                 finishedAt: responseDate(for: row),
                 runningSince: activityTracker.runningSince[row.key],
-                recencyDate: recencyDate(for: row)
+                recencyDate: recencyDate(for: row),
+                createdDate: createdDate(for: row)
             )
         }
         return PCodeSidebarGrouping.familySections(candidates, sticky: statusGroupSticky)
@@ -7607,7 +7609,7 @@ final class PCodeWorkspace: ObservableObject {
         var result: [PCodeSidebarFolderItem] = []
         result.reserveCapacity(rows.count + sections.count)
 
-        for section in sections {
+        for (sectionIndex, section) in sections.enumerated() {
             let isActiveSection = section.kind == .needsYou || section.kind == .running
             var visibleActiveIDs = section.activeIDs
             if let selectedKey {
@@ -7629,7 +7631,8 @@ final class PCodeWorkspace: ObservableObject {
                 showHeaders: showHeaders,
                 collapsedKinds: collapsedKinds,
                 activeCount: section.activeCount,
-                rowCount: section.ids.count
+                rowCount: section.ids.count,
+                followsPinned: sectionIndex > 0 && sections[sectionIndex - 1].kind == .pinned
             )
             if header.showsHeader {
                 result.append(.header(
@@ -7733,6 +7736,15 @@ final class PCodeWorkspace: ObservableObject {
         case .pane(let pane): return pane.lastResponseDate(saved: info(for: pane))
         case .dormant(let info), .recent(let info): return info.updatedDate
         case .hosted(let hosted): return hosted.updatedDate
+        }
+    }
+
+    /// When `row`'s session was created (fixed order in Pinned).
+    func createdDate(for row: PCodeSidebarRow) -> Date? {
+        switch row {
+        case .pane(let pane): return pane.sortDate(saved: info(for: pane))
+        case .dormant(let info), .recent(let info): return info.createdDate
+        case .hosted(let hosted): return hosted.info.createdDate
         }
     }
 

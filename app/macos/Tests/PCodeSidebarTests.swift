@@ -1127,7 +1127,8 @@ struct PCodeSidebarTests {
         waitingSince: Date? = nil,
         finishedAt: Date? = nil,
         runningSince: Date? = nil,
-        recencyDate: Date? = nil
+        recencyDate: Date? = nil,
+        createdDate: Date? = nil
     ) -> PCodeSidebarGrouping.Candidate<String> {
         PCodeSidebarGrouping.Candidate(
             id: id,
@@ -1141,7 +1142,8 @@ struct PCodeSidebarTests {
             waitingSince: waitingSince,
             finishedAt: finishedAt,
             runningSince: runningSince,
-            recencyDate: recencyDate
+            recencyDate: recencyDate,
+            createdDate: createdDate
         )
     }
 
@@ -1155,12 +1157,13 @@ struct PCodeSidebarTests {
             makeGroupCandidate("old-idle", recencyDate: t1),
             makeGroupCandidate("run-late", activity: .running, runningSince: t3),
             makeGroupCandidate("unread-new", isUnread: true, finishedAt: t4),
-            makeGroupCandidate("star-old", isStarred: true, recencyDate: t1),
+            makeGroupCandidate("star-old", isStarred: true, recencyDate: t1, createdDate: t2),
             makeGroupCandidate("wait-late", activity: .waiting, waitingSince: t2),
             makeGroupCandidate("draft", isDraft: true),
             makeGroupCandidate("failed-mid", activity: .failed, finishedAt: t2),
             makeGroupCandidate("run-early", activity: .running, runningSince: t1),
-            makeGroupCandidate("star-new", isStarred: true, recencyDate: t3),
+            makeGroupCandidate("star-new", isStarred: true, recencyDate: t3, createdDate: t3),
+            makeGroupCandidate("star-run", isStarred: true, activity: .running, runningSince: t1, createdDate: t1),
             makeGroupCandidate("wait-early", activity: .waiting, waitingSince: t1),
             makeGroupCandidate("unread-old", isUnread: true, finishedAt: t1),
             makeGroupCandidate("new-idle", recencyDate: t4),
@@ -1170,9 +1173,11 @@ struct PCodeSidebarTests {
         let sections = PCodeSidebarGrouping.sections(candidates)
         #expect(sections == [
             .init(kind: .drafts, ids: ["draft"]),
+            // Pinned rows sit above Inbox whatever their status, oldest created first.
+            .init(kind: .pinned, ids: ["star-run", "star-old", "star-new"]),
             .init(kind: .needsYou, ids: ["wait-early", "wait-late", "unread-old", "failed-mid", "unread-new", "unread-nodate"]),
             .init(kind: .running, ids: ["run-early", "run-late"]),
-            .init(kind: .inactive, ids: ["star-new", "star-old", "new-idle", "old-idle"]),
+            .init(kind: .inactive, ids: ["new-idle", "old-idle"]),
         ])
         #expect(PCodeSidebarGrouping.shouldShowSectionHeaders(for: sections))
     }
@@ -1273,7 +1278,8 @@ struct PCodeSidebarTests {
         ])
         #expect(quiet == [
             .init(kind: .drafts, ids: ["draft"]),
-            .init(kind: .inactive, ids: ["star", "recent"]),
+            .init(kind: .pinned, ids: ["star"]),
+            .init(kind: .inactive, ids: ["recent"]),
         ])
         #expect(!PCodeSidebarGrouping.shouldShowSectionHeaders(for: quiet))
 
@@ -1317,6 +1323,58 @@ struct PCodeSidebarTests {
         // Drafts have no header, so they can never be collapsed out of reach.
         #expect(state(.drafts, showHeaders: true, collapsed: [.drafts])
             == .init(showsHeader: false, isCollapsed: false, count: 1))
+        // Pinned tops the folder with no header and never collapses.
+        #expect(state(.pinned, showHeaders: true, collapsed: [.pinned])
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
+    }
+
+    @Test func activeSectionUnderPinnedGetsDividerHeader() {
+        func state(
+            _ kind: PCodeSidebarSectionKind, showHeaders: Bool, followsPinned: Bool
+        ) -> PCodeSidebarGrouping.HeaderState {
+            PCodeSidebarGrouping.headerState(
+                kind: kind, showHeaders: showHeaders, collapsedKinds: [kind],
+                activeCount: 2, rowCount: 3, followsPinned: followsPinned)
+        }
+        // Right under Pinned, Inbox/Running show a (non-collapsing) header to end the pinned rows.
+        #expect(state(.needsYou, showHeaders: true, followsPinned: true)
+            == .init(showsHeader: true, isCollapsed: false, count: 2))
+        #expect(state(.running, showHeaders: true, followsPinned: true)
+            == .init(showsHeader: true, isCollapsed: false, count: 2))
+        #expect(state(.needsYou, showHeaders: true, followsPinned: false).showsHeader == false)
+        // Idle under Pinned in a quiet folder still shows no header unless collapsed.
+        #expect(PCodeSidebarGrouping.headerState(
+            kind: .inactive, showHeaders: false, collapsedKinds: [],
+            activeCount: 0, rowCount: 3, followsPinned: true).showsHeader == false)
+        #expect(!PCodeSidebarSectionKind.needsYou.isCollapsible)
+        #expect(PCodeSidebarSectionKind.inactive.isCollapsible)
+    }
+
+    @Test func pinnedRowsHoldTheirPlaceAsTurnsStartAndFinish() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let t3 = Date(timeIntervalSince1970: 300)
+        func sections(
+            pinA: PCodeSessionPane.Activity, pinAUnread: Bool, other: PCodeSessionPane.Activity
+        ) -> [PCodeSidebarGrouping.Section<String>] {
+            PCodeSidebarGrouping.sections([
+                makeGroupCandidate("pin-a", isStarred: true, activity: pinA, isUnread: pinAUnread,
+                                   finishedAt: t3, runningSince: t3, recencyDate: t3, createdDate: t1),
+                makeGroupCandidate("pin-b", isStarred: true, recencyDate: t1, createdDate: t2),
+                makeGroupCandidate("other", activity: other, runningSince: t2, recencyDate: t2),
+                makeGroupCandidate("idle", recencyDate: t1),
+            ])
+        }
+        // Running, unread, and idle pin-a: Pinned never changes, so nothing jumps over it.
+        for (activity, unread) in [(PCodeSessionPane.Activity.running, false), (.idle, true), (.idle, false)] {
+            #expect(sections(pinA: activity, pinAUnread: unread, other: .running).first
+                == .init(kind: .pinned, ids: ["pin-a", "pin-b"]))
+        }
+        // A finishing unpinned row drops from Running straight to the top of Idle, under Pinned.
+        #expect(sections(pinA: .idle, pinAUnread: false, other: .idle) == [
+            .init(kind: .pinned, ids: ["pin-a", "pin-b"]),
+            .init(kind: .inactive, ids: ["other", "idle"]),
+        ])
     }
 
     @Test func hoverFadeStopsTrackOverlayAndClampNarrowRows() throws {
@@ -1570,7 +1628,7 @@ struct PCodeSidebarTests {
         // Family B: running parent `pB` with an idle child `cB-idle`. Whole family moves to Running;
         // activeCount counts ONLY `pB` (1).
         // Family C: unstarred idle parent `pC` (old t1) with a starred idle child `cC-star` (t4).
-        // Whole family stays in Idle and floats above plain idle `plain` (t3) because a member is starred.
+        // Whole family goes to Pinned because a member is starred, leaving `plain` alone in Idle.
         let candidates = [
             makeGroupCandidate("plain", recencyDate: t3),
             makeGroupCandidate("pC", recencyDate: t1),
@@ -1585,11 +1643,12 @@ struct PCodeSidebarTests {
         ]
 
         let sections = PCodeSidebarGrouping.familySections(candidates)
-        #expect(sections.map(\.kind) == [.needsYou, .running, .inactive])
+        #expect(sections.map(\.kind) == [.pinned, .needsYou, .running, .inactive])
+        #expect(sections[3].ids == ["plain"])
 
         // Inbox: Family A (waiting at t1) comes before solo-wait (waiting at t2).
         // Active count is 2 (cA-wait + solo-wait), NOT 5.
-        let needs = sections[0]
+        let needs = sections[1]
         #expect(needs.activeCount == 2)
         #expect(needs.activeIDs == ["cA-wait", "cA-run", "solo-wait"])
 
@@ -1626,7 +1685,7 @@ struct PCodeSidebarTests {
         }
 
         // Running: Family B (pB + cB-idle), activeCount = 1; folding tucks cB-idle behind pB's pill.
-        let running = sections[1]
+        let running = sections[2]
         #expect(running.activeCount == 1)
         #expect(running.activeIDs == ["pB"])
         let runningNodes = PCodeSidebarForkTree.layoutNodes(
@@ -1647,8 +1706,8 @@ struct PCodeSidebarTests {
             #expect(pB.collapseControl == .activeQuiet(count: 1, isExpanded: false))
         }
 
-        // Idle: Family C floats above `plain` because child `cC-star` is starred, and stays nested.
-        let idle = sections[2]
+        // Pinned: Family C stays together with `cC-star` nested under its parent.
+        let idle = sections[0]
         let idleRows = PCodeSidebarForkTree.layoutNodes(
             items: idle.ids.map { id in
                 let cand = candidates.first { $0.id == id }!
@@ -1662,7 +1721,7 @@ struct PCodeSidebarTests {
             if case .item(let laid) = node { return laid }
             return nil
         }
-        #expect(idleRows.map(\.id) == ["pC", "cC-star", "plain"])
+        #expect(idleRows.map(\.id) == ["pC", "cC-star"])
         #expect(idleRows[0].depth == 0)
         #expect(idleRows[1].depth == 1)
     }
