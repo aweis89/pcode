@@ -628,10 +628,12 @@ def test_team_capability_reminder_once_per_turn_and_absent_without_team():
         yield "ok"
 
     async def stream_check():
+        from pcode.teams import _current_team
+
         runtime = AgentRuntime(Agent(FunctionModel(stream_function=respond)))
         caps = runtime._team_capabilities()
         assert len(caps) == 1 and isinstance(caps[0], TeamCapability)
-        assert caps[0]._current_team() is None
+        assert _current_team(caps[0].team) is None
         _ = [event async for event in runtime.stream("plain turn")]
         assert not any(
             str(getattr(part, "content", "")).startswith(REMINDER_TAG)
@@ -640,7 +642,7 @@ def test_team_capability_reminder_once_per_turn_and_absent_without_team():
         )
         # Live getter picks up mid-turn activation and deactivation immediately.
         runtime.team = team
-        assert caps[0]._current_team() == team
+        assert _current_team(caps[0].team) == team
         assert caps[0].get_instructions() is None
         assert caps[0].get_toolset() is None
         _ = [event async for event in runtime.stream("team turn")]
@@ -654,7 +656,7 @@ def test_team_capability_reminder_once_per_turn_and_absent_without_team():
         assert "team:duo" in str(reminders[0].content)
         # Mid-turn deactivation stops worker injection on the existing capability instance.
         runtime.team = None
-        assert caps[0]._current_team() is None
+        assert _current_team(caps[0].team) is None
         tool_def = SimpleNamespace(name="delegate_task")
         call = SimpleNamespace(args_as_dict=lambda: {"task": "do it"})
         assert await caps[0].before_tool_execute(

@@ -238,6 +238,10 @@ def _explicit_model(call, args: dict) -> bool:
     return bool(str(raw.get("model") or "").strip())
 
 
+def _current_team(team: Team | Callable[[], Team | None]) -> Team | None:
+    return team() if callable(team) else team
+
+
 @dataclass
 class TeamCapability(AbstractCapability):
     """The main conversation's team: default worker model and the lead's reminder.
@@ -251,11 +255,8 @@ class TeamCapability(AbstractCapability):
     # The run that already got this turn's reminder; shared by copies.
     _reminded: dict = field(default_factory=dict, repr=False)
 
-    def _current_team(self) -> Team | None:
-        return self.team() if callable(self.team) else self.team
-
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
-        team = self._current_team()
+        team = _current_team(self.team)
         if team is None or tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
             return args
         if str(args.get("agent_name") or "worker") != "worker":
@@ -268,7 +269,7 @@ class TeamCapability(AbstractCapability):
         # Once per user turn, persisted in history so the prompt prefix stays
         # cached; skip mid-turn requests and a retry that already carries it.
         # See `remind` in `pcode.extensions.manager`.
-        team = self._current_team()
+        team = _current_team(self.team)
         if team is None or _side(ctx):
             return request_context
         from pcode.steering import run_request

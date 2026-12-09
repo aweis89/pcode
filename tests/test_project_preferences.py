@@ -189,6 +189,7 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
             "advisor_model",
             "subagent_models",
             "manager_worker_model",
+            "team",
             "effort",
             "delta_args",
             "worktree",

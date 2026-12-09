@@ -253,18 +253,21 @@ class PreviewApp:
         # Ctrl+S picks a mode for the next prompt only; the saved default stands.
         self.send_mode_once: str | None = None
         self.model = model
-        from pcode.teams import Team
-
         self.controller.rate_limit_fallback_from = (
             saved_session.info.rate_limit_fallback_from
             if saved_session is not None and saved_session.info.model == model
             else None
         )
-        self.controller.team = (
-            Team.from_dict(saved_session.info.team)
-            if saved_session is not None and saved_session.info.model == model
-            else None
-        )
+        if (
+            saved_session is not None
+            and saved_session.info.model == model
+            and saved_session.info.team
+        ):
+            from pcode.teams import Team
+
+            self.controller.team = Team.from_dict(saved_session.info.team)
+        else:
+            self.controller.team = None
         self.initial_prompt = initial_prompt
         # Consumed by the first saved session so it shares its ID with the
         # worktree created for it; later `/new` sessions get their own.
@@ -5115,7 +5118,7 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 worktree_arg = True
         from pcode.preferences import default_startup_model
 
-        model = saved_model or args.model or default_startup_model()
+        model = saved_model or args.model or default_startup_model(load_preferences())
         try:
             spawn_kwargs = {
                 "identity": app_host_id(),
@@ -5499,7 +5502,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
         # A task's own model beats the saved default, so that fallback waits for the claim.
         if not args.resume and not args.model and not args.task:
-            args.model = default_startup_model()
+            args.model = default_startup_model(load_preferences())
         if rejected := rejected_project_keys():
             print(
                 f"pcode: ignoring user-only settings in .pcode/preferences.json: "
@@ -5523,7 +5526,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             if not args.prompt:
                 args.prompt = claimed_task.prompt_text()
             if not args.model:
-                args.model = claimed_task.model or default_startup_model()
+                args.model = claimed_task.model or default_startup_model(load_preferences())
             if (
                 worktree_arg is None
                 and not args.no_worktree
