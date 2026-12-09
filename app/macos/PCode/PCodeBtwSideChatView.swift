@@ -614,7 +614,7 @@ struct PCodeBtwSideChatCard: View {
         .onChange(of: inputFocused) { _, focused in
             if !focused { session.btwCompletion.close() }
         }
-        .onChange(of: filePicker != nil || modelPicker != nil || effortPopoverShown) { _, open in
+        .onChange(of: filePicker != nil || modelPicker != nil || effortPopoverShown || showThreadPicker) { _, open in
             session.btwPopoverOpen = open
         }
         .onDisappear {

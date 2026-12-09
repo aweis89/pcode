@@ -172,11 +172,12 @@ struct PCodeCompletionList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let hasMeta = rows.contains { !$0.meta.isEmpty }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
-                        row(item, chosen: index == selected)
+                        row(item, chosen: index == selected, alignColumns: hasMeta)
                             .frame(height: rowHeight)
                             .id(index)
                             .onTapGesture { onAccept(index) }
@@ -197,7 +198,7 @@ struct PCodeCompletionList: View {
         }
     }
 
-    private func row(_ item: (text: String, meta: String), chosen: Bool) -> some View {
+    private func row(_ item: (text: String, meta: String), chosen: Bool, alignColumns: Bool) -> some View {
         PCodeCardRow(
             highlighted: chosen,
             horizontalPadding: PCodeCompletionLayer.textInset,
@@ -205,15 +206,22 @@ struct PCodeCompletionList: View {
             namespace: selectionNamespace
         ) {
             HStack(spacing: PCodeCompletionLayer.columnGap) {
-                Text(item.text)
-                    .cardFont(.body, weight: .medium)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(width: textWidth, alignment: .leading)
-                if !item.meta.isEmpty {
-                    Text(item.meta)
-                        .cardFont(.detail)
-                        .foregroundStyle(.secondary)
+                if alignColumns {
+                    Text(item.text)
+                        .cardFont(.body, weight: .medium)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(width: textWidth, alignment: .leading)
+                    if !item.meta.isEmpty {
+                        Text(item.meta)
+                            .cardFont(.detail)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                } else {
+                    Text(item.text)
+                        .cardFont(.body, weight: .medium)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }

@@ -2530,7 +2530,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             if let win = self.window,
                let children = win.childWindows,
-               children.contains(where: { $0.isVisible && $0.className.contains("Popover") }) {
+               children.contains(where: { $0.isVisible && ($0.className.contains("Popover") || $0 is PCodeFloatingPanel) }) {
                 return .passThrough
             }
             return .dismissPeek

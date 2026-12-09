@@ -213,11 +213,12 @@ struct PCodeCardFonts: Equatable {
         }
         self.fonts = fonts
         let body = fonts[Key(role: 1, weight: NSFont.Weight.regular.rawValue)]!
+        let bodyMedium = fonts[Key(role: 1, weight: NSFont.Weight.medium.rawValue)]!
         let detail = fonts[Key(role: 2, weight: NSFont.Weight.regular.rawValue)]!
         let layout = NSLayoutManager()
         bodyLineHeight = ceil(layout.defaultLineHeight(for: body))
         detailLineHeight = ceil(layout.defaultLineHeight(for: detail))
-        bodyAdvance = Self.advance(of: body)
+        bodyAdvance = Self.advance(of: bodyMedium)
         detailAdvance = Self.advance(of: detail)
     }
 
@@ -236,9 +237,9 @@ struct PCodeCardFonts: Equatable {
         }
     }
 
-    /// Average width of lowercase text and the punctuation commands use.
+    /// Average character width across mixed-case text, digits, and path punctuation.
     private static func advance(of font: NSFont) -> CGFloat {
-        let sample = "abcdefghijklmnopqrstuvwxyz/-_." as NSString
+        let sample = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-_." as NSString
         return ceil(sample.size(withAttributes: [.font: font]).width) / CGFloat(sample.length)
     }
 
@@ -777,9 +778,48 @@ final class PCodeFloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown,
+           event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           !handlesEscapeLocally
+        {
+            // Close after this event finishes routing so the parent window doesn't become
+            // key mid-dispatch and receive the same Escape.
+            DispatchQueue.main.async { [weak self] in
+                self?.controller?.close(animated: true, notify: true)
+            }
+            return
+        }
+        super.sendEvent(event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        // Plain Escape closes this card (unless a picker's search field or IME takes it first),
+        // never a drawer or sheet underneath.
+        if event.keyCode == 53, mods.isEmpty {
+            if handlesEscapeLocally { return false }
+            DispatchQueue.main.async { [weak self] in
+                self?.controller?.close(animated: true, notify: true)
+            }
+            return true
+        }
         if super.performKeyEquivalent(with: event) { return true }
+        // Only forward shortcut chords to the parent; plain keys stay in the card.
+        guard !mods.intersection([.command, .option, .control]).isEmpty else { return false }
         return parent?.performKeyEquivalent(with: event) ?? false
+    }
+
+    /// Whether the panel's focused control should process Escape itself before closing.
+    private var handlesEscapeLocally: Bool {
+        if let editor = firstResponder as? NSTextView, (editor.delegate as AnyObject?) is PCodePickField {
+            return true
+        }
+        if let input = firstResponder as? NSTextInputClient, input.hasMarkedText() {
+            return true
+        }
+        return false
     }
 
     override func performClose(_ sender: Any?) {
@@ -873,6 +913,8 @@ final class PCodeFloatingCardController: ObservableObject {
         placedEdge = nil
         returnWindow = NSApp.keyWindow === panel ? returnWindow : NSApp.keyWindow
         model.shown = false
+        // A fresh root, so the hosting view takes the new content now and can be measured.
+        host?.rootView = PCodeFloatingCardRoot(model: model)
         host?.layoutSubtreeIfNeeded()
         cardSize = measuredCardSize()
         reposition()
@@ -918,14 +960,15 @@ final class PCodeFloatingCardController: ObservableObject {
             model.shown = false
         }
         let duration = PCodeMotion.scaled(reduceMotion ? 0.08 : PCodeMotion.popoverExitDuration)
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: finish)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { finish() }
     }
 
     private func makePanel() -> PCodeFloatingPanel {
         let panel = PCodeFloatingPanel()
         panel.controller = self
         let host = NSHostingView(rootView: PCodeFloatingCardRoot(model: model))
-        host.sizingOptions = []
+        // Measured, never resizing the panel itself: `reposition` sets its frame.
+        host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
         model.onSize = { [weak self] size in
             guard let self, self.isOpen, size != self.cardSize else { return }
@@ -939,7 +982,7 @@ final class PCodeFloatingCardController: ObservableObject {
 
     private func measuredCardSize() -> CGSize {
         guard let host else { return .zero }
-        let fitting = host.fittingSize
+        let fitting = host.intrinsicContentSize
         let margin = 2 * PCodeFloatingCard.shadowMargin
         return CGSize(width: max(0, fitting.width - margin), height: max(0, fitting.height - margin))
     }
@@ -968,10 +1011,7 @@ final class PCodeFloatingCardController: ObservableObject {
             [weak self] event in
             self?.mouseDown(event) ?? event
         }
-        let keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.keyDown(event) ?? event
-        }
-        monitors = [mouse, keys].compactMap { $0 }
+        monitors = [mouse].compactMap { $0 }
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) {
@@ -1027,19 +1067,6 @@ final class PCodeFloatingCardController: ObservableObject {
             current = next.parent ?? next.sheetParent
         }
         return false
-    }
-
-    /// Esc closes the card, unless a picker's search field takes it first (to clear
-    /// its search before closing).
-    private func keyDown(_ event: NSEvent) -> NSEvent? {
-        guard isOpen, let panel, event.window === panel, event.keyCode == 53 else { return event }
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        guard modifiers.isEmpty else { return event }
-        if let editor = panel.firstResponder as? NSTextView, (editor.delegate as AnyObject?) is PCodePickField {
-            return event
-        }
-        close(animated: true, notify: true)
-        return nil
     }
 
     private func restoreKeyboard() {

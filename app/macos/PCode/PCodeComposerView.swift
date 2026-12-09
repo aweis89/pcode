@@ -1723,7 +1723,7 @@ private struct PCodeNativeActivityStrip: View {
                     if !tasks.isEmpty {
                         PCodeTaskStripSummary(items: tasks, isOpen: planShown, onToggle: onTogglePlan)
                             .allowsHitTesting(onTogglePlan != nil)
-                            .floatingCard(isPresented: $planPopoverShown) {
+                            .floatingCard(isPresented: $planPopoverShown, alignment: .trailing) {
                                 PCodePlanPopover(
                                     session: session,
                                     onClose: { planPopoverShown = false })

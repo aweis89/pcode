@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
@@ -149,5 +150,49 @@ struct PCodeFloatingCardTests {
     @Test func popoverTimingsStayWithinBudget() {
         #expect(PCodeMotion.popoverEnterDuration <= 0.16)
         #expect(PCodeMotion.popoverExitDuration <= 0.09)
+    }
+
+    @Test func mediumBodyAdvanceFitsMixedCaseNames() {
+        let fonts = PCodeCardFonts.current
+        let width = PCodeCompletionLayer.textWidth(["Makefile"], fonts: fonts)
+        let measured = ("Makefile" as NSString).size(withAttributes: [.font: fonts.nsFont(.body, weight: .medium)]).width
+        #expect(width >= measured)
+    }
+
+    @MainActor
+    @Test func panelHandlesEscapeLocallyAndOnlyForwardsShortcutChords() throws {
+        final class RecordingParent: NSWindow {
+            var forwardedKeyCodes: [UInt16] = []
+            override func performKeyEquivalent(with event: NSEvent) -> Bool {
+                forwardedKeyCodes.append(event.keyCode)
+                return true
+            }
+        }
+
+        let parent = RecordingParent(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        let panel = PCodeFloatingPanel()
+        parent.addChildWindow(panel, ordered: .above)
+        defer { parent.removeChildWindow(panel) }
+
+        func keyEvent(code: UInt16, chars: String, mods: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+        }
+
+        // Plain Escape is claimed by the panel and never leaks to a parent drawer or sheet.
+        #expect(panel.performKeyEquivalent(with: try keyEvent(code: 53, chars: "\u{1b}")))
+        #expect(parent.forwardedKeyCodes.isEmpty)
+
+        // Plain Return is not forwarded as a parent key equivalent.
+        #expect(!panel.performKeyEquivalent(with: try keyEvent(code: 36, chars: "\r")))
+        #expect(parent.forwardedKeyCodes.isEmpty)
+
+        // Shortcut chords (such as ⌘⇧K) still reach the parent window.
+        #expect(panel.performKeyEquivalent(with: try keyEvent(code: 40, chars: "k", mods: [.command, .shift])))
+        #expect(parent.forwardedKeyCodes == [40])
     }
 }
