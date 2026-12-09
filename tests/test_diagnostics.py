@@ -301,3 +301,13 @@ def test_generic_429_remains_rate_limit_not_quota_exhausted():
     summary = quota_message(error)
     assert summary is not None
     assert "Provider rate limit reached (HTTP 429)" in summary
+
+
+def test_home_relative_shortens_paths_under_home(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from pcode.diagnostics import home_relative
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    assert home_relative(tmp_path / "state" / "errors.log") == "~/state/errors.log"
+    assert home_relative(Path("/elsewhere/errors.log")) == "/elsewhere/errors.log"

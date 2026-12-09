@@ -179,10 +179,9 @@ def test_google_cloud_login_runs_gcloud_and_filters_output(tmp_path):
     notes: list[str] = []
     asyncio.run(gcl.google_cloud_login(notes.append, str(gcloud)))
     assert (tmp_path / "args").read_text().strip() == "auth application-default login"
+    # Only the link survives: the rest is noise once the sign-in works.
     assert notes == [
-        "Your browser has been opened to visit:",
-        "https://accounts.google.com/o/oauth2/auth?example=1",
-        "Credentials saved to file: [/tmp/adc.json]",
+        "If the browser didn't open, sign in at https://accounts.google.com/o/oauth2/auth?example=1"
     ]
 
 
@@ -345,7 +344,8 @@ def test_login_google_cloud_auto_continues_failed_auth_turn(monkeypatch, tmp_pat
 
     asyncio.run(run())
     assert controller.activity.failed_auth_provider == ""
-    assert any("Continuing from the last checkpoint" in n for n in view.notes)
+    # One line says what happened; the retried turn marks itself.
+    assert view.notes[-1] == "Signed in to Google Cloud (credentials stay with gcloud)."
     assert controller.activity.queued_modes == ["continue"]
     assert controller.activity.queued_prompts == ["previous prompt"]
 

@@ -4351,7 +4351,11 @@ class PreviewApp:
                 )
                 saved = getattr(self.runtime, "session", None)
                 if saved is not None:
-                    self.transcript.note(f"Session and diagnostics: {saved.directory}")
+                    from pcode.diagnostics import home_relative
+
+                    self.transcript.note(
+                        f"Session and diagnostics: {home_relative(saved.directory)}"
+                    )
                 return False
         reply.settle()
         self.controller.report_finished_jobs()
