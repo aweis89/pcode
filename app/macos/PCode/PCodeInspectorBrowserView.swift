@@ -475,64 +475,16 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 ? fillLabel + " (pauses the agent on this tab; it never sees the filled values)"
                 : fillLabel
         )
-        .popover(
+        .floatingCard(
             isPresented: Binding(
                 get: { !store.credentialChoices.isEmpty },
                 set: { if !$0 { store.dismissCredentialChoices() } }
             ),
-            arrowEdge: .bottom
+            edge: .below,
+            alignment: .trailing
         ) {
-            credentialPicker
+            PCodeBrowserCredentialPicker(store: store)
         }
-    }
-
-    private var credentialPicker: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(store.credentialChoicesLabel.isEmpty ? "Choose a login" : "Choose a login for \(store.credentialChoicesLabel)")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.bottom, 2)
-            if let confirmation = store.credentialConfirmation {
-                // Choosing a login below is the confirmation.
-                Label(confirmation, systemImage: "exclamationmark.shield")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 4)
-            }
-            ForEach(store.credentialChoices) { item in
-                Button {
-                    store.chooseCredential(item)
-                } label: {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(item.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                        Text(item.username.isEmpty
-                            ? item.provider.displayName
-                            : "\(item.username) · \(item.provider.displayName)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        if let note = store.credentialChoiceNotes[item.id] {
-                            Text(note)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.orange)
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(8)
-        .frame(width: 260)
     }
 
     private var isGlobalMode: Bool {
@@ -1142,5 +1094,75 @@ private struct PCodeBrowserWebViewContainer: NSViewRepresentable {
         container.needsLayout = true
         webView.needsLayout = true
         webView.needsDisplay = true
+    }
+}
+
+/// The logins Fill can use for the page, on the shared floating card.
+private struct PCodeBrowserCredentialPicker: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    @State private var focused: Int?
+    @Namespace private var highlightNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let choices = store.credentialChoices
+        VStack(alignment: .leading, spacing: 8) {
+            PCodeCardHeader(
+                icon: "key.fill",
+                title: store.credentialChoicesLabel.isEmpty
+                    ? "Choose a login" : "Choose a login for \(store.credentialChoicesLabel)")
+            if let confirmation = store.credentialConfirmation {
+                // Choosing a login below is the confirmation.
+                Label(confirmation, systemImage: "exclamationmark.shield")
+                    .cardFont(.detail, weight: .medium)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+            }
+            PCodeCardDivider()
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(Array(choices.enumerated()), id: \.element.id) { index, item in
+                    Button {
+                        store.chooseCredential(item)
+                    } label: {
+                        PCodeCardRow(highlighted: focused == index, namespace: highlightNamespace) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.title)
+                                    .cardFont(.body, weight: .medium)
+                                    .lineLimit(1)
+                                Text(item.username.isEmpty
+                                    ? item.provider.displayName
+                                    : "\(item.username) · \(item.provider.displayName)")
+                                    .cardFont(.detail)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if let note = store.credentialChoiceNotes[item.id] {
+                                    Text(note)
+                                        .cardFont(.detail)
+                                        .foregroundStyle(.orange)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { inside in
+                        if inside { focused = index } else if focused == index { focused = nil }
+                    }
+                }
+            }
+            .animation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion), value: focused)
+        }
+        .padding(PCodeFloatingCard.padding)
+        .frame(width: 280)
+        .cardMenuKeyboard(
+            count: choices.count,
+            focused: $focused,
+            onAccept: { index in
+                guard choices.indices.contains(index) else { return }
+                store.chooseCredential(choices[index])
+            })
     }
 }

@@ -324,11 +324,10 @@ struct PCodePopupLayer: View {
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let cornerRadius: CGFloat = 10
+    private static let cornerRadius: CGFloat = PCodeFloatingCard.cornerRadius
     /// Keeps the terminal's square corners inside the rounded ones.
     private static let inset: CGFloat = 4
     private static let minSheet = CGSize(width: 480, height: 280)
-    private static let headerFontSize: CGFloat = 12
 
     var body: some View {
         GeometryReader { geometry in
@@ -342,10 +341,9 @@ struct PCodePopupLayer: View {
                 if let slot = popup.slot ?? popup.closingSlot {
                     let size = Self.size(slot.layout, in: geometry.size)
                     let isClosing = popup.slot == nil
-                    let cardShape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                     VStack(spacing: 0) {
                         if !popup.title.isEmpty {
-                            header(popup.title, fonts: PCodePickFonts(typography: typography.snapshot))
+                            header(popup.title)
                         }
                         switch slot.content {
                         case .terminal(let surface):
@@ -373,17 +371,7 @@ struct PCodePopupLayer: View {
                     }
                     .padding(Self.inset)
                     .frame(width: size.width, height: size.height)
-                    .background(ghostty.config.backgroundColor)
-                    .clipShape(cardShape)
-                    .overlay(
-                        cardShape
-                            .strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1)
-                    )
-                    .background(
-                        cardShape
-                            .fill(ghostty.config.backgroundColor)
-                            .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 6)
-                    )
+                    .pcodeCardSurface(.current(ghostty.config), elevation: .modal)
                     .opacity(popup.ready ? 1 : 0)
                     .scaleEffect(popup.ready || reduceMotion ? 1 : (isClosing ? 0.975 : 0.96))
                     .offset(y: popup.ready || reduceMotion ? 0 : (isClosing ? 4 : 8))
@@ -397,19 +385,17 @@ struct PCodePopupLayer: View {
         .allowsHitTesting(popup.ready)
     }
 
-    /// The popup's title above its terminal, in pcode's terminal font (else
-    /// the system's), muted on the panel's own background.
-    private func header(_ title: String, fonts: PCodePickFonts?) -> some View {
+    /// The popup's title above its terminal, in the card's caption type, muted.
+    private func header(_ title: String) -> some View {
         Text(title)
-            .font(PCodePickFonts.small(fonts, fallbackSize: Self.headerFontSize, weight: .medium))
-            .foregroundStyle(ghostty.config.foregroundColor.opacity(PCodePickTheme.mutedOpacity))
+            .cardFont(.detail, weight: .medium)
+            .foregroundStyle(.secondary)
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .padding(.bottom, 6)
-            .environment(\.colorScheme, colorScheme)
             .accessibilityAddTraits(.isHeader)
     }
 

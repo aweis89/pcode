@@ -44,91 +44,85 @@ struct PCodeNativePickerView: View {
     /// How far each level of a nested list (`/copy`'s code blocks) is indented.
     static let indent: CGFloat = 14
 
+    @Environment(\.pcodeCardStyle) private var cardStyle
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var highlightNamespace
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             header
             searchField
             if showsNote, let note = picker.payload?.header, !note.isEmpty {
                 Text(note)
-                    .font(.system(size: 10.5))
+                    .cardFont(.detail)
                     .foregroundStyle(.tertiary)
                     .lineLimit(2)
                     .padding(.horizontal, 4)
             }
-            Divider()
+            PCodeCardDivider()
             list
             if !picker.status.isEmpty {
                 Text(picker.status)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .cardFont(.detail, weight: .medium)
                     .foregroundStyle(.orange)
                     .lineLimit(2)
                     .padding(.horizontal, 4)
             }
         }
-        .padding(10)
+        .padding(PCodeFloatingCard.padding)
         .opacity(picker.busy ? 0.6 : 1)
         // A pointer the list opened under hasn't chosen anything yet.
         .onAppear { pointer = NSEvent.mouseLocation }
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            if let shortcut {
-                Text(shortcut)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
+        PCodeCardHeader(icon: icon, title: title, shortcut: shortcut) {
             if let onClose {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
+                        .cardFont(.caption, weight: .semibold)
                         .foregroundStyle(.secondary)
                         .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Close (Esc)")
+                .accessibilityLabel("Close")
             }
         }
-        .padding(.horizontal, 4)
     }
 
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
+                .cardFont(.detail, weight: .medium)
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             ZStack(alignment: .leading) {
                 if picker.query.isEmpty {
                     Text(placeholder)
-                        .font(.system(size: 12))
+                        .cardFont(.body)
                         .foregroundStyle(.tertiary)
                         .padding(.leading, 2)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                PCodeNativePickField(picker: picker)
+                PCodeNativePickField(picker: picker, placeholder: placeholder)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(0.06)))
+            RoundedRectangle(cornerRadius: PCodeFloatingCard.rowRadius, style: .continuous)
+                .fill(cardStyle?.palette.field ?? Color.primary.opacity(0.06)))
     }
 
     @ViewBuilder
     private var list: some View {
         if picker.rows.isEmpty {
             Text(picker.emptyText)
-                .font(.system(size: 11))
+                .cardFont(.detail)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 6)
@@ -139,12 +133,13 @@ struct PCodeNativePickerView: View {
             let checks = picker.hasCurrentRow
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 1) {
                         // Indices, not an enumerated copy of a list that can be thousands long.
                         ForEach(picker.rows.indices, id: \.self) { index in
                             rowView(picker.rows[index], index: index, checks: checks).id(index)
                         }
                     }
+                    .animation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion), value: picker.selected)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                         // Only a popover sizes to its rows, and only up to its cap: past
                         // that, a lazy list's shifting estimates mustn't re-render it.
@@ -156,7 +151,7 @@ struct PCodeNativePickerView: View {
                 .frame(height: fittedHeight)
                 .frame(maxHeight: fills ? .infinity : nil)
                 .onAppear { proxy.scrollTo(picker.selected, anchor: .center) }
-                .onChange(of: picker.selected) { index in
+                .onChange(of: picker.selected) { _, index in
                     if index == hovered { hovered = nil } else { proxy.scrollTo(index) }
                 }
             }
@@ -184,23 +179,16 @@ struct PCodeNativePickerView: View {
             picker.select(index)
             picker.accept()
         } label: {
-            HStack(spacing: 8) {
-                if checks {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .opacity(current ? 1 : 0)
-                        .frame(width: 12, alignment: .center)
-                }
+            PCodeCardRow(highlighted: highlighted, current: current, showsCheck: checks,
+                         namespace: highlightNamespace) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(text.title)
-                        .font(.system(size: 12, weight: current ? .semibold : .medium))
-                        .foregroundStyle(.primary)
+                        .cardFont(.body, weight: .medium)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if !text.subtitle.isEmpty {
                         Text(text.subtitle)
-                            .font(.system(size: 10.5))
+                            .cardFont(.detail)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -209,22 +197,13 @@ struct PCodeNativePickerView: View {
                 .padding(.leading, CGFloat(depth) * Self.indent)
                 Spacer(minLength: 0)
                 if !badge.isEmpty {
-                    Text(badge)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.08)))
+                    PCodeCardBadge(text: badge)
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(highlighted ? Color.primary.opacity(0.08) : Color.clear))
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(text.subtitle.isEmpty ? text.title : "\(text.title), \(text.subtitle)")
+        .accessibilityAddTraits(current ? .isSelected : [])
         .onContinuousHover { phase in
             guard case .active = phase else { return }
             let location = NSEvent.mouseLocation
@@ -261,24 +240,24 @@ struct PCodeNativePickerView: View {
 }
 
 /// The search line: `PCodePicker`'s AppKit field (so arrows, Return and Esc reach the
-/// picker before the field editor), in the system font.
+/// picker before the field editor), in the card's body font and colors.
 struct PCodeNativePickField: NSViewRepresentable {
     @ObservedObject var picker: PCodePicker
+    var placeholder = "Search"
 
     func makeNSView(context: Context) -> PCodePickField {
         let field = PCodePickField()
         field.picker = picker
         field.delegate = field
-        // A popover's window doesn't become key on its own.
+        // A sheet's window may not be key when the list arrives.
         field.takesWindowKey = true
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
         field.cell?.usesSingleLineMode = true
         field.cell?.lineBreakMode = .byTruncatingTail
-        field.font = .systemFont(ofSize: 12)
-        field.textColor = .labelColor
-        field.editor?.insertionPointColor = .labelColor
+        field.setAccessibilityPlaceholderValue(placeholder)
+        style(field, context.environment.pcodeCardStyle)
         picker.field = field
         return field
     }
@@ -289,45 +268,34 @@ struct PCodeNativePickField: NSViewRepresentable {
             field.picker = picker
             picker.field = field
         }
+        style(field, context.environment.pcodeCardStyle)
         if field.stringValue != picker.query { field.stringValue = picker.query }
+    }
+
+    private func style(_ field: PCodePickField, _ style: PCodeCardStyle?) {
+        let font = (style?.fonts ?? .current).nsFont(.body)
+        let color = style?.palette.foreground.nsColor ?? .labelColor
+        if field.font != font { field.font = font }
+        if field.textColor != color {
+            field.textColor = color
+            field.editor?.insertionPointColor = color
+        }
     }
 }
 
 extension View {
-    /// A popover off this view while `picker` is set. Closing it any other way than
-    /// a pick (a click outside) calls `dismiss`, which should cancel the picker.
+    /// A floating card off this view while `picker` is set. Closing it any other way
+    /// than a pick (a click outside, Esc on an empty search) calls `dismiss`, which
+    /// should cancel the picker.
     func pickerPopover<Popover: View>(
         _ picker: PCodePicker?, dismiss: @escaping () -> Void,
         @ViewBuilder content: @escaping (PCodePicker) -> Popover
     ) -> some View {
-        modifier(PCodePickerPopover(picker: picker, dismiss: dismiss, popover: content))
-    }
-}
-
-private struct PCodePickerPopover<Popover: View>: ViewModifier {
-    let picker: PCodePicker?
-    let dismiss: () -> Void
-    let popover: (PCodePicker) -> Popover
-
-    /// The last picker shown, so the popover isn't blank while it fades out.
-    @State private var shown: PCodePicker?
-
-    func body(content: Content) -> some View {
-        content
-            .popover(
-                isPresented: Binding(get: { picker != nil }, set: { if !$0 { dismiss() } }),
-                arrowEdge: .top
-            ) {
-                if let current = picker ?? shown {
-                    // A new picker: a fresh view and search field.
-                    popover(current).id(ObjectIdentifier(current))
-                        // Closed for good: let the last list (a whole workspace's files) go.
-                        .onDisappear { if picker == nil { shown = nil } }
-                }
+        floatingCard(isPresented: Binding(get: { picker != nil }, set: { if !$0 { dismiss() } })) {
+            if let picker {
+                // A new picker: a fresh view and search field.
+                content(picker).id(ObjectIdentifier(picker))
             }
-            .onAppear { if let picker { shown = picker } }
-            .onChange(of: picker.map(ObjectIdentifier.init)) { _ in
-                if let picker { shown = picker }
-            }
+        }
     }
 }

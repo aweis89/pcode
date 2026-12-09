@@ -717,18 +717,16 @@ struct PCodeBtwSideChatCard: View {
             .contentShape(Rectangle())
         }
         .help(multi ? "Switch side thread (⌃\\)" : title)
-        .popover(isPresented: $showThreadPicker, arrowEdge: .bottom) {
+        .floatingCard(isPresented: $showThreadPicker, edge: .below) {
             PCodeBtwThreadPickerPopover(
                 summaries: summaries,
                 activeThreadID: model.thread,
-                isDark: isDark,
                 onSelect: { id in
                     showThreadPicker = false
                     session.selectBtwThread(id)
                     focusInput()
                 }
             )
-            .environment(\.colorScheme, colorScheme)
         }
     }
 
@@ -917,7 +915,6 @@ struct PCodeBtwSideChatCard: View {
                     picker: picker, title: "Insert File", icon: "at", shortcut: nil,
                     placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
                     .frame(width: 380)
-                    .environment(\.colorScheme, colorScheme)
             }
 
             if !modelParts.name.isEmpty {
@@ -948,7 +945,6 @@ struct PCodeBtwSideChatCard: View {
                         placeholder: "Search, or provider:model-id", showsNote: false,
                         rowText: PCodeNativePickerView.modelText)
                         .frame(width: 300)
-                        .environment(\.colorScheme, colorScheme)
                 }
             }
 
@@ -970,15 +966,14 @@ struct PCodeBtwSideChatCard: View {
                 .buttonStyle(.plain)
                 .layoutPriority(1)
                 .help("Thinking effort for this side thread: \(effectiveEffort)")
-                .popover(
+                .floatingCard(
                     isPresented: Binding(
                         get: { effortPopoverShown },
                         set: { shown in
                             if !shown, effortPopoverShown { dismissPopover("effort") { effortPopoverShown = false } }
-                        }),
-                    arrowEdge: .top
+                        })
                 ) {
-                    PCodeEffortPopover(activeEffort: effectiveEffort, colorScheme: colorScheme, shortcut: nil) { level in
+                    PCodeEffortPopover(activeEffort: effectiveEffort, shortcut: nil) { level in
                         effortPopoverShown = false
                         // What would run anyway sends nothing, so the thread keeps its session.
                         targetEffort = level == inheritedEffort ? nil : level
@@ -1259,91 +1254,87 @@ struct PCodeBtwSideChatCard: View {
 private struct PCodeBtwThreadPickerPopover: View {
     let summaries: [PCodeAsideThreadSummary]
     let activeThreadID: String
-    let isDark: Bool
     let onSelect: (String) -> Void
 
-    @State private var hoveredID: String?
+    @State private var focused: Int?
+    @Namespace private var highlightNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Side threads")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(summaries.count)")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+        VStack(alignment: .leading, spacing: 8) {
+            PCodeCardHeader(icon: "bubble.left.and.bubble.right", title: "Side Threads", shortcut: "⌃\\") {
+                PCodeCardBadge(text: "\(summaries.count)")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-
-            Divider()
-
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(summaries) { summary in
-                        row(summary)
+            PCodeCardDivider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(Array(summaries.enumerated()), id: \.element.id) { index, summary in
+                            row(summary, index: index).id(index)
+                        }
                     }
+                    .animation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion), value: focused)
                 }
-                .padding(6)
+                .frame(maxHeight: 320)
+                .fixedSize(horizontal: false, vertical: true)
+                .onChange(of: focused) { _, index in
+                    if let index { proxy.scrollTo(index) }
+                }
             }
-            .frame(maxHeight: 320)
         }
+        .padding(PCodeFloatingCard.padding)
         .frame(width: 320)
+        .cardMenuKeyboard(
+            count: summaries.count,
+            focused: $focused,
+            start: summaries.firstIndex { $0.id == activeThreadID },
+            onAccept: { onSelect(summaries[$0].id) })
     }
 
-    private func row(_ summary: PCodeAsideThreadSummary) -> some View {
+    private func row(_ summary: PCodeAsideThreadSummary, index: Int) -> some View {
         let active = summary.id == activeThreadID
-        let hovered = hoveredID == summary.id
         let subtitle = subtitleText(summary)
 
         return Button {
             onSelect(summary.id)
         } label: {
-            HStack(alignment: .top, spacing: 8) {
-                statusBadge(summary, active: active)
-                    .frame(width: 14, height: 16)
-                    .padding(.top, 1)
+            PCodeCardRow(highlighted: focused == index, namespace: highlightNamespace) {
+                HStack(alignment: .top, spacing: 8) {
+                    statusBadge(summary, active: active)
+                        .frame(width: 14, height: 16)
+                        .padding(.top, 1)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(PCodeBtwDrawerContent.excerpt(summary.first.question))
-                        .font(.system(size: 12, weight: active ? .semibold : .regular))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(PCodeBtwDrawerContent.excerpt(summary.first.question))
+                            .cardFont(.body, weight: .medium)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
 
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .cardFont(.detail)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
-                }
 
-                Spacer(minLength: 4)
+                    Spacer(minLength: 4)
 
-                if active {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.orange)
+                    // The thread on show: the same checkmark as every card's current value.
+                    PCodeCardCheckmark()
+                        .opacity(active ? 1 : 0)
                         .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(
-                        active
-                            ? Color.orange.opacity(isDark ? 0.14 : 0.10)
-                            : (hovered ? Color.primary.opacity(isDark ? 0.07 : 0.05) : Color.clear)
-                    )
-            )
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hoveredID = $0 ? summary.id : (hoveredID == summary.id ? nil : hoveredID) }
+        .onHover { inside in
+            if inside { focused = index } else if focused == index { focused = nil }
+        }
+        .accessibilityLabel(subtitle.isEmpty
+            ? PCodeBtwDrawerContent.excerpt(summary.first.question)
+            : "\(PCodeBtwDrawerContent.excerpt(summary.first.question)), \(subtitle)")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -1358,11 +1349,11 @@ private struct PCodeBtwThreadPickerPopover: View {
                 .frame(width: 7, height: 7)
         } else if summary.latest.status == "failed" || summary.latest.status == "timed out" {
             Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 10))
+                .cardFont(.detail)
                 .foregroundStyle(.red.opacity(0.85))
         } else {
             Circle()
-                .fill(Color.primary.opacity(active ? 0.45 : 0.2))
+                .fill(.secondary.opacity(active ? 0.9 : 0.45))
                 .frame(width: 5, height: 5)
         }
     }

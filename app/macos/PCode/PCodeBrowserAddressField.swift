@@ -524,7 +524,7 @@ private final class SuggestionPanel {
         )
         window.isOpaque = false
         window.backgroundColor = .clear
-        window.hasShadow = true
+        window.hasShadow = false
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = true
         window.becomesKeyOnlyIfNeeded = true
@@ -541,13 +541,17 @@ private final class SuggestionPanel {
     ) {
         host.rootView = PCodeBrowserSuggestionList(model: model, pick: pick, hover: hover)
         let fieldRect = parent.convertToScreen(field.convert(field.bounds, to: nil))
+        let margin = PCodeFloatingCard.shadowMargin
         let width = min(max(fieldRect.width + 16, Self.minWidth), parent.frame.width - 8)
-        let height = host.fittingSize.height
+        host.frame.size.width = width + 2 * margin
+        let height = host.fittingSize.height - 2 * margin
         // Under the field's rounded background, kept inside the window horizontally.
-        var x = fieldRect.minX - 8
-        x = min(x, parent.frame.maxX - width - 4)
-        x = max(x, parent.frame.minX + 4)
-        window.setFrame(NSRect(x: x, y: fieldRect.minY - 6 - height, width: width, height: height), display: true)
+        let placed = PCodeFloatingPlacement.place(
+            size: CGSize(width: width, height: height),
+            anchor: fieldRect.insetBy(dx: -8, dy: 0),
+            preferred: .below, alignment: .leading,
+            bounds: parent.frame.insetBy(dx: 4, dy: 0))
+        window.setFrame(placed.frame.insetBy(dx: -margin, dy: -margin), display: true)
         if self.parent !== parent {
             self.parent?.removeChildWindow(window)
             parent.addChildWindow(window, ordered: .above)
@@ -578,7 +582,8 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// The dropdown's rows: history (title + URL), then the search/open row.
+/// The dropdown's rows: history (title + URL), then the search/open row, on the
+/// shared floating card (its rim leaves room for the card's shadow).
 private struct PCodeBrowserSuggestionList: View {
     let model: PCodeBrowserAddressSuggestions?
     let pick: (Int) -> Void
@@ -589,71 +594,58 @@ private struct PCodeBrowserSuggestionList: View {
             if let model {
                 ForEach(Array(model.rows.enumerated()), id: \.offset) { index, row in
                     rowView(row, selected: model.selection == index)
-                        .contentShape(Rectangle())
                         .onTapGesture { pick(index) }
                         .onHover { inside in hover(index, inside) }
                 }
             }
         }
-        .padding(4)
+        .padding(PCodeFloatingCard.listPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color(nsColor: .windowBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .pcodeCardSurface(.appOrDefault)
+        .padding(PCodeFloatingCard.shadowMargin)
     }
 
     private func rowView(_ row: PCodeBrowserAddressSuggestions.Row, selected: Bool) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: icon(row))
-                .font(.system(size: 10.5))
-                .foregroundStyle(selected ? Color.white : Color.secondary)
-                .frame(width: 14)
-            VStack(alignment: .leading, spacing: 1) {
-                if let host = row.host {
-                    // The host first and never squeezed out; the page's own title after it.
-                    HStack(spacing: 5) {
-                        Text(host)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                        if let title = row.pageTitle {
-                            Text(title)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+        PCodeCardRow(highlighted: selected, verticalPadding: 4) {
+            HStack(spacing: 7) {
+                Image(systemName: icon(row))
+                    .cardFont(.detail)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    if let host = row.host {
+                        // The host first and never squeezed out; the page's own title after it.
+                        HStack(spacing: 5) {
+                            Text(host)
+                                .cardFont(.body, weight: .semibold)
                                 .lineLimit(1)
-                                .truncationMode(.tail)
+                                .layoutPriority(1)
+                            if let title = row.pageTitle {
+                                Text(title)
+                                    .cardFont(.body)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
                         }
+                    } else {
+                        Text(row.title)
+                            .cardFont(.body)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                } else {
-                    Text(row.title)
-                        .font(.system(size: 11.5))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if let subtitle = row.subtitle {
+                        Text(subtitle)
+                            .cardFont(.detail)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
-                if let subtitle = row.subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 10))
-                        .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .foregroundStyle(selected ? Color.white : Color.primary)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(selected ? Color.accentColor : Color.clear)
-        )
     }
 
     private func icon(_ row: PCodeBrowserAddressSuggestions.Row) -> String {

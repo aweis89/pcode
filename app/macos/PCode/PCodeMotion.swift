@@ -278,13 +278,23 @@ struct PCodeAnchoredPopoverTransition: Transition {
     let reduceMotion: Bool
 
     func body(content: Content, phase: TransitionPhase) -> some View {
-        let hidden = !phase.isIdentity
-        let yOffset: CGFloat = reduceMotion ? 0 : (hidden ? (upward ? 5 : -5) : 0)
-        let scale: CGFloat = reduceMotion ? 1 : (hidden ? 0.96 : 1)
+        let hidden = PCodeMotion.popoverHiddenState(upward: upward, reduceMotion: reduceMotion)
+        let isHidden = !phase.isIdentity
         content
-            .opacity(hidden ? 0 : 1)
-            .scaleEffect(scale, anchor: anchor)
-            .offset(y: yOffset)
+            .opacity(isHidden ? hidden.opacity : 1)
+            .scaleEffect(isHidden ? hidden.scale : 1, anchor: anchor)
+            .offset(y: isHidden ? hidden.yOffset : 0)
+    }
+}
+
+extension PCodeMotion {
+    /// How an anchored popover looks before it enters and after it leaves: faded,
+    /// a touch smaller, and nudged toward its anchor (`upward`: it sits above it).
+    /// Shared by the in-pane transition and the floating card panel.
+    static func popoverHiddenState(upward: Bool, reduceMotion: Bool)
+        -> (opacity: Double, scale: CGFloat, yOffset: CGFloat)
+    {
+        reduceMotion ? (0, 1, 0) : (0, 0.96, upward ? 5 : -5)
     }
 }
 

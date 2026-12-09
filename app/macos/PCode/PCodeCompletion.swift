@@ -44,8 +44,7 @@ final class PCodeCompletion: ObservableObject {
 
     weak var surfaceView: Ghostty.SurfaceView?
     private var connection: PCodePicker.Connection?
-    private var themeCache: (config: Ghostty.Config, fonts: PCodePickFonts?, style: PCodePickStyle?,
-                             theme: PCodePickTheme)?
+    private var themeCache: (config: Ghostty.Config, style: PCodePickStyle?, palette: PCodeCardPalette)?
 
     init(surfaceView: Ghostty.SurfaceView) {
         self.surfaceView = surfaceView
@@ -121,14 +120,17 @@ final class PCodeCompletion: ObservableObject {
         surfaceView
     }
 
-    func theme(config: Ghostty.Config, fonts: PCodePickFonts?) -> PCodePickTheme {
+    /// The card's colors for this menu: the terminal's, with pcode's style on top.
+    func style(config: Ghostty.Config) -> PCodeCardStyle {
         let style = menu?.style
-        if let cache = themeCache, cache.config === config, cache.fonts == fonts, cache.style == style {
-            return cache.theme
+        let fonts = PCodeCardFonts.current
+        if let cache = themeCache, cache.config === config, cache.style == style {
+            return PCodeCardStyle(palette: cache.palette, fonts: fonts)
         }
-        let theme = PCodePickTheme(base: PCodePickTheme.Base(config), style: style, fonts: fonts)
-        themeCache = (config, fonts, style, theme)
-        return theme
+        let palette = PCodeCardPalette(
+            base: PCodePickTheme.Base(config), border: PCodeRGB(config.splitDividerColor), style: style)
+        themeCache = (config, style, palette)
+        return PCodeCardStyle(palette: palette, fonts: fonts)
     }
 
     /// The cursor's cell in the pane view, top-left origin, in points.
@@ -152,31 +154,34 @@ final class PCodeCompletion: ObservableObject {
 typealias PCodeCompletionPopupTransition = PCodeAnchoredPopoverTransition
 
 /// The rows of a completion menu, shared by the terminal editor's list
-/// (`PCodeCompletionLayer`) and the native composer's (`PCodeComposerCompletionLayer`).
+/// (`PCodeCompletionLayer`) and the native composer's (`PCodeComposerCompletionLayer`):
+/// the floating card's compact variant, with no header and dense rows whose
+/// descriptions sit quieter than the names so the names scan.
 struct PCodeCompletionList: View {
     let rows: [(text: String, meta: String)]
     let selected: Int?
     /// Changes whenever the list does, to scroll the selection back into view.
     let revision: Int
-    let theme: PCodePickTheme
+    let style: PCodeCardStyle
     let rowHeight: CGFloat
+    /// The name column's width, worked out with the card's frame (not here, per redraw).
+    let textWidth: CGFloat
     let onAccept: (Int) -> Void
 
     @Namespace private var selectionNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let textWidth = PCodeCompletionLayer.columns(rows.map(\.text), max: PCodeCompletionLayer.maxTextColumns)
-            * (theme.fonts?.advance ?? 8)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, item in
-                        row(item, chosen: index == selected, textWidth: textWidth)
+                        row(item, chosen: index == selected)
                             .frame(height: rowHeight)
                             .id(index)
-                            .contentShape(Rectangle())
                             .onTapGesture { onAccept(index) }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isButton)
                     }
                 }
                 .padding(PCodeCompletionLayer.listPadding)
@@ -184,39 +189,37 @@ struct PCodeCompletionList: View {
                     PCodeMotion.selectionGlide(reduceMotion: reduceMotion),
                     value: selected)
             }
+            .scrollIndicators(.never)
             .onAppear { proxy.scrollTo(selected ?? 0) }
             // Keep the selected row in view; with none (a fresh or refiltered list), show the top.
-            .onChange(of: revision) { _ in proxy.scrollTo(selected ?? 0) }
-            .onChange(of: selected) { _ in proxy.scrollTo(selected ?? 0) }
+            .onChange(of: revision) { proxy.scrollTo(selected ?? 0) }
+            .onChange(of: selected) { proxy.scrollTo(selected ?? 0) }
         }
     }
 
-    private func row(_ item: (text: String, meta: String), chosen: Bool, textWidth: CGFloat) -> some View {
-        let text = chosen ? theme.selectedText.color : nil
-        return HStack(spacing: 12) {
-            Text(item.text)
-                .font(theme.labelFont(fallbackSize: 13))
-                .foregroundStyle(text ?? theme.foreground)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: textWidth, alignment: .leading)
-            if !item.meta.isEmpty {
-                Text(item.meta)
-                    .font(theme.smallFont(fallbackSize: 12))
-                    .foregroundStyle(text.map { $0.opacity(0.8) } ?? theme.muted)
+    private func row(_ item: (text: String, meta: String), chosen: Bool) -> some View {
+        PCodeCardRow(
+            highlighted: chosen,
+            horizontalPadding: PCodeCompletionLayer.textInset,
+            verticalPadding: 0,
+            namespace: selectionNamespace
+        ) {
+            HStack(spacing: PCodeCompletionLayer.columnGap) {
+                Text(item.text)
+                    .cardFont(.body, weight: .medium)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .frame(width: textWidth, alignment: .leading)
+                if !item.meta.isEmpty {
+                    Text(item.meta)
+                        .cardFont(.detail)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, PCodeCompletionLayer.textInset)
-        .frame(maxHeight: .infinity)
-        .background {
-            if chosen {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(theme.selectedBackground.color)
-                    .matchedGeometryEffect(id: "selection", in: selectionNamespace)
-            }
+            .frame(maxHeight: .infinity)
         }
     }
 }
@@ -230,12 +233,14 @@ struct PCodeCompletionLayer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let maxRows = 10
-    static let margin: CGFloat = 4
+    /// From the editor box, and from the pane's edges.
+    static let margin: CGFloat = PCodeFloatingCard.gap
     static let rowPadding: CGFloat = 3
-    static let listPadding: CGFloat = 4
-    static let textInset: CGFloat = 8
-    static let cornerRadius: CGFloat = 8
-    /// Terminal columns a row's text and meta may take before they are cut.
+    static let listPadding: CGFloat = PCodeFloatingCard.listPadding
+    static let textInset: CGFloat = PCodeFloatingCard.rowHorizontalPadding
+    static let columnGap: CGFloat = 14
+    static let cornerRadius: CGFloat = PCodeFloatingCard.cornerRadius
+    /// Columns a row's text and meta may take before they are cut.
     static let maxTextColumns = 48
     static let maxMetaColumns = 56
 
@@ -268,19 +273,16 @@ struct PCodeCompletionLayer: View {
                 .frame(width: 0, height: 0)
                 .overlay(alignment: .topLeading) {
                     if let menu = activeMenu, let cursor = activeCursor {
-                        let fonts = PCodePickFonts(typography: typography.snapshot)
-                        let theme = completion.theme(config: ghostty.config, fonts: fonts)
-                        let frame = Self.frame(menu, cursor: cursor, fonts: fonts, in: size)
+                        // Read so a typography change redraws; the fonts themselves are cached.
+                        let _ = typography.snapshot
+                        let style = completion.style(config: ghostty.config)
+                        let frame = Self.frame(menu, cursor: cursor, fonts: style.fonts, in: size)
                         let isAbove = frame.maxY <= cursor.minY + 1
-                        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                        list(menu, theme: theme, rowHeight: Self.rowHeight(cursor: cursor))
+                        list(menu, style: style, rowHeight: Self.rowHeight(cursor: cursor),
+                             textWidth: Self.textWidth(menu.items.map(\.text), fonts: style.fonts, cursor: cursor))
                             .frame(width: frame.width, height: frame.height)
-                            .background(ghostty.config.backgroundColor)
-                            .clipShape(shape)
-                            .overlay(shape.strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
-                            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
+                            .pcodeCardSurface(style)
                             .simultaneousGesture(TapGesture().onEnded { completion.restoreFocus() })
-                            .environment(\.colorScheme, colorScheme)
                             // Not alignment guides: SwiftUI drops them on content
                             // inside an `if`, leaving the list at the pane's corner.
                             .offset(x: frame.minX, y: frame.minY)
@@ -297,19 +299,36 @@ struct PCodeCompletionLayer: View {
         }
     }
 
-    private func list(_ menu: PCodeCompletion.Menu, theme: PCodePickTheme, rowHeight: CGFloat) -> some View {
+    private func list(_ menu: PCodeCompletion.Menu, style: PCodeCardStyle, rowHeight: CGFloat,
+                      textWidth: CGFloat) -> some View
+    {
         PCodeCompletionList(
             rows: menu.items.map { ($0.text, $0.meta) },
             selected: menu.selected,
             revision: menu.seq,
-            theme: theme,
+            style: style,
             rowHeight: rowHeight,
+            textWidth: textWidth,
             onAccept: { completion.accept($0) })
     }
 
-    /// The widest of `texts` in terminal columns (characters, near enough), up to `max`.
+    /// The widest of `texts` in characters, up to `max`.
     static func columns(_ texts: [String], max limit: Int) -> CGFloat {
         CGFloat(min(texts.map(\.count).max() ?? 0, limit))
+    }
+
+    /// The name column: as wide as the longest name, near enough, without measuring text.
+    static func textWidth(_ texts: [String], fonts: PCodeCardFonts?, cursor: CGRect? = nil) -> CGFloat {
+        ceil(columns(texts, max: maxTextColumns) * (fonts?.bodyAdvance ?? cursor?.width ?? 8))
+    }
+
+    /// The card's width for these rows: names, then descriptions, plus insets.
+    static func width(texts: [String], metas: [String], fonts: PCodeCardFonts?, cursor: CGRect? = nil) -> CGFloat {
+        let text = textWidth(texts, fonts: fonts, cursor: cursor)
+        let metaColumns = columns(metas, max: maxMetaColumns)
+        let metaAdvance = fonts?.detailAdvance ?? (cursor?.width ?? 8) * PCodePickFonts.smallScale
+        let meta = metaColumns > 0 ? columnGap + ceil(metaColumns * metaAdvance) : 0
+        return max(text + meta + 2 * (textInset + listPadding) + 4, 160)
     }
 
     /// `point`, in the coordinates the list is offset in, as a unit point of the
@@ -327,12 +346,10 @@ struct PCodeCompletionLayer: View {
 
     /// Where the list goes in a view of `size`: above the editor box, starting
     /// under the completed word's first cell, kept inside the view.
-    static func frame(_ menu: PCodeCompletion.Menu, cursor: CGRect, fonts: PCodePickFonts?, in size: CGSize) -> CGRect {
-        let advance = fonts?.advance ?? cursor.width
-        let text = columns(menu.items.map(\.text), max: maxTextColumns) * advance
-        let metaColumns = columns(menu.items.map(\.meta), max: maxMetaColumns)
-        let meta = metaColumns > 0 ? 12 + metaColumns * advance * PCodePickFonts.smallScale : 0
-        let width = min(max(text + meta + 2 * (textInset + listPadding) + 4, 160), size.width - 2 * margin)
+    static func frame(_ menu: PCodeCompletion.Menu, cursor: CGRect, fonts: PCodeCardFonts?, in size: CGSize) -> CGRect {
+        let width = min(
+            Self.width(texts: menu.items.map(\.text), metas: menu.items.map(\.meta), fonts: fonts, cursor: cursor),
+            size.width - 2 * margin)
         let wanted = CGFloat(min(menu.items.count, maxRows)) * rowHeight(cursor: cursor) + 2 * listPadding
         let left = cursor.minX + CGFloat(menu.dx) * cursor.width - textInset - listPadding
         let x = min(max(left, margin), size.width - width - margin)
@@ -346,10 +363,5 @@ struct PCodeCompletionLayer: View {
             return CGRect(x: x, y: above - height, width: width, height: height)
         }
         return CGRect(x: x, y: below, width: width, height: max(0, min(wanted, roomBelow)))
-    }
-
-    /// The list's own scheme: its background is the terminal's, not the system's.
-    private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 }

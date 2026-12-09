@@ -798,7 +798,6 @@ struct PCodeTaskModelPill: View {
     @State private var picker: PCodePicker?
     @State private var defaultModel: String = ""
     @State private var dismissedAt = Date.distantPast
-    @Environment(\.colorScheme) private var colorScheme
 
     private var shown: String { model.isEmpty ? defaultModel : model }
 
@@ -857,7 +856,6 @@ struct PCodeTaskModelPill: View {
                 placeholder: "Search, or provider:model-id", showsNote: false,
                 rowText: PCodeNativePickerView.modelText)
                 .frame(width: 300)
-                .environment(\.colorScheme, colorScheme)
         }
         .onAppear {
             defaultModel = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath).model
@@ -913,7 +911,6 @@ struct PCodeTaskEffortPill: View {
     @State private var effectiveModel: String
     @State private var inherited: String
     @State private var shown = false
-    @Environment(\.colorScheme) private var colorScheme
 
     init(effort: Binding<String>, model: String, projectPath: String, onOpen: @escaping () -> Void = {}) {
         _effort = effort
@@ -991,10 +988,9 @@ struct PCodeTaskEffortPill: View {
             }
             .buttonStyle(.plain)
             .help(helpText)
-            .popover(isPresented: $shown, arrowEdge: .top) {
+            .floatingCard(isPresented: $shown) {
                 PCodeEffortPopover(
                     activeEffort: effort.isEmpty ? inherited : effort,
-                    colorScheme: colorScheme,
                     shortcut: nil
                 ) { level in
                     shown = false

@@ -53,6 +53,16 @@ enum DebugSnapshot {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         draw(root, in: ctx, flipped: false, terminals: &drawn)
+        // Child windows (floating cards, dropdowns) over the window, where they sit on screen.
+        let origin = window.convertToScreen(content.frame).origin
+        for child in window.childWindows ?? [] where child.isVisible {
+            guard let childContent = child.contentView, let childRoot = childContent.layer else { continue }
+            let frame = child.convertToScreen(childContent.frame)
+            ctx.saveGState()
+            ctx.translateBy(x: frame.minX - origin.x, y: frame.minY - origin.y)
+            draw(childRoot, in: ctx, flipped: false, terminals: &drawn)
+            ctx.restoreGState()
+        }
         CATransaction.commit()
         lastSwapped = drawn
 

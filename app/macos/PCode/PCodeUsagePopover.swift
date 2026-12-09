@@ -299,38 +299,7 @@ struct PCodeUsageCard: View {
     var maxBodyHeight: CGFloat? = nil
     let dismiss: () -> Void
 
-    private var isDark: Bool {
-        !NSColor(ghostty.config.backgroundColor).isLightColor
-    }
-
-    private var surfaceColor: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
-        let tint: NSColor = isDark ? .white : .black
-        let fraction: CGFloat
-        if isDockedInMargin {
-            fraction = isDark ? 0.032 : 0.02
-        } else {
-            fraction = isDark ? 0.055 : 0.015
-        }
-        return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
-    }
-
-    private var borderColor: Color {
-        if isDockedInMargin {
-            return isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
-        }
-        return ghostty.config.splitDividerColor
-    }
-
-    private var shadowColor: Color {
-        if isDockedInMargin {
-            return .black.opacity(isDark ? 0.14 : 0.05)
-        }
-        return .black.opacity(isDark ? 0.36 : 0.14)
-    }
-
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         PCodeUsagePopoverView(
             usageStore: usageStore,
             activeModel: activeModel,
@@ -338,23 +307,7 @@ struct PCodeUsageCard: View {
             width: width,
             maxBodyHeight: maxBodyHeight,
             dismiss: dismiss)
-            .background(surfaceColor)
-            .clipShape(shape)
-            .overlay(
-                shape
-                    .strokeBorder(borderColor, lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
-            .background(
-                shape
-                    .fill(surfaceColor)
-                    .shadow(
-                        color: shadowColor,
-                        radius: isDockedInMargin ? 8 : 16,
-                        x: 0,
-                        y: isDockedInMargin ? 2 : 5)
-            )
-            .environment(\.colorScheme, isDark ? .dark : .light)
+            .pcodeCardSurface(.current(ghostty.config), elevation: isDockedInMargin ? .docked : .floating)
     }
 }
 

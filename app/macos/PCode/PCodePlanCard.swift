@@ -138,7 +138,8 @@ struct PCodePlanStepList: View {
                 .frame(width: 14, height: 14)
 
             Text(PCodePlanProgress.title(item))
-                .font(.system(size: 11.5, weight: running ? .medium : .regular))
+                .cardFont(.body, weight: running ? .medium : .regular,
+                          outside: .system(size: 11.5, weight: running ? .medium : .regular))
                 .foregroundStyle(status.isSettled ? Color.secondary.opacity(0.75) : Color.primary)
                 .strikethrough(status == .cancelled, color: .secondary.opacity(0.6))
                 .lineLimit(lineLimit)
@@ -149,7 +150,7 @@ struct PCodePlanStepList: View {
 
             if status == .blocked {
                 Text("Blocked")
-                    .font(.system(size: 9.5, weight: .medium))
+                    .cardFont(.caption, weight: .medium, outside: .system(size: 9.5, weight: .medium))
                     .foregroundStyle(Color.orange)
             }
         }
@@ -171,22 +172,22 @@ struct PCodePlanStepList: View {
         switch status {
         case .pending:
             Image(systemName: "circle")
-                .font(.system(size: 10.5, weight: .regular))
+                .cardFont(.detail, outside: .system(size: 10.5, weight: .regular))
                 .foregroundStyle(.tertiary)
         case .inProgress:
             ProgressView()
                 .controlSize(.mini)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 11))
+                .cardFont(.body, outside: .system(size: 11))
                 .foregroundStyle(Color.green.opacity(isDark ? 0.75 : 0.8))
         case .cancelled:
             Image(systemName: "minus.circle")
-                .font(.system(size: 10.5))
+                .cardFont(.detail, outside: .system(size: 10.5))
                 .foregroundStyle(.tertiary)
         case .blocked:
             Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 11))
+                .cardFont(.body, outside: .system(size: 11))
                 .foregroundStyle(.orange)
         }
     }
@@ -207,25 +208,25 @@ struct PCodePlanListPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("Plan")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .cardFont(.body, weight: .semibold, outside: .system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
 
                 Spacer(minLength: 6)
 
                 if complete {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .bold))
+                        .cardFont(.caption, weight: .bold, outside: .system(size: 9, weight: .bold))
                         .foregroundStyle(Color.green.opacity(0.9))
                         .accessibilityHidden(true)
                 }
                 Text(PCodePlanProgress.countLabel(items))
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .cardFont(.detail, weight: .medium, outside: .system(size: 10.5, weight: .medium).monospacedDigit()).monospacedDigit()
                     .foregroundStyle(.secondary)
 
                 if let onClose {
                     Button(action: onClose) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
+                            .cardFont(.caption, weight: .bold, outside: .system(size: 8, weight: .bold))
                             .foregroundStyle(closeHovered ? .primary : .tertiary)
                             .frame(width: 16, height: 16)
                             .background(Circle().fill(Color.primary.opacity(closeHovered ? 0.08 : 0)))

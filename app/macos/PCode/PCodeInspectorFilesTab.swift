@@ -248,18 +248,9 @@ struct PCodeInspectorFilesTabView: View {
         fileList
             .frame(width: min(320, max(240, tabSize.width - 16)))
             .frame(height: min(440, max(200, tabSize.height * 0.72)))
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(surfaceBackground)
-                    .shadow(color: .black.opacity(isDark ? 0.5 : 0.22), radius: 14, y: 6)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isDark ? 0.16 : 0.12), lineWidth: 1)
-            )
+            .pcodeCardSurface(.appOrDefault)
             .padding(.leading, 8)
-            .padding(.top, Self.toolbarHeight + 2)
+            .padding(.top, Self.toolbarHeight + PCodeFloatingCard.gap)
     }
 
     // MARK: - Toolbar

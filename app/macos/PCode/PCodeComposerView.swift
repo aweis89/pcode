@@ -1092,7 +1092,6 @@ struct PCodeNativeSessionPaneContent: View {
                         picker: picker, title: "Insert File", icon: "at", shortcut: "⌘⇧A",
                         placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
                         .frame(width: 380)
-                        .environment(\.colorScheme, colorScheme)
                 }
             }
 
@@ -1170,7 +1169,6 @@ struct PCodeNativeSessionPaneContent: View {
                                 placeholder: "Search, or provider:model-id", showsNote: false,
                                 rowText: PCodeNativePickerView.modelText)
                                 .frame(width: 300)
-                                .environment(\.colorScheme, colorScheme)
                         }
                 } else {
                     modelLabel
@@ -1306,10 +1304,9 @@ struct PCodeNativeSessionPaneContent: View {
             Button { effortPopoverShown.toggle() } label: { pill }
                 .buttonStyle(.plain)
                 .help("Thinking effort: \(effortLabel) (⌘⌥P / ⌘⌥N or /effort)")
-                .popover(isPresented: $effortPopoverShown, arrowEdge: .top) {
+                .floatingCard(isPresented: $effortPopoverShown) {
                     PCodeEffortPopover(
                         activeEffort: effortLabel,
-                        colorScheme: colorScheme,
                         onSelect: { level in
                             effortPopoverShown = false
                             if level != effortLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -1358,8 +1355,8 @@ struct PCodeNativeSessionPaneContent: View {
                     sandbox.enabled
                         ? "Filesystem & credential sandbox is on for this session (/sandbox)"
                         : "Full local access — click to enable sandbox for this session (/sandbox)")
-                .popover(isPresented: $sandboxPopoverShown, arrowEdge: .top) {
-                    PCodeSandboxPopover(session: session, colorScheme: colorScheme)
+                .floatingCard(isPresented: $sandboxPopoverShown, alignment: .trailing) {
+                    PCodeSandboxPopover(session: session)
                 }
         } else {
             pill
@@ -1726,10 +1723,9 @@ private struct PCodeNativeActivityStrip: View {
                     if !tasks.isEmpty {
                         PCodeTaskStripSummary(items: tasks, isOpen: planShown, onToggle: onTogglePlan)
                             .allowsHitTesting(onTogglePlan != nil)
-                            .popover(isPresented: $planPopoverShown, arrowEdge: .top) {
+                            .floatingCard(isPresented: $planPopoverShown) {
                                 PCodePlanPopover(
                                     session: session,
-                                    colorScheme: colorScheme,
                                     onClose: { planPopoverShown = false })
                             }
                     }
@@ -2034,8 +2030,8 @@ private struct PCodeMCPStripPill: View {
                 .help(mcp.tooltipText)
                 .accessibilityLabel(mcp.accessibilityLabel)
                 .accessibilityHint("Shows MCP servers and per-session controls")
-                .popover(isPresented: $popoverShown, arrowEdge: .top) {
-                    PCodeMCPPopover(session: session, colorScheme: colorScheme)
+                .floatingCard(isPresented: $popoverShown) {
+                    PCodeMCPPopover(session: session)
                 }
         } else {
             pillLabel
@@ -2049,7 +2045,6 @@ private struct PCodeMCPStripPill: View {
 /// for the plan card. It observes the session so the steps keep up while it is open.
 private struct PCodePlanPopover: View {
     @ObservedObject var session: PCodeComposerSession
-    let colorScheme: ColorScheme
     let onClose: () -> Void
 
     var body: some View {
@@ -2065,8 +2060,6 @@ private struct PCodePlanPopover: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            .environment(\.colorScheme, colorScheme)
-            .preferredColorScheme(colorScheme)
     }
 }
 
@@ -2074,7 +2067,6 @@ private struct PCodePlanPopover: View {
 /// sign-in/error actions, default-on preferences, and quick access to `mcp.json`.
 private struct PCodeMCPPopover: View {
     @ObservedObject var session: PCodeComposerSession
-    let colorScheme: ColorScheme
 
     private var mcp: PCodeMCPState { session.mcpState }
     private var isConnected: Bool { session.connection == .attached }
@@ -2090,19 +2082,9 @@ private struct PCodeMCPPopover: View {
         }
     }
 
-    private var activeBadgeColor: Color {
-        mcp.enabledCount > 0 ? .green : .secondary
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "puzzlepiece.extension")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(headerIconColor)
-                Text("MCP Servers")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer(minLength: 8)
+            PCodeCardHeader(icon: "puzzlepiece.extension", iconColor: headerIconColor, title: "MCP Servers") {
                 if mcp.busy {
                     HStack(spacing: 6) {
                         ProgressView()
@@ -2116,33 +2098,28 @@ private struct PCodeMCPPopover: View {
                         }
                     }
                 } else {
-                    Text(mcp.enabledCount > 0 ? "\(mcp.enabledCount) active" : "None active")
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(activeBadgeColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(activeBadgeColor.opacity(mcp.enabledCount > 0 ? 0.14 : 0.08)))
+                    PCodeCardBadge(
+                        text: mcp.enabledCount > 0 ? "\(mcp.enabledCount) active" : "None active",
+                        tint: mcp.enabledCount > 0 ? .green : nil)
                 }
             }
 
             if !mcp.configError.isEmpty {
                 Text(mcp.configError)
-                    .font(.system(size: 11))
+                    .cardFont(.body)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if mcp.busy, !mcp.status.isEmpty {
                 Text(mcp.status)
-                    .font(.system(size: 10.5))
+                    .cardFont(.detail)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if !mcp.servers.isEmpty {
-                Divider()
+                PCodeCardDivider()
 
                 Group {
                     if mcp.servers.count > 6 {
@@ -2156,45 +2133,44 @@ private struct PCodeMCPPopover: View {
                 }
             }
 
-            Divider()
+            PCodeCardDivider()
 
             HStack(spacing: 8) {
                 if mcp.locked {
                     Text("MCP disabled by remote profile")
-                        .font(.system(size: 10.5))
+                        .cardFont(.detail)
                         .foregroundStyle(.secondary)
                 } else if !mcp.available {
                     Text("Requires a live model")
-                        .font(.system(size: 10.5))
+                        .cardFont(.detail)
                         .foregroundStyle(.secondary)
                 } else if !isConnected {
                     Text("Reconnecting to session…")
-                        .font(.system(size: 10.5))
+                        .cardFont(.detail)
                         .foregroundStyle(.secondary)
                 } else if mcp.hasOffConfiguredServers {
                     Button("Enable All") { session.enableAllMCP() }
                         .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
+                        .cardFont(.body, weight: .medium)
+                        .foregroundStyle(.tint)
                         .disabled(mcp.busy)
                 } else if session.composerStatus.busy {
                     Text("Changes apply on next model request")
-                        .font(.system(size: 10.5))
+                        .cardFont(.detail)
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 if !mcp.configPath.isEmpty {
                     Button("Open mcp.json") { openConfig(mcp.configPath) }
                         .buttonStyle(.plain)
-                        .font(.system(size: 11))
+                        .cardFont(.body)
                         .foregroundStyle(.secondary)
                         .help(mcp.configPath)
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .frame(width: 330)
-        .environment(\.colorScheme, colorScheme)
     }
 
     private var serverList: some View {
@@ -2214,39 +2190,39 @@ private struct PCodeMCPPopover: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(server.name)
-                        .font(.system(size: 12, weight: .medium))
+                        .cardFont(.body, weight: .medium)
                         .foregroundStyle(server.enabled || server.hasIssue ? .primary : .secondary)
                         .lineLimit(1)
                     if server.defaultOn {
                         Text(server.defaultSource == "profile" ? "profile default" : "default")
-                            .font(.system(size: 9, weight: .medium))
+                            .cardFont(.caption, weight: .medium)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
-                            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+                            .background(Capsule(style: .continuous).fill(.primary.opacity(0.08)))
                     }
                     if server.oauth {
                         Text("OAuth")
-                            .font(.system(size: 9.5))
+                            .cardFont(.caption)
                             .foregroundStyle(.tertiary)
                     }
                 }
 
                 if server.hasError {
                     Text(server.error)
-                        .font(.system(size: 10.5))
+                        .cardFont(.detail)
                         .foregroundStyle(server.enabled ? Color.orange : Color.red)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .help(server.error)
                 } else if server.needsSignIn {
                     Text("Needs browser sign-in")
-                        .font(.system(size: 10.5))
+                        .cardFont(.detail)
                         .foregroundStyle(.orange)
                         .lineLimit(1)
                 } else if !server.subtitle.isEmpty {
                     Text(server.subtitle)
-                        .font(.system(size: 10.5))
+                        .cardFont(.detail)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -2318,7 +2294,7 @@ private struct PCodeMCPPopover: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 10.5, weight: .medium))
+                            .cardFont(.detail, weight: .medium)
                             .foregroundStyle(.secondary)
                             .frame(width: 16, height: 16)
                             .contentShape(Rectangle())
@@ -2384,30 +2360,27 @@ struct PCodeComposerCompletionLayer: View {
             .frame(width: 0, height: 0)
             .overlay(alignment: .topLeading) {
                 if completion.isOpen {
-                    let fonts = PCodePickFonts(typography: typography.snapshot)
-                    let theme = PCodePickTheme(base: PCodePickTheme.Base(ghostty.config), style: nil, fonts: fonts)
-                    let rowHeight = ceil(NSLayoutManager().defaultLineHeight(for: fonts.regular)) + 2 * PCodeCompletionLayer.rowPadding
-                    let size = Self.size(completion.rows, advance: fonts.advance, rowHeight: rowHeight)
+                    // Read so a typography change redraws; fonts and colors are cached.
+                    let _ = typography.snapshot
+                    let style = PCodeCardStyle.current(ghostty.config)
+                    let rowHeight = Self.rowHeight(style.fonts)
+                    let size = Self.size(completion.rows, fonts: style.fonts, rowHeight: rowHeight)
                     let width = maxWidth > 0 ? min(size.width, maxWidth) : size.width
                     let boxSize = CGSize(width: width, height: size.height)
                     // The card's text starts at its own inset; the list's text lines up with the word.
                     let rawX = (anchorX() ?? 0)
                         - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding
                     let x = min(max(0, rawX), max(0, maxWidth - width))
-                    let shape = RoundedRectangle(cornerRadius: PCodeCompletionLayer.cornerRadius, style: .continuous)
                     PCodeCompletionList(
                         rows: completion.rows.map { ($0.display, $0.meta) },
                         selected: completion.selected,
                         revision: completion.revision,
-                        theme: theme,
+                        style: style,
                         rowHeight: rowHeight,
+                        textWidth: PCodeCompletionLayer.textWidth(completion.rows.map(\.display), fonts: style.fonts),
                         onAccept: onAccept)
                         .frame(width: boxSize.width, height: boxSize.height)
-                        .background(ghostty.config.backgroundColor)
-                        .clipShape(shape)
-                        .overlay(shape.strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
-                        .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
-                        .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
+                        .pcodeCardSurface(style)
                         // Not alignment guides: SwiftUI drops them on content inside
                         // an `if`, which hung the list down from the card's top-left.
                         .offset(x: x, y: -boxSize.height - PCodeCompletionLayer.margin)
@@ -2425,12 +2398,14 @@ struct PCodeComposerCompletionLayer: View {
                 value: completion.isOpen)
     }
 
+    /// One dense row: a line of the card's body font and a little air.
+    static func rowHeight(_ fonts: PCodeCardFonts) -> CGFloat {
+        fonts.bodyLineHeight + 2 * PCodeCompletionLayer.rowPadding
+    }
+
     /// As `PCodeCompletionLayer.frame`'s width and height, for rows of plain text.
-    static func size(_ rows: [PCodeComposerCompletion.Row], advance: CGFloat, rowHeight: CGFloat) -> CGSize {
-        let text = PCodeCompletionLayer.columns(rows.map(\.display), max: PCodeCompletionLayer.maxTextColumns) * advance
-        let metaColumns = PCodeCompletionLayer.columns(rows.map(\.meta), max: PCodeCompletionLayer.maxMetaColumns)
-        let meta = metaColumns > 0 ? 12 + metaColumns * advance * PCodePickFonts.smallScale : 0
-        let width = max(text + meta + 2 * (PCodeCompletionLayer.textInset + PCodeCompletionLayer.listPadding) + 4, 160)
+    static func size(_ rows: [PCodeComposerCompletion.Row], fonts: PCodeCardFonts, rowHeight: CGFloat) -> CGSize {
+        let width = PCodeCompletionLayer.width(texts: rows.map(\.display), metas: rows.map(\.meta), fonts: fonts)
         let height = CGFloat(min(rows.count, PCodeCompletionLayer.maxRows)) * rowHeight + 2 * PCodeCompletionLayer.listPadding
         return CGSize(width: width, height: height)
     }
@@ -2544,7 +2519,6 @@ private struct PCodeApprovalCard: View {
 /// Popover anchored to the composer toolbar's sandbox pill.
 private struct PCodeSandboxPopover: View {
     @ObservedObject var session: PCodeComposerSession
-    let colorScheme: ColorScheme
     @State private var grantPath = ""
     @State private var grantScope: PCodeSandboxGrantScope = .session
     @State private var cachedSuggestions: [String] = []
@@ -2610,22 +2584,15 @@ private struct PCodeSandboxPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: sandbox.locked
+            PCodeCardHeader(
+                icon: sandbox.locked
                     ? "lock.shield.fill"
-                    : (sandbox.enabled ? "checkmark.shield.fill" : "shield.slash"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(sandbox.enabled ? Color.green : .secondary)
-                Text(sandbox.enabled ? "Sandbox Active" : "Full Access")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer(minLength: 8)
+                    : (sandbox.enabled ? "checkmark.shield.fill" : "shield.slash"),
+                iconColor: sandbox.enabled ? .green : nil,
+                title: sandbox.enabled ? "Sandbox Active" : "Full Access"
+            ) {
                 if let badge = backendBadge {
-                    Text(badge)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.08)))
+                    PCodeCardBadge(text: badge)
                 }
             }
 
@@ -2634,18 +2601,18 @@ private struct PCodeSandboxPopover: View {
                     ? "Writes limited to workspace, caches & temp; credential files unreadable; network open."
                     : "File tools and shell commands run without filesystem restrictions."
             )
-            .font(.system(size: 11))
+            .cardFont(.body)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
             if !sandbox.configError.isEmpty {
                 Text("Policy error: \(sandbox.configError)")
-                    .font(.system(size: 11))
+                    .cardFont(.body)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Divider()
+            PCodeCardDivider()
 
             VStack(alignment: .leading, spacing: 8) {
                 Toggle(isOn: Binding(
@@ -2654,10 +2621,10 @@ private struct PCodeSandboxPopover: View {
                 )) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Sandbox this session")
-                            .font(.system(size: 12, weight: .medium))
+                            .cardFont(.body, weight: .medium)
                         if sandbox.locked {
                             Text("Locked on by remote profile")
-                                .font(.system(size: 10))
+                                .cardFont(.detail)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -2671,18 +2638,18 @@ private struct PCodeSandboxPopover: View {
                     set: { session.setSandboxDefault($0) }
                 )) {
                     Text("Default for new sessions")
-                        .font(.system(size: 12))
+                        .cardFont(.body)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.small)
             }
 
             if sandbox.enabled {
-                Divider()
+                PCodeCardDivider()
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Writable roots")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .cardFont(.detail, weight: .semibold)
                         .foregroundStyle(.secondary)
 
                     if !sandbox.writable.isEmpty {
@@ -2694,7 +2661,7 @@ private struct PCodeSandboxPopover: View {
                                 ForEach(sandbox.writable, id: \.self) { root in
                                     HStack(spacing: 4) {
                                         Text(displayPath(root))
-                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .cardFont(.mono)
                                             .foregroundStyle(.primary.opacity(0.85))
                                             .lineLimit(1)
                                             .truncationMode(.middle)
@@ -2705,7 +2672,7 @@ private struct PCodeSandboxPopover: View {
                                             globalGrants: gGrants
                                         ) {
                                             Text(badge.label)
-                                                .font(.system(size: 9, weight: .medium))
+                                                .cardFont(.caption, weight: .medium)
                                                 .foregroundStyle(badge.color)
                                                 .padding(.horizontal, 4)
                                                 .padding(.vertical, 1)
@@ -2733,7 +2700,7 @@ private struct PCodeSandboxPopover: View {
                     HStack(spacing: 6) {
                         TextField("Allow path (~/… or /…)", text: $grantPath)
                             .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11))
+                            .cardFont(.body)
                             .onSubmit(submitGrant)
                             .onChange(of: grantPath) { newValue in
                                 refreshSuggestions(for: newValue)
@@ -2752,10 +2719,10 @@ private struct PCodeSandboxPopover: View {
                                 } label: {
                                     HStack(spacing: 5) {
                                         Image(systemName: "folder")
-                                            .font(.system(size: 9.5))
+                                            .cardFont(.caption)
                                             .foregroundStyle(.secondary)
                                         Text(suggestion)
-                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .cardFont(.mono)
                                             .foregroundStyle(.primary.opacity(0.9))
                                             .lineLimit(1)
                                             .truncationMode(.middle)
@@ -2770,15 +2737,14 @@ private struct PCodeSandboxPopover: View {
                         }
                         .padding(3)
                         .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color.primary.opacity(0.05)))
+                            RoundedRectangle(cornerRadius: PCodeFloatingCard.rowRadius, style: .continuous)
+                                .fill(.primary.opacity(0.06)))
                     }
                 }
             }
         }
-        .padding(14)
+        .padding(12)
         .frame(width: 320)
-        .environment(\.colorScheme, colorScheme)
     }
 
     private func submitGrant() {
@@ -2792,10 +2758,13 @@ private struct PCodeSandboxPopover: View {
 /// Popover anchored to the composer toolbar's (or `/btw` side chat's) thinking effort pill.
 struct PCodeEffortPopover: View {
     let activeEffort: String
-    let colorScheme: ColorScheme
     /// The keys that step the effort, shown in the heading when it has them.
     var shortcut: String? = "⌘⌥P / ⌘⌥N"
     let onSelect: (String) -> Void
+
+    @State private var focused: Int?
+    @Namespace private var highlightNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let options: [(id: String, title: String, subtitle: String)] = [
         ("default", "Default", "Model's provider default"),
@@ -2810,60 +2779,47 @@ struct PCodeEffortPopover: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "brain")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text("Thinking Effort")
-                    .font(.system(size: 12.5, weight: .semibold))
-                Spacer(minLength: 8)
-                if let shortcut {
-                    Text(shortcut)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .padding(.horizontal, 4)
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Self.options, id: \.id) { option in
-                    let selected = normalizedActive == option.id
+        VStack(alignment: .leading, spacing: 8) {
+            PCodeCardHeader(icon: "brain", title: "Thinking Effort", shortcut: shortcut)
+            PCodeCardDivider()
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(Array(Self.options.enumerated()), id: \.element.id) { index, option in
                     Button {
                         onSelect(option.id)
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .opacity(selected ? 1 : 0)
-                                .frame(width: 12, alignment: .center)
+                        PCodeCardRow(
+                            highlighted: focused == index,
+                            current: normalizedActive == option.id,
+                            showsCheck: true,
+                            namespace: highlightNamespace
+                        ) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(option.title)
-                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                                    .foregroundStyle(.primary)
+                                    .cardFont(.body, weight: .medium)
                                 Text(option.subtitle)
-                                    .font(.system(size: 10.5))
+                                    .cardFont(.detail)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(selected ? Color.primary.opacity(0.08) : Color.clear))
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { inside in
+                        if inside { focused = index } else if focused == index { focused = nil }
+                    }
+                    .accessibilityLabel("\(option.title), \(option.subtitle)")
+                    .accessibilityAddTraits(normalizedActive == option.id ? .isSelected : [])
                 }
             }
+            .animation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion), value: focused)
         }
-        .padding(10)
-        .frame(width: 230)
-        .environment(\.colorScheme, colorScheme)
+        .padding(PCodeFloatingCard.padding)
+        .frame(width: 250)
+        .cardMenuKeyboard(
+            count: Self.options.count,
+            focused: $focused,
+            start: Self.options.firstIndex { $0.id == normalizedActive },
+            onAccept: { onSelect(Self.options[$0].id) })
     }
 }
 
