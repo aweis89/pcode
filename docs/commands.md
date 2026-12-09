@@ -693,6 +693,13 @@ model picker. It shares its mapping with the global prefix, which keeps
 working. See [Use Space as the vi leader](keybindings.md#use-space-as-the-vi-leader)
 for the details.
 
+### In Pcode.app
+
+Pcode.app's composer uses the same settings (`editing_mode`, `vi_escape_sequence`,
+`vi_wrapped_rows`, `vi_key_prefix`) and your `/bind` mappings. A change applies to
+session panes opened after it, with no restart. See
+[Vi editing in Pcode.app](keybindings.md#vi-editing-in-pcodeapp) for what it supports.
+
 ### Escape timing and newlines
 
 Vi mode waits only 100 ms for a terminal escape sequence to complete, so Escape

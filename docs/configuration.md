@@ -97,7 +97,9 @@ pick them up on their next start or a binding management edit, not automatically
 The editor and prefix preferences (`editing_mode`, `vi_escape_sequence`,
 `vi_key_prefix`, and `key_prefix`) still require restarting the prompt; see
 [Keybindings](keybindings.md) for their setup and how global shortcuts and the
-optional vi leader share mappings.
+optional vi leader share mappings. Pcode.app's composer reads the vi settings too,
+in each session pane it opens; see
+[Vi editing in Pcode.app](keybindings.md#vi-editing-in-pcodeapp).
 
 ## Independent instances
 
@@ -233,7 +235,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | Key | Built-in default | Values |
 | --- | --- | --- |
 | `send_mode` | `steering` | `steering`, `queue`, `interrupt` (what Enter does while a turn runs; see [sending while the agent is working](commands.md#sending-while-the-agent-is-working)) |
-| `editing_mode` | `emacs` | `emacs`, `vi` (prompt editor key bindings; see [vi editing](commands.md#optional-vi-editing)) |
+| `editing_mode` | `emacs` | `emacs`, `vi` (prompt editor key bindings, in the terminal and Pcode.app's composer; see [vi editing](commands.md#optional-vi-editing)) |
 | `vi_key_prefix` | `off` | Additional leader for the main prompt's vi normal mode: `<space>` or a single printable non-whitespace character, such as `,` or `\`. Keeps the global prefix. Requires restart; see [Use Space as the vi leader](keybindings.md#use-space-as-the-vi-leader). |
 | `vi_escape_sequence` | `escape` | Escape-only by default; set `jj` (or another printable sequence without spaces) to also leave vi insert mode with that sequence. Escape remains available. Requires restart; see [vi editing](commands.md#optional-vi-editing). |
 | `vi_wrapped_rows` | `on` | `on`, `off` (vi normal-mode `j` / `k` move by wrapped screen row, like vim's `gj` / `gk`; `off` moves by whole line. Requires restart) |
