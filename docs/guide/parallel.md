@@ -1,148 +1,138 @@
 # Parallel agents
 
 !!! tip "In Pcode.app"
-    Pcode.app adds a visual sidebar with Unread/Inbox grouping, Peek cards,
-    live sub-agent trees in the [Activity tab](../app/activity.md), and
+    Pcode.app adds a status-grouped sidebar, floating Peek cards with quick
+    replies, live sub-agent trees in [Activity](../app/activity.md), and
     [Conductor](../app/conductor.md) (`⌥⌘K`). See
     [Working with many agents](../app/agents.md).
 
-pcode is built for running more than one agent at a time: several sessions on
-the same repository, and sub-agents fanning out inside a single session. Two
-things make that workable: each agent gets its own checkout so they don't
-collide, and you can see what every one of them is doing.
+pcode is built for running more than one agent at a time: independent sessions
+across worktrees and repositories, plus sub-agents fanning out inside a single
+session.
+
+## Delegation vs. handoff
+
+| Pattern | How | When to use it |
+| --- | --- | --- |
+| **Delegation** | Sub-agents (`delegate_task`) | The current session stays responsible, and each worker's report comes back into its context. |
+| **Handoff** | New sessions (`start_session`, `/new`, `/fork`) | Independent work that gets its own model, worktree, and transcript; nothing comes back by default, though the caller can check in later. |
 
 ## Several sessions on one repo
 
-Two agents in one checkout step on each other. One runs `git checkout` or
-`git stash`, and the other's uncommitted edits are gone. Turn on worktrees and
-every session gets its own git worktree and branch under `.worktrees/`, which
-becomes its workspace:
+Two agents in one checkout step on each other. Turn on worktrees and every
+session gets its own git worktree and branch under `.worktrees/`:
 
 ```sh
 pcode config project set worktree on   # every session in this repo
 pcode --worktree fix-flaky-test        # or just this one, with a readable name
 ```
 
-File tools, the shell and the saved session all point at the worktree, so the
-agent needs no instructions to stay out of your main checkout. Now you can have
-one session fixing a bug, another building a feature and a third reviewing a
-PR, all at once.
-
-When a session's work is ready:
-
-- `/worktree` shows the branch and what isn't merged yet.
-- `/worktree merge` merges your main branch into the worktree first, so any
-  conflicts are resolved there and never in your main checkout, then
-  fast-forwards main. It works mid-turn for work the agent already committed.
-- `/worktree finish` merges, removes the worktree and quits. Leaving a session
-  with unmerged commits asks what to do (`worktree_exit` can make it always
-  merge or always keep).
-- `/worktree clean` removes finished worktrees, and lists any it kept and why,
-  so it can't lose work.
-
-New worktrees don't have your dependencies or untracked config. A
-`worktree-setup` script runs in each new one to install dependencies or copy
-files like `.envrc`. See
+File tools, the shell, and the saved session all point at that worktree. When
+the work is ready, `/worktree merge` merges main into the worktree first (so
+conflicts are resolved there, never in your main checkout) and fast-forwards
+main; `/worktree finish` merges, cleans up, and exits. Add a `worktree-setup`
+hook to install dependencies or copy untracked files like `.envrc`. See
 [one git worktree per session](../workspace.md#one-git-worktree-per-session).
 
-### Sessions keep running when you look away
+### Background hosts and terminal fleet view
 
-`/detach` moves a session into a background host, or `pcode --host` starts it
-in one, so you can juggle several from one terminal. `/attach` moves to another
-running session, `/new PROMPT` starts one, `/fork PROMPT` branches a copy of
-the current conversation onto another approach in its own worktree, and Ctrl+^
-flips back to the last one. Closing the terminal doesn't stop a hosted turn;
-`pcode --attach` picks it back up, and you get a desktop notification when a
-background session finishes. See
-[background sessions](../sessions.md#background-sessions).
+`/detach` moves a session into a background host (`pcode --host` starts one
+directly), so closing a terminal never stops a running turn. `/attach` switches
+hosts, `/new PROMPT` starts another, `/fork PROMPT` branches the current
+conversation onto another approach in its own worktree, and `Ctrl+^` flips back
+to the last one.
 
-### Orchestrating many sessions: Conductor
+In supporting terminals, pcode also sets the tab title to the session name and
+drives the terminal's native progress bar from plan completion (weighted by
+step size, with paused and error states), so even terminal tabs show fleet
+status at a glance. See [background sessions](../sessions.md#background-sessions)
+and [terminal setup](../terminal.md).
 
-Once you have several background hosts running, you don't need to hop between
-tabs to check on them. Open one session and ask it to coordinate the rest: the
-built-in **Conductor** gives the agent `list_hosts`, `inspect_host`,
-`ask_host` (a side query against another session's full context without
-interrupting its turn), `send_to_host`, `wait_for_hosts`, `stop_host`, and `start_session`.
-That lets one session fan out prompts across multiple worktrees, collect status
-or answers, and wait for them to finish. See
-[conductor](../sessions.md#conductor-orchestrating-other-sessions).
+## Any session can drive other sessions
+
+Every ordinary session ships with cross-session tools enabled by default, not
+just Conductor. From any session (or any [`/side`](../side-questions.md)
+thread), you can ask the agent to hand off work to another session, check on
+running hosts, or query another session's context across repositories:
+
+```text
+❯ Start a new session in acme-web on openai-codex:gpt-5.6-sol to update the checkout form, and ask last week's billing session what rounding rule it used.
+```
+
+- `start_session` hands off a task to a new session in this repo or another
+  project, with its own model, effort, worktree, and optional board task.
+- `ask_host` runs a headless side question against another session's full
+  context without interrupting its turn, and automatically revives a saved
+  session in its original workspace if you pass a historical ID.
+- `send_to_host`, `wait_for_hosts`, `list_hosts`, `inspect_host`, and
+  `stop_host` let one session fan out prompts across worktrees, steer running
+  turns, and wait for results.
+
+See [orchestrating other sessions](../sessions.md#conductor-orchestrating-other-sessions)
+for the full tool table and disabling the extension.
 
 ## Sub-agents in parallel
 
-Inside one session, the agent can hand self-contained tasks to **workers**:
-sub-agents with the same tools, each starting from a clean context with its own
-plan. Several run at once. Ask for work that splits naturally:
+Inside one session, the agent delegates self-contained tasks to **workers**:
+full tool-using sub-agents with clean contexts and their own plans. Several run
+at once, keeping the files a worker reads and its command output out of your
+main conversation:
 
 ```text
 ❯ add input validation to the three API handlers, one worker per handler
 ❯ investigate why each of these four tests is flaky and report back
 ```
 
-Workers also keep the main conversation lean: the parent only gets each one's
-result, so the files a worker reads and the output of its commands never fill
-the session's context. There is no limit on how many run at once unless you
-set `worker_concurrency`.
+Workers can nest up to three levels deep (`w1.1`, `w1.1.1`) and can ask the
+parent questions when blocked.
 
-### See what every agent is doing: `/agents`
+### See and steer every worker live: `/agents`
 
-Sub-agents in most tools are a black box until they return. In pcode, the task
-panel lists each running agent beneath your task with its purpose, and
-`/agents` opens a live view of all of them, even mid-turn:
-
-- each agent's assignment and its own task plan
-- what it's writing, streamed as it goes
-- every tool call it makes
-- its reasoning, with Ctrl+T
+Sub-agents in most tools are a black box until they return. In pcode, `/agents`
+opens a live dashboard of every worker's plan, streamed output, tool calls, and
+reasoning (`Ctrl+T`), even mid-turn:
 
 ![The /agents live dashboard showing running workers, their plans, and tool calls](../assets/screenshots/agents.svg)
 
-From `/agents`, press **`a`** to answer a worker's question directly, **`m`**
-to send a steering message before its next step, or **`r`** to read its full
-report ([talking to workers](../tools.md#talking-to-workers)). Workers' tool
-calls also show under the parent's in scrollback and in `/tools`.
+Press **`a`** to answer a worker's question directly, **`m`** to steer it
+before its next step without interrupting the parent, or **`r`** to read its
+full report ([talking to workers](../tools.md#talking-to-workers)).
 
-### Agents on other models
+### Delegate across providers
 
-By default sub-agents run on the session's model. Name another model in your
-request ("ask openai-codex:gpt-6-astra for a second opinion") and the sub-agent
-runs on it. `/subagents` gives the agent a standing list of models to pick
-from, for example a cheaper, faster model for mechanical changes, or a
-different vendor for a second opinion:
+Name any `provider:model` in plain English ("have `openai-codex:gpt-5.6-sol`
+review this diff and `antigravity:gemini-4-neon` write edge-case tests") and
+the worker runs on that subscription or API login. This works across
+subscriptions in either direction, including Antigravity sessions delegating to
+Claude or Codex workers and vice versa.
+
+Register a standing list of models the agent can pick from on its own with
+`/subagents`:
 
 ```text
-❯ /subagents openai-codex:gpt-6-astra anthropic:claude-sonnet-5
+❯ /subagents openai-codex:gpt-5.6-sol antigravity:gemini-4-neon
 ```
 
-For a standing pairing of a stronger model with a faster or cheaper one, choose
-between [model teams](../model-teams.md#model-teams) (`team:NAME`, where the
-stronger lead plans, delegates to workers on the cheaper model, and verifies
-their diffs) and [`/advisor`](../model-teams.md#advisor) (where the cheaper
-model runs the session and only consults the stronger model when it decides to
-ask, spending zero advisor tokens otherwise). See
-[teams vs. advisor](../model-teams.md#teams-vs-advisor) for when each fits
-better.
+For a standing pairing of a stronger model with a faster or cheaper one, see
+[model teams and `/advisor`](../model-teams.md).
 
-### Agents in their own worktrees
+### Isolated worker worktrees
 
-Agents share the session's checkout by default, which is right for
-investigation and small edits. For parallel editing, turn on
-`worker_isolation` alongside `worktree`. Each agent then works on its own
-branch starting from the session's current commit, and its result comes back
-as a branch to review and merge in, never straight into your work:
+Workers share the session's checkout by default. For parallel editing without
+collisions, turn on `worker_isolation` alongside `worktree`:
 
 ```sh
 pcode config project set worktree on
 pcode config project set worker_isolation on
 ```
 
-See [sub-agents](../tools.md#sub-agents-on-other-models) and
-[worker worktrees](../tools.md#worker-worktrees).
+Each editing worker gets its own branch from the parent commit, and the main
+agent reviews and merges or discards the branch instead of letting workers
+overwrite each other. See [worker worktrees](../tools.md#worker-worktrees).
 
-### Let the agent coordinate: `/manager`
+### Review gates: `/manager`
 
-For a task big enough to need several workers, `/manager` turns the main agent
-into a coordinator: it splits the work, briefs each worker, runs diff review
-gates before ticking off a step, tracks shared contracts in `decisions.md` and
-cross-session `lessons.md`, and enforces token budgets so a runaway loop can't
-burn through your quota. It's opt-in (`/extensions on manager`). See
-[manager mode](../manager.md).
+For larger multi-worker tasks, `/manager` turns the main agent into a
+coordinator that briefs workers, enforces diff review gates before a plan step
+can be checked off, tracks shared contracts in `decisions.md` and cross-session
+`lessons.md`, and caps token spend. See [manager mode](../manager.md).

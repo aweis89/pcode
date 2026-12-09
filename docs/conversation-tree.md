@@ -1,43 +1,29 @@
 # Conversation tree navigation
 
-`/tree` (or `⌥⌘3` in [Pcode.app](app/transcript.md)) lets you go back to any earlier point in the conversation and continue
-from there, keeping every branch. It opens a browser of the current conversation;
-forking works while the agent is idle. This follows the user/assistant selection model of
-[pi-coding-agent's session tree](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md).
+`/tree` (or `⌥⌘3` in [Pcode.app](app/transcript.md)) lets you rewind to any
+earlier turn and try a different direction without losing the branch you left.
+Every path stays in the session tree so you can compare approaches or switch
+back at any time (following the user/assistant selection model of
+[pi-coding-agent's session tree](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md)).
 
 ![/tree after editing an earlier prompt: two branches from the same answer](assets/screenshots/tree.svg)
 
-Ctrl+/ lists the picker's keys.
+The left pane shows every branch in depth-first order with your current spot
+marked `← active`; the right pane shows the full conversation along the
+selected path. Press `Ctrl+/` for all keys.
 
-The picker is laid out like `/resume`: the tree on the left, and on the right a
-Conversation pane showing the full branch through the selected row, root to
-leaf. Moving the selection scrolls that pane so the selected prompt or response
-sits at the top, with what led to it above and what followed below. Below a
-selected row the pane follows the active branch where the tree forks.
+- Press **Enter on a user prompt** to restore the context before that turn and
+  load the original prompt back into the editor so you can edit and resend it
+  as a new branch.
+- Press **Enter on an assistant response** to restore the context right after
+  that turn and continue from there.
+- Press **Enter on Conversation start** to branch from an empty context inside
+  the same session.
+- Press **Tab** to focus the Conversation pane, or **Escape** / **Ctrl+C** to
+  close without changing context or your draft.
 
-- **↑ / ↓:** move through the tree. PageUp / PageDown and Ctrl+U / Ctrl+D scroll
-  through longer trees.
-- **Tab:** focus the Conversation pane; ↑ / ↓, PageUp / PageDown, and Ctrl+U /
-  Ctrl+D scroll it. Tab again returns to the tree.
-- **Enter on a user prompt:** restore the context **before** that turn and place
-  its original prompt in the editor. Edit and send it to create another branch.
-- **Enter on an assistant response:** restore the context **after** that turn.
-  Send a new message to continue from there.
-- **Enter on Conversation start:** select empty context within the same session.
-- **Ctrl+Y:** copy the selected prompt or response to the system clipboard, from
-  either pane (or your [shortcut prefix](commands.md#shortcut-prefix), then
-  `y`, if you set one). It copies the text as the Conversation pane shows it
-  (truncated at 64 KiB), and the header says what was copied. On a response holding
-  quotes or fenced code blocks, it opens a picker to copy one of those, or the
-  whole response. [`/copy`](commands.md#slash-commands) opens this same layout
-  with those blocks listed under each response, highlighting what it will copy.
-- **Escape / Ctrl+C:** close the picker without changing context or the draft.
-
-The picker starts on the active position, marked `← active`. It shows every branch
-in depth-first order. Messages on the same path stay aligned; indentation increases
-only where the conversation splits into branches, not with every message or turn.
-Existing descendants are never deleted when you select an ancestor or submit a
-different continuation. For example:
+Indentation only increases where a conversation forks, and existing descendants
+are never deleted when you branch from an ancestor:
 
 ```text
 Conversation start
@@ -51,52 +37,44 @@ assistant: The parser rejects empty input
    assistant: Updated the test ← active
 ```
 
-Select either assistant response to return to that branch. Select either user
-prompt to try another version. `/tree` itself makes no model requests and runs no
-tools; it does not generate summaries of the branch you leave.
+`/tree` makes no model requests and runs no tools; switching branches is
+instant and never summarizes or discards the path you leave.
+
+## Side threads as tree branches
+
+Every [`/side` / `/btw`](side-questions.md#saved-with-the-session) thread is
+saved directly in the tree as `btw:` rows forked from the turn where you asked
+it. Each answered row is a real checkpoint you can continue from just like any
+other turn, without moving the main conversation until you choose to switch or
+[merge the thread](side-questions.md#keeping-a-thread).
 
 ## What changes when navigating
 
-The model's history, the task plan, and what a resumed session replays all
-follow the selected path, not the most recently written branch. `/tools` shows
-calls on the selected path. The terminal transcript is redrawn for that path
-(up to `transcript_max_chars`, as on resume and `/redraw`), so output from the
-branch you left no longer appears. Usage and completed-turn counters remain
-**session totals**, including other branches.
+!!! warning "Switching branches does not undo files or commands"
+    Rewinding only changes the model's conversation history, task plan, and
+    transcript. File edits, shell commands, network requests, and MCP server
+    state all remain as they are in your workspace. Use git to revert or stash
+    files if needed.
 
-Navigation works at **turn boundaries**, not individual tool calls: a turn is
-your prompt plus everything the model did in response. Failed or interrupted
-turns are marked and continue from their last checkpoint (or from the turn
-before, if they have none). Navigation never replays tools or treats a tool call
-that never finished as completed.
-
-**Switching context does not undo file edits, shell commands, network requests, or
-other tool effects.** All branches share the current workspace. If you need to
-restore files, use your version-control workflow separately. MCP enablement stays
-as currently configured; navigation does not reconnect disabled servers.
-
-While a turn is running or prompts are queued, `/tree` opens **read-only**: the
-header says `read-only while working` and Enter does not switch context, since
-the running turn would overwrite the switch when it finishes. Cancel with Ctrl+C
-or wait for the turn to end to fork, or ask about the branch with a
-[side question](side-questions.md) (`/btw`), which runs in parallel without
-touching the conversation.
-
-Every `/btw` thread is
-[saved in the tree](side-questions.md#saved-with-the-session) as it is answered:
-its questions appear as `btw:` rows forked where the thread was asked, and each
-is a checkpoint you can continue from like any turn. They never move the
-conversation; [merging](side-questions.md#keeping-a-thread) a thread from its
-viewer does, when that loses nothing.
+- History, task plan, `/tools`, and what `/resume` replays all follow the
+  selected branch rather than the most recently written one. The terminal
+  transcript redraws for that branch, while usage and turn counters stay as
+  session totals.
+- Navigation lands on turn boundaries (your prompt plus everything the model
+  did in response). Failed or interrupted turns resume from their last
+  checkpoint without replaying finished or incomplete tool calls.
+- While a turn is running or prompts are queued, `/tree` opens read-only so a
+  finishing turn cannot overwrite your switch. Wait for it to finish or cancel
+  with `Ctrl+C` to fork, or open a [`/side`](side-questions.md) thread in
+  parallel.
 
 ## Persistence
 
-With normal session saving, branches and the selected position survive restart,
-even if you navigate without sending another message. `/resume` chooses a saved
-session; `/tree` navigates within it. Sessions saved before branching existed
-open as a single straight branch.
+Branches and your active position persist automatically across restarts, even
+if you switch branches without sending a new prompt. `/resume` picks a saved
+session; `/tree` moves within it. Sessions saved before branching existed open
+as a single straight path.
 
-With `--no-save`, the tree exists only in memory and disappears on exit. Browsing
-an empty conversation does not create session files. `/new` starts a separate tree
-and keeps the previous saved session available through `/resume`. The offline
-preview has no model conversation to navigate.
+With `--no-save`, the tree lives only in memory for the current run. `/new`
+starts a separate session tree while keeping the previous one available in
+`/resume`.

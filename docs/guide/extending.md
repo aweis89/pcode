@@ -1,30 +1,30 @@
 # Extending pcode
 
-pcode is meant to be bent to your workflow. The quickest way is to ask it: pcode
-knows how its own extension system works, so "add a /standup command that
-lists yesterday's commits" or "block any shell command that force-pushes to
-main" is a normal request. It writes the file and tells you to `/reload`.
+The fastest way to extend pcode is to ask it. pcode reads the same
+[extension guide](https://github.com/aweis89/pcode/blob/master/src/pcode/extension_guide.md)
+documented for humans, so prompts like "add a `/standup` command that lists
+yesterday's commits" or "block any shell command that force-pushes to main"
+produce a working extension file and tell you to run `/reload`.
 
 ## Extensions: one Python file
 
-An extension is a Python file with a `setup(pcode)` function. Drop it in
-`~/.config/pcode/extensions/` for every workspace, or in a repository's
-`.pcode/extensions/` to share it with the team. `/reload` picks up changes
-without restarting or losing the conversation, and a broken extension is
-reported with its error while the session keeps working.
+An extension is a single Python file exporting `setup(pcode)`. Put personal
+extensions in `~/.config/pcode/extensions/` or commit shared ones in a repo's
+`.pcode/extensions/`. Running `/reload` applies changes live without restarting
+or dropping your conversation, and a broken extension reports its error while
+the session keeps running.
 
-An extension can add:
+Because extensions sit directly on [Pydantic AI](https://ai.pydantic.dev/),
+one file can register:
 
-- **Tools** the model can call: wrap your ticket tracker, deploy script or
-  internal API.
-- **Guardrails** on tool calls: inspect every call before it runs, rewrite its
-  arguments, or refuse it with a message the model reads and adapts to.
-- **Slash commands** for you to run.
-- **Instructions** added to every conversation.
-- **Sub-agents** with their own tools and instructions, which the agent can
-  delegate to like the built-in worker.
+- Custom tools wrapping internal APIs, ticket trackers, or deploy scripts.
+- Tool guardrails that inspect calls before execution, rewrite arguments, or
+  reject a call with a `ModelRetry` message the model reads and adapts to.
+- Slash commands and standing session instructions.
+- Custom sub-agents with their own tools and instructions, which the main agent
+  can delegate to just like the built-in worker.
 
-A complete example that keeps the agent away from secret files:
+A complete guardrail and slash command example:
 
 ```python
 """Refuse to edit secret files and offer a /secrets command to list them."""
@@ -58,50 +58,39 @@ def setup(pcode):
     )
 ```
 
-Extensions are plain [Pydantic AI](https://ai.pydantic.dev/) underneath, so
-anything a Pydantic AI capability can do, an extension can do.
+### Overriding bundled extensions
 
-Several of pcode's own features ship as bundled extensions—enabled by default
-are `conductor`, `reflect`, `plan_mode`, `web_research`, `browser`, and
-`session_history`, while `sandbox`, `manager`, `workflows`, and `ponytail` are
-opt-in and turned on with `/extensions on NAME`. `/extensions` lists every extension with
-what it added, `/extensions off NAME` turns one off (bundled ones included),
-and a file of the same name in your extensions directory replaces a bundled
-one.
+Many built-in pcode features are bundled extensions (`conductor`, `manager`,
+`reflect`, `plan_mode`, `sandbox`, `web_research`, `browser`, `schedules`, and
+`session_history` are enabled by default; `workflows` and `ponytail` are opt-in
+via `/extensions on NAME`). Run `/extensions` to see every loaded extension and
+what it contributes, or `/extensions off NAME` to disable one.
 
-Extensions run in-process with your permissions. A repository's
-`.pcode/extensions/` only loads once you've trusted that repository, since it's
-code someone else wrote; see
-[trusting a repository's own code](../configuration.md#trusting-a-repositorys-own-code).
+Dropping a file with the same name in `~/.config/pcode/extensions/` or
+`.pcode/extensions/` replaces the bundled extension completely, letting you
+customize built-in behavior without forking pcode.
 
-The [extension guide](https://github.com/aweis89/pcode/blob/master/src/pcode/extension_guide.md)
-covers the full API. It's the same document pcode reads when you ask it to
-write one.
+Extensions run in-process with your permissions, so a repository's
+`.pcode/extensions/` only loads after you trust that repository (see
+[trusting a repository's own code](../configuration.md#trusting-a-repositorys-own-code)).
 
-## Skills: reusable prompts
+## Instructions, skills, and `/reflect`
 
-For a workflow that's instructions rather than code, write a skill: a
-`SKILL.md` file under `.agents/skills/NAME/` (or `.claude/skills/NAME/`) in a
-repository, or `~/.agents/skills/NAME/` for yourself. Each skill becomes a
-slash command (`/skill:NAME`), and the agent is told which skill files the
-workspace has, so it can also read one on its own. See
-[skills as slash commands](../workspace.md#skills-as-slash-commands).
+When you want reusable prompts or repo conventions rather than Python code:
 
-## Repository instructions
+- Put repo instructions in `AGENTS.md` / `CLAUDE.md` (with untracked
+  `AGENTS.local.md` for personal notes); see
+  [repository instructions](../workspace.md#repository-instructions-agentsmd-claudemd).
+- Package reusable workflows as `SKILL.md` files under `.agents/skills/NAME/`
+  or `~/.agents/skills/NAME/` to expose them as `/skill:NAME`; see
+  [skills as slash commands](../workspace.md#skills-as-slash-commands).
+- Run [`/reflect`](../workspace.md#learning-from-a-session-reflect) after a
+  session turns up a recurring trap or workflow fix so pcode proposes targeted
+  updates to your `AGENTS.md` or skills.
 
-pcode reads `AGENTS.md` and `CLAUDE.md` from the workspace, and from parent
-directories up to your home folder, so build commands, conventions and known
-traps reach every session without repeating them. An untracked
-`AGENTS.local.md` (or `CLAUDE.local.md`) beside them holds personal notes you
-don't want to commit. When a session surfaces a recurring mistake or workflow
-fix, run [`/reflect`](../workspace.md#learning-from-a-session-reflect) to
-propose targeted updates to `AGENTS.md` or your skills. See
-[repository instructions](../workspace.md#repository-instructions-agentsmd-claudemd).
+## Settings and keybindings
 
-## Settings
-
-Everything else is a setting: themes and syntax styles, vi editing, a leader
-key for shortcuts, custom keybindings (`/bind`—see
-[keybindings](../keybindings.md)), what goes into scrollback, send mode, and
-more. Set them globally with `pcode config set`, or per repository in a
-committed `.pcode/preferences.json`. See [configuration](../configuration.md).
+Themes, syntax styles, vi mode, custom keybindings (`/bind`, see
+[keybindings](../keybindings.md)), send mode, and scrollback options live in
+`pcode config set` globally or a committed `.pcode/preferences.json` per repo.
+See [configuration](../configuration.md).

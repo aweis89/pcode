@@ -1,41 +1,40 @@
 # Providers and models
 
+pcode connects to personal subscriptions (Claude, Antigravity/Gemini, and
+ChatGPT/Codex) alongside 25+ API providers in one session. You can switch models
+mid-turn without losing history, override a single prompt inline, roll over
+automatically on rate limits with fallback chains, and delegate workers across
+providers in any direction.
+
 ## Authentication
 
 For `openai-codex:` models, run `/login openai-codex` to sign in with your
-ChatGPT account in the browser. No Codex CLI is required. Credentials are stored
-in `codex-credentials.json` under `$PCODE_CONFIG_DIR`, otherwise
-`$XDG_CONFIG_HOME/pcode` (default `~/.config/pcode`);
-`PCODE_CODEX_CREDENTIALS_FILE` overrides the full path. The file is owner-only,
-and refreshed tokens are saved for later launches.
+ChatGPT account in the browser (no Codex CLI required). Credentials save to
+`codex-credentials.json` under `$PCODE_CONFIG_DIR` or
+`$XDG_CONFIG_HOME/pcode` (default `~/.config/pcode`;
+`PCODE_CODEX_CREDENTIALS_FILE` overrides the path).
 
-- pcode's own login wins. Without it, pcode reads the Codex CLI's `auth.json` as
-  a read-only fallback (`CODEX_HOME` is honored); tokens refreshed from it stay in
-  memory. A malformed pcode login is reported as an error rather than silently
-  switching accounts.
-- `/logout openai-codex` removes only pcode's login, never the CLI's. New models
-  then fall back to the CLI login if there is one; the active model keeps its
-  cached token.
-- The browser callback uses fixed port 1455, so close other login flows using it
-  first. On a headless machine, run the Codex CLI's `codex login --device-auth`
-  instead.
-- This provider never falls back to `OPENAI_API_KEY`. Which models you can use
-  depends on your account. Authentication errors never show raw provider
-  responses or credential values.
+- pcode's own login takes priority; without it, pcode falls back read-only to
+  the Codex CLI's `auth.json` (`CODEX_HOME` honored). `/logout openai-codex`
+  removes only pcode's login.
+- The browser callback uses port 1455. On a headless machine, run
+  `codex login --device-auth` instead.
+- `openai-codex:` never falls back to `OPENAI_API_KEY`.
 
-For ordinary OpenAI API models, use `openai:<model-id>` with `OPENAI_API_KEY` in
-your environment. For Anthropic API models, use `anthropic:<model-id>` with
-`ANTHROPIC_API_KEY`; to use a Claude subscription instead, pick a
-[Claude Code model](#claude-code-provider). Use the exact model ID your account
-offers; pcode does not remap aliases. Every provider in the table below works with the default install except
-`claude:`, which needs the [`claude` extra](#claude-code-provider), and `antigravity:`, which needs the [Antigravity CLI](#antigravity-provider) (`agy`).
+For API providers, export the provider's key (`OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, etc.), store it in **Settings > Profiles > Environment &
+Secrets** in [Pcode.app](app/settings.md), or save named profiles with
+`/login PROVIDER@PROFILE`. Use exact model IDs; pcode does not remap aliases.
+Every provider below works out of the box except `claude:` (needs the
+[`claude` extra](#claude-code-provider)) and `antigravity:` (needs the
+[`agy` CLI](#antigravity-provider)).
 
 ## Supported providers
 
-Any `provider:model-id` string that Pydantic AI accepts works with `--model` and
-`/model`. The model picker offers a provider when its variable below is *set*
-(the value is never read). "Catalog" says whether the picker suggests model IDs
-or only accepts IDs you type.
+Any `provider:model-id` string Pydantic AI accepts works with `--model` and
+`/model`. The picker lists a provider whenever its credential file or env var
+below exists (it never reads values or makes network calls when opening).
+"Catalog" says whether the picker suggests model IDs or expects typed IDs.
 
 | Prefix | Enabled by | Catalog |
 | --- | --- | --- |
@@ -70,168 +69,81 @@ or only accepts IDs you type.
 | `ollama` | `OLLAMA_BASE_URL` | typed IDs |
 | `vllm` | `VLLM_BASE_URL` | typed IDs |
 
-The catalog is a static list of current models that comes with Pydantic AI, not
-what your account is entitled to. Older or preview IDs dropped from it (such as
-Gemini 2.5) still work when typed in full; Gemini before 3 searches the web
-through pcode's own tools, since it can't mix Google Search with them. Providers not in the table (for example `mistral`, `cohere`, `huggingface`,
-`litellm`) still work from `--model` once you install their Pydantic AI extra,
-but the picker does not offer them. Apart from Codex, Claude Code, Antigravity (`/login antigravity`), and Google Cloud (`/login google-cloud`), every
-provider is plain API-key access: set the variable in your shell before launching, store it in **Settings > Profiles > Environment & Secrets** in [Pcode.app](app/settings.md), or save named profiles with `/login PROVIDER@PROFILE`.
+The catalog is Pydantic AI's static list, not your account's entitlement list.
+Older or preview IDs not listed (such as Gemini 2.5) still work when typed in
+full, and other Pydantic AI providers (`mistral`, `cohere`, `huggingface`,
+`litellm`) work from `--model` once their extra is installed. Gemini models
+before 3 search the web through pcode's own tools, since they cannot mix Google
+Search with tool calls.
 
-## Choose a model in the terminal
+## Switching models, mid-turn and inline
 
-Use `/model` or Ctrl+L to open the model picker. Type to filter, use ↑/↓ to
-select, and press Enter to apply. Filtering matches provider and model names,
-including joined word prefixes: `anthopus` finds Anthropic Opus, `codluna` finds
-Codex Luna, and `opus anth` works too. Escape, Ctrl+C, or Ctrl+L closes the
-picker without changing the model or your draft. For a model not listed, type its
-full `provider:model-id` (for example `anthropic:claude-opus-5`).
+Open the model picker anytime with `/model` (`Ctrl+L` in the terminal, `⌘L` in
+Pcode.app) to select any configured provider, fallback chain (`chain:NAME`), or
+model team (`team:NAME`), or type any `provider:model-id` directly.
 
-The picker offers each provider in the [supported providers](#supported-providers)
-table whose credentials are configured, plus the current provider even with a
-custom model ID. Opening it makes no network requests and never reads credential
-contents: it only checks that a credential file exists or a variable is set.
-`PCODE_LLM_PROXY` does not affect which models are offered.
+- Switching continues the current conversation: history, plan, tool panel,
+  diffs, usage totals, and your draft all stay intact, and the session records
+  the new model for `/resume`. Use `/new` to start fresh.
+- Switching works mid-turn. Like steering, the change lands on the running
+  turn's very next request: the request in flight finishes on the old model and
+  the rest of the turn uses the new one (`/effort` works the same way). Cancel
+  with `Ctrl+C` if you want to switch immediately.
+- Override a single turn inline with `$provider:model` (optionally `+effort`,
+  as in `review this diff $openai-codex:gpt-5.6-sol+high`) or a bare `+effort`
+  word anywhere in your prompt. That turn runs on the override and the next
+  prompt returns to the session's model.
+- A model picked via `/model` becomes your saved default in
+  `preferences.json`, and effort is saved per model. `-m`/`--model` and
+  `--continue` override for one launch without changing saved defaults;
+  `pcode config unset KEY` resets a default.
 
-Models are grouped by provider and family, newest version first (Opus 5 before
-Opus 4.8; 4.10 before 4.9), and filtering keeps that order. The current model is
-marked, not pinned to the top. Undated aliases come before dated snapshots of the
-same version.
+## Fallback chains, model teams, and advisor
 
-Suggestions are not an entitlement list; the provider checks access when you use
-the model. A typed `provider:model-id` is accepted for any supported provider,
-configured or not, so you can export a key after launch. If no provider is
-configured, run `/login claude`, `/login openai-codex`, or `/login antigravity`, or set
-`ANTHROPIC_API_KEY`, first.
+**Fallback chains (`chain:NAME`)** let a session roll over automatically when a
+provider hits a rate limit or quota wall:
 
-**Changing models continues the current conversation.** History, session ID,
-plan, tool panel, usage totals, transcript, and draft are kept, and the saved
-session records the new model so resuming uses it. Use `/new` to start over
-instead. Selecting the current model does nothing, and a failed switch leaves the
-conversation intact. Switching from the offline preview starts a live
-conversation without restarting pcode.
+```text
+❯ /chain add primary claude:claude-opus-5-5 openai-codex:gpt-5.6-sol antigravity:gemini-4-neon
+❯ /model chain:primary
+```
 
-The picker also works while a run or queued messages are active. Like
-steering, the switch lands at the running turn's next request: the request in
-flight finishes on the old model, and everything after it, including the rest of
-that turn, uses the new one. `/effort` mid-run works the same way. A turn started
-with `$PROVIDER:MODEL` or `+EFFORT` stays on its own model to the end. To switch
-without waiting for the request in flight, cancel it with Ctrl+C and send again.
+Use a chain anywhere you pick a model (`/model chain:NAME`, `-m chain:NAME`,
+`$chain:NAME`, or as the lead or worker of a model team). You can also set
+profile-wide **Rate-Limit Backups** with `/chain backup set MODEL1 MODEL2 ...`
+or in Pcode.app under **Settings > Profiles** ([details](app/settings.md)).
 
-## Saved model and effort defaults
+**Model teams and `/advisor`** pair a stronger model with a faster or cheaper
+one inside a single session:
 
-A model chosen with `/model` becomes the default for future launches once the
-selection takes effect. `/effort` and Ctrl+N/Ctrl+P save the effort for the
-current model only, and also save that model as the default. Preferences live in
-`~/.config/pcode/preferences.json` (or `$XDG_CONFIG_HOME/pcode/preferences.json`),
-separate from saved conversations and unaffected by `--no-save`.
+- A [model team](model-teams.md#model-teams) (`team:NAME`) puts the stronger
+  model in charge as lead (planning, delegating, checking diffs) while workers
+  default to the faster model, without breaking prompt cache when you toggle it.
+- [`/advisor`](model-teams.md#advisor) keeps the cheaper model driving and lets
+  it consult a stronger model only when stuck (zero advisor tokens until asked).
 
-- `pcode` with no model argument reuses the saved model; with none saved it opens
-  the offline preview. `--theme-preview` always stays offline.
-- Saved effort applies per model, in new and resumed conversations. A model you
-  never set uses the `effort` default. `/effort default` restores the provider
-  default for the current model.
-- `-m` / `--model` overrides the saved model for one launch, and `--continue`
-  uses the session's model. Neither changes the saved default. Model and provider
-  names are passed through as given.
-- `pcode config unset KEY` resets one default.
+See [Model teams and advisor](model-teams.md#teams-vs-advisor) for setup,
+tradeoffs, and Anthropic's built-in advisor support.
 
 ## Reasoning effort
 
-For OpenAI/Codex, Anthropic, Claude Code, Gemini, and Antigravity models, Ctrl+N raises
-effort and Ctrl+P lowers it; or use `/effort low|medium|high|xhigh`. `/effort`
-alone shows the current setting and `/effort default` removes the override. Each
-model remembers its own level. The footer shows the selected effort.
+For OpenAI/Codex, Anthropic, Claude Code, Gemini, and Antigravity models,
+`Ctrl+N` raises effort and `Ctrl+P` lowers it, or run
+`/effort low|medium|high|xhigh` (`/effort default` clears the override). Each
+model remembers its own level, and changes apply from the next request
+(mid-turn too).
 
-- Shortcuts stop at the lowest and highest levels. From the provider default they
-  start at medium, so Ctrl+N selects high and Ctrl+P selects low.
-- Changes apply from the next request, mid-turn too, and keep your draft.
-- On OpenAI and Anthropic, effort does not change the model's thinking
-  configuration. Not every model
-  accepts every level; the provider still validates it.
-- On Anthropic and Claude Code, only models that support effort accept
-  it (Opus 4.5+ and Sonnet 4.6+, among others). For any other model, `/effort`
-  refuses a level and the footer shows no effort; `/effort default` still clears a
-  saved level. `xhigh` becomes Anthropic's `max` where the model has no native
-  `xhigh`.
-- On Gemini (`google:` and `google-cloud:`), effort sets the model's thinking
-  level, matched to the nearest one it offers (Gemini 4 Neon has all four on the
-  Gemini API; `xhigh` is `high` on Vertex AI for now). Gemini models that don't
-  think, such as Gemma, have no effort control. A Gemini level also returns
-  thinking summaries, even with `/show-thinking off`; `default` leaves the level
-  to the model.
-- On Antigravity (`antigravity:`), effort sets the ACP session's thinking level,
-  matched to the nearest one the model offers. Models Antigravity exposes
-  without a thinking level have no effort control once seen.
-- The offline preview and other providers show no effort in the footer, and
-  `n/a` in `/effort` and `/status`.
-
-## Advisor
-
-An advisor is a stronger model the session's model can consult before it commits
-to an approach, when it's stuck, or before it calls complex work done. Most of the
-work stays on the cheaper, faster model, and the advisor spends zero tokens until
-it is asked. If you want the stronger model steering the session up front instead
-of relying on the cheaper model to know when to ask, use a
-[model team](#model-teams) (see
-[Model teams and advisor](model-teams.md#teams-vs-advisor) for the tradeoffs). A
-good pairing is Opus 5.5 doing the work with Claude Fable 5.2 advising:
-
-```text
-❯ /advisor anthropic:claude-fable-5-2
-Advisor: anthropic:claude-fable-5-2 (next turn).
-```
-
-- `/advisor` alone opens the model picker. `/advisor off` removes the advisor.
-- The choice carries across `/new` and `/resume`, and the session remembers it, so
-  resuming that session later (or moving it into a background host) brings it back.
-  Add `--save` to make it the default for later launches too
-  (`/advisor anthropic:claude-fable-5-2 --save`), or set `advisor_model` with
-  `pcode config set`. `/advisor off --save` clears the default.
-- Changes apply from the next turn and reset the prompt cache once because the
-  tool list changes.
-- Only the session's own model gets an advisor (not sub-agents or workflow
-  workers). Ask for it in your prompt ("check with the advisor before you start")
-  when you want consultation at a specific point.
-- **Anthropic API model advised by a Claude model** uses Anthropic's built-in
-  advisor tool inside the same request (full conversation; encrypted output on
-  Fable 5.2 and Mythos 5.2). **Every other pairing** (including `claude:`) runs
-  as a separate request that sees only the question and context sent to it.
-
-See [Advisor](model-teams.md#advisor) for validation, `/btw` rules, and `/logout`
-behavior.
-
-## Model teams
-
-A model team pairs a **lead** model (which plans, delegates, and checks results)
-with a **worker** model (which runs delegated tasks by default). Unlike
-[`/advisor`](#advisor), where the cheaper model drives and decides when to ask, a
-team puts the stronger model in charge of orchestration and verification from the
-start (see [Model teams and advisor](model-teams.md#teams-vs-advisor) for when to
-pick each):
-
-```text
-❯ /team add duo anthropic:claude-opus-5-5 openai:gpt-5.4
-Saved model team team:duo: anthropic:claude-opus-5-5 -> openai:gpt-5.4.
-❯ /model team:duo
-Team team:duo: anthropic:claude-opus-5-5 leads; workers run on openai:gpt-5.4. Continuing the current conversation.
-```
-
-- Manage teams with `/team` (`list`, `add`, `show`, `remove`, `use`, `off`) or in
-  Pcode.app under **Settings > Profiles > Model Teams**.
-- Pick a team anywhere you pick the session model: `⌘L`, `/model team:NAME`,
-  `/team use NAME`, or `pcode -m team:NAME`. Picking a plain model or fallback
-  chain clears the team; `/team off` drops the team while staying on its lead.
-- Each side can be a single model (`provider:model`, `provider@profile:model`,
-  `provider@*:model`) or a fallback chain (`chain:NAME`), never another team.
-- Switching to or from a team leaves the system prompt and tool list unchanged, so
-  the prompt cache stays intact.
-- Teams cannot be used where a single model is required (`/btw`, `/advisor`,
-  `/subagents`, fallback chains, rate-limit backups, Conductor, or `$MODEL`
-  overrides).
-
-See [Model teams](model-teams.md#model-teams) for profile defaults, session
-resume, and how teams interact with Manager mode.
+- From the provider default, `Ctrl+N` starts at `high` and `Ctrl+P` starts at
+  `low`.
+- On Anthropic and Claude Code, effort applies to models that support it (such
+  as Opus 4.5+ and Sonnet 4.6+), mapping `xhigh` to `max` where there is no
+  native `xhigh`.
+- On Gemini (`google:` and `google-cloud:`), effort maps to the nearest
+  thinking level the model offers (`xhigh` maps to `high` on Vertex AI) and
+  returns thinking summaries; non-thinking models like Gemma have no effort
+  control.
+- On Antigravity (`antigravity:`), effort sets the ACP session's nearest
+  supported thinking level.
 
 ## Claude Code provider
 
@@ -239,192 +151,124 @@ A `claude:` model uses your Claude subscription through Claude Code's own login,
 with no proxy to install or run:
 
 ```sh
-pcode -m claude:claude-sonnet-5   # then /login claude if Claude Code is not signed in
+pcode -m claude:claude-sonnet-5   # then /login claude if not signed in
 ```
 
-The Claude Code CLI comes bundled, so you need neither Node.js nor a separate
-`claude` install. Because the bundle is large (over 200 MB installed), it is the
-optional `claude` extra. The Homebrew formula and `make install` include it;
-elsewhere install `pcode[claude]`, for example
-`uv tool install --python 3.15 --editable '.[claude]'` from a checkout. Without it, `claude:`
-models are left out of `/model`, and naming one tells you what to install.
-
-pcode keeps one Claude Code process per conversation and runs every tool itself.
-A tool round does not start a new process.
+The Claude Code CLI is bundled (no Node.js or separate `claude` install needed).
+Because the bundle is over 200 MB installed, it ships as the optional `claude`
+extra (included in Homebrew and `make install`; elsewhere install
+`pcode[claude]`). pcode keeps one Claude Code process per conversation and runs
+every tool itself, so tool rounds never spawn new processes. See
 [Anthropic provider options](https://github.com/aweis89/pcode/blob/master/dev/anthropic-providers.md#direct-sdk-provider)
-has the design and measurements.
+for the design and measurements.
 
 ### Signing in
 
-`/login claude` runs `claude auth login` in your browser and writes Claude Code's
-usual login (`CLAUDE_CONFIG_DIR` is honored), so an existing Claude Code sign-in
-already works. pcode never reads or stores the credential. A request that fails
-because the login is missing or expired tells you to run `/login claude`.
-
-To switch accounts, run `/login claude` again, even mid-turn, or run
-`claude auth login` in another terminal (with the same `CLAUDE_CONFIG_DIR`, if you set one).
-Claude Code rereads its login about every 30 seconds, so requests move to the new
-account within half a minute, including the rest of a turn already running.
+`/login claude` runs `claude auth login` in your browser and writes Claude
+Code's usual login (`CLAUDE_CONFIG_DIR` honored), so an existing sign-in works
+immediately. pcode never reads or stores the credential. You can switch accounts
+mid-turn with `/login claude` (or `claude auth login` in another terminal);
+Claude Code rereads its login roughly every 30 seconds.
 
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, and Claude
-Code's cloud routes (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, and the
-like) are cleared for `claude:` requests and `/login claude`. The key you use for
-`anthropic:` models can never bill or redirect a `claude:` request.
+Code's cloud routing variables (`CLAUDE_CODE_USE_BEDROCK`,
+`CLAUDE_CODE_USE_VERTEX`, etc.) are stripped for `claude:` calls, so an API key
+can never bill or redirect a subscription request.
 
 ### What carries over
 
-Conversations continue with a warm prompt cache after restarting pcode,
-`--continue`, `/tree`, a retry, `/btw`, or a model or effort change. When the
-history never went through Claude Code (you switched from another provider) or
-was rewritten by compaction, the earlier conversation is replayed once, which
-writes it to the cache again.
+Conversations keep a warm prompt cache across restarts, `--continue`, `/tree`,
+retries, `/btw`, and model or effort changes. Switching from another provider
+or compacting replays history once to warm the cache again.
 
-- Memory: each session runs a Claude Code process while a turn is in progress.
-  The first costs about 300 MB and each further one about 110–135 MB. After a turn
-  ends, each session keeps its process for ten minutes so the next turn starts
-  immediately (`claude_idle_processes` and `claude_idle_minutes`; `0` processes
-  stops each one when its turn ends). Across all your open sessions, at most
-  three finished processes are kept (`claude_idle_total`); past that, the one
-  idle longest stops within a minute. A process waiting on tool results, such as
-  a parent waiting for delegated tasks, is kept up to thirty minutes. When less
-  than a tenth of the machine's memory is free, pcode stops idle processes within
-  a minute. All of them stop when pcode exits.
-- Transcripts, tool output included, are stored in Claude Code's own store
-  (`~/.claude/projects/`) and appear in `claude --resume` for the workspace. Your
-  Claude Code settings are not loaded, so settings such as `cleanupPeriodDays` do
-  not apply to these runs.
-- Use full model IDs such as `claude:claude-sonnet-5`. An alias like
-  `claude:opus` works, but pcode cannot look up its context window, so set
-  `PCODE_CONTEXT_WINDOW` for compaction. pcode's output limit is passed on as
-  `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, capped at the model's maximum; for a model
-  pcode has no limits for, Claude Code's default applies.
-- The model sees tool names as `mcp__pcode__<name>`; pcode displays its own names.
-- Anthropic server tools are not available. Claude Code's own WebSearch and
-  WebFetch take the place of web search and fetch (see
-  [web search](tools.md#web-search)); there is no code execution.
-- Text pcode adds beside tool results (steering, MCP server notices)
-  reaches the model as a message the user sent while it was working.
-- Thinking is shown in summarized form.
+- Memory: the first active Claude Code process uses ~300 MB and each additional
+  one ~110-135 MB. Finished processes stay warm for 10 minutes
+  (`claude_idle_processes`, `claude_idle_minutes`), capped at 3 across open
+  sessions (`claude_idle_total`), or up to 30 minutes while waiting on
+  delegated tasks. Under low free memory (<10%) or on exit, idle processes stop
+  automatically.
+- Transcripts live in Claude Code's own store (`~/.claude/projects/`), and
+  your Claude Code settings (such as `cleanupPeriodDays`) are not loaded.
+- Use full model IDs like `claude:claude-sonnet-5` so pcode knows the context
+  window (set `PCODE_CONTEXT_WINDOW` if using an alias like `claude:opus`).
+  Output limits pass through via `CLAUDE_CODE_MAX_OUTPUT_TOKENS`.
+- Tools appear to the model as `mcp__pcode__<name>` (displayed normally in
+  pcode). Claude Code's WebSearch and WebFetch handle web search/fetch (see
+  [web search](tools.md#web-search)); Anthropic server code execution is not
+  available. Thinking displays in summarized form.
 
 ## Antigravity provider
 
 An `antigravity:` model uses your Google AI Pro or Ultra subscription through
-Google's Antigravity CLI:
+Google's [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`):
 
 ```sh
 pcode -m antigravity:gemini-4-neon
 ```
 
-Install the [Antigravity CLI](https://antigravity.google/docs/cli/) and sign in
-with `/login antigravity` (or `agy acp --login` in a terminal). `antigravity:` shows
-up in `/model` whenever `agy` is on your `PATH`. The picker lists the models your
-account offered the last time a session started.
+Sign in with `/login antigravity` (or `agy acp --login`). Whenever `agy` is on
+`PATH`, `antigravity:` appears in `/model` with the models your account offered
+on the last launch.
 
-This works differently from every other provider. pcode runs Google's own
-`agy acp` server unmodified and acts only as its front end, which is the setup
-Google [permits for subscription use](https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027).
-Antigravity runs the whole turn with its own tools, rules, and skills, and
-pcode shows its tool calls, edits, and replies as they stream. That has a few
-consequences:
+Unlike other providers, pcode runs Google's unmodified `agy acp` server as a
+front end, the setup Google
+[permits for subscription use](https://discuss.ai.google.dev/t/tos-clarification-is-t3-code-official-antigravity-acp-agent-permitted-under-the-antigravity-terms-of-service/192027).
+Antigravity runs turns with its own built-in coding tools, rules, and skills
+while pcode streams its edits and bridges pcode's own capabilities over ACP MCP.
 
-- **pcode's own coding tools aren't duplicated.** Files, shell jobs, web
-  search, and plans stay on Antigravity's built-in versions. Everything that
-  belongs to pcode itself — delegation (`delegate_task`, `manage_worker`,
-  `task_worktree`), `/advisor`, `/browser` (both `launch` and `attach`,
-  including screenshots), `session_history`, `conductor`, spilled tool-output
-  handles (`read_tool_result`, `grep_tool_result`), and any extension that sets
-  `pcode.bridge_to_acp = True` — is offered to Antigravity through pcode's ACP
-  MCP server whenever enabled.
-- **Your MCP servers come along.** Every server you turn on with `/mcp enable`
-  is offered to Antigravity through the same bridge, with all of its tools, and
-  calls use pcode's connection and sign-in. Enabling or disabling a server
-  mid-conversation takes effect on the next turn.
-- **It can delegate to pcode workers on its own model or other providers.** pcode
-  offers Antigravity its `delegate_task`, `manage_worker`, and `task_worktree`
-  tools, so Antigravity can spin up a worker on its own current model (when
-  `model` is omitted), ask for a Claude reviewer or OpenAI second opinion, or
-  call pcode's `browser` sub-agent. Each `antigravity:` worker runs in an
-  isolated `agy` session of its own; workers on other providers run in pcode
-  with pcode's tools. Workers appear live in the task panel and in `/agents`
-  with their activity, plan, and transcript, just like workers started by any
-  other model. A worker can run in the background (and long foreground workers
-  automatically move to the background before `agy`'s 3-minute MCP tool-call
-  timeout): when it finishes, or asks a question, pcode tells Antigravity,
-  which picks the work up again.
-- **Other models can delegate to `antigravity:` too.** Passing an `antigravity:`
-  model to `delegate_task` (or adding one to `subagent_models`) runs that worker
-  in its own isolated `agy acp` session.
-- **pcode tells it what it tells any model.** A finished background job, a
-  worker's result or question, and a message you queued all reach Antigravity
-  as prompts, and a finished job can wake it. `/continue` sends "Continue."
-  Switching to Antigravity with `/model` mid-turn hands it the tool results
-  the other model was waiting on, as text.
-- **Side uses run in sessions of their own.** `/btw`, session titles,
-  summaries, and an advisor on an `antigravity:` model each get a separate
-  `agy acp` session, so they run alongside a turn without touching the
-  conversation's session. `/btw` and delegated `antigravity:` workers receive
-  scoped pcode MCP tools (such as read-only session and host tools, without
-  parent-only delegation or conductor controls); plain completions like titles
-  and summaries run without bridged MCP tools. A `/btw` thread's follow-ups
-  continue its side session.
-- **`/compact` and `/autocompact` use Antigravity's own compaction.** pcode
-  sends its `/compact` command (before your prompt, once the context reaches
-  the autocompact threshold), and Antigravity summarizes its own session.
-  pcode's transcript is left as it is.
-- **Antigravity runs without asking,** as pcode's own tools do. pcode starts
-  it with `--dangerously-skip-permissions`, since otherwise a background
-  sub-agent's permission prompt never reaches pcode and the sub-agent stalls,
-  and approves any prompt that still arrives one action at a time (never
-  "always allow", so your Antigravity settings are left alone). pcode's own
-  guardrails don't see Antigravity's tool calls.
-- **Your API keys don't apply.** `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
-  `GOOGLE_APPLICATION_CREDENTIALS`, and every `GOOGLE_CLOUD_*`,
-  `GOOGLE_GENAI_*`, `GOOGLE_VERTEX_*`, and `GOOGLE_GEMINI_*` variable are
-  removed from its environment, so a turn always bills the subscription you
-  signed in with.
-- **Prompts take text and images.** Other attachments are refused.
-- **Messages you send while it works steer the running turn,** as with other
-  models: Antigravity folds each into the work in progress.
-- **Background work continues cleanly.** When Antigravity leaves a shell
-  command or schedule running across a turn, pcode holds the turn open until
-  it finishes and its follow-up closes. If Antigravity wakes up later on its
-  own (for example when a background sub-agent reports back, or after a
-  brief quiet gap), pcode opens a continuation turn without prompting it so
-  its tools, edits, bridged MCP calls, and reply stream normally instead of
-  landing as post-turn notes.
-- **Plan mode is Antigravity's own.** `/plan` switches its session to its
-  plan mode, where it writes a plan of its own (not pcode's plan file) and
-  waits for your go-ahead; leaving plan mode in pcode switches it back.
+**Bidirectional delegation across providers:** Antigravity and pcode's other
+providers delegate to each other seamlessly. Through pcode's ACP MCP bridge, an
+Antigravity session gets `delegate_task`, `manage_worker`, and `task_worktree`,
+so it can spin up workers on its own model (each in an isolated `agy` session),
+call a Claude reviewer or Codex worker, or invoke pcode's `browser` sub-agent.
+In the other direction, any Claude, Codex, or API session can delegate to an
+`antigravity:` model (via `delegate_task` or `/subagents`), running that worker
+in its own isolated `agy acp` session. All workers show up live in `/agents` and
+the Activity panel, and long foreground workers automatically move to the
+background before `agy`'s 3-minute MCP call timeout so Antigravity picks up the
+result when they finish.
 
-Conversations carry over: each session keeps one `agy` process, a follow-up
-continues it, and `--continue` reopens the same Antigravity session. An `agy`
-process left idle for ten minutes (`antigravity_idle_minutes`), or sooner when
-memory runs short, is stopped (it holds about 150 MB). It isn't stopped while
-background work such as a sub-agent is still running. The next turn resumes
-the same session in a new process. After a
-rewind, a branch in `/tree`, or a switch from another model, the conversation
-is replayed to a new Antigravity session once, as text, since the old one
-remembers turns your history no longer has. Interrupting a turn cancels it in
-Antigravity too.
+How the rest of pcode maps onto `agy acp`:
+
+- Built-in file, shell, web search, and plan tools stay on Antigravity's own
+  implementations (not duplicated). pcode bridges its unique tools over MCP:
+  delegation, `/advisor`, `/browser`, `session_history`, `conductor`, spilled
+  tool-output handles (`read_tool_result`, `grep_tool_result`), any extension
+  setting `pcode.bridge_to_acp = True`, and every `/mcp enable` server using
+  pcode's connections and sign-ins.
+- Mid-turn steering, queued messages, finished background jobs, and worker
+  results all reach Antigravity normally. When background work or a sub-agent
+  wakes Antigravity later, pcode opens a continuation turn automatically so
+  edits and replies stream cleanly.
+- Side uses (`/btw`, `/side`, session titles, summaries, and `antigravity:`
+  advisors) run in separate `agy acp` sessions so they never disturb the main
+  conversation. `/btw` and delegated workers receive scoped pcode MCP tools.
+- `/plan`, `/compact`, and `/autocompact` delegate to Antigravity's native plan
+  mode and compaction.
+- pcode launches `agy` with `--dangerously-skip-permissions` so background
+  sub-agents never stall on prompts, and strips `GEMINI_API_KEY`,
+  `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, and `GOOGLE_*` env vars so
+  turns always bill your subscription. pcode's own guardrails do not intercept
+  Antigravity's built-in tool calls.
+- Prompts accept text and images (other attachments are refused).
+
+Each session keeps one `agy` process (~150 MB), resumed on `--continue` and
+stopped after 10 idle minutes (`antigravity_idle_minutes`) or memory pressure
+(never while background work is running). Rewinding, branching in `/tree`, or
+switching from another provider replays the conversation as text into a fresh
+Antigravity session once. Interrupting a turn cancels it in Antigravity too.
 
 ## Model-only HTTP proxy
 
-Set `PCODE_LLM_PROXY` to send Codex model requests, and only those, through an
-HTTP proxy:
+Set `PCODE_LLM_PROXY` to route `openai-codex:` model requests (including token
+refresh and delegated Codex workers) through an HTTP/HTTPS proxy without
+affecting other providers, Exa, or shell commands:
 
 ```sh
 PCODE_LLM_PROXY=http://127.0.0.1:8080 pcode --model openai-codex:gpt-5.6-sol
 ```
 
-- HTTP and HTTPS proxy URLs work (HTTPS traffic uses CONNECT). Unset or blank
-  means no proxy.
-- Only `openai-codex:` models use it, including Codex token refresh and model
-  calls from delegated workers. Other providers ignore it, so you can leave it set when
-  switching providers.
-- The Codex client then ignores other proxy settings, including `NO_PROXY`, and
-  environment-based TLS configuration, so use a proxy that tunnels HTTPS without
-  needing a custom CA from the environment.
-- Exa requests and shell commands keep their normal HTTP setup. pcode does not set
-  or change `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`, so tools may still use
-  those if they are set.
-- Keep proxy URLs that contain credentials out of prompts and diagnostics.
+The Codex client ignores `NO_PROXY` and environment TLS variables when
+`PCODE_LLM_PROXY` is set, so use a proxy that tunnels HTTPS without requiring a
+custom CA from the environment. Keep proxy URLs with credentials out of prompts
+and diagnostics.
