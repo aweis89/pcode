@@ -5,6 +5,7 @@ import SwiftUI
 /// diff: what the session is doing until its first edit lands.
 ///
 /// - Before anything is sent: backlog tasks to start on, and what the session loaded.
+/// - Once the agent has a plan: its steps, first on the page.
 /// - While the agent reads: the files it has read, newest first.
 /// - Either way, a working tree that already has changes says so.
 ///
@@ -12,7 +13,6 @@ import SwiftUI
 enum PCodeSessionStart {
     static let backlogLimit = 5
     static let readLimit = 12
-    static let namesLimit = 6
 
     /// Whether the viewer shows this instead of what it would otherwise: the session has no
     /// edits, the list isn't on the branch's changes, and no file is open to read.
@@ -31,6 +31,12 @@ enum PCodeSessionStart {
     static func title(isBlank: Bool, readCount: Int) -> String {
         if isBlank { return "New session" }
         return readCount > 0 ? "Reading" : "No edits yet"
+    }
+
+    /// The header's symbol, following the title.
+    static func symbol(isBlank: Bool, readCount: Int) -> String {
+        if isBlank { return "sparkles" }
+        return readCount > 0 ? "eye" : "pencil.line"
     }
 
     static func subtitle(isBlank: Bool, readCount: Int) -> String {
@@ -73,12 +79,6 @@ enum PCodeSessionStart {
         return effort.isEmpty ? model : "\(model) · \(effort)"
     }
 
-    /// The first few names, then how many are left: `a, b, c +4`.
-    static func nameSummary(_ names: [String], limit: Int = namesLimit) -> String {
-        let shown = names.prefix(limit).joined(separator: ", ")
-        return names.count > limit ? "\(shown) +\(names.count - limit)" : shown
-    }
-
     /// An instruction file's path as the session sees it: relative to its directory when
     /// inside, `~`-shortened otherwise.
     static func displayPath(_ path: String, sessionDirectory: String, home: String = NSHomeDirectory()) -> String {
@@ -104,14 +104,18 @@ struct PCodeSessionStartView: View {
     let onOpenFile: (String) -> Void
     let onShowBranch: () -> Void
 
-    static let columnWidth: CGFloat = 460
+    static let columnWidth: CGFloat = 560
 
     private var readPaths: [String] { filesStore.recentlyReadPaths }
 
     var body: some View {
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 12) {
                 header
+                    .padding(.bottom, 4)
+                if let composer = pane.composer {
+                    PCodeSessionStartPlan(session: composer)
+                }
                 if !readPaths.isEmpty {
                     readSection
                 }
@@ -121,10 +125,11 @@ struct PCodeSessionStartView: View {
                 workingTreeSection
                 contextSection
             }
+            // One column down the middle of a wide viewer, the full width of a narrow one.
             .frame(maxWidth: Self.columnWidth, alignment: .leading)
             .padding(.horizontal, 20)
-            .padding(.vertical, 18)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
         .background(surfaceBackground)
         // One look at git when this first appears, so a tree that already has changes says
@@ -141,28 +146,39 @@ struct PCodeSessionStartView: View {
     // MARK: Sections
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(PCodeSessionStart.title(isBlank: pane.isBlank, readCount: readPaths.count))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-            Text(PCodeSessionStart.subtitle(isBlank: pane.isBlank, readCount: readPaths.count))
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: PCodeSessionStart.symbol(isBlank: pane.isBlank, readCount: readPaths.count))
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 32, height: 32)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.13))
+                )
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(PCodeSessionStart.title(isBlank: pane.isBlank, readCount: readPaths.count))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(PCodeSessionStart.subtitle(isBlank: pane.isBlank, readCount: readPaths.count))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .accessibilityElement(children: .combine)
     }
 
     private var readSection: some View {
-        PCodeSessionStartSection(title: "Read by the agent") {
+        PCodeSessionStartSection(icon: "eye", title: "Read by the agent", trailing: "\(readPaths.count)") {
             ForEach(readPaths.prefix(PCodeSessionStart.readLimit), id: \.self) { path in
                 let display = filesStore.displayPath(for: path)
                 let directory = (display as NSString).deletingLastPathComponent
                 PCodeSessionStartRow(
-                    icon: "eye",
+                    icon: "doc.text",
                     title: (display as NSString).lastPathComponent,
                     detail: directory.isEmpty || directory == "." ? nil : directory,
-                    help: display
+                    help: display, trailing: "Open"
                 ) {
                     onOpenFile(path)
                 }
@@ -181,9 +197,9 @@ struct PCodeSessionStartView: View {
                branchChanged: changesStore.branchFiles.count,
                baseBranch: changesStore.baseBranchName)
         {
-            PCodeSessionStartSection(title: "Already changed") {
+            PCodeSessionStartSection(icon: "arrow.triangle.branch", title: "Already changed") {
                 PCodeSessionStartRow(
-                    icon: "arrow.triangle.branch", title: summary, detail: nil,
+                    icon: "plusminus", title: summary, detail: nil,
                     help: "Show the branch's changes", trailing: "Show", action: onShowBranch)
             }
         }
@@ -194,38 +210,77 @@ struct PCodeSessionStartView: View {
         let context = pane.sessionContext
         let model = PCodeSessionStart.modelSummary(model: pane.modelName, effort: pane.modelEffort)
         if model != nil || !context.isEmpty {
-            PCodeSessionStartSection(title: "This session") {
+            PCodeSessionStartSection(icon: "info.circle", title: "This session") {
                 if let model {
-                    PCodeSessionStartFact(label: "Model", value: model)
+                    PCodeSessionStartFact(label: "Model") { PCodeSessionStartValue(model) }
                 }
                 if !context.sandbox.isEmpty {
-                    PCodeSessionStartFact(label: "Sandbox", value: context.sandbox == "on" ? "On" : "Off")
+                    PCodeSessionStartFact(label: "Sandbox") {
+                        PCodeSessionStartValue(context.sandbox == "on" ? "On" : "Off")
+                    }
                 }
                 if !context.skills.isEmpty {
-                    PCodeSessionStartFact(
-                        label: context.skills.count == 1 ? "1 skill" : "\(context.skills.count) skills",
-                        value: PCodeSessionStart.nameSummary(context.skills),
-                        help: context.skills.joined(separator: "\n"))
+                    PCodeSessionStartFact(label: "Skills") {
+                        PCodeSessionStartChips(names: context.skills)
+                    }
                 }
                 if !context.mcpServers.isEmpty {
                     let enabled = context.mcpServers.filter(\.isEnabled).map(\.name)
                     let disabled = context.mcpServers.filter { !$0.isEnabled }.map(\.name)
-                    PCodeSessionStartFact(
-                        label: "MCP",
-                        value: enabled.isEmpty ? "None enabled" : PCodeSessionStart.nameSummary(enabled),
-                        help: (enabled + disabled.map { "\($0) (off)" }).joined(separator: "\n"))
+                    PCodeSessionStartFact(label: "MCP") {
+                        if enabled.isEmpty {
+                            PCodeSessionStartValue("None enabled", isQuiet: true)
+                        } else {
+                            PCodeSessionStartChips(names: enabled)
+                        }
+                    }
+                    .help(disabled.isEmpty ? "" : "Off: " + disabled.joined(separator: ", "))
                 }
-                ForEach(context.instructionFiles, id: \.self) { path in
-                    PCodeSessionStartRow(
-                        icon: "text.alignleft",
-                        title: PCodeSessionStart.displayPath(path, sessionDirectory: filesStore.sessionDirectory),
-                        detail: nil,
-                        help: "Instructions in this session's prompt: \(path)"
-                    ) {
-                        onOpenFile(path)
+                if !context.instructionFiles.isEmpty {
+                    Divider()
+                        .opacity(0.5)
+                        .padding(.horizontal, PCodeSessionStartMetrics.rowInset)
+                        .padding(.vertical, 4)
+                    ForEach(context.instructionFiles, id: \.self) { path in
+                        PCodeSessionStartRow(
+                            icon: "text.alignleft",
+                            title: PCodeSessionStart.displayPath(path, sessionDirectory: filesStore.sessionDirectory),
+                            detail: nil,
+                            help: "Instructions in this session's prompt: \(path)", trailing: "Open"
+                        ) {
+                            onOpenFile(path)
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Plan
+
+/// The agent's plan, when it has one: what it means to do before (and after) the first
+/// edit. Its own view so only this part follows the session's plan.
+private struct PCodeSessionStartPlan: View {
+    @ObservedObject var session: PCodeComposerSession
+
+    var body: some View {
+        let items = session.state.plan
+        if PCodePlanProgress.isVisible(items) {
+            PCodeSessionStartSection(
+                icon: "checklist", title: "Plan", trailing: PCodePlanProgress.countLabel(items)
+            ) {
+                PCodePlanProgressBar(
+                    fraction: PCodePlanProgress.fraction(items) ?? 0,
+                    tint: PCodePlanProgress.isComplete(items) ? Color.green.opacity(0.9) : .accentColor)
+                    .frame(height: 2)
+                    .padding(.horizontal, PCodeSessionStartMetrics.rowInset)
+                    .padding(.bottom, 6)
+                    .accessibilityHidden(true)
+                // Every step, unscrolled: the page scrolls.
+                PCodePlanStepRows(items: items, lineLimit: 2)
+            }
+            .accessibilityLabel(PCodeTaskStripSummary.accessibilityLabel(items))
         }
     }
 }
@@ -244,7 +299,7 @@ private struct PCodeSessionStartBacklog: View {
             tasks: workspace.tasks(for: project),
             startingIDs: workspace.startingTaskIDs(in: project))
         if !backlog.shown.isEmpty {
-            PCodeSessionStartSection(title: "Start on a backlog task") {
+            PCodeSessionStartSection(icon: "tray", title: "Start on a backlog task") {
                 ForEach(backlog.shown) { task in
                     PCodeSessionStartRow(
                         icon: "circle.dashed", title: task.title, detail: nil,
@@ -268,21 +323,60 @@ private struct PCodeSessionStartBacklog: View {
 
 // MARK: - Pieces
 
+private enum PCodeSessionStartMetrics {
+    /// A card's padding, and a row's inside it: together they put every row's text and
+    /// the card's title on one left edge, with the hover fill reaching past it.
+    static let cardInset: CGFloat = 6
+    static let rowInset: CGFloat = 6
+    static let labelWidth: CGFloat = 60
+}
+
+/// A titled card: an icon and a title, an optional count on the right, then its rows.
 private struct PCodeSessionStartSection<Content: View>: View {
+    let icon: String
     let title: String
+    var trailing: String? = nil
     @ViewBuilder let content: () -> Content
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(title.uppercased())
-                .font(.system(size: 9.5, weight: .semibold))
-                .kerning(0.4)
-                .foregroundStyle(.tertiary)
-                .padding(.bottom, 4)
-                .accessibilityAddTraits(.isHeader)
+        let isDark = colorScheme == .dark
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 6)
+                if let trailing {
+                    Text(trailing)
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, PCodeSessionStartMetrics.rowInset)
+            .frame(height: 28)
             content()
         }
+        .padding(.horizontal, PCodeSessionStartMetrics.cardInset)
+        .padding(.top, 2)
+        .padding(.bottom, PCodeSessionStartMetrics.cardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.045 : 0.03))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(isDark ? 0.09 : 0.07), lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -304,19 +398,19 @@ private struct PCodeSessionStartRow: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 10))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .frame(width: 14)
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 12))
                     .foregroundStyle(isQuiet ? HierarchicalShapeStyle.secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(1)
                 if let detail {
                     Text(detail)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .truncationMode(.head)
@@ -330,12 +424,12 @@ private struct PCodeSessionStartRow: View {
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, 6)
-            .frame(height: 24)
+            .padding(.horizontal, PCodeSessionStartMetrics.rowInset)
+            .frame(height: 26)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.primary.opacity(hovering ? (colorScheme == .dark ? 0.06 : 0.045) : 0))
+                    .fill(Color.primary.opacity(hovering ? (colorScheme == .dark ? 0.07 : 0.05) : 0))
             )
             .contentShape(Rectangle())
         }
@@ -346,32 +440,76 @@ private struct PCodeSessionStartRow: View {
         .help(help)
         .accessibilityLabel(detail.map { "\(title), \($0)" } ?? title)
         .accessibilityHint(trailing ?? "")
-        // Rows' text lines up with the section title; their hover fill reaches past it.
-        .padding(.horizontal, -6)
     }
 }
 
-/// A label and its value, not clickable: `Model   opus · high`.
-private struct PCodeSessionStartFact: View {
+/// A label and its value, not clickable: `Model   opus · high`. The label lines up with
+/// the rows' icons, the value with nothing but the other values.
+private struct PCodeSessionStartFact<Value: View>: View {
     let label: String
-    let value: String
-    var help: String? = nil
+    @ViewBuilder let value: () -> Value
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             Text(label)
-                .font(.system(size: 11.5))
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-                .frame(width: 64, alignment: .leading)
-            Text(value)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .frame(width: PCodeSessionStartMetrics.labelWidth, alignment: .leading)
+            value()
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 22)
-        .help(help ?? value)
+        .padding(.horizontal, PCodeSessionStartMetrics.rowInset)
+        .padding(.vertical, 5)
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct PCodeSessionStartValue: View {
+    let text: String
+    var isQuiet = false
+
+    init(_ text: String, isQuiet: Bool = false) {
+        self.text = text
+        self.isQuiet = isQuiet
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(isQuiet ? HierarchicalShapeStyle.secondary : .primary)
+            // A long model name wraps in a narrow inspector before it loses its middle.
+            .lineLimit(2)
+            .truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(text)
+    }
+}
+
+/// Every name, wrapping onto as many lines as they need.
+private struct PCodeSessionStartChips: View {
+    let names: [String]
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        PCodeChipFlowLayout(spacing: 4) {
+            ForEach(names, id: \.self) { name in
+                Text(name)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .frame(height: 18)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06))
+                    )
+            }
+        }
+        // The label beside it sits on the first line of chips, not above it.
+        .padding(.top, -2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(names.joined(separator: ", "))
     }
 }
 
@@ -384,8 +522,9 @@ private struct PCodeSessionStartNote: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5))
+            .font(.system(size: 11))
             .foregroundStyle(.tertiary)
-            .frame(height: 20)
+            .padding(.horizontal, PCodeSessionStartMetrics.rowInset)
+            .frame(height: 22)
     }
 }

@@ -38,6 +38,11 @@ struct PCodeSessionStartTests {
         #expect(
             PCodeSessionStart.subtitle(isBlank: true, readCount: 0)
                 == PCodeSessionStart.subtitle(isBlank: false, readCount: 0))
+        // One symbol per title.
+        let symbols = [(true, 0), (false, 0), (false, 3)].map {
+            PCodeSessionStart.symbol(isBlank: $0.0, readCount: $0.1)
+        }
+        #expect(Set(symbols).count == 3)
     }
 
     @Test func backlogListsOnlyTasksASessionCouldStart() {
@@ -84,9 +89,6 @@ struct PCodeSessionStartTests {
         #expect(PCodeSessionStart.modelSummary(model: "", effort: "high") == nil)
         #expect(PCodeSessionStart.modelSummary(model: "opus", effort: "") == "opus")
         #expect(PCodeSessionStart.modelSummary(model: "opus", effort: "high") == "opus · high")
-
-        #expect(PCodeSessionStart.nameSummary(["a", "b"], limit: 3) == "a, b")
-        #expect(PCodeSessionStart.nameSummary(["a", "b", "c", "d", "e"], limit: 3) == "a, b, c +2")
     }
 
     @Test func instructionPathsReadAsTheSessionSeesThem() {

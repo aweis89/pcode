@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The model's plan, in three places that share this file's logic:
+/// The model's plan, in the places that share this file's logic (the Files tab's start
+/// page, `PCodeSessionStartView`, also lists the steps until the first edit):
 /// - the native composer's status strip shows a compact progress meter (`Plan 2/7` over a
 ///   thin bar, like the toolbar's context meter), there whether or not the Session
 ///   Inspector is open;
