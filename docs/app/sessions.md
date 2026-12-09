@@ -49,13 +49,17 @@ short shake instead.
 By default each project's sessions are grouped by status, so the ones that need
 you rise to the top:
 
-1. **Inbox**: sessions that need you.
-2. **Running**: sessions with a turn in progress, the longest-running first.
-3. **Idle**: everything else, pinned sessions first, then the most recent.
+1. **Pinned**: pinned sessions, whatever they are doing, oldest first. They
+   stay put while their turns start and finish, and their row marks still show
+   when one is running or needs you.
+2. **Inbox**: sessions that need you.
+3. **Running**: sessions with a turn in progress, the longest-running first.
+4. **Idle**: everything else, the most recent first.
 
 Inbox and Running have no label of their own. Their status marks say which is
-which, and a thin **IDLE** divider separates them from the rest. A project with
-nothing in Inbox or Running shows no divider at all.
+which, and a thin **IDLE** divider separates them from the rest. Under pinned
+sessions, the first of them gets a divider too, so the pinned rows end clearly.
+A project with nothing in Inbox or Running shows no dividers at all.
 
 A session is in Inbox when any of these is true:
 
@@ -403,8 +407,8 @@ For running several agents side by side, see
 ## Pin a session
 
 **Pin Session** (or the pin button on a hovered row) marks a session to keep.
-Pinned sessions show a pin, sort first among idle sessions, and stay listed
-however old they are. A project with a pinned session cannot be removed from
+Pinned sessions show a pin, sit at the top of their project without moving as
+they run, and stay listed however old they are. A project with a pinned session cannot be removed from
 the sidebar.
 
 ## Archive, restore and delete

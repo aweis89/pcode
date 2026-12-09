@@ -161,11 +161,11 @@ Running five or ten agents across worktrees only works if you can see what needs
 
 ### Unread and Inbox
 
-By default, the sidebar uses **Group by Status** (switchable from the sort button in the sidebar toolbar or **View > Group Sessions by Status**). Inside each project, sessions sort into three bands:
+By default, the sidebar uses **Group by Status** (switchable from the sort button in the sidebar toolbar or **View > Group Sessions by Status**). Inside each project, pinned sessions stay at the top whatever they are doing, and the rest sort into three bands:
 
-1. **Inbox** (top): sessions with an unanswered notification flag, a paused approval, a failed turn, or an unread reply. Waiting sessions come first in the order they started waiting, followed by failed and unread sessions, so the oldest blocker sits at the top.
+1. **Inbox**: sessions with an unanswered notification flag, a paused approval, a failed turn, or an unread reply. Waiting sessions come first in the order they started waiting, followed by failed and unread sessions, so the oldest blocker sits at the top.
 2. **Running**: sessions currently mid-turn, longest-running first.
-3. **Idle**: everything else, tucked beneath a thin **IDLE** divider (pinned sessions first, then most recent). Click the **IDLE** divider to fold idle sessions out of sight.
+3. **Idle**: everything else, tucked beneath a thin **IDLE** divider, most recent first. Click the **IDLE** divider to fold idle sessions out of sight.
 
 Whenever a turn finishes while you are looking elsewhere (even if Pcode.app is in the background or closed), the row gets a blue dot, its project header shows an unread count, and the Dock icon badges the total across all projects (up to `99+`).
 
