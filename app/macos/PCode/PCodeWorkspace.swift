@@ -12729,8 +12729,9 @@ private struct PCodeWindowTitleBar: View {
                 titleBarToggle("terminal", help: "Toggle the shell under this session (⌘J)") {
                     workspace.toggleShell()
                 }
-                // Mirrors `toggleShell`'s guard.
-                .disabled(workspace.selectedPane == nil || workspace.isGlobalBrowserFullWidth)
+                // Mirrors `toggleShell`'s guard; with the board up the shell would toggle unseen.
+                .disabled(workspace.selectedPane == nil || workspace.isGlobalBrowserFullWidth
+                    || workspace.showingBoard)
                 if experimental.enabled {
                     titleBarToggle("rectangle.3.group", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
                         workspace.toggleBoard()
