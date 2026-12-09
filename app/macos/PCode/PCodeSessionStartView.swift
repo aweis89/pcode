@@ -227,14 +227,15 @@ struct PCodeSessionStartView: View {
                 if !context.mcpServers.isEmpty {
                     let enabled = context.mcpServers.filter(\.isEnabled).map(\.name)
                     let disabled = context.mcpServers.filter { !$0.isEnabled }.map(\.name)
+                    let off = disabled.isEmpty ? "" : "Off: " + disabled.joined(separator: ", ")
                     PCodeSessionStartFact(label: "MCP") {
                         if enabled.isEmpty {
-                            PCodeSessionStartValue("None enabled", isQuiet: true)
+                            PCodeSessionStartValue("None enabled", isQuiet: true, help: off)
                         } else {
                             PCodeSessionStartChips(names: enabled)
                         }
                     }
-                    .help(disabled.isEmpty ? "" : "Off: " + disabled.joined(separator: ", "))
+                    .help(off)
                 }
                 if !context.instructionFiles.isEmpty {
                     Divider()
@@ -277,8 +278,9 @@ private struct PCodeSessionStartPlan: View {
                     .padding(.horizontal, PCodeSessionStartMetrics.rowInset)
                     .padding(.bottom, 6)
                     .accessibilityHidden(true)
-                // Every step, unscrolled: the page scrolls.
+                // Every step, unscrolled: the page scrolls. Padded onto the other rows' edge.
                 PCodePlanStepRows(items: items, lineLimit: 2)
+                    .padding(.horizontal, 2)
             }
             .accessibilityLabel(PCodeTaskStripSummary.accessibilityLabel(items))
         }
@@ -358,6 +360,8 @@ private struct PCodeSessionStartSection<Content: View>: View {
                     Text(trailing)
                         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(.secondary)
+                        // A bare number says nothing spoken; the rows say it.
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, PCodeSessionStartMetrics.rowInset)
@@ -467,10 +471,13 @@ private struct PCodeSessionStartFact<Value: View>: View {
 private struct PCodeSessionStartValue: View {
     let text: String
     var isQuiet = false
+    /// The tooltip, when it has more to say than the text.
+    var help = ""
 
-    init(_ text: String, isQuiet: Bool = false) {
+    init(_ text: String, isQuiet: Bool = false, help: String = "") {
         self.text = text
         self.isQuiet = isQuiet
+        self.help = help
     }
 
     var body: some View {
@@ -481,7 +488,7 @@ private struct PCodeSessionStartValue: View {
             .lineLimit(2)
             .truncationMode(.middle)
             .fixedSize(horizontal: false, vertical: true)
-            .help(text)
+            .help(help.isEmpty ? text : help)
     }
 }
 
@@ -504,6 +511,7 @@ private struct PCodeSessionStartChips: View {
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06))
                     )
+                    .help(name)
             }
         }
         // The label beside it sits on the first line of chips, not above it.

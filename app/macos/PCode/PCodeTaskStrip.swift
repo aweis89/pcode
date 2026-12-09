@@ -1,14 +1,15 @@
 import SwiftUI
 
-/// The model's plan, in the places that share this file's logic (the Files tab's start
-/// page, `PCodeSessionStartView`, also lists the steps until the first edit):
+/// The model's plan, in the places that share this file's logic:
 /// - the native composer's status strip shows a compact progress meter (`Plan 2/7` over a
 ///   thin bar, like the toolbar's context meter), there whether or not the Session
 ///   Inspector is open;
 /// - clicking it shows the checklist beside the composer (`PCodePlanCard.swift`): a card
 ///   in the gutter right of the transcript when there is room, else a popover;
 /// - the Session Inspector's Activity tab shows the checklist pinned above the agents
-///   and commands (`PCodeInspectorPlanSection`).
+///   and commands (`PCodeInspectorPlanSection`);
+/// - the Files tab's start page lists the steps until the session's first edit
+///   (`PCodeSessionStartView`).
 /// Fed by the host's `plan_changed` (`PCodeHostClientState.plan`); all hide with no plan.
 ///
 /// Counts, weights and glyphs follow the terminal's task list: `panel_title` (completed
