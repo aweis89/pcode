@@ -5,10 +5,12 @@ import QuartzCore
 /// transcript showing what the row holds (a group's calls, a call's command and first lines
 /// of output, more of a collapsed note), without expanding or reflowing anything.
 ///
-/// It is purely informational: a plain overlay view on the enclosing scroll view that
+/// It is informational: a plain overlay view on the enclosing scroll view. One that fits
 /// hit-tests as nothing, so clicks, the cursor and scrolling all reach whatever is under
-/// it. It never takes key focus, never moves rows, and closes once the pointer leaves its
-/// row, on scroll, and on any click or key press in the window.
+/// it; one taller than its card scrolls, takes the pointer, and stays open while the
+/// pointer rests on it. It never takes key focus, never moves rows, and closes once the
+/// pointer leaves its row (or the peek), on transcript scroll, and on any key press or
+/// click in the window outside it.
 @MainActor
 final class PCodeRowPeekScheduler {
     /// Dwell before a peek shows; long enough that sweeping the pointer across rows doesn't
@@ -130,7 +132,10 @@ final class PCodeRowPeekView: NSView {
     static let padY: CGFloat = 9
 
     let textView = PCodeTextKit2BlockView()
-    private let fadeMask = CAGradientLayer()
+    let scrollView = NSScrollView()
+    /// The text is taller than the card, so it scrolls: the peek then takes the pointer
+    /// (scroll wheel, scroller) and stays open while the pointer rests on it.
+    private(set) var isScrollable = false
 
     override var isFlipped: Bool { true }
 
@@ -143,11 +148,20 @@ final class PCodeRowPeekView: NSView {
         layer?.shadowRadius = 14
         layer?.shadowOffset = CGSize(width: 0, height: -4)
         layer?.masksToBounds = false
-        textView.wantsLayer = true
-        addSubview(textView)
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentView.drawsBackground = false
+        scrollView.documentView = textView
+        addSubview(scrollView)
         // A hover-only glance: VoiceOver already hears the row's full summary, so the peek
         // stays out of the accessibility tree rather than appearing and vanishing in it.
         setAccessibilityElement(false)
+        scrollView.setAccessibilityElement(false)
         textView.setAccessibilityElement(false)
     }
 
@@ -156,11 +170,15 @@ final class PCodeRowPeekView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Purely informational: clicks, the cursor and scroll go to whatever is underneath.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// A peek that fits is purely informational: clicks, the cursor and scroll go to whatever
+    /// is underneath. One that scrolls takes the pointer so it can be scrolled.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard isScrollable, !isHidden, frame.contains(point) else { return nil }
+        return super.hitTest(point) ?? self
+    }
 
     /// Lay out `text` for a peek at most `maxWidth` wide and `maxHeight` tall (content past
-    /// that is clipped behind a fade); returns the card's size.
+    /// that scrolls); returns the card's size.
     func configure(
         text: NSAttributedString,
         maxWidth: CGFloat,
@@ -172,26 +190,14 @@ final class PCodeRowPeekView: NSView {
         let textWidth = max(1, width - Self.padX * 2)
         let textHeight = textView.configure(attributedText: text, width: textWidth)
         let room = max(1, min(Self.maxHeight, maxHeight) - Self.padY * 2)
-        let visibleHeight = min(textHeight, room)
-        textView.frame = CGRect(x: Self.padX, y: Self.padY, width: textWidth, height: textHeight)
-        // A long peek is cut at the bottom with a fade rather than scrolling: it is a glance.
-        // The mask is clear past `visibleHeight`, so nothing draws outside the card.
-        if textHeight > visibleHeight + 0.5 {
-            let fadeStart = max(0, visibleHeight - min(28, visibleHeight * 0.5))
-            fadeMask.colors = [NSColor.black.cgColor, NSColor.black.cgColor, NSColor.clear.cgColor, NSColor.clear.cgColor]
-            fadeMask.locations = [
-                0,
-                NSNumber(value: Double(fadeStart / textHeight)),
-                NSNumber(value: Double(visibleHeight / textHeight)),
-                1,
-            ]
-            fadeMask.startPoint = CGPoint(x: 0.5, y: 0)
-            fadeMask.endPoint = CGPoint(x: 0.5, y: 1)
-            fadeMask.frame = textView.bounds
-            textView.layer?.mask = fadeMask
-        } else {
-            textView.layer?.mask = nil
-        }
+        let visibleHeight = min(ceil(textHeight), room)
+        isScrollable = textHeight > visibleHeight + 0.5
+        // The scroll view runs to the card's right edge so its overlay scroller sits in the
+        // padding rather than over the text.
+        scrollView.frame = CGRect(x: Self.padX, y: Self.padY, width: width - Self.padX, height: visibleHeight)
+        textView.frame = CGRect(x: 0, y: 0, width: textWidth, height: ceil(textHeight))
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
         let size = CGSize(width: width, height: ceil(visibleHeight + Self.padY * 2))
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let bg = theme.background.blended(withFraction: theme.isDark ? 0.07 : 0.0, of: .white) ?? theme.background
@@ -210,12 +216,12 @@ final class PCodeRowPeekView: NSView {
 
 /// What a row's peek shows. Pure, so it is shared by the view and tests.
 enum PCodeRowPeekContent {
-    /// Calls listed before folding the rest into "+N more".
-    static let maxEntries = 12
+    /// Calls listed before folding the rest into "+N more" (the card scrolls past its height).
+    static let maxEntries = 40
     /// Output lines a single call's peek shows.
-    static let maxOutputLines = 10
+    static let maxOutputLines = 40
     /// Characters of a collapsed note a peek shows.
-    static let maxNoteCharacters = 1200
+    static let maxNoteCharacters = 4000
 
     static func attributedText(
         for item: PCodeTranscriptItem,
@@ -323,7 +329,13 @@ enum PCodeRowPeekContent {
         if let elapsed = call.formattedElapsed {
             out.append(s.run("  \(elapsed)", s.dim))
         }
-        let output = call.output.trimmingCharacters(in: .newlines)
+        // A sub-agent's report arrives wrapped for the model (a spill notice, YAML
+        // frontmatter); the peek shows only the report itself.
+        let rawOutput = call.isDelegate
+            ? (PCodeAgentReportResolver.parseSpill(call.output)?.previewBody
+                ?? PCodeAgentReportResolver.stripWorkerHeader(call.output))
+            : call.output
+        let output = rawOutput.trimmingCharacters(in: .newlines)
         guard !output.isEmpty else { return out }
         let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
         let shown = lines.prefix(maxOutputLines).joined(separator: "\n")
@@ -448,6 +460,17 @@ extension PCodeTranscriptDocumentView {
             fade.timingFunction = PCodeMotion.easeOut
             peek.layer?.add(fade, forKey: "pcode.rowPeek.fade")
         }
+        // Hint that a long peek scrolls.
+        if peek.isScrollable { peek.scrollView.flashScrollers() }
+    }
+
+    /// The pointer (window coordinates) is on a shown peek that takes the pointer (one that
+    /// scrolls), so moving onto it keeps it open.
+    func isPointerOverRowPeek(_ locationInWindow: NSPoint) -> Bool {
+        guard rowPeekShownState != nil, let peek = rowPeekView, peek.isScrollable,
+              !peek.isHidden, let host = peek.superview
+        else { return false }
+        return peek.frame.contains(host.convert(locationInWindow, from: nil))
     }
 
     func hideRowPeek() {
@@ -503,7 +526,10 @@ extension PCodeTranscriptDocumentView {
             rowPeekEventMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
             ) { [weak self] event in
-                if let self, event.window === self.window {
+                // A click on a scrollable peek (its scroller) leaves it open.
+                if let self, event.window === self.window,
+                   event.type == .keyDown || !self.isPointerOverRowPeek(event.locationInWindow)
+                {
                     self.rowPeek.cancel()
                 }
                 return event
