@@ -89,13 +89,19 @@ def _in_worker(ctx: RunContext) -> bool:
     )
 
 
+MANAGER_TOOLS = frozenset({"enter_manager_mode", "exit_manager_mode", "review_worker"})
+
+
 class _ManagerCapability(Capability):
-    """Shared-mode workers inherit the parent's extensions; none of these tools are theirs."""
+    """Shared-mode workers inherit the parent's extensions; the manager tools aren't theirs."""
 
     async def prepare_tools(
         self, ctx: RunContext, tool_defs: list[ToolDefinition]
     ) -> list[ToolDefinition]:
-        return [] if _in_worker(ctx) else tool_defs
+        # Receives every function tool of the run, not only this capability's.
+        if not _in_worker(ctx):
+            return tool_defs
+        return [tool for tool in tool_defs if tool.name not in MANAGER_TOOLS]
 
 
 def _instructions(ctx: RunContext) -> str:

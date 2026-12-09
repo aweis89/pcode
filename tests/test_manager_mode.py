@@ -36,11 +36,14 @@ def test_manager_loads_by_default_and_stays_off_when_turned_off(tmp_path):
 def test_shared_workers_do_not_see_manager_tools_or_instructions(tmp_path):
     extension = _manager_extension(tmp_path)
     (capability,) = [c for c in extension.capabilities if type(c).__name__ == "_ManagerCapability"]
-    defs = [SimpleNamespace(name=name) for name in ("enter_manager_mode", "review_worker")]
+    # The hook is handed every tool of the run: a worker keeps all but the manager's.
+    own = {tool.name for tool in capability.tools}
+    assert own == manager.MANAGER_TOOLS
+    defs = [SimpleNamespace(name=name) for name in ("shell", "read_file", *sorted(own))]
     main = SimpleNamespace(agent=SimpleNamespace(name="pcode"))
     worker = SimpleNamespace(agent=SimpleNamespace(name="worker"))
     assert asyncio.run(capability.prepare_tools(main, defs)) == defs
-    assert asyncio.run(capability.prepare_tools(worker, defs)) == []
+    assert asyncio.run(capability.prepare_tools(worker, defs)) == defs[:2]
     assert manager._instructions(main) == manager.INSTRUCTIONS
     assert manager._instructions(worker) == ""
 
