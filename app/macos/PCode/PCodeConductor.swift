@@ -6,18 +6,9 @@ import SwiftUI
 // MARK: - Global Conductor Configuration & Scope
 
 /// Active scope selected in the Conductor header.
-enum PCodeConductorScope: String, CaseIterable, Identifiable {
+enum PCodeConductorScope: String {
     case all
     case currentProject
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .all: return "All projects"
-        case .currentProject: return "Current project"
-        }
-    }
 }
 
 /// Persistent preferences and paths for the global Conductor agent.
