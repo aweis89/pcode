@@ -50,7 +50,7 @@ Prompts stay plain text, and pcode automatically attaches any PNG, JPEG, GIF, or
 
 ### Vi editing
 
-The native composer supports vi editing when you set `editing_mode vi` (along with `vi_escape_sequence`, `vi_wrapped_rows`, and `vi_key_prefix`). It starts in insert mode, shows a block caret in normal mode, returns to insert mode after each send, and reads your `bindings.json` leader mappings on every press. See [Vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp) for setup and supported motions.
+The native composer supports vi editing when you enable **Vi** in **Settings > Advanced** (or set `editing_mode vi`, along with `vi_escape_sequence`, `vi_wrapped_rows`, and `vi_key_prefix`). Changes in **Settings > Advanced** apply to open composers immediately. It starts in insert mode, shows a block caret in normal mode, returns to insert mode after each send, and reads your `bindings.json` leader mappings on every press. See [Vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp) for setup and supported motions.
 
 ## Files, commands, and inspector references
 

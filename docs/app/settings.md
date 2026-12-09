@@ -6,7 +6,7 @@ Pcode.app keeps your visual preferences, account profiles, browser rules, and la
 
 Press `⌘,`, choose **Pcode > Settings…** from the menu bar, or type `/config` in [the composer](composer.md). Press `Esc` or `⌘W` to close the window. Settings remembers the last tab you visited and reopens there next time.
 
-The window has four tabs:
+The window has five tabs:
 
 | Tab | What it configures |
 | --- | --- |
@@ -14,6 +14,7 @@ The window has four tabs:
 | **Profiles** | Named identities for folders, AI provider logins, rate-limit backups, MCP servers, environment variables and secrets, and browser isolation |
 | **Browser** | Where clicked links open, which sites the agent can visit without asking, and the address bar's search engine |
 | **Language Servers** | Built-in language servers for go to definition and completions in the [Files](files.md) editor |
+| **Advanced** | Composer and terminal prompt editing mode (**Emacs** / **Vi**), vi leader key, leave-insert escape sequence, and wrapped-row `j` / `k` movement |
 
 ![Pcode Settings General tab showing typography preview, fonts, size, themes, prompt style, tool groups, and streaming](../assets/screenshots/app/settings-general-light.png#only-light){ .shot-medium }
 ![Pcode Settings General tab showing typography preview, fonts, size, themes, prompt style, tool groups, and streaming](../assets/screenshots/app/settings-general-dark.png#only-dark){ .shot-medium }
@@ -234,6 +235,17 @@ The **Language Servers** tab manages the six built-in language server definition
 - Click **Reset** on any row to restore its built-in command, re-enable it, and re-show any dismissed editor hint.
 
 Changes restart open Files editors' servers immediately. See [language servers in Pcode.app](../language-servers.md) for install commands, root markers, and per-project environment detection.
+
+## Advanced tab
+
+The **Advanced** tab configures vi editing for Pcode.app's composer and shares the same preferences (`editing_mode`, `vi_key_prefix`, `vi_escape_sequence`, `vi_wrapped_rows`) with the terminal prompt:
+
+- **Editing**: switch between **Emacs** (default) and **Vi**. Open composers switch right away; the terminal prompt picks it up on its next launch.
+- **Leader**: choose **Off**, **Space**, or a custom **Key** (`vi_key_prefix`).
+- **Leave Insert**: optionally configure a two-key escape sequence such as `jj` or `jk` (`vi_escape_sequence`).
+- **j / k**: move by wrapped visual row (`Move by wrapped row, as vim's gj / gk`, on by default) or whole line (`vi_wrapped_rows`).
+
+See [Vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp) for supported motions and leader mappings.
 
 ## Ghostty configuration and app config keys
 
