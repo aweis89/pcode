@@ -773,6 +773,11 @@ final class PCodeTranscriptEventReducer {
     private var streamedTextInCurrentMessage = false
     private var turnAlreadyTerminated = false
     private var emittedErrorNoteInCurrentTurn = false
+    /// Error notes since the last turn began, and those of a failure a running retry
+    /// (`/continue`, or the automatic one after signing in again) is trying to get past.
+    /// When the retry completes, its failure is history: the notes turn calm.
+    private var failureNoteIDs: [String] = []
+    private var retriedFailureNoteIDs: [String] = []
     private var activeThinkingID: String?
     private var activeThinkingText: String = ""
     /// Wall-clock start of the live thinking block (nil while replaying history).
@@ -814,6 +819,8 @@ final class PCodeTranscriptEventReducer {
         streamedTextInCurrentMessage = false
         turnAlreadyTerminated = false
         emittedErrorNoteInCurrentTurn = false
+        failureNoteIDs.removeAll()
+        retriedFailureNoteIDs.removeAll()
         activeThinkingID = nil
         activeThinkingText = ""
         activeThinkingStartedAt = nil
@@ -867,6 +874,10 @@ final class PCodeTranscriptEventReducer {
             streamedTextInCurrentMessage = false
             turnAlreadyTerminated = false
             emittedErrorNoteInCurrentTurn = false
+            if !isSide {
+                retriedFailureNoteIDs = continuation == nil ? [] : failureNoteIDs
+                failureNoteIDs.removeAll()
+            }
             if let continuation, !isSide {
                 doc.beginContinuationTurn(
                     kind: continuation,
@@ -1391,16 +1402,14 @@ final class PCodeTranscriptEventReducer {
                 turnAlreadyTerminated = true
             }
             if let errorText, !errorText.isEmpty {
-                emittedErrorNoteInCurrentTurn = true
-                noteCounter += 1
-                let item = PCodeTranscriptItem(
-                    id: "host-note-\(noteCounter)",
-                    payload: .note(text: errorText, tone: .error),
-                    spacingAfter: 6)
-                doc.upsertItem(item, reveal: reveal)
+                appendNote(errorText, tone: .error, reveal: reveal, in: doc)
             }
             let suppressFailedBadge = status == .failed && emittedErrorNoteInCurrentTurn
             doc.finishStreamingTurn(status: status, reveal: reveal, suppressStatusBadge: suppressFailedBadge)
+            if status == .complete {
+                doc.markErrorNotesResolved(retriedFailureNoteIDs)
+            }
+            retriedFailureNoteIDs.removeAll()
 
         case .user(let text, let source):
             // `!command` shell mode emits `user` outside a model turn; a steering
@@ -1487,29 +1496,13 @@ final class PCodeTranscriptEventReducer {
             doc.upsertItem(item, reveal: false)
 
         case .note(let text):
-            noteCounter += 1
-            let item = PCodeTranscriptItem(
-                id: "host-note-\(noteCounter)",
-                payload: .note(text: text, tone: .info),
-                spacingAfter: 4)
-            doc.upsertItem(item, reveal: reveal)
+            appendNote(text, tone: .info, reveal: reveal, in: doc)
 
         case .warning(let text):
-            noteCounter += 1
-            let item = PCodeTranscriptItem(
-                id: "host-note-\(noteCounter)",
-                payload: .note(text: text, tone: .warning),
-                spacingAfter: 4)
-            doc.upsertItem(item, reveal: reveal)
+            appendNote(text, tone: .warning, reveal: reveal, in: doc)
 
         case .error(let text):
-            emittedErrorNoteInCurrentTurn = true
-            noteCounter += 1
-            let item = PCodeTranscriptItem(
-                id: "host-note-\(noteCounter)",
-                payload: .note(text: text, tone: .error),
-                spacingAfter: 6)
-            doc.upsertItem(item, reveal: reveal)
+            appendNote(text, tone: .error, reveal: reveal, in: doc)
 
         case .sessionState, .sessionChanged, .sessionMetadata, .sessionContext, .childText, .childPlan:
             // Session state, titlebar metadata, session context, and live child-worker telemetry:
@@ -1519,6 +1512,22 @@ final class PCodeTranscriptEventReducer {
         case .thinkingMode(let mode):
             doc.showThinking = PCodeThinkingVisibility.isShown(mode: mode)
         }
+    }
+
+    private func appendNote(
+        _ text: String, tone: PCodeNoteTone, reveal: Bool, in doc: PCodeTranscriptDocumentView
+    ) {
+        noteCounter += 1
+        let id = "host-note-\(noteCounter)"
+        if tone == .error {
+            emittedErrorNoteInCurrentTurn = true
+            failureNoteIDs.append(id)
+        }
+        let item = PCodeTranscriptItem(
+            id: id,
+            payload: .note(text: text, tone: tone),
+            spacingAfter: tone == .error ? 6 : 4)
+        doc.upsertNote(item, reveal: reveal)
     }
 
     /// How many transcript items may sit below a job's row for a wait to still fold into it.

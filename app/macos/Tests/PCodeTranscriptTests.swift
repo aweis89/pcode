@@ -8429,3 +8429,58 @@ struct PCodeToolCardLineCountTests {
         #expect(PCodeToolCardView.expandableLineCount(for: call("line\n[j8 · exit 0 · 2.0s]")) == 1)
     }
 }
+
+extension PCodeTranscriptTests {
+    /// Notes draw `code` spans as inline code and long bare URLs as a short link that still
+    /// opens the whole URL.
+    @Test func noteRendersInlineCodeAndShortLinks() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let url = "https://accounts.example.com/o/oauth2/auth?response_type=code&client_id=abc123&scope=openid"
+        let attr = PCodeNoteRowView.attributedText(
+            for: "Run `/login example`. If the browser didn't open, sign in at \(url).",
+            tone: .info,
+            typography: PCodeTypography.shared.snapshot,
+            theme: theme)
+        #expect(attr.string == "Run /login example. If the browser didn't open, sign in at accounts.example.com/o/oauth2/auth\u{2026}.")
+        let codeAt = (attr.string as NSString).range(of: "/login example").location
+        #expect(attr.attribute(.pcodeInlineCodeFill, at: codeAt, effectiveRange: nil) != nil)
+        let linkAt = (attr.string as NSString).range(of: "accounts.example.com").location
+        #expect((attr.attribute(.link, at: linkAt, effectiveRange: nil) as? URL)?.absoluteString == url)
+        // A short URL reads as written; a lone backtick stays literal.
+        let plain = PCodeNoteRowView.attributedText(
+            for: "See https://example.com/docs and a stray ` mark.",
+            tone: .info,
+            typography: PCodeTypography.shared.snapshot,
+            theme: theme)
+        #expect(plain.string == "See https://example.com/docs and a stray ` mark.")
+    }
+
+    /// Notes right after a failed turn (a sign-in, its outcome) join its block: the turn's
+    /// closing gap moves below the newest note instead of opening between them. An error a
+    /// fresh prompt (not a retry) followed stays an error.
+    @Test @MainActor func notesAfterAFailedTurnJoinItsBlock() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.error("Example credentials expired."), reveal: false)
+        reducer.apply(.turnEnded(status: .failed, error: nil), reveal: false)
+        let notes = { doc.items.filter { $0.kind == .note } }
+        #expect(notes().map(\.spacingAfter) == [PCodeTranscriptDocumentView.turnEndSpacing])
+        reducer.apply(.note("Signing in to Example in the browser."), reveal: false)
+        reducer.apply(.note("Signed in to Example."), reveal: false)
+        #expect(notes().map(\.spacingAfter) == [6, 4, PCodeTranscriptDocumentView.turnEndSpacing])
+
+        reducer.apply(.turnStarted(prompt: "Something else", isSide: false, runID: "r2"), reveal: false)
+        reducer.apply(.message(markdown: "Done."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        guard case .note(_, let tone) = try #require(notes().first).payload else {
+            Issue.record("error row is no longer a note")
+            return
+        }
+        #expect(tone == .error)
+        // A note after a finished turn is left as it was.
+        reducer.apply(.note("Context switched."), reveal: false)
+        #expect(notes().last?.spacingAfter == 4)
+    }
+}
