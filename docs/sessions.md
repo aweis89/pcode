@@ -190,6 +190,8 @@ them, newest and unseen first. When one finishes a turn a desktop
 notification goes out, whether or not a terminal is showing it: pcode asks the
 terminal to raise it (OSC 9, which Ghostty shows by default), once per turn however many
 terminals are open; `pcode config set desktop_notifications off` turns it off.
+In Pcode.app, finished turns use [unread markers and the Dock badge](app/sessions.md)
+instead of desktop turn-finished notifications.
 While a turn runs, the tab also shows a
 [progress bar](terminal.md#progress-bar).
 
@@ -522,7 +524,11 @@ Recall uses the same session storage location as the rest of pcode.
 
 ## Conductor: orchestrating other sessions
 
-The bundled `conductor` extension is enabled by default and lets one session
+In Pcode.app, [Conductor](app/conductor.md) (`⌥⌘K`) is a dedicated coordinator
+card or window you can scope to one project or run across all projects, with
+**Summarize Inbox** and project creation tools built in.
+
+In any session, the bundled `conductor` extension is enabled by default and lets one session
 inspect, side-query, drive, start, and stop other open or recently stopped `/attach`
 hosts. Tools that talk to a session (`ask_host` and `send_to_host`) also accept
 a saved session ID and automatically resume that historical session in its
@@ -538,7 +544,7 @@ original workspace (inheriting the conductor's environment).
 | `stop_host` | Parent only | Stops another running host. With `force=False` (the default), refuses atomically on the host if it is busy or has an attached terminal; `force=True` stops it anyway. Never deletes the session's worktree. |
 | `start_session` | Parent only | Spawns a new session host in this project (when `project` is omitted) or another project directory/name, with optional `prompt`, `model`/`effort` overrides, `task_id` link, `worktree`, and `wait`. |
 
-Conductor tools cannot target the current session, and cannot auto-resume a
+Conductor tools cannot target the current session from the main thread (interactive [`/side`](side-questions.md) threads can target `"self"` to inspect or message their own main session), and cannot auto-resume a
 session that is currently open in an unhosted local terminal or whose workspace
 no longer exists.
 

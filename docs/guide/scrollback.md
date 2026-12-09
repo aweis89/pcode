@@ -1,5 +1,11 @@
 # Scrollback and transparency
 
+!!! note "Using Pcode.app?"
+    This guide covers the terminal UI. In Pcode.app, live diffs live in the
+    [Files tab](../app/files.md) (`⌥⌘1`), every command and sub-agent lives in
+    the [Activity tab](../app/activity.md) (`⌥⌘2`), and the conversation renders
+    natively in [the transcript](../app/transcript.md).
+
 pcode doesn't take over your screen. Replies, diffs and command output go into
 your terminal's normal scrollback, and only the editor and a small activity
 panel at the bottom redraw. Everything you already do in a terminal keeps

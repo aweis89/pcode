@@ -8,7 +8,10 @@
 | `web_research` | On | `web_search` and `get_page` (or provider-native search/fetch) | `/extensions off web_research` or `web_search off` |
 | `session_history` | On | `search_sessions` and `read_session` for [recalling earlier sessions](sessions.md#recalling-earlier-sessions) | `/extensions off session_history` |
 | `conductor` | On | `list_hosts`, `inspect_host`, `ask_host`, `send_to_host`, `wait_for_hosts`, `stop_host`, `start_session` for [orchestrating other sessions](sessions.md#conductor-orchestrating-other-sessions) | `/extensions off conductor` |
-| `browser` | On (idle until launched) | `/browser launch\|attach\|off\|status` Playwright browser tools | `/browser launch` / `/browser off` (or `/extensions off browser`) |
+| `tasks` | On | `task_create`, `task_list`, `task_update`, `task_delete` for filing and managing project [Task Board](app/board.md) items | `/extensions off tasks` |
+| `schedules` | On | `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` for [scheduled prompts](schedules.md) | `/extensions off schedules` |
+| `notify` | On | `notify_user` for surfacing questions, blockers and notices in Pcode.app | `/extensions off notify` |
+| `browser` | On (idle until launched) | `/browser pane\|launch\|attach\|off\|status` browser tools (Pcode.app [built-in browser](app/browser.md) or Playwright Chrome) | `/browser pane` / `/browser launch` / `/browser off` (or `/extensions off browser`) |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
 | `sandbox` | Opt-in | Write policy and OS-level shell sandbox (`/allow-writes`) | `/extensions on sandbox` |
@@ -157,7 +160,8 @@ The model hands a worker a self-contained task through `delegate_task`. Each
 worker starts with fresh context and its own plan; the parent's conversation is
 not copied. The delegation is labeled with a short purpose in the task widget and
 scrollback, its tool calls show under the parent's, and Ctrl+C cancels it with
-the turn. Workers cannot delegate further, and have no request cap or timeout.
+the turn. Workers can delegate further up to three levels deep under the main
+session (with dotted IDs like `w1.1`), and have no request cap or timeout.
 
 A steering message you send while the model waits on a sub-agent doesn't wait
 for the sub-agent to finish. The delegation moves to the background, your message
@@ -498,7 +502,7 @@ instructions, or leave its `setup` empty to remove the tools.
 
 ## Seeing Pcode.app
 
-Pcode Settings > Model Access lets any agent look at the app itself through
+Pcode Settings > General > Model Access lets any agent look at the app itself through
 `pcode app-ui`, a command any agent with a shell can run: pcode, Claude Code,
 Codex or a script (a sandboxed shell may need to run it outside its sandbox). The app renders its own windows, so this needs no macOS Screen
 Recording or Accessibility permission, and snapshots show Pcode's windows and

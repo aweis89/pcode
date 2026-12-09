@@ -80,6 +80,8 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   `/tools edits` to calls that changed files.
 - `/diffs`: review the session's work as a git diff, leave notes for the agent,
   and see what's new since your last review (see [Diff browser](#diff-browser)).
+  In Pcode.app, `/diffs` (and `/tools edits`) opens the inspector's
+  [Files tab](app/files.md) in Diff mode.
 - `/links`: pick a URL from the active conversation branch: your prompts, tool
   arguments and results, or the assistant's replies, most recent first. Duplicate
   URLs appear once, at their latest position; tool links show the tool name.
@@ -141,9 +143,10 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   from what went wrong in this session (or, with a flag, across this project's or every
   project's saved sessions), apply it if you approve, and log the lesson. See
   [Learning from a session](workspace.md#learning-from-a-session-reflect).
-- `/browser [launch|attach|off|status]`: give the model a real Chrome browser to drive
-  (`launch` opens pcode's own Chrome window; `attach` joins an existing Chrome, Chromium,
-  or Edge window with remote debugging). See [Browser](tools.md#browser-per-conversation).
+- `/browser [pane|launch|attach|off|status]`: give the model a browser to drive
+  (`pane` drives Pcode.app's [built-in browser](app/browser.md); `launch` opens pcode's
+  own Chrome window; `attach` joins an existing Chrome, Chromium, or Edge window
+  with remote debugging). See [Browser](tools.md#browser-per-conversation).
 - `/allow-writes [--global] [PATH]`: allow file writes to a directory or file outside the
   workspace for this session, or `--global` for every session; bare shows the current
   policy. See [Tool permissions](tools.md#tool-permissions).
@@ -213,8 +216,10 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   step, state, tokens, assignment, plan, prose, and tool calls, which the transcript
   only summarizes. Works while the turn runs. **Ctrl+T** shows or hides reasoning;
   `a` answers a worker's question, `m` messages a worker, and `r` shows its report
-  (see [talking to workers](tools.md#talking-to-workers)). Agents are kept in memory
-  only, so a resumed session starts with none.
+  (see [talking to workers](tools.md#talking-to-workers)). In the terminal popup,
+  agents are kept in memory only, so a resumed session starts with none; in
+  Pcode.app, the [Activity tab](app/activity.md) replays past sub-agents and
+  commands from the session journal on resume.
 - `/skill:NAME [text]`: run a discovered skill; see
   [Skills as slash commands](workspace.md#skills-as-slash-commands).
 - `/theme light`, `/theme dark`, `/theme auto`: change the input and future output

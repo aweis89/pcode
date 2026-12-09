@@ -1,5 +1,7 @@
 # Background delegation: plan
 
+Status: shipped (`delegate_task(..., run_in_background=True)` and background detachment live in `src/pcode/background_delegation.py`). Check the current code before extending.
+
 Working notes for letting `delegate_task` run in the background, and for keeping
 a parent's prompt cache warm while it waits on sub-agents. Update the checklist in
 the same commit as the change.

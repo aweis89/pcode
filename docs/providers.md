@@ -75,8 +75,8 @@ what your account is entitled to. Older or preview IDs dropped from it (such as
 Gemini 2.5) still work when typed in full; Gemini before 3 searches the web
 through pcode's own tools, since it can't mix Google Search with them. Providers not in the table (for example `mistral`, `cohere`, `huggingface`,
 `litellm`) still work from `--model` once you install their Pydantic AI extra,
-but the picker does not offer them. Apart from Codex, Claude Code, and Antigravity (`/login antigravity`), every
-provider is plain API-key access with no login in pcode: set the variable in your shell before launching.
+but the picker does not offer them. Apart from Codex, Claude Code, Antigravity (`/login antigravity`), and Google Cloud (`/login google-cloud`), every
+provider is plain API-key access: set the variable in your shell before launching, store it in **Settings > Profiles > Environment & Secrets** in [Pcode.app](app/settings.md), or save named profiles with `/login PROVIDER@PROFILE`.
 
 ## Choose a model in the terminal
 

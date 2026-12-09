@@ -5,69 +5,105 @@
 
 [project]
 site_name = "pcode"
-site_description = "A terminal-native coding agent built to run many agents in parallel—without the chaos"
+site_description = "A native macOS app and terminal coding agent built to run many AI agents in parallel—using your Claude, Antigravity, or ChatGPT subscriptions."
 site_url = "https://aweis89.github.io/pcode/"
 repo_url = "https://github.com/aweis89/pcode"
 repo_name = "aweis89/pcode"
 edit_uri = "edit/master/docs/"
 docs_dir = "docs"
 site_dir = "site"
+extra_css = ["stylesheets/extra.css"]
 
 nav = [
-  { "Overview" = "index.md" },
-  { "Getting started" = "getting-started.md" },
-  { "Guide" = [
-    { "Scrollback and transparency" = "guide/scrollback.md" },
-    { "A shell for long-running work" = "guide/shell.md" },
-    { "Parallel agents" = "guide/parallel.md" },
-    { "Extending pcode" = "guide/extending.md" },
+  { "Home" = "index.md" },
+  { "Get started" = "getting-started.md" },
+  { "Pcode.app" = [
+    { "Tour of the app" = "app/index.md" },
+    { "Working with many agents" = "app/agents.md" },
+    { "The window" = [
+      { "Projects and sessions" = "app/sessions.md" },
+      { "The composer" = "app/composer.md" },
+      { "The transcript" = "app/transcript.md" },
+    ] },
+    { "The side panel" = [
+      { "Files and changes" = "app/files.md" },
+      { "Activity and sub-agents" = "app/activity.md" },
+      { "The built-in browser" = "app/browser.md" },
+    ] },
+    { "Across projects" = [
+      { "Conductor" = "app/conductor.md" },
+      { "Task Board" = "app/board.md" },
+    ] },
+    { "Setup and reference" = [
+      { "Settings, profiles and usage" = "app/settings.md" },
+      { "Keyboard shortcuts" = "app/shortcuts.md" },
+      { "Language servers" = "language-servers.md" },
+    ] },
   ] },
   { "Workflows" = [
+    { "Parallel agents" = "guide/parallel.md" },
     { "Manager mode" = "manager.md" },
+    { "Side threads" = "side-questions.md" },
+    { "Conversation tree" = "conversation-tree.md" },
+    { "Long-running shell work" = "guide/shell.md" },
     { "Scheduled prompts" = "schedules.md" },
     { "Email remote control" = "email.md" },
-    { "Conversation tree" = "conversation-tree.md" },
-    { "Side threads" = "side-questions.md" },
+    { "Extending pcode" = "guide/extending.md" },
+  ] },
+  { "Terminal" = [
+    { "Scrollback and transparency" = "guide/scrollback.md" },
+    { "The terminal transcript" = "transcript.md" },
+    { "Terminal keybindings" = "keybindings.md" },
+    { "Terminal setup" = "terminal.md" },
   ] },
   { "Reference" = [
     { "Providers and models" = "providers.md" },
+    { "Commands" = "commands.md" },
     { "Configuration" = "configuration.md" },
-    { "Commands and keys" = "commands.md" },
-    { "Keybindings" = "keybindings.md" },
-    { "Terminal setup" = "terminal.md" },
-    { "Language servers (Pcode.app)" = "language-servers.md" },
     { "Tools and sandbox" = "tools.md" },
     { "MCP servers" = "mcp.md" },
     { "Working in a repository" = "workspace.md" },
     { "Sessions, hosts and recall" = "sessions.md" },
     { "Context, limits and caching" = "context.md" },
-    { "The transcript" = "transcript.md" },
   ] },
 ]
 
 [project.theme]
 language = "en"
+logo = "assets/logo.png"
+favicon = "assets/favicon.png"
 features = [
   "content.code.copy",
+  "content.tabs.link",
   "navigation.footer",
   "navigation.instant",
+  "navigation.instant.prefetch",
   "navigation.path",
   "navigation.sections",
+  "navigation.tabs",
   "navigation.top",
   "navigation.tracking",
   "search.highlight",
   "toc.follow",
 ]
 
+[project.theme.font]
+text = "Inter"
+code = "JetBrains Mono"
+
 [[project.theme.palette]]
 media = "(prefers-color-scheme: light)"
 scheme = "default"
+primary = "custom"
+accent = "custom"
 toggle.icon = "lucide/sun"
 toggle.name = "Switch to dark mode"
 
 [[project.theme.palette]]
 media = "(prefers-color-scheme: dark)"
 scheme = "slate"
+primary = "custom"
+accent = "custom"
 toggle.icon = "lucide/moon"
 toggle.name = "Switch to light mode"
 

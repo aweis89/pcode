@@ -4,7 +4,7 @@ The `ghostty-smooth` fork named below was retired on 2026-11-30: Zig and
 upstream Swift changes now go in `app/ghostty/patches`, the rest in
 `app/macos`.
 
-Status: design settled (2026-11-23), not yet implemented. Builds on
+Status: superseded. Pcode.app moved to a single-window sidebar workspace with draft panes (`PCodeBlankPane.swift`) and a per-session shell (`⌘J`), rather than Ghostty tab/split surface defaults. Kept as historical context. Builds on
 [ghostty-app-plan.md](ghostty-app-plan.md) and the existing CLI picker in
 `src/pcode/launch.py`.
 

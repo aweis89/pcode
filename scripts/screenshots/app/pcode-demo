@@ -1,0 +1,7 @@
+#!/bin/sh
+# Pcode.app's $PCODE_COMMAND for the docs screenshots: real pcode on a scripted
+# model (see launcher.py). The app quotes an absolute $PCODE_COMMAND as one
+# word, so it has to be a single executable, hence this wrapper.
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+exec "${PCODE_DEMO_PYTHON:-$repo/.venv/bin/python}" -P "$here/launcher.py" "$@"

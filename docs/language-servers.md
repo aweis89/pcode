@@ -1,6 +1,6 @@
 # Language servers in Pcode.app
 
-Pcode.app's Files editor runs language servers (LSP) in the background for open
+Pcode.app's [Files editor](app/files.md) runs language servers (LSP) in the background for open
 source files. Nothing is bundled in the app: it uses the servers you already
 have installed and starts one on demand per language and project root.
 
@@ -49,9 +49,17 @@ button, a link to Settings, and a close button to hide the hint for that
 language. After installing a server, click **Re-check** or switch back to
 Pcode.app to start it without restarting the app.
 
+In untrusted folders, language servers stay paused until you click **Trust
+Folder** on the `Code intelligence paused in untrusted folder` banner.
+
 ## Configuring in Settings
 
 Open **Pcode Settings** (`⌘,`) and go to the **Language Servers** tab:
+
+![Pcode Settings Language Servers tab showing Python, TypeScript/JS, Go, Rust, Swift, and C/C++ configuration](assets/screenshots/app/settings-language-servers-light.png#only-light){ .shot-medium }
+![Pcode Settings Language Servers tab showing Python, TypeScript/JS, Go, Rust, Swift, and C/C++ configuration](assets/screenshots/app/settings-language-servers-dark.png#only-dark){ .shot-medium }
+
+*Settings > Language Servers auto-detects installed servers and lets you override or disable any language.*
 
 - Turn any language on or off with its checkbox.
 - Enter a custom command line (executable or path plus flags, such as

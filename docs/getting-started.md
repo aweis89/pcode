@@ -2,50 +2,53 @@
 
 ## Install
 
-pcode requires Python 3.14 or newer. The installers below use Python 3.15;
-CI tests both on Linux and macOS.
+### Pcode.app (macOS)
 
-With [Homebrew](https://brew.sh/):
+On Apple Silicon Macs (macOS 15 or later), install **Pcode.app** with
+[Homebrew](https://brew.sh/). The cask installs the native macOS app alongside
+the `pcode` CLI, `shfmt` for command formatting, and
+[delta](https://dandavison.github.io/delta/) for
+[richer terminal diffs](transcript.md#diffs-with-delta):
 
 ```sh
-brew install aweis89/tap/pcode
+brew install --cask aweis89/tap/pcode
 ```
-
-That installs the latest release; add `--HEAD` to track `master` instead. Homebrew
-installs pcode and its dependencies into a private environment without touching
-your global Python, and adds `shfmt` for nicer command formatting in `/tools`
-and [delta](https://dandavison.github.io/delta/) for
-[richer diffs](transcript.md#diffs-with-delta).
 
 To update or remove it:
 
 ```sh
-brew update && brew upgrade aweis89/tap/pcode   # --fetch-HEAD for a --HEAD install
-brew uninstall pcode && brew untap aweis89/tap
-```
-
-### Pcode.app (macOS)
-
-On Apple Silicon Macs, the cask of the same name installs Pcode.app (the macOS app, built from upstream Ghostty plus pcode's
-patches, which draws pcode's popups as native overlays) along with the CLI:
-
-```sh
-brew install --cask aweis89/tap/pcode
 brew upgrade --cask aweis89/tap/pcode    # without --cask, upgrades only the CLI
 brew uninstall --cask pcode              # leaves the CLI; `brew uninstall pcode` removes it
 ```
 
-It needs macOS 15 or later. It opens a normal shell; run `pcode` in any project. It installs beside stock
-Ghostty, reads your Ghostty config, and updates only through Homebrew. The app
-is ad-hoc signed rather than notarized, so the cask clears its quarantine flag
-on install; a copy downloaded by hand is blocked by Gatekeeper. Its Files
-editor also supports [language servers](language-servers.md) for jump to
-definition and completions.
+Open **Pcode** from Applications or Spotlight. It opens straight into a native
+workspace window with a project sidebar, natively rendered transcript and
+composer, and a right-hand inspector for live diffs, sub-agents, commands and a
+built-in browser. See [Tour of Pcode.app](app/index.md) for a walkthrough.
+
+Pcode.app installs beside stock Ghostty, reads your Ghostty config for its
+embedded shell (`⌘J`), and updates through Homebrew. Because the app is ad-hoc
+signed rather than notarized, the cask clears its quarantine flag on install; a
+copy downloaded by hand is blocked by Gatekeeper. Its Files editor also supports
+[language servers](language-servers.md) for jump to definition and completions.
+
+### Terminal CLI (macOS and Linux)
+
+pcode requires Python 3.14 or newer. The installers below use Python 3.15;
+CI tests both on Linux and macOS.
+
+With [Homebrew](https://brew.sh/) (CLI only):
+
+```sh
+brew install aweis89/tap/pcode           # add --HEAD to track master
+brew update && brew upgrade aweis89/tap/pcode
+brew uninstall pcode && brew untap aweis89/tap
+```
 
 ### With uv
 
 pcode is on [PyPI](https://pypi.org/project/pcode/), so
-[uv](https://docs.astral.sh/uv/) can install it into its own environment:
+[uv](https://docs.astral.sh/uv/) can install the CLI into its own environment:
 
 ```sh
 uv tool install --python 3.15 'pcode[claude]'    # `claude` adds Claude subscription support
@@ -61,7 +64,18 @@ To install from a checkout instead, see [run from source](#run-from-source).
 
 ## Sign in and pick a model
 
-Use a subscription you already have, or any provider API key:
+Use personal subscriptions you already have — **Claude**, **Antigravity**
+(Gemini), and **ChatGPT (Codex)** — through each provider's official SDK or
+CLI, or connect any of 25+ API providers. You can mix providers in the same
+window, switch models mid-turn, and delegate sub-agents across providers.
+
+**In Pcode.app:** open **Settings…** (`⌘,`) → **Profiles** → **AI Logins** to
+sign into Claude, Antigravity, or ChatGPT, or configure API keys per profile.
+Press `⌘L` in any session to pick a model across every connected provider. See
+[Settings, profiles and usage](app/settings.md).
+
+**In the terminal:** run `/login claude`, `/login antigravity` (requires the
+`agy` CLI), or `/login openai-codex` inside pcode, or launch directly with `-m`:
 
 ```sh
 pcode -m claude:claude-sonnet-5          # Claude subscription, via Claude Code's own login
@@ -70,16 +84,20 @@ pcode -m openai-codex:gpt-5.6-luna       # ChatGPT subscription
 pcode -m anthropic:claude-sonnet-5       # with ANTHROPIC_API_KEY set; other providers work the same way
 ```
 
-If you're not signed in yet, run `/login claude`, `/login antigravity`
-(requires the `agy` CLI), or `/login openai-codex` inside pcode; each signs in
-through the provider's own flow in your browser. Ctrl+L (or `/model`) opens a
-model picker at any time, and the model you pick is saved, so later a bare
-`pcode` is enough. See [providers and models](providers.md) for every provider.
+Ctrl+L (or `/model`) opens a model picker at any time, and the model you pick
+is saved, so later a bare `pcode` is enough. See
+[providers and models](providers.md) for every provider.
 
 ## Your first session
 
-pcode works in the current directory. Start it in a repository, or point it at
-one with `-C`:
+**In Pcode.app:** click a folder or press `⇧⌘N` to open a project in the
+sidebar, press `⌘T` (or `⌘N`) for a new session, pick a model with `⌘L`, and
+send a prompt. While the agent works, open the side panel (`⌘I`) to watch live
+diffs in **Files** (`⌥⌘1`) and every sub-agent and command in **Activity**
+(`⌥⌘2`), or press `⌥⌘K` to open **Conductor**.
+
+**In the terminal:** pcode works in the current directory. Start it in a
+repository, or point it at one with `-C`:
 
 ```sh
 cd ~/src/my-app && pcode
@@ -101,22 +119,25 @@ running code the repository ships (its extensions and setup scripts); see
 A few things worth knowing on day one:
 
 - **Enter while the agent is working** steers the running turn with your
-  message. Ctrl+C cancels it.
-- **Ctrl+G** cycles where command output shows: live in the activity panel
-  while it runs, then also kept in scrollback, then back to summaries. See
-  [scrollback and transparency](guide/scrollback.md).
-- **`/tools`** shows every call the agent made, with its full output.
-- **`/diffs`** reviews the session's git diff and lets you leave inline notes
-  that go straight back into your prompt.
-- **`/side MESSAGE`** (or `/btw MESSAGE`) opens a side thread beside the
-  running turn without interrupting it, for quick questions, second-opinion
-  discussions with main, or managing other sessions.
-- **`pcode --theme-preview`** renders an offline sample transcript and style
-  gallery so you can pick a theme or check colors without calling a model.
+  message. `Esc` (or `Ctrl+C` in the terminal) cancels it.
+- **Inspector (`⌘I`)** in Pcode.app shows live diffs in **Files** (`⌥⌘1`),
+  every sub-agent and shell command in **Activity** (`⌥⌘2`), and a built-in
+  **Browser** (`⌥⌘4`). In the terminal, use **`/tools`**, **`/diffs`**, and
+  **Ctrl+G** ([scrollback and transparency](guide/scrollback.md)).
+- **`/side MESSAGE`** (or `/btw MESSAGE`, `Ctrl+Q`) opens a side thread beside
+  the running turn without interrupting it, for quick questions, second-opinion
+  discussions with main (optionally on another model), or managing other
+  sessions.
+- **Peek & Unread (`⌃⌘U`)** in Pcode.app let you jump straight to sessions
+  waiting on you, preview another session over the current one, and send it a
+  quick reply without switching away ([projects and sessions](app/sessions.md)).
+- **Conductor (`⌥⌘K`)** coordinates sessions for one project or across all of
+  your projects, with **Summarize Inbox** to triage what needs you
+  ([Conductor](app/conductor.md)).
 - **`/help`** lists every command.
 
-For Shift+Enter newlines, tmux configuration, and 24-bit color (which the
-default `frame_style shaded` relies on), see [terminal setup](terminal.md).
+For terminal Shift+Enter newlines, tmux configuration, and 24-bit color (which
+the default `frame_style shaded` relies on), see [terminal setup](terminal.md).
 
 Conversations save automatically once you send the first prompt.
 `pcode --continue` resumes the latest one in this directory, and `/resume`

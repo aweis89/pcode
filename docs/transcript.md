@@ -1,5 +1,10 @@
 # The transcript
 
+!!! note "Using Pcode.app?"
+    This page covers the terminal scrollback transcript. Pcode.app draws the
+    conversation natively with Swift and AppKit — see
+    [the Pcode.app transcript](app/transcript.md).
+
 The conversation lives in your terminal's normal scrollback, so you can scroll,
 select, and search it with the terminal or tmux. This page covers what gets
 written there and the settings that control it.

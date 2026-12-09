@@ -1,5 +1,11 @@
 # Parallel agents
 
+!!! tip "In Pcode.app"
+    Pcode.app adds a visual sidebar with Unread/Inbox grouping, Peek cards,
+    live sub-agent trees in the [Activity tab](../app/activity.md), and
+    [Conductor](../app/conductor.md) (`⌥⌘K`). See
+    [Working with many agents](../app/agents.md).
+
 pcode is built for running more than one agent at a time: several sessions on
 the same repository, and sub-agents fanning out inside a single session. Two
 things make that workable: each agent gets its own checkout so they don't

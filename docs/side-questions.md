@@ -70,15 +70,12 @@ Ctrl+/ browses the current popup's help.
 
 ## Threads in a drawer
 
-Experimental. In Pcode.app with a [session host](sessions.md#background-sessions), a thread opens in a drawer
-beside the conversation instead of the popup. The drawer is a terminal of its
-own, so the thread keeps your terminal's font and colors, and you can scroll
-and select it there. The thread is headed ` side ` and its first prompt in a
-colour of its own. The screen keeps the conversation, so a running turn goes
-on streaming beside it.
+In Pcode.app, a side thread opens in a native drawer beside the conversation
+instead of a terminal popup (see [the composer](app/composer.md)). The drawer
+uses the same native rendering and smooth scrolling as the main transcript while
+the running turn goes on streaming beside it.
 
-The main editor talks to the open thread, with everything it can do (history,
-completion, vi mode, `@file`s):
+In terminal-editor panes (`native_composer off`), the main editor talks to the open thread, with everything it can do (history, completion, vi mode, `@file`s):
 
 - **Enter** sends a [follow-up](#following-up) to the thread, never to the
   conversation, so typing during a turn neither steers nor queues it. The

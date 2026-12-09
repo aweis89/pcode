@@ -1,39 +1,38 @@
 # pcode
 
-**A terminal-native coding agent built to run many agents in parallel—without the chaos.**
+**A native macOS app and terminal coding agent built to run many agents in parallel, without the chaos.**
 
-Use your existing Claude, Antigravity, or ChatGPT subscriptions (through their official SDKs and CLIs) or 25+ API providers. Keep real terminal scrollback you can expand or collapse live and after the fact, inspect every tool call and diff, and orchestrate background sessions from anywhere.
+Use your existing Claude, Antigravity (Gemini), and ChatGPT (Codex) subscriptions through their official SDKs and CLIs, or connect 25+ API providers. Run multiple models in one window, delegate sub-agents across providers, watch live diffs and every command output in the side panel, and triage your fleet with Unread, Peek, and Conductor.
 
-**[Documentation](https://aweis89.github.io/pcode/)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[Share feedback](https://github.com/aweis89/pcode/discussions/4)**
+**[Documentation](https://aweis89.github.io/pcode/)** · **[Pcode.app Tour](https://aweis89.github.io/pcode/app/)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[Share feedback](https://github.com/aweis89/pcode/discussions/4)**
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/tabs-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/tabs-light.png" />
-  <img width="1392" alt="Five pcode sessions in terminal tabs with task titles, progress bars, inline diffs, live thinking, a nested sub-agent review tree, and a background job" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/tabs-dark.png" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-light.png" />
+  <img width="1440" alt="Pcode.app workspace on acme-api showing sidebar, native transcript, composer, live Files diff, and title-bar usage meters" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/hero-dark.png" />
 </picture>
 
-*Five sessions in real terminal tabs with live titles and progress/status indicators, inline diffs, live thinking, a nested sub-agent reviewing the fix, and a background job running below.*
+*Pcode.app on macOS: projects and unread sessions on the left, natively rendered transcript and composer in the middle, live diffs on the right, and Claude, Codex, and Antigravity usage meters in the title bar.*
 
 ---
 
 ## Install
 
-With [Homebrew](https://brew.sh/) (includes `shfmt` and `delta` for richer command formatting and diffs):
+### Pcode.app (macOS, Apple Silicon)
+
+Install the native macOS app (requires macOS 15 or later) along with the `pcode` CLI, `shfmt`, and `delta` via [Homebrew](https://brew.sh/):
 
 ```sh
-brew install aweis89/tap/pcode         # add --HEAD to track master
+brew install --cask aweis89/tap/pcode
 ```
 
-On Apple Silicon Macs, add `--cask` to also get **Pcode.app**, the macOS app (built from upstream Ghostty plus pcode's patches) where popups float over the conversation. Open it and run `pcode`:
+Open **Pcode** from Applications or Spotlight, sign in under **Settings** (`⌘,`) → **Profiles** → **AI Logins**, and open a repository (`⇧⌘N`).
+
+### Terminal CLI (macOS and Linux)
 
 ```sh
-brew install --cask aweis89/tap/pcode  # Pcode.app plus the pcode CLI
-```
-
-Or from [PyPI](https://pypi.org/project/pcode/) with [uv](https://docs.astral.sh/uv/):
-
-```sh
-uv tool install --python 3.15 'pcode[claude]'   # omit [claude] if you don't use a Claude subscription
+brew install aweis89/tap/pcode                  # Homebrew CLI (add --HEAD to track master)
+uv tool install --python 3.15 'pcode[claude]'   # PyPI via uv (omit [claude] if you don't use a Claude subscription)
 ```
 
 ## Quick start
@@ -43,96 +42,76 @@ pcode -m claude:claude-sonnet-5                 # Claude subscription (/login cl
 pcode -m antigravity:gemini-4-neon              # Antigravity subscription (/login antigravity)
 pcode -m openai-codex:gpt-5.6-luna              # ChatGPT subscription (/login openai-codex)
 pcode -m anthropic:claude-sonnet-5              # or any API provider, with its key set
-pcode                                           # reuses your saved model (Ctrl+L); with none, an offline preview
+pcode                                           # reuses your saved model (⌘L / Ctrl+L)
 pcode -C /path/to/repo "Summarize open TODOs"
 git diff | pcode -p --no-save                   # non-interactive: reply to stdout
 pcode --continue                                # resume this directory's newest session
-pcode --theme-preview                           # offline sample output and style gallery
 ```
 
-> **Permissions & sandboxing:** By default, the agent edits files and runs shell commands with your permissions and no approval prompt. Turn on the built-in OS-level sandbox anytime with `/extensions on sandbox`, and read [tool permissions](https://aweis89.github.io/pcode/tools/#tool-permissions) before pointing `pcode` at anything you care about.
+> **Permissions & sandboxing:** By default, the agent edits files and runs shell commands with your permissions and no approval prompt. Toggle the built-in OS-level sandbox (macOS Seatbelt / Linux `bwrap`) from the composer's **Full access / Sandbox** pill or with `/extensions on sandbox`, and read [tool permissions](https://aweis89.github.io/pcode/tools/#tool-permissions) before pointing `pcode` at anything you care about.
 
 ---
 
-## Built to run many agents—without the chaos
+## Pcode.app: native macOS speed for parallel agents
 
-Running one coding agent is easy. Running five or ten at once breaks down fast: agents trample each other's git state, terminal tabs multiply until you lose track of what finished, slow commands stall turns, and sub-agents turn into black boxes. `pcode` is built end-to-end for that workflow:
+Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web view for your conversation), giving you smooth streaming reveal, crisp typography, and scrolling where visible answer text never jumps upward as tool rows above fold or settle.
 
-- **Automatic worktree isolation.** Give every session its own git worktree and branch (`--worktree` or `pcode config project set worktree on`), with `worktree-setup` hooks for dependencies or `.envrc` and optional isolated branches per sub-agent (`worker_isolation`). `/worktree merge` merges main into the worktree first—even mid-turn—so conflicts never touch your main checkout, and `/worktree clean` refuses to lose unmerged work.
-- **Terminal chrome & background hosts.** In your terminal, `pcode` sets live tab titles, step-weighted OSC 9;4 progress bars, and finish notifications. When you want sessions to outlive your terminal, `/detach` (or `session_host on`) moves them into isolated **background hosts** you can attach to from anywhere (`pcode --attach`, `Ctrl+^` to flip between live turns, `/fork PROMPT` to race another approach mid-turn).
-- **Conductor for multi-session orchestration.** When you have too many sessions open to babysit yourself, open one session and let the built-in **Conductor** inspect, side-query (`ask_host`), and drive all your other open or saved sessions—so you don't need a million tabs open or have to read every one yourself.
-- **Sub-agents in plain sight & Manager mode.** Watch every worker's plan, streamed text, reasoning, and tool calls live in `/agents`—and answer their questions or steer them directly. For large multi-part tasks, opt-in [`/manager`](https://aweis89.github.io/pcode/manager/) mode (`/extensions on manager`) turns the main agent into a coordinator with diff review gates, shared `decisions.md`, cross-session `lessons.md`, and token budgets.
-- **A shell built for long-running work.** Slow commands (tests, CI, dev servers) aren't killed on timeout or when you steer—they become tracked background jobs, wait on readiness lines, **survive `pcode` restarts**, and wake the agent when they finish so it can watch CI and fix what fails.
-- **Cross-session recall.** Ask *"what did we decide about the retry logic last week?"* and `pcode` searches your saved sessions across all worktrees (or recovers pre-compaction details from the current session) via local SQLite FTS and optional semantic search—with abandoned branches clearly labeled.
-
-## Your terminal, your view—live and after the fact
-
-- **It's just your terminal—no full-screen app.** Replies, diffs, and output land in normal terminal scrollback, so native scrolling, mouse selection, tmux copy mode, terminal find, resize reflow, zero-lag type-ahead, and live auto light/dark themes all keep working.
-- **Customize what's shown live—and rewrite scrollback after the fact.** Stream thoughts (`Ctrl+T`), live command output (`Ctrl+G`), and diffs (`Ctrl+Z`, powered by `delta` with smart dedent)—or keep the transcript succinct and expand details later. Every toggle **re-renders your entire scrollback in place** without re-running tools; hidden output is never lost.
+- **One app, every subscription, with live usage meters.** Sign in with your personal **Claude**, **Antigravity (Gemini)**, and **ChatGPT (Codex)** plans through each provider's official SDK or CLI, switch models mid-turn (`⌘L`), and track session and weekly limits for all three side by side in the title bar (`⇧⌘U`).
+- **Dynamic sub-agents across providers.** Ask a Claude session in plain English to delegate a code review to Gemini Neon or a test sweep to Codex Sol (optionally in isolated worktrees, nested up to three levels deep) and watch every worker's stream, tools, and report live in the **Activity** tab (`⌥⌘2`).
+- **Live diffs and a native source editor.** The **Files** tab (`⌥⌘1`) shows session changes as the agent makes them, switches cleanly between Diff and Source modes with [language servers](https://aweis89.github.io/pcode/language-servers/), and drops `@path:Lstart-Lend` references back into your prompt with `⌘L`.
+- **Total observability.** Every shell command, background job, MCP call, and full output is inspectable live in **Activity** (`⌥⌘2`), and stays replayable after you resume a session.
+- **Unread, Inbox, Peek, and notifications.** Group sessions by status so everything waiting on you stays at the top (`⌃⌘U` jumps to the next unread session). Hover or `⌥`-hover any row to open a floating **Peek** card and send a quick reply from its embedded composer without switching panes.
+- **Conductor per project or across all.** Open **Conductor** (`⌥⌘K`, or scoped to a single project from the sidebar) to inspect, side-query, steer, and start sessions, or click **Summarize Inbox** to triage everything waiting on you.
+- **Second opinions with `/side`.** Press `Ctrl+Q` or type `/side` to open a native side-thread drawer beside a running turn, optionally on a different model or provider, go back and forth without interrupting the main agent, and click **Summarize** or **Merge** to bring the answer back.
+- **Backlog so side issues don't get buried.** Agents file discovered follow-ups straight into your project's Backlog tagged with the session that found them, viewable in the sidebar and the experimental **Task Board** (`⌥⌘B`).
+- **Built-in browser with human handoff.** Preview `localhost` in the **Browser** tab (`⌥⌘4`) or **Global Browser** (`⌥⌘G`), let the agent drive it with `/browser pane`, and step in cleanly for logins (with 1Password and Bitwarden fill).
 
 <details>
-<summary>See the same turn folded into a one-line summary vs. expanded with full command output</summary>
+<summary>See cross-provider sub-agents in Activity and Conductor's Summarize Inbox</summary>
 
-| Succinct summary (`Ctrl+]`) | Expanded commands & output (`Ctrl+G`) |
+| Cross-provider sub-agents & live commands (`⌥⌘2`) | Conductor scoped to one project (`⌥⌘K`) |
 | --- | --- |
-| ![Turn folded into a one-line tool summary](https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/scrollback-summary.svg) | ![Same turn expanded with every shell command and output](https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/scrollback-commands.svg) |
+| ![Activity tab with gemini-4-neon and gpt-6.2-sol sub-agents](https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/activity-overview-dark.png) | ![Docked Conductor running Summarize Inbox on acme-api](https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/conductor-summarize-inbox-dark.png) |
 
 </details>
 
-- **Inspectors that hide nothing.**
-  - **`/tools`**: Every tool call's exact input, timing, and full output—live mid-turn and across resumed sessions—with failure/edit filters and one-key copy.
-  - **`/diffs`**: Full git diff browser with persistent **`Since review`** checkpoints (`Ctrl+A`) and **inline line-anchored review notes** (`Ctrl+N`) that inject `path:line`, diff context, and your notes straight back into your prompt.
-  - **`/btw`**: Threaded side questions against the live running turn—supporting multi-model fan-out and an experimental Pcode.app drawer—that you can `/summarize` or `/merge` back into the main thread.
-  - **`/tree`**: Rewind to any earlier prompt, edit it, and branch without losing the path you left (inspired by [pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md)).
-- **Vim mode & custom keybindings.** Full vi editing with a Space leader in normal mode, custom escape sequences like `jj`, and `/bind` to map keys to commands with arguments ([keybindings](https://aweis89.github.io/pcode/keybindings/)).
+## Your subscriptions, through official integrations
 
-## Your subscriptions, the ToS-compliant way
-
-`pcode` goes out of its way to follow provider terms of service rather than scraping or hijacking consumer auth—while letting you mix subscriptions and API models in one harness:
+`pcode` uses provider-supported paths rather than scraping or hijacking consumer auth, while letting you mix subscriptions and API models in one harness:
 
 - **Claude (`claude:`):** Runs through Anthropic's official [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) and the unmodified Claude Code login (`claude auth login --claudeai`). `pcode` never sees or stores tokens and scrubs API/cloud env vars so requests strictly bill your subscription.
-- **Antigravity (`antigravity:`):** Runs Google's official `agy acp` CLI unmodified over the **Agent Client Protocol (ACP)**—the route permitted under Google's Antigravity ToS—with `pcode`'s tools (workers, `/browser`, `conductor`, `session_history`, `/advisor`) bridged over MCP and API keys scrubbed.
+- **Antigravity (`antigravity:`):** Runs Google's official `agy acp` CLI unmodified over the **Agent Client Protocol (ACP)**, with `pcode`'s tools (workers, `/browser`, conductor, session recall, `/advisor`) bridged over MCP and API keys scrubbed.
 - **ChatGPT (`openai-codex:`):** PKCE OAuth via `/login openai-codex` (or read-only fallback to Codex CLI).
 - **25+ API, cloud, and local providers:** Anthropic, OpenAI, Google/Gemini, Vertex, Bedrock, Groq, xAI, DeepSeek, OpenRouter, Ollama, vLLM, and any other model [Pydantic AI](https://ai.pydantic.dev/) supports.
-- **Switch fluidly:** Change models or reasoning effort **mid-turn** (`Ctrl+L`, `/effort`), override a single turn inline (`$provider:model+effort` or `+effort`), delegate workers to different models, or pair a fast model with a frontier **`/advisor`**.
 
-## Real browser, OS sandbox, and remote workflows
+## Built for parallel work, in the app and the terminal
 
-- **Real Chromium, Chrome, and Edge automation (`/browser`).** `/browser launch` drives your real Chrome with a persistent profile (so Google and OAuth logins work and stick), or `/browser attach` joins your already-open **Chrome, Chromium, or Microsoft Edge** in a `🤖`-marked tab—with localhost access and authenticated file download/upload.
-- **Opt-in OS-level sandbox (`/extensions on sandbox`).** One unified read/write policy enforced on both file tools and shell commands via macOS Seatbelt (`sandbox-exec`) or Linux `bwrap`, keeping SSH keys, cloud/provider credentials, `.pcode/`, and `.git/hooks/` protected while allowing `/allow-writes` grants.
-- **Drive from Gmail.** [`pcode --email-listen`](https://aweis89.github.io/pcode/email/) lets you kick off and continue locked-down, sandboxed worktree sessions from Gmail on your phone, then take over at a terminal with `pcode --attach`.
-- **Lean context by default.** MCP servers are off by default with OAuth and deferred tool search, `/status` breaks down prompt overhead with live prompt-cache drop alerts, and `/reflect` turns recurring session friction into `AGENTS.md` or skill updates.
-
-## Make it your own with Pydantic AI
-
-An extension is a single Python file in `~/.config/pcode/extensions/` (or `.pcode/extensions/` to share with a repo) that hot-reloads with `/reload` without losing your conversation—or you can just ask `pcode` to write one for you.
-
-Because `pcode` is built directly on [Pydantic AI](https://ai.pydantic.dev/) and [Harness](https://pydantic.dev/docs/ai/harness/), extensions have the full power of Pydantic AI in plain Python: add tools, lifecycle guardrails, slash commands, custom capabilities, or custom sub-agents without learning a proprietary plugin DSL. See [extending pcode](https://aweis89.github.io/pcode/guide/extending/).
+- **Automatic git worktree isolation.** Give every session its own git worktree and branch (`--worktree` or `pcode config project set worktree on`), with setup hooks, optional isolated worker branches (`worker_isolation`), and conflict-safe `/worktree merge`.
+- **A shell built for long-running work.** Slow commands (tests, CI, dev servers) turn into tracked background jobs, wait on readiness lines, **survive restarts**, and wake the agent when they finish.
+- **Conversation tree (`/tree`, `⌥⌘3`).** Rewind to any earlier prompt, edit it, and branch without losing the path you left (inspired by [pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md)).
+- **Cross-session recall & schedules.** Ask *"what did we decide about the retry logic last week?"* across saved sessions and worktrees via local SQLite FTS, or run recurring prompts on a schedule.
+- **First-class terminal UI too.** On Linux or over SSH, `pcode` writes into real terminal scrollback with live retroactive toggles (`Ctrl+G`, `Ctrl+Z`, `Ctrl+]`), `/tools`, `/diffs`, background hosts (`pcode --attach`), and Gmail remote control (`pcode --email-listen`).
+- **Make it your own with Pydantic AI.** An extension is a single Python file in `~/.config/pcode/extensions/` (or `.pcode/extensions/`) that hot-reloads with `/reload` and has the full power of [Pydantic AI](https://ai.pydantic.dev/) and [Harness](https://pydantic.dev/docs/ai/harness/).
 
 ---
 
 ## Documentation
 
-### Start & guides
-- [Getting started](https://aweis89.github.io/pcode/getting-started/) — Homebrew, uv, source installs, signing in, `--print`, shell completions
-- [Scrollback and transparency](https://aweis89.github.io/pcode/guide/scrollback/) — live/retroactive scrollback, `/tools`, `/diffs`
-- [A shell for long-running work](https://aweis89.github.io/pcode/guide/shell/) — background jobs, readiness lines, watching CI
-- [Parallel agents](https://aweis89.github.io/pcode/guide/parallel/) — worktrees, parallel sub-agents, `/agents`
-- [Extending pcode](https://aweis89.github.io/pcode/guide/extending/) — one-file Python extensions, skills, settings
+### Pcode.app
+- [Getting started](https://aweis89.github.io/pcode/getting-started/) — Homebrew cask, CLI installs, signing in, first session
+- [Tour of Pcode.app](https://aweis89.github.io/pcode/app/) — the native window, regions, panes, and lifecycle
+- [Working with many agents](https://aweis89.github.io/pcode/app/agents/) — cross-provider subscriptions, dynamic sub-agents, Conductor, `/side`, and inbox triage
+- [Projects and sessions](https://aweis89.github.io/pcode/app/sessions/) — sidebar, Unread & Inbox, Peek, notifications, search, forks, and archive
+- [The composer](https://aweis89.github.io/pcode/app/composer/) — `@` files, `/` commands, model/effort/sandbox controls, steering, and side threads
+- [The transcript](https://aweis89.github.io/pcode/app/transcript/) — native rendering, smooth reveal, stable scrolling, tool groups, and Conversation Tree
+- [Files and changes](https://aweis89.github.io/pcode/app/files/) — live diffs, branch review, native source editor, and language servers
+- [Activity and sub-agents](https://aweis89.github.io/pcode/app/activity/) — plans, cross-provider workers, shell commands, and background jobs
+- [The built-in browser](https://aweis89.github.io/pcode/app/browser/) — side-pane browser, `/browser pane`, human handoff, and Global Browser
+- [Conductor](https://aweis89.github.io/pcode/app/conductor/) — per-project and all-project coordination, Summarize Inbox
+- [Task Board](https://aweis89.github.io/pcode/app/board/) — experimental Kanban board and agent-filed Backlog items
+- [Settings, profiles and usage](https://aweis89.github.io/pcode/app/settings/) — General, Profiles, AI Logins, Plan Usage meters, and Ghostty config
+- [Keyboard shortcuts](https://aweis89.github.io/pcode/app/shortcuts/) — complete Pcode.app shortcut reference
 
-### Reference
-[Providers & models](https://aweis89.github.io/pcode/providers/) · [Configuration](https://aweis89.github.io/pcode/configuration/) · [Commands & keys](https://aweis89.github.io/pcode/commands/) · [Keybindings](https://aweis89.github.io/pcode/keybindings/) · [Terminal setup](https://aweis89.github.io/pcode/terminal/) · [Tools & sandbox](https://aweis89.github.io/pcode/tools/) · [Manager mode](https://aweis89.github.io/pcode/manager/) · [MCP servers](https://aweis89.github.io/pcode/mcp/) · [Working in a repository](https://aweis89.github.io/pcode/workspace/) · [Sessions, hosts & recall](https://aweis89.github.io/pcode/sessions/) · [Email remote control](https://aweis89.github.io/pcode/email/) · [Conversation tree](https://aweis89.github.io/pcode/conversation-tree/) · [Side questions](https://aweis89.github.io/pcode/side-questions/) · [Context, limits & caching](https://aweis89.github.io/pcode/context/) · [The transcript](https://aweis89.github.io/pcode/transcript/)
-
-Build locally with `make docs-serve`; `make docs` checks every page and anchor link. See [PLAN.md](https://github.com/aweis89/pcode/blob/master/PLAN.md) for longer-term direction.
-
-## Contributing
-
-- **Bugs:** [open an issue](https://github.com/aweis89/pcode/issues/new/choose)
-- **Feedback & ideas:** [feedback discussion](https://github.com/aweis89/pcode/discussions/4)
-- **Security:** [SECURITY.md](https://github.com/aweis89/pcode/blob/master/SECURITY.md)
-- **Setup & workflow:** [CONTRIBUTING.md](https://github.com/aweis89/pcode/blob/master/CONTRIBUTING.md), [AGENTS.md](https://github.com/aweis89/pcode/blob/master/AGENTS.md), and contributor notes in [`dev/`](https://github.com/aweis89/pcode/tree/master/dev)
-
-```sh
-make test        # fast suite; real-tmux regressions skipped
-make test-all    # full suite, before touching layout, streaming, the editor, or the prompt
-```
+### Guides & reference
+- [Parallel agents](https://aweis89.github.io/pcode/guide/parallel/) · [Manager mode](https://aweis89.github.io/pcode/manager/) · [Side threads](https://aweis89.github.io/pcode/side-questions/) · [Conversation tree](https://aweis89.github.io/pcode/conversation-tree/) · [Long-running shell work](https://aweis89.github.io/pcode/guide/shell/) · [Scheduled prompts](https://aweis89.github.io/pcode/schedules/) · [Email remote control](https://aweis89.github.io/pcode/email/) · [Extending pcode](https://aweis89.github.io/pcode/guide/extending/)
+- [Terminal scrollback](https://aweis89.github.io/pcode/guide/scrollback/) · [Providers and models](https://aweis89.github.io/pcode/providers/) · [Commands](https://aweis89.github.io/pcode/commands/) · [Configuration](https://aweis89.github.io/pcode/configuration/) · [Tools and sandbox](https://aweis89.github.io/pcode/tools/) · [MCP servers](https://aweis89.github.io/pcode/mcp/) · [Language servers](https://aweis89.github.io/pcode/language-servers/)

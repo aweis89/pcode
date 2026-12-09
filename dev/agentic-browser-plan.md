@@ -1,5 +1,7 @@
 # Agentic Side-Pane Browser (`WKWebView`)
 
+Status: shipped in Pcode.app (Inspector Browser tab and Global Browser; see `app/macos/PCode/PCodeBrowser*.swift`). Kept as historical design context; check the current Swift code before extending.
+
 Design plan for an embedded, agent-drivable browser inside Pcode.app's right-hand Session Inspector.
 
 ## Motivation

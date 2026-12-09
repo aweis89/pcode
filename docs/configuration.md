@@ -20,7 +20,7 @@ pcode config unset theme          # Restore automatic theme detection
 pcode config reset                # Remove every saved default at once
 ```
 
-Inside pcode, **`/config` opens a full-screen, searchable settings editor**.
+In Pcode.app, **`⌘,` or bare `/config` opens the [Pcode Settings](app/settings.md) window** (and `/config set ...` still updates saved defaults directly). In the terminal, **`/config` opens a full-screen, searchable settings editor**.
 The settings list fills the screen, with the selected setting's details beside it
 (or below it in a narrow terminal), and the layout stays fixed as you browse,
 filter, and edit. Type to search setting names and descriptions; settings whose

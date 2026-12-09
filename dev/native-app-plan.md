@@ -1,9 +1,6 @@
 # Native app plan: making Ghostty a leaf in Pcode.app
 
-Status: steps 1, 2 and 3a done. Step 3b (native composer) is decided and
-planned but not started (owner, 2026-11-27). Step 4 is undecided: do not start
-it. This came out of a code survey, not a full design; check the current code
-before extending any step.
+Status: steps 1, 2, 3a and 3b shipped (`native_composer` defaults to `on`; native transcript and composer live under `app/macos/PCode/`). Step 4 remains undecided. Check the current code before extending.
 
 ## Goal
 

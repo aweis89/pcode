@@ -1,6 +1,6 @@
 # Plan: Session Inspector, Live Diffs, and Sidebar File Changes
 
-Status: Draft plan (ready for implementation).
+Status: shipped in Pcode.app (Session Inspector with Files, Activity and Browser tabs; see `app/macos/PCode/PCodeInspector*.swift`). Kept as design history; check the current Swift source before extending.
 
 ## Goal
 

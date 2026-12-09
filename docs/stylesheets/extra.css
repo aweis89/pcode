@@ -1,0 +1,1670 @@
+/* ==========================================================================
+   pcode — Native macOS Product & Documentation Theme (Zensical modern)
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Design Tokens — Light (default) & Dark (slate)
+   -------------------------------------------------------------------------- */
+
+:root,
+[data-md-color-scheme="default"] {
+  /* Brand & native macOS accents */
+  --md-primary-fg-color: #0066d6;
+  --md-primary-fg-color--light: #2b82e6;
+  --md-primary-fg-color--dark: #0050ab;
+  --md-primary-bg-color: #ffffff;
+  --md-primary-bg-color--light: rgba(255, 255, 255, 0.84);
+
+  --md-accent-fg-color: #0066d6;
+  --md-accent-fg-color--transparent: rgba(0, 102, 214, 0.085);
+  --md-accent-bg-color: #ffffff;
+  --md-accent-bg-color--light: rgba(255, 255, 255, 0.84);
+
+  /* Surfaces & ink */
+  --md-default-bg-color: #ffffff;
+  --md-default-bg-color--light: rgba(255, 255, 255, 0.82);
+  --md-default-bg-color--lighter: rgba(255, 255, 255, 0.56);
+  --md-default-bg-color--lightest: rgba(255, 255, 255, 0.14);
+
+  --md-default-fg-color: #111318;
+  --md-default-fg-color--light: #4e5564;
+  --md-default-fg-color--lighter: #818898;
+  --md-default-fg-color--lightest: rgba(15, 23, 42, 0.085);
+
+  /* Typography & code */
+  --md-typeset-color: #1d212b;
+  --md-typeset-a-color: #0066d6;
+  --md-code-bg-color: #f3f5f8;
+  --md-code-bg-color--light: rgba(243, 245, 248, 0.92);
+  --md-code-bg-color--lighter: rgba(243, 245, 248, 0.65);
+  --md-code-fg-color: #1a202c;
+
+  /* Tables & footer */
+  --md-typeset-table-color: rgba(15, 23, 42, 0.09);
+  --md-typeset-table-color--light: rgba(15, 23, 42, 0.025);
+  --md-footer-bg-color: #f7f8fa;
+  --md-footer-bg-color--dark: #f1f3f7;
+  --md-footer-fg-color: #1d212b;
+  --md-footer-fg-color--light: #525866;
+  --md-footer-fg-color--lighter: #818898;
+
+  /* pcode semantic tokens */
+  --pcode-bg: #ffffff;
+  --pcode-surface: #f7f8fa;
+  --pcode-surface-elevated: #ffffff;
+  --pcode-surface-hover: #f0f2f6;
+  --pcode-border: rgba(15, 23, 42, 0.09);
+  --pcode-border-strong: rgba(15, 23, 42, 0.16);
+  --pcode-border-hover: rgba(0, 102, 214, 0.32);
+  --pcode-specular: rgba(255, 255, 255, 0.8);
+
+  --pcode-ink: #111318;
+  --pcode-ink-secondary: #4e5564;
+  --pcode-ink-muted: #7b8291;
+
+  /* Helix-inspired brand accents (used sparingly) */
+  --pcode-blue: #0066d6;
+  --pcode-blue-soft: rgba(0, 102, 214, 0.1);
+  --pcode-lavender: #7c5ce6;
+  --pcode-lavender-soft: rgba(124, 92, 230, 0.1);
+  --pcode-cyan: #1d8aa3;
+  --pcode-cyan-soft: rgba(29, 138, 163, 0.1);
+  --pcode-emerald: #178a50;
+  --pcode-emerald-soft: rgba(23, 138, 80, 0.1);
+  --pcode-amber: #b86e00;
+  --pcode-amber-soft: rgba(184, 110, 0, 0.1);
+
+  /* Code & kbd */
+  --pcode-code-border: rgba(15, 23, 42, 0.08);
+  --pcode-kbd-bg: linear-gradient(180deg, #ffffff 0%, #f1f3f7 100%);
+  --pcode-kbd-border: rgba(15, 23, 42, 0.16);
+  --pcode-kbd-shadow: 0 1px 0 rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.06);
+
+  /* Buttons */
+  --pcode-btn-primary-bg: #0066d6;
+  --pcode-btn-primary-bg-hover: #0056b8;
+  --pcode-btn-primary-fg: #ffffff;
+  --pcode-btn-primary-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(0, 48, 110, 0.22),
+    0 6px 18px -6px rgba(0, 102, 214, 0.45);
+  --pcode-btn-ghost-bg: rgba(255, 255, 255, 0.85);
+  --pcode-btn-ghost-bg-hover: #f3f5f8;
+
+  /* Realistic macOS window elevation */
+  --pcode-window-border: rgba(15, 23, 42, 0.12);
+  --pcode-window-ring: rgba(255, 255, 255, 0.65);
+  --pcode-window-shadow:
+    0 0 0 1px var(--pcode-window-border),
+    0 2px 4px rgba(15, 23, 42, 0.06),
+    0 14px 36px -10px rgba(15, 23, 42, 0.18),
+    0 28px 64px -20px rgba(15, 23, 42, 0.14);
+  --pcode-window-shadow-compact:
+    0 0 0 1px var(--pcode-window-border),
+    0 2px 6px rgba(15, 23, 42, 0.07),
+    0 12px 28px -8px rgba(15, 23, 42, 0.16);
+
+  /* Card elevation & ambient glow */
+  --pcode-card-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 6px 18px -10px rgba(15, 23, 42, 0.08);
+  --pcode-card-shadow-hover:
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 14px 32px -12px rgba(15, 23, 42, 0.14);
+  --pcode-hero-glow-a: rgba(124, 92, 230, 0.12);
+  --pcode-hero-glow-b: rgba(0, 102, 214, 0.11);
+  --pcode-hero-glow-c: rgba(29, 138, 163, 0.1);
+}
+
+[data-md-color-scheme="slate"] {
+  color-scheme: dark;
+
+  /* Brand & native macOS dark-mode accents */
+  --md-primary-fg-color: #52a8ff;
+  --md-primary-fg-color--light: #7cc0ff;
+  --md-primary-fg-color--dark: #2c88e8;
+  --md-primary-bg-color: #0b0d11;
+  --md-primary-bg-color--light: rgba(11, 13, 17, 0.8);
+
+  --md-accent-fg-color: #52a8ff;
+  --md-accent-fg-color--transparent: rgba(82, 168, 255, 0.13);
+  --md-accent-bg-color: #0b0d11;
+  --md-accent-bg-color--light: rgba(11, 13, 17, 0.8);
+
+  /* Deep obsidian surfaces matching Pcode.app dark theme */
+  --md-default-bg-color: #0b0d11;
+  --md-default-bg-color--light: rgba(11, 13, 17, 0.78);
+  --md-default-bg-color--lighter: rgba(11, 13, 17, 0.5);
+  --md-default-bg-color--lightest: rgba(11, 13, 17, 0.16);
+
+  --md-default-fg-color: #eceff4;
+  --md-default-fg-color--light: #9ca5b7;
+  --md-default-fg-color--lighter: #6b7488;
+  --md-default-fg-color--lightest: rgba(255, 255, 255, 0.085);
+
+  /* Typography & code */
+  --md-typeset-color: #d7dde8;
+  --md-typeset-a-color: #52a8ff;
+  --md-code-bg-color: #131720;
+  --md-code-bg-color--light: rgba(19, 23, 32, 0.92);
+  --md-code-bg-color--lighter: rgba(19, 23, 32, 0.65);
+  --md-code-fg-color: #dde3ee;
+
+  /* Tables & footer */
+  --md-typeset-table-color: rgba(255, 255, 255, 0.09);
+  --md-typeset-table-color--light: rgba(255, 255, 255, 0.03);
+  --md-footer-bg-color: #0e1117;
+  --md-footer-bg-color--dark: #090b0f;
+  --md-footer-fg-color: #d7dde8;
+  --md-footer-fg-color--light: #9ca5b7;
+  --md-footer-fg-color--lighter: #6b7488;
+
+  /* pcode semantic tokens */
+  --pcode-bg: #0b0d11;
+  --pcode-surface: #11141c;
+  --pcode-surface-elevated: #151923;
+  --pcode-surface-hover: #1a202d;
+  --pcode-border: rgba(255, 255, 255, 0.085);
+  --pcode-border-strong: rgba(255, 255, 255, 0.15);
+  --pcode-border-hover: rgba(82, 168, 255, 0.36);
+  --pcode-specular: rgba(255, 255, 255, 0.09);
+
+  --pcode-ink: #f3f5f9;
+  --pcode-ink-secondary: #9ca5b7;
+  --pcode-ink-muted: #6e778c;
+
+  /* Helix-inspired brand accents (exact icon hues: #c4b5fd & #88c0d0) */
+  --pcode-blue: #52a8ff;
+  --pcode-blue-soft: rgba(82, 168, 255, 0.13);
+  --pcode-lavender: #c4b5fd;
+  --pcode-lavender-soft: rgba(196, 181, 253, 0.12);
+  --pcode-cyan: #88c0d0;
+  --pcode-cyan-soft: rgba(136, 192, 208, 0.12);
+  --pcode-emerald: #4ade80;
+  --pcode-emerald-soft: rgba(74, 222, 128, 0.12);
+  --pcode-amber: #fbbf24;
+  --pcode-amber-soft: rgba(251, 191, 36, 0.12);
+
+  /* Code & kbd */
+  --pcode-code-border: rgba(255, 255, 255, 0.08);
+  --pcode-kbd-bg: linear-gradient(180deg, #1d2230 0%, #141822 100%);
+  --pcode-kbd-border: rgba(255, 255, 255, 0.16);
+  --pcode-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  /* Buttons */
+  --pcode-btn-primary-bg: #2986eb;
+  --pcode-btn-primary-bg-hover: #3d95f5;
+  --pcode-btn-primary-fg: #ffffff;
+  --pcode-btn-primary-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 8px 24px -6px rgba(41, 134, 235, 0.52);
+  --pcode-btn-ghost-bg: rgba(255, 255, 255, 0.045);
+  --pcode-btn-ghost-bg-hover: rgba(255, 255, 255, 0.09);
+
+  /* Realistic macOS dark window elevation */
+  --pcode-window-border: rgba(255, 255, 255, 0.13);
+  --pcode-window-ring: rgba(255, 255, 255, 0.06);
+  --pcode-window-shadow:
+    0 0 0 1px var(--pcode-window-border),
+    0 2px 6px rgba(0, 0, 0, 0.45),
+    0 18px 46px -10px rgba(0, 0, 0, 0.68),
+    0 36px 84px -18px rgba(0, 0, 0, 0.58);
+  --pcode-window-shadow-compact:
+    0 0 0 1px var(--pcode-window-border),
+    0 2px 8px rgba(0, 0, 0, 0.42),
+    0 14px 36px -8px rgba(0, 0, 0, 0.62);
+
+  /* Card elevation & ambient glow */
+  --pcode-card-shadow:
+    inset 0 1px 0 var(--pcode-specular),
+    0 1px 2px rgba(0, 0, 0, 0.3);
+  --pcode-card-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 16px 38px -14px rgba(0, 0, 0, 0.65);
+  --pcode-hero-glow-a: rgba(196, 181, 253, 0.14);
+  --pcode-hero-glow-b: rgba(82, 168, 255, 0.13);
+  --pcode-hero-glow-c: rgba(136, 192, 208, 0.12);
+}
+
+/* --------------------------------------------------------------------------
+   2. Base Typography & Site Chrome (Header, Tabs, Sidebar, Footer)
+   -------------------------------------------------------------------------- */
+
+body {
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  text-rendering: optimizeLegibility;
+}
+
+/* Frosted macOS title-bar header */
+.md-header {
+  background-color: var(--md-default-bg-color--light);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  backdrop-filter: saturate(180%) blur(18px);
+  border-bottom: 1px solid var(--pcode-border);
+  box-shadow: none;
+}
+
+.md-header--shadow {
+  box-shadow: 0 1px 0 var(--pcode-border), 0 8px 24px -16px rgba(0, 0, 0, 0.18);
+}
+
+.md-header__button.md-logo {
+  padding: 0.2rem;
+  margin-right: 0.15rem;
+}
+
+.md-header__button.md-logo img {
+  height: 1.55rem;
+  width: 1.55rem;
+  object-fit: contain;
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.md-header__button.md-logo:hover img {
+  transform: scale(1.05);
+}
+
+/* Subtle specular silhouette so the black squircle reads crisply on obsidian */
+[data-md-color-scheme="slate"] .md-header__button.md-logo img,
+[data-md-color-scheme="slate"] .md-nav .md-logo img {
+  filter: drop-shadow(0 0 0.6px rgba(255, 255, 255, 0.28));
+}
+
+.md-header__title {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+/* Spotlight-inspired search trigger */
+.md-search__button {
+  background-color: var(--pcode-surface);
+  border: 1px solid var(--pcode-border);
+  border-radius: 8px;
+  color: var(--pcode-ink-secondary);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.md-search__button:hover {
+  background-color: var(--pcode-surface-hover);
+  border-color: var(--pcode-border-strong);
+  color: var(--pcode-ink);
+}
+
+/* Top navigation tabs */
+.md-tabs {
+  background-color: var(--md-default-bg-color);
+  box-shadow: inset 0 -1px 0 var(--pcode-border);
+}
+
+.md-tabs__link {
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--pcode-ink-secondary);
+  opacity: 1;
+  transition: color 140ms ease;
+}
+
+.md-tabs__link:hover,
+.md-tabs__link:focus {
+  color: var(--pcode-ink);
+}
+
+.md-tabs__item--active {
+  border-bottom: 2px solid var(--md-primary-fg-color);
+}
+
+.md-tabs__item--active .md-tabs__link {
+  color: var(--pcode-ink);
+  font-weight: 600;
+}
+
+/* Sidebar & TOC — calm macOS sidebar list style */
+.md-nav--primary .md-nav__link,
+.md-nav--secondary .md-nav__link {
+  border-radius: 6px;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.md-nav__link--active {
+  font-weight: 550;
+  color: var(--md-primary-fg-color);
+  background: var(--md-accent-fg-color--transparent);
+}
+
+.md-nav--lifted > .md-nav__list > .md-nav__item--active > .md-nav__link {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Footer */
+.md-footer {
+  border-top: 1px solid var(--pcode-border);
+  background-color: var(--md-footer-bg-color);
+}
+
+.md-footer-meta {
+  background-color: var(--md-footer-bg-color--dark);
+  border-top: 1px solid var(--pcode-border);
+}
+
+/* --------------------------------------------------------------------------
+   3. Documentation Typography, Code, Keycaps, Tables & Admonitions
+   -------------------------------------------------------------------------- */
+
+.md-typeset {
+  line-height: 1.72;
+  letter-spacing: -0.008em;
+}
+
+.md-typeset h1 {
+  font-weight: 700;
+  letter-spacing: -0.032em;
+  line-height: 1.2;
+  color: var(--pcode-ink);
+}
+
+.md-typeset h2 {
+  font-weight: 650;
+  letter-spacing: -0.024em;
+  line-height: 1.28;
+  color: var(--pcode-ink);
+}
+
+.md-typeset h3,
+.md-typeset h4 {
+  font-weight: 600;
+  letter-spacing: -0.016em;
+  color: var(--pcode-ink);
+}
+
+.md-typeset a {
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+.md-typeset a:hover {
+  color: var(--md-primary-fg-color--light);
+}
+
+/* Inline code pills */
+.md-typeset :not(pre) > code {
+  padding: 0.14em 0.42em;
+  font-size: 0.84em;
+  font-weight: 450;
+  background-color: var(--md-code-bg-color);
+  border: 1px solid var(--pcode-code-border);
+  border-radius: 5px;
+  color: var(--md-code-fg-color);
+}
+
+/* Code blocks */
+.md-typeset pre > code {
+  border-radius: 10px;
+  border: 1px solid var(--pcode-border);
+  font-size: 0.84em;
+  line-height: 1.62;
+  padding: 0.95em 1.2em;
+}
+
+.md-typeset .highlight {
+  position: relative;
+}
+
+/* Tactile macOS keyboard keycaps */
+.md-typeset kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.55em;
+  padding: 0.08em 0.44em;
+  margin: 0 0.06em;
+  font-family: var(--md-text-font-family);
+  font-size: 0.78em;
+  font-weight: 550;
+  line-height: 1.45;
+  vertical-align: 0.04em;
+  color: var(--pcode-ink);
+  background: var(--pcode-kbd-bg);
+  border: 1px solid var(--pcode-kbd-border);
+  border-radius: 5px;
+  box-shadow: var(--pcode-kbd-shadow);
+}
+
+/* Tables — clean full-width macOS list tables */
+.md-typeset__scrollwrap {
+  margin: 1.25em 0;
+}
+
+.md-typeset__table {
+  width: 100%;
+  padding: 0;
+  margin-bottom: 0;
+}
+
+.md-typeset table:not([class]) {
+  width: 100%;
+  font-size: 0.67rem;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--pcode-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: var(--pcode-bg);
+}
+
+.md-typeset table:not([class]) thead {
+  background-color: var(--pcode-surface);
+}
+
+.md-typeset table:not([class]) th {
+  font-weight: 600;
+  font-size: 0.62rem;
+  letter-spacing: 0.01em;
+  color: var(--pcode-ink-secondary);
+  border-bottom: 1px solid var(--pcode-border);
+  padding: 0.62rem 0.8rem;
+  background-color: var(--pcode-surface);
+}
+
+.md-typeset table:not([class]) td {
+  padding: 0.58rem 0.8rem;
+  border-top: 1px solid var(--pcode-border);
+  vertical-align: top;
+}
+
+.md-typeset table:not([class]) tbody tr:first-child td {
+  border-top: none;
+}
+
+.md-typeset table:not([class]) tbody tr {
+  transition: background-color 110ms ease;
+}
+
+.md-typeset table:not([class]) tbody tr:hover {
+  background-color: var(--md-typeset-table-color--light);
+}
+
+/* Admonitions & collapsible details — calm native callouts */
+.md-typeset .admonition,
+.md-typeset details {
+  border-radius: 10px;
+  border: 1px solid var(--pcode-border);
+  box-shadow: none;
+  padding: 0 0.85rem;
+}
+
+.md-typeset .admonition-title,
+.md-typeset summary {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.md-typeset .admonition.note,
+.md-typeset .admonition.info,
+.md-typeset details.note,
+.md-typeset details.info {
+  background-color: var(--pcode-blue-soft);
+  border-color: rgba(0, 102, 214, 0.22);
+}
+
+[data-md-color-scheme="slate"] .md-typeset .admonition.note,
+[data-md-color-scheme="slate"] .md-typeset .admonition.info,
+[data-md-color-scheme="slate"] .md-typeset details.note,
+[data-md-color-scheme="slate"] .md-typeset details.info {
+  border-color: rgba(82, 168, 255, 0.26);
+}
+
+.md-typeset .admonition.tip,
+.md-typeset .admonition.success,
+.md-typeset details.tip,
+.md-typeset details.success {
+  background-color: var(--pcode-emerald-soft);
+  border-color: rgba(23, 138, 80, 0.22);
+}
+
+.md-typeset .admonition.warning,
+.md-typeset .admonition.caution,
+.md-typeset details.warning,
+.md-typeset details.caution {
+  background-color: var(--pcode-amber-soft);
+  border-color: rgba(184, 110, 0, 0.24);
+}
+
+/* --------------------------------------------------------------------------
+   4. Light / Dark Image & Element Swapping (Site-Wide)
+   -------------------------------------------------------------------------- */
+
+/* Supports Zensical #only-light / #only-dark (including wrapped links)
+   AND explicit class hooks (.only-light / .only-dark / .img-light / .img-dark). */
+[data-md-color-scheme="default"] .only-dark,
+[data-md-color-scheme="default"] .img-dark,
+[data-md-color-scheme="default"] img[src$="#only-dark"],
+[data-md-color-scheme="default"] img[src$="#gh-dark-mode-only"],
+[data-md-color-scheme="default"] a:has(> img[src$="#only-dark"]),
+[data-md-color-scheme="default"] a:has(> img[src$="#gh-dark-mode-only"]) {
+  display: none !important;
+}
+
+[data-md-color-scheme="slate"] .only-light,
+[data-md-color-scheme="slate"] .img-light,
+[data-md-color-scheme="slate"] img[src$="#only-light"],
+[data-md-color-scheme="slate"] img[src$="#gh-light-mode-only"],
+[data-md-color-scheme="slate"] a:has(> img[src$="#only-light"]),
+[data-md-color-scheme="slate"] a:has(> img[src$="#gh-light-mode-only"]) {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+   5. macOS Window Framing for App Screenshots & Captions (Site-Wide)
+   -------------------------------------------------------------------------- */
+
+/* Pcode.app screenshots are raw window captures without the system corner
+   mask and shadow, so the docs restore a realistic macOS window frame.
+   Wrapped in :where() so component-specific image rules override cleanly. */
+:where(.md-typeset img[src*="screenshots/app/"]:not(.shot-plain)) {
+  display: block;
+  margin: 1.5em auto;
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+  border: none;
+  box-shadow: var(--pcode-window-shadow);
+}
+
+/* Compact close-up captures (menus, popovers, pickers, status strips) */
+.md-typeset img[src*="screenshots/app/"].shot-compact,
+.md-typeset .shot-compact img[src*="screenshots/app/"] {
+  max-width: min(560px, 100%);
+  border-radius: 10px;
+  box-shadow: var(--pcode-window-shadow-compact);
+}
+
+/* Medium-width captures (dialogs, sheets, settings tabs) */
+.md-typeset img[src*="screenshots/app/"].shot-medium,
+.md-typeset .shot-medium img[src*="screenshots/app/"] {
+  max-width: min(760px, 100%);
+  border-radius: 11px;
+}
+
+/* Escape hatch for unframed images */
+.md-typeset img.shot-plain {
+  box-shadow: none;
+  border: none;
+  border-radius: 0;
+}
+
+/* Terminal screenshots (tabs-light/dark.png & SVGs) get a lighter crisp frame */
+:where(.md-typeset img[src*="screenshots/"]:not([src*="screenshots/app/"]):not(.shot-plain)) {
+  display: block;
+  margin: 1.4em auto;
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px var(--pcode-border),
+    0 10px 28px -10px rgba(0, 0, 0, 0.22);
+}
+
+/* Captions: italicized paragraph immediately after a screenshot (works for
+   single images or light/dark image pairs in the same paragraph). */
+.md-typeset p:has(> img[src*="screenshots/"]) + p > em:only-child,
+.md-typeset p:has(> a > img[src*="screenshots/"]) + p > em:only-child {
+  display: block;
+  margin-top: -0.65em;
+  margin-bottom: 1.6em;
+  text-align: center;
+  font-size: 0.66rem;
+  line-height: 1.5;
+  color: var(--pcode-ink-muted);
+}
+
+/* Explicit figure + figcaption support */
+.md-typeset figure.pcode-figure {
+  margin: 1.6em auto;
+  text-align: center;
+}
+
+.md-typeset figure.pcode-figure img {
+  margin: 0 auto;
+}
+
+.md-typeset figure.pcode-figure figcaption {
+  margin-top: 0.75em;
+  font-size: 0.66rem;
+  line-height: 1.5;
+  color: var(--pcode-ink-muted);
+  font-style: italic;
+}
+
+/* --------------------------------------------------------------------------
+   6. Landing Page Layout Override (.pcode-landing)
+   -------------------------------------------------------------------------- */
+
+/* Pair with `hide: [navigation, toc]` in page frontmatter for a full-width
+   product canvas. Even without frontmatter, desktop sidebars collapse cleanly. */
+.md-main__inner:has(.pcode-landing) {
+  max-width: 1260px;
+  margin-top: 0;
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
+@media screen and (min-width: 76.25em) {
+  .md-main__inner:has(.pcode-landing) .md-sidebar--primary,
+  .md-main__inner:has(.pcode-landing) .md-sidebar--secondary {
+    display: none;
+  }
+}
+
+.md-content:has(.pcode-landing) {
+  max-width: 100%;
+}
+
+.md-content__inner:has(.pcode-landing) {
+  margin: 0;
+  padding-top: 0;
+  padding-bottom: 48px;
+}
+
+.md-content__inner:has(.pcode-landing)::before {
+  display: none;
+}
+
+.pcode-landing {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0 auto;
+  color: var(--pcode-ink);
+}
+
+/* Hide auto-generated ¶ permalink icons inside landing sections */
+.pcode-landing .headerlink {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+   7. Landing Components — Hero Section
+   -------------------------------------------------------------------------- */
+
+.pcode-hero {
+  position: relative;
+  text-align: center;
+  padding: 56px 0 36px;
+  isolation: isolate;
+}
+
+/* Soft, restrained ambient macOS aura behind hero */
+.pcode-hero::before {
+  content: "";
+  position: absolute;
+  inset: -48px -120px auto;
+  height: 520px;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(38% 58% at 32% 24%, var(--pcode-hero-glow-a), transparent 72%),
+    radial-gradient(40% 58% at 52% 18%, var(--pcode-hero-glow-b), transparent 74%),
+    radial-gradient(36% 54% at 70% 28%, var(--pcode-hero-glow-c), transparent 72%);
+  filter: blur(28px);
+}
+
+/* Eyebrow badge */
+.pcode-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 13px;
+  margin-bottom: 22px;
+  font-size: 12.5px;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  line-height: 1.3;
+  color: var(--pcode-ink-secondary);
+  background: var(--pcode-surface);
+  border: 1px solid var(--pcode-border);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 var(--pcode-specular);
+}
+
+.pcode-eyebrow__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--pcode-blue);
+  box-shadow: 0 0 0 3px var(--pcode-blue-soft);
+  flex-shrink: 0;
+}
+
+/* Hero display headline */
+.md-typeset .pcode-hero h1,
+.md-typeset .pcode-hero__title {
+  margin: 0 auto 20px;
+  max-width: 860px;
+  font-size: clamp(36px, 5.2vw, 62px);
+  font-weight: 720;
+  line-height: 1.07;
+  letter-spacing: -0.042em;
+  color: var(--pcode-ink);
+  text-wrap: balance;
+}
+
+/* Subtle brand gradient highlight for an optional <span> inside headings */
+.pcode-text-gradient {
+  background: linear-gradient(125deg, var(--pcode-blue) 0%, var(--pcode-lavender) 58%, var(--pcode-cyan) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Hero lead subtitle */
+.md-typeset .pcode-hero__lead {
+  margin: 0 auto 30px;
+  max-width: 650px;
+  font-size: clamp(16px, 1.8vw, 19.5px);
+  font-weight: 420;
+  line-height: 1.56;
+  letter-spacing: -0.014em;
+  color: var(--pcode-ink-secondary);
+  text-wrap: balance;
+}
+
+/* CTA button row */
+.pcode-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 0 auto 24px;
+}
+
+.pcode-cta-row--left {
+  justify-content: flex-start;
+}
+
+/* Support Markdown links inside <div class="pcode-cta-row" markdown> */
+.md-typeset .pcode-cta-row > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: inherit;
+  gap: 12px;
+  margin: 0;
+}
+
+.md-typeset .pcode-btn,
+.md-typeset .pcode-btn-primary,
+.md-typeset .pcode-btn-ghost,
+.md-typeset .pcode-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 22px;
+  font-size: 14.5px;
+  font-weight: 580;
+  letter-spacing: -0.012em;
+  line-height: 1;
+  text-decoration: none;
+  border-radius: 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease;
+}
+
+.md-typeset .pcode-btn-primary {
+  background: var(--pcode-btn-primary-bg);
+  color: var(--pcode-btn-primary-fg);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: var(--pcode-btn-primary-shadow);
+}
+
+.md-typeset .pcode-btn-primary:hover,
+.md-typeset .pcode-btn-primary:focus-visible {
+  background: var(--pcode-btn-primary-bg-hover);
+  color: var(--pcode-btn-primary-fg);
+  transform: translateY(-1px);
+}
+
+.md-typeset .pcode-btn-ghost,
+.md-typeset .pcode-btn-secondary {
+  background: var(--pcode-btn-ghost-bg);
+  color: var(--pcode-ink);
+  border: 1px solid var(--pcode-border-strong);
+  box-shadow: inset 0 1px 0 var(--pcode-specular);
+}
+
+.md-typeset .pcode-btn-ghost:hover,
+.md-typeset .pcode-btn-ghost:focus-visible,
+.md-typeset .pcode-btn-secondary:hover,
+.md-typeset .pcode-btn-secondary:focus-visible {
+  background: var(--pcode-btn-ghost-bg-hover);
+  border-color: var(--pcode-border-hover);
+  color: var(--pcode-ink);
+  transform: translateY(-1px);
+}
+
+/* Copyable Homebrew install pill — works with a fenced ```sh``` block
+   (automatically inheriting Zensical's native one-click copy button)
+   or a plain <code> element. */
+.pcode-install-bar {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto 12px;
+  border-radius: 11px;
+  background: var(--pcode-surface);
+  border: 1px solid var(--pcode-border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--pcode-specular),
+    0 4px 16px -8px rgba(0, 0, 0, 0.14);
+  overflow: hidden;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.pcode-install-bar:hover {
+  border-color: var(--pcode-border-hover);
+}
+
+.md-typeset .pcode-install-bar .highlight {
+  margin: 0;
+  background: transparent;
+}
+
+.md-typeset .pcode-install-bar pre {
+  margin: 0;
+  background: transparent;
+}
+
+.md-typeset .pcode-install-bar pre > code {
+  display: block;
+  margin: 0;
+  padding: 12px 50px 12px 18px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow-x: auto;
+  color: var(--pcode-ink);
+}
+
+.md-typeset .pcode-install-bar pre > code::before {
+  content: "$ ";
+  color: var(--pcode-ink-muted);
+  user-select: none;
+}
+
+.md-typeset .pcode-install-bar .md-code__nav {
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  background: transparent;
+  padding: 4px;
+}
+
+.md-typeset .pcode-install-bar .md-code__button {
+  color: var(--pcode-ink-secondary);
+}
+
+.md-typeset .pcode-install-bar .md-code__button:hover {
+  color: var(--pcode-blue);
+}
+
+/* Fallback if plain inline <code> is used inside .pcode-install-bar */
+.md-typeset .pcode-install-bar > p {
+  margin: 0;
+}
+
+.md-typeset .pcode-install-bar > code,
+.md-typeset .pcode-install-bar > p > code {
+  display: inline-block;
+  padding: 11px 18px;
+  font-size: 13.5px;
+  background: transparent;
+  border: none;
+  color: var(--pcode-ink);
+}
+
+.md-typeset .pcode-install-hint {
+  margin: 0 auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--pcode-ink-muted);
+}
+
+.md-typeset .pcode-install-hint code {
+  font-size: 12px;
+  padding: 1px 6px;
+}
+
+/* Dramatic hero screenshot showcase */
+.pcode-hero-shot {
+  position: relative;
+  max-width: 1160px;
+  margin: 44px auto 0;
+  isolation: isolate;
+}
+
+/* Soft helix dual-glow halo behind the app window */
+.pcode-hero-shot::before {
+  content: "";
+  position: absolute;
+  inset: -14px 4% -20px;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 28px;
+  background:
+    radial-gradient(50% 60% at 24% 35%, var(--pcode-hero-glow-a), transparent 72%),
+    radial-gradient(50% 60% at 76% 35%, var(--pcode-hero-glow-c), transparent 72%),
+    radial-gradient(60% 50% at 50% 80%, var(--pcode-hero-glow-b), transparent 75%);
+  filter: blur(34px);
+}
+
+.md-typeset .pcode-hero-shot p {
+  margin: 0;
+}
+
+.md-typeset .pcode-hero-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 14px;
+  border: none;
+  box-shadow: var(--pcode-window-shadow);
+}
+
+.md-typeset .pcode-hero-shot__caption {
+  margin-top: 16px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--pcode-ink-muted);
+}
+
+/* --------------------------------------------------------------------------
+   8. Landing Components — Provider / Capability Pill Strip & Meta Bar
+   -------------------------------------------------------------------------- */
+
+.pcode-strip {
+  padding: 32px 0 12px;
+  text-align: center;
+}
+
+.md-typeset .pcode-strip__label {
+  margin: 0 0 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pcode-ink-muted);
+}
+
+.pcode-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.pcode-pill-row--left {
+  justify-content: flex-start;
+}
+
+.md-typeset .pcode-pill,
+.pcode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  font-size: 13px;
+  font-weight: 520;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  color: var(--pcode-ink-secondary);
+  background: var(--pcode-surface);
+  border: 1px solid var(--pcode-border);
+  border-radius: 999px;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.md-typeset a.pcode-pill:hover,
+a.pcode-pill:hover {
+  border-color: var(--pcode-border-hover);
+  background: var(--pcode-surface-hover);
+  color: var(--pcode-ink);
+  text-decoration: none;
+}
+
+.pcode-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--pcode-ink-muted);
+  flex-shrink: 0;
+}
+
+.pcode-pill--blue .pcode-pill__dot {
+  background: var(--pcode-blue);
+}
+
+.pcode-pill--lavender .pcode-pill__dot {
+  background: var(--pcode-lavender);
+}
+
+.pcode-pill--cyan .pcode-pill__dot {
+  background: var(--pcode-cyan);
+}
+
+.pcode-pill--emerald .pcode-pill__dot {
+  background: var(--pcode-emerald);
+}
+
+.pcode-pill--amber .pcode-pill__dot {
+  background: var(--pcode-amber);
+}
+
+/* Spec / highlight bar (3 or 4 understated columns) */
+.pcode-meta-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 1px;
+  margin: 36px 0 0;
+  background: var(--pcode-border);
+  border: 1px solid var(--pcode-border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.pcode-meta-item {
+  background: var(--pcode-surface);
+  padding: 18px 20px;
+  text-align: left;
+}
+
+.md-typeset .pcode-meta-item__value {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--pcode-ink);
+}
+
+.md-typeset .pcode-meta-item__label {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--pcode-ink-secondary);
+}
+
+/* --------------------------------------------------------------------------
+   9. Landing Components — Sections & Headings
+   -------------------------------------------------------------------------- */
+
+.pcode-section {
+  padding: 72px 0;
+}
+
+.pcode-section--compact {
+  padding: 48px 0;
+}
+
+.pcode-section--bordered {
+  border-top: 1px solid var(--pcode-border);
+}
+
+.pcode-section__header {
+  max-width: 700px;
+  margin: 0 auto 44px;
+  text-align: center;
+}
+
+.pcode-section__header--left {
+  margin-left: 0;
+  margin-right: auto;
+  text-align: left;
+}
+
+.md-typeset .pcode-section__eyebrow {
+  display: inline-block;
+  margin: 0 0 12px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--pcode-blue);
+}
+
+.md-typeset .pcode-section__title,
+.md-typeset .pcode-section__header h2 {
+  margin: 0 0 14px;
+  font-size: clamp(26px, 3.4vw, 38px);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.032em;
+  color: var(--pcode-ink);
+  text-wrap: balance;
+}
+
+.md-typeset .pcode-section__lead {
+  margin: 0;
+  font-size: 16.5px;
+  line-height: 1.6;
+  letter-spacing: -0.01em;
+  color: var(--pcode-ink-secondary);
+}
+
+/* --------------------------------------------------------------------------
+   10. Landing Components — Bento / Feature Card Grid
+   -------------------------------------------------------------------------- */
+
+.pcode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.pcode-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.pcode-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pcode-grid--4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pcode-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 24px 22px;
+  background: var(--pcode-surface);
+  border: 1px solid var(--pcode-border);
+  border-radius: 16px;
+  box-shadow: var(--pcode-card-shadow);
+  text-decoration: none;
+  color: inherit;
+  transition:
+    transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.md-typeset a.pcode-card,
+.md-typeset a.pcode-card:hover {
+  color: inherit;
+  text-decoration: none;
+}
+
+.pcode-card:hover {
+  border-color: var(--pcode-border-hover);
+  box-shadow: var(--pcode-card-shadow-hover);
+  transform: translateY(-2px);
+}
+
+.pcode-card--wide {
+  grid-column: span 2;
+}
+
+.pcode-card--accent {
+  background:
+    radial-gradient(120% 100% at 0% 0%, var(--pcode-blue-soft), transparent 58%),
+    var(--pcode-surface);
+}
+
+.md-typeset .pcode-card__eyebrow {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--pcode-blue);
+}
+
+.pcode-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  font-size: 16px;
+  color: var(--pcode-blue);
+  background: var(--pcode-blue-soft);
+  border: 1px solid var(--pcode-border);
+}
+
+.md-typeset .pcode-card h3,
+.md-typeset .pcode-card__title {
+  margin: 0 0 8px;
+  font-size: 17.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: var(--pcode-ink);
+}
+
+.md-typeset .pcode-card p,
+.md-typeset .pcode-card__body {
+  margin: 0 0 12px;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--pcode-ink-secondary);
+}
+
+.md-typeset .pcode-card p:last-child,
+.md-typeset .pcode-card__body:last-child {
+  margin-bottom: 0;
+}
+
+.pcode-card__media {
+  margin-top: 16px;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.md-typeset .pcode-card__media p {
+  margin: 0;
+}
+
+.md-typeset .pcode-card__media img {
+  margin: 0;
+  width: 100%;
+  border-radius: 10px;
+  box-shadow: var(--pcode-window-shadow-compact);
+}
+
+.md-typeset .pcode-card__link,
+.md-typeset .pcode-card > p:has(> .pcode-card__link) {
+  margin-top: auto;
+  margin-bottom: 0;
+  padding-top: 12px;
+  font-size: 13.5px;
+  font-weight: 560;
+  color: var(--pcode-blue);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.md-typeset .pcode-card__link > p {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+.md-typeset .pcode-card > p:has(> .pcode-card__link) .pcode-card__link {
+  padding-top: 0;
+  margin-top: 0;
+}
+
+.md-typeset .pcode-card__link a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.md-typeset .pcode-card__link:hover,
+.md-typeset .pcode-card__link a:hover {
+  text-decoration: underline;
+}
+
+/* --------------------------------------------------------------------------
+   11. Landing Components — Feature Showcase Split Rows
+   -------------------------------------------------------------------------- */
+
+.pcode-feature-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.22fr);
+  align-items: center;
+  gap: 48px;
+  padding: 56px 0;
+  border-top: 1px solid var(--pcode-border);
+}
+
+.pcode-feature-row:first-child {
+  border-top: none;
+  padding-top: 24px;
+}
+
+.pcode-feature-row--reverse {
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 0.88fr);
+}
+
+.pcode-feature-row--reverse .pcode-feature-row__text {
+  order: 2;
+}
+
+.pcode-feature-row--reverse .pcode-feature-row__media {
+  order: 1;
+}
+
+.pcode-feature-row__text {
+  min-width: 0;
+}
+
+.md-typeset .pcode-feature-row__kicker {
+  display: inline-block;
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--pcode-blue);
+}
+
+.md-typeset .pcode-feature-row__text p:has(> .pcode-feature-row__kicker) {
+  margin: 0 0 10px;
+  line-height: 1.2;
+}
+
+.md-typeset .pcode-feature-row__text p:has(> .pcode-feature-row__kicker) .pcode-feature-row__kicker {
+  margin: 0;
+}
+
+.md-typeset .pcode-feature-row__text p:has(> .pcode-feature-row__link) {
+  margin: 4px 0 0;
+}
+
+.md-typeset .pcode-feature-row__text h2,
+.md-typeset .pcode-feature-row__text h3 {
+  margin: 0 0 14px;
+  font-size: clamp(23px, 2.7vw, 31px);
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.028em;
+  color: var(--pcode-ink);
+  text-wrap: balance;
+}
+
+.md-typeset .pcode-feature-row__text p {
+  margin: 0 0 16px;
+  font-size: 15.5px;
+  line-height: 1.65;
+  color: var(--pcode-ink-secondary);
+}
+
+.md-typeset .pcode-feature-row__text ul {
+  margin: 0 0 18px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.md-typeset .pcode-feature-row__text li {
+  position: relative;
+  margin: 0 0 9px;
+  padding-left: 20px;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--pcode-ink-secondary);
+}
+
+.md-typeset .pcode-feature-row__text li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--pcode-blue);
+  opacity: 0.85;
+}
+
+.md-typeset .pcode-feature-row__text li strong {
+  color: var(--pcode-ink);
+  font-weight: 600;
+}
+
+.md-typeset .pcode-feature-row__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 14.5px;
+  font-weight: 580;
+  color: var(--pcode-blue);
+  text-decoration: none;
+}
+
+.md-typeset .pcode-feature-row__link:hover {
+  text-decoration: underline;
+}
+
+.pcode-feature-row__media {
+  min-width: 0;
+}
+
+.md-typeset .pcode-feature-row__media p {
+  margin: 0;
+}
+
+.md-typeset .pcode-feature-row__media img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 12px;
+  box-shadow: var(--pcode-window-shadow);
+}
+
+.md-typeset .pcode-feature-row__media img.shot-compact {
+  width: auto;
+  max-width: 100%;
+  max-height: 540px;
+}
+
+.md-typeset .pcode-feature-row__caption {
+  margin-top: 12px;
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--pcode-ink-muted);
+}
+
+/* --------------------------------------------------------------------------
+   12. Landing Components — Compact Docs Directory & Closing CTA Band
+   -------------------------------------------------------------------------- */
+
+.pcode-link-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pcode-link-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.md-typeset .pcode-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 16px 18px;
+  background: var(--pcode-surface);
+  border: 1px solid var(--pcode-border);
+  border-radius: 12px;
+  text-decoration: none;
+  color: inherit;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    transform 140ms ease;
+}
+
+.md-typeset .pcode-link-card:hover {
+  border-color: var(--pcode-border-hover);
+  background: var(--pcode-surface-hover);
+  color: inherit;
+  transform: translateY(-1px);
+}
+
+.md-typeset .pcode-link-card:hover .pcode-link-card__title {
+  color: var(--pcode-blue);
+}
+
+.md-typeset .pcode-link-card__title {
+  font-size: 14.5px;
+  font-weight: 620;
+  color: var(--pcode-ink);
+}
+
+.md-typeset .pcode-link-card__desc {
+  font-size: 13px;
+  line-height: 1.48;
+  color: var(--pcode-ink-secondary);
+}
+
+/* Closing CTA band */
+.pcode-cta-band {
+  position: relative;
+  margin: 56px 0 16px;
+  padding: 52px 32px;
+  text-align: center;
+  border-radius: 20px;
+  background:
+    radial-gradient(65% 110% at 20% 0%, var(--pcode-hero-glow-a), transparent 65%),
+    radial-gradient(65% 110% at 80% 0%, var(--pcode-hero-glow-c), transparent 65%),
+    var(--pcode-surface);
+  border: 1px solid var(--pcode-border-strong);
+  box-shadow: var(--pcode-card-shadow);
+  overflow: hidden;
+}
+
+.md-typeset .pcode-cta-band h2 {
+  margin: 0 auto 12px;
+  max-width: 640px;
+  font-size: clamp(24px, 3vw, 34px);
+  font-weight: 700;
+  line-height: 1.16;
+  letter-spacing: -0.03em;
+  color: var(--pcode-ink);
+  text-wrap: balance;
+}
+
+.md-typeset .pcode-cta-band > p {
+  margin: 0 auto 24px;
+  max-width: 560px;
+  font-size: 15.5px;
+  line-height: 1.6;
+  color: var(--pcode-ink-secondary);
+}
+
+.md-typeset .pcode-cta-band .pcode-cta-row:last-child {
+  margin-bottom: 0;
+}
+
+.md-typeset .pcode-cta-band .pcode-install-hint {
+  margin-top: 10px;
+  margin-bottom: 0;
+  font-size: 12.5px;
+  color: var(--pcode-ink-muted);
+}
+
+/* --------------------------------------------------------------------------
+   13. Responsive Breakpoints & Reduced Motion
+   -------------------------------------------------------------------------- */
+
+@media screen and (max-width: 960px) {
+  .pcode-grid,
+  .pcode-grid--3,
+  .pcode-grid--4,
+  .pcode-link-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pcode-feature-row,
+  .pcode-feature-row--reverse {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    padding: 40px 0;
+  }
+
+  /* Always put text above screenshot on stacked mobile/tablet layouts */
+  .pcode-feature-row--reverse .pcode-feature-row__text {
+    order: 1;
+  }
+
+  .pcode-feature-row--reverse .pcode-feature-row__media {
+    order: 2;
+  }
+}
+
+@media screen and (max-width: 640px) {
+  .md-main__inner:has(.pcode-landing) {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .pcode-hero {
+    padding: 36px 0 24px;
+  }
+
+  .pcode-section {
+    padding: 48px 0;
+  }
+
+  .pcode-grid,
+  .pcode-grid--2,
+  .pcode-grid--3,
+  .pcode-grid--4,
+  .pcode-link-grid,
+  .pcode-link-grid--2 {
+    grid-template-columns: 1fr;
+  }
+
+  .pcode-card--wide {
+    grid-column: span 1;
+  }
+
+  .pcode-cta-band {
+    padding: 36px 20px;
+    border-radius: 16px;
+  }
+
+  .pcode-install-bar {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pcode-card,
+  .pcode-link-card,
+  .pcode-btn,
+  .pcode-btn-primary,
+  .pcode-btn-ghost,
+  .pcode-btn-secondary,
+  .md-header__button.md-logo img {
+    transition: none;
+  }
+
+  .pcode-card:hover,
+  .pcode-link-card:hover,
+  .pcode-btn-primary:hover,
+  .pcode-btn-ghost:hover,
+  .pcode-btn-secondary:hover,
+  .md-header__button.md-logo:hover img {
+    transform: none;
+  }
+}

@@ -1,6 +1,6 @@
 # Conversation tree navigation
 
-`/tree` lets you go back to any earlier point in the conversation and continue
+`/tree` (or `⌥⌘3` in [Pcode.app](app/transcript.md)) lets you go back to any earlier point in the conversation and continue
 from there, keeping every branch. It opens a browser of the current conversation;
 forking works while the agent is idle. This follows the user/assistant selection model of
 [pi-coding-agent's session tree](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md).

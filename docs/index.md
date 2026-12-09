@@ -1,286 +1,337 @@
-# pcode
+---
+hide:
+  - navigation
+  - toc
+---
 
-**A terminal-native coding agent built to run many agents in parallel—without the chaos.**
+<div class="pcode-landing" markdown>
 
-Use your existing Claude, Antigravity, or ChatGPT subscriptions (through their
-official SDKs and CLIs) or 25+ API providers that
-[Pydantic AI](https://ai.pydantic.dev/) supports. Every session can run in its
-own git worktree, slow commands wake the agent when they finish, conversations
-can be rewound and forked (in the style of
-[pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md)),
-and every tool call and diff stays inspectable in normal terminal scrollback.
+<section class="pcode-hero" markdown>
 
+<div class="pcode-eyebrow"><span class="pcode-eyebrow__dot"></span>Native macOS app · Apple Silicon &amp; Terminal</div>
+
+# Run many coding agents.<br><span class="pcode-text-gradient">Without the chaos.</span>
+
+<p class="pcode-hero__lead">A native macOS app built with Swift, AppKit, and Ghostty (plus a full terminal UI) for running Claude, Antigravity, and ChatGPT agents in parallel, with smooth native rendering, live diffs, and total observability.</p>
+
+<div class="pcode-cta-row" markdown>
+[Get started](getting-started.md){ .pcode-btn-primary }
+[Tour Pcode.app](app/index.md){ .pcode-btn-ghost }
+</div>
+
+<div class="pcode-install-bar" markdown>
 ```sh
-brew install aweis89/tap/pcode         # or: uv tool install --python 3.15 'pcode[claude]'
-brew install --cask aweis89/tap/pcode  # Apple Silicon: also Pcode.app, the native macOS app
-pcode -m claude:claude-sonnet-5         # Claude subscription (/login claude)
-pcode -m antigravity:gemini-4-neon      # Antigravity subscription (/login antigravity)
-pcode -m openai-codex:gpt-5.6-luna      # ChatGPT subscription (/login openai-codex)
+brew install --cask aweis89/tap/pcode
 ```
+</div>
 
-![Five pcode sessions in terminal tabs with task titles, progress bars, inline diffs, live thinking, a nested sub-agent review tree, and a background job](assets/screenshots/tabs-light.png#only-light)
-![Five pcode sessions in terminal tabs with task titles, progress bars, inline diffs, live thinking, a nested sub-agent review tree, and a background job](assets/screenshots/tabs-dark.png#only-dark)
+<p class="pcode-install-hint">Apple Silicon · macOS 15+ · CLI also runs on macOS and Linux via <code>brew install aweis89/tap/pcode</code></p>
 
-!!! warning "Live mode edits files and runs commands"
-    There is no approval prompt: the agent edits files and runs shell commands
-    with your permissions. Turn on the opt-in OS-level sandbox (macOS Seatbelt /
-    Linux `bwrap`) anytime with `/extensions on sandbox`, and read
-    [tool permissions](tools.md#tool-permissions) before pointing it at anything
-    you care about.
+<div class="pcode-hero-shot" markdown>
+![Pcode.app workspace on acme-api showing sidebar, native transcript, composer, live Files diff, and title-bar usage meters](assets/screenshots/app/hero-light.png#only-light)
+![Pcode.app workspace on acme-api showing sidebar, native transcript, composer, live Files diff, and title-bar usage meters](assets/screenshots/app/hero-dark.png#only-dark)
+</div>
+<p class="pcode-hero-shot__caption">One native window: projects and unread sessions on the left, natively rendered transcript and composer in the middle, live diffs on the right, and subscription usage meters in the title bar.</p>
 
-## It's just your terminal
+</section>
 
-There's no full-screen app. The model's replies, diffs and command output are
-written into your terminal's normal scrollback, so everything you already use
-keeps working: scroll with your mouse or tmux copy mode, search with your
-terminal's find, select and copy text. Only the editor and the live activity
-panel sit at the bottom and redraw, with soft shaded frames
-(`frame_style shaded` by default) and automatic light/dark themes.
+<section class="pcode-strip">
+  <p class="pcode-strip__label">Your subscriptions, native speed</p>
+  <div class="pcode-pill-row">
+    <a class="pcode-pill pcode-pill--lavender" href="providers/"><span class="pcode-pill__dot"></span>Claude</a>
+    <a class="pcode-pill pcode-pill--cyan" href="providers/"><span class="pcode-pill__dot"></span>Antigravity</a>
+    <a class="pcode-pill pcode-pill--blue" href="providers/"><span class="pcode-pill__dot"></span>ChatGPT / Codex</a>
+    <a class="pcode-pill pcode-pill--emerald" href="providers/"><span class="pcode-pill__dot"></span>25+ API providers</a>
+    <a class="pcode-pill" href="app/transcript/"><span class="pcode-pill__dot"></span>Native Swift &amp; AppKit</a>
+    <a class="pcode-pill" href="app/"><span class="pcode-pill__dot"></span>Ghostty core</a>
+  </div>
+</section>
 
-## Scrollback you can change after the fact
+<div class="pcode-meta-row">
+  <div class="pcode-meta-item">
+    <p class="pcode-meta-item__value">Native Swift + AppKit</p>
+    <p class="pcode-meta-item__label">No Electron or web view for your conversation. Smooth text reveal, native typography, and scrolling that never jumps upward.</p>
+  </div>
+  <div class="pcode-meta-item">
+    <p class="pcode-meta-item__value">Official SDKs &amp; CLIs</p>
+    <p class="pcode-meta-item__label">Sign in with personal Claude, Antigravity, and ChatGPT plans through each provider's own SDK or CLI, or use any API key.</p>
+  </div>
+  <div class="pcode-meta-item">
+    <p class="pcode-meta-item__value">Total observability</p>
+    <p class="pcode-meta-item__label">Watch live diffs, every sub-agent stream, every shell command, and full outputs right beside your conversation.</p>
+  </div>
+  <div class="pcode-meta-item">
+    <p class="pcode-meta-item__value">Worktree isolation</p>
+    <p class="pcode-meta-item__label">Give every session its own git worktree and branch so five parallel agents on one repository never overwrite each other.</p>
+  </div>
+</div>
 
-Most terminal agents either print everything forever or hide it behind a UI.
-pcode keeps the whole transcript and re-renders your scrollback whenever you
-change what you want to see.
+<section class="pcode-section pcode-section--bordered" markdown>
 
-Watch every command and its output while a turn runs, then collapse the lot to
-one-line summaries once you only care about the result. Or the other way round:
-work with a quiet transcript and bring the details back when something looks
-off. Every toggle rewrites the history already on screen, not just what comes
-next.
+<div class="pcode-feature-row" markdown>
+<div class="pcode-feature-row__text" markdown>
+<span class="pcode-feature-row__kicker">Cross-provider subscriptions</span>
 
-| Toggle | What it does |
-| --- | --- |
-| Ctrl+G, `/show-commands` | Show running commands' output in the activity panel, also mirror it into scrollback, or hide it |
-| Ctrl+Z, `/show-edits` | Show or hide the diff of every file edit |
-| Ctrl+T, `/show-thinking` | Show the model's reasoning in the activity panel, in scrollback, or not at all |
-| Ctrl+], `/group-tools` | Fold each run of tool calls into one line (on by default): `✓ 15 ✗ 1 tools · Edit file ✓ 10 · Run shell ✓ 5 ✗ 1` |
-| Ctrl+O, `/show-activity` | Show or hide the activity panel: thinking, tool calls and tasks |
+## Use the plans you already pay for
 
-Resizing the terminal re-renders at the new width too, so a narrowed pane
-doesn't leave half-wrapped wreckage behind. Replay never reruns a tool. See
-[scrollback and transparency](guide/scrollback.md).
+Mix Claude, Antigravity (Gemini), and ChatGPT (Codex) inside one window and even inside one turn, alongside 25+ API and local providers. Every subscription connects through the provider's official integration: Anthropic's Claude Agent SDK and Claude Code login, Google's unmodified `agy acp` CLI, and Codex OAuth, with API keys scrubbed so requests bill the subscription you picked.
 
-## Nothing hidden: `/tools`
+Live meters in the title bar track your **Claude**, **Codex**, and **AGY** session and weekly limits side by side. Press <kbd>⇧</kbd><kbd>⌘</kbd><kbd>U</kbd> to open Plan Usage with even-pace ticks and reset countdowns, and press <kbd>⌘</kbd><kbd>L</kbd> to switch models mid-conversation.
 
-`/tools` opens every tool call the agent has made in this conversation, newest
-first, including while a turn is still running: the exact command, its
-arguments, how long it took, and the full output it returned. Filter to
-failures with Ctrl+X (`/tools failed`) or edits (`/tools edits`), search by
-name or command, and copy a command (Ctrl+Y) or its output (Ctrl+O) to run or
-paste yourself. It survives resume, so you can audit what happened in a session
-from last week. See
-[scrollback and transparency](guide/scrollback.md#every-command-nothing-hidden-tools).
+[Settings, profiles and usage →](app/settings.md){ .pcode-feature-row__link }
+</div>
+<div class="pcode-feature-row__media" markdown>
+![Title-bar usage meters and Plan Usage panel showing Claude Code, Codex, and Antigravity limits](assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
+![Title-bar usage meters and Plan Usage panel showing Claude Code, Codex, and Antigravity limits](assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
+</div>
+</div>
 
-![The /tools inspector: every call on the left, the selected command and its full output on the right](assets/screenshots/tools.svg)
+<div class="pcode-feature-row pcode-feature-row--reverse" markdown>
+<div class="pcode-feature-row__text" markdown>
+<span class="pcode-feature-row__kicker">Dynamic sub-agents &amp; total observability</span>
 
-## Review changes and leave notes: `/diffs`
+## Delegate across providers, see every command
 
-`/diffs` opens the session's git diff in one scrollable view, filtered to what
-changed since your last review checkpoint (`Since review`, marked with Ctrl+A),
-all uncommitted changes, or the whole branch. Press Ctrl+N on any line to leave
-an inline review note—when you close `/diffs`, the file path, line number, diff
-context, and your notes are injected straight back into your prompt for the
-agent to address. See
-[scrollback and transparency](guide/scrollback.md#review-the-changes-diffs).
+Ask a Claude session in plain English to delegate a review to Gemini Neon or a test sweep to Codex Sol, optionally in isolated worktrees. Workers can even nest up to three levels deep.
 
-## Rewind and fork with `/tree`
+Nothing runs in a black box. Open the **Activity** tab (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>2</kbd>) to watch the session's plan, every worker's live tool calls and report, and every shell command or background job with its full output. Answer a worker's question, steer it directly, or kill a stuck job without leaving the window.
 
-Every conversation is a tree, not a line. `/tree` shows it with the full branch
-beside it; pick any earlier prompt to edit it and go a different way, or pick an
-answer to jump back to that point. The branch you left stays there to return
-to. It's inspired by [pi's session tree](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md),
-which is the best idea in that agent.
+[Working with many agents →](app/agents.md){ .pcode-feature-row__link }
+</div>
+<div class="pcode-feature-row__media" markdown>
+![Inspector Activity tab showing Plan progress, gemini-4-neon and gpt-6.2-sol sub-agents, and shell commands](assets/screenshots/app/activity-overview-light.png#only-light)
+![Inspector Activity tab showing Plan progress, gemini-4-neon and gpt-6.2-sol sub-agents, and shell commands](assets/screenshots/app/activity-overview-dark.png#only-dark)
+</div>
+</div>
 
-![/tree after editing an earlier prompt: two branches from the same answer, with the active branch in full on the right](assets/screenshots/tree.svg)
+<div class="pcode-feature-row" markdown>
+<div class="pcode-feature-row__text" markdown>
+<span class="pcode-feature-row__kicker">Live diffs &amp; native editor</span>
 
-See [conversation tree navigation](conversation-tree.md).
+## Review edits as the agent writes them
 
-## A shell built for long-running work
+The **Files** tab (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>1</kbd>) streams session changes live as the agent edits files, with unified or side-by-side diffs, branch comparison, and word-level highlights.
 
-The agent's shell treats slow commands as normal. A command the model chose to
-wait on that runs past its timeout isn't killed: it turns into a background job
-with an id, and the model gets the handle back and keeps working. Jobs can wait
-for a readiness line (`listening on`) instead of exit, and their exits are
-delivered to the model rather than polled for. If the model has finished its
-turn, a job finishing wakes it up to act on the result.
+Switch to **Source** to edit files directly in the built-in editor with syntax highlighting and [language servers](language-servers.md) for jump to definition and completions. Select any lines in a diff or source file and press <kbd>⌘</kbd><kbd>L</kbd> to drop an exact `@path:Lstart-Lend` reference straight into your prompt.
 
-That makes jobs a good fit for terminal-heavy work: watching a CI run and
-fixing what fails, starting a dev server and testing against it, or running a
-slow suite while editing something else. `/jobs` lists what's running and shows
-each log; jobs even survive pcode restarting and are picked up by the next
-session. See [a shell for long-running work](guide/shell.md).
+[Files and changes →](app/files.md){ .pcode-feature-row__link }
+</div>
+<div class="pcode-feature-row__media" markdown>
+![Inspector Files tab showing live unified diffs for acme/orders.py and tests/test_orders.py](assets/screenshots/app/inspector-files-diff-light.png#only-light)
+![Inspector Files tab showing live unified diffs for acme/orders.py and tests/test_orders.py](assets/screenshots/app/inspector-files-diff-dark.png#only-dark)
+</div>
+</div>
 
-![The footer below the editor shows 1 job while CI runs and the conversation carries on](assets/screenshots/jobs.svg)
+<div class="pcode-feature-row pcode-feature-row--reverse" markdown>
+<div class="pcode-feature-row__text" markdown>
+<span class="pcode-feature-row__kicker">Coordinator per project or across all</span>
 
-## Your subscriptions, the ToS-compliant way
+## Let Conductor triage your fleet
 
-pcode follows provider terms of service rather than scraping or hijacking
-consumer auth, while letting you mix subscriptions and API models in one
-harness:
+Press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>K</kbd> to open **Conductor**, or open it scoped directly to one repository from the sidebar. Conductor inspects, side-queries, steers, and starts your other sessions.
 
-- **Claude (`claude:`):** Runs through Anthropic's official
-  [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) and the
-  unmodified Claude Code login (`/login claude`). Sign-in happens in
-  Anthropic's flow, Claude Code holds and refreshes the tokens, and pcode never
-  sees them—scrubbing API and cloud env vars so requests strictly bill your
-  subscription.
-- **Antigravity (`antigravity:`):** Runs Google's official `agy acp` CLI
-  unmodified over the Agent Client Protocol (ACP), with pcode's tools (workers,
-  `/browser`, conductor, session recall, `/advisor`) bridged over MCP and API
-  keys scrubbed. Sign in with `/login antigravity`.
-- **ChatGPT (`openai-codex:`):** PKCE OAuth via `/login openai-codex` (or
-  read-only fallback to Codex CLI).
-- **25+ API, cloud, and local providers:** Anthropic, OpenAI, Google/Gemini,
-  Vertex, Bedrock, Groq, xAI, DeepSeek, OpenRouter, Ollama, vLLM, and anything
-  else Pydantic AI supports.
+Click **Summarize Inbox** when several runs finish at once: Conductor checks every waiting, running, or unread session in scope and sorts them into what needs your input, what is still working, and what is ready to mark done. Ordinary sessions can also talk to each other across hosts.
 
-Switch models or reasoning effort mid-conversation with Ctrl+L and `/effort`,
-or pair a fast model with a frontier second opinion via
-[`/advisor`](providers.md#advisor). See [providers and models](providers.md).
+[Conductor →](app/conductor.md){ .pcode-feature-row__link }
+</div>
+<div class="pcode-feature-row__media" markdown>
+![Docked Conductor scoped to acme-api displaying a three-group Summarize Inbox report](assets/screenshots/app/conductor-summarize-inbox-light.png#only-light)
+![Docked Conductor scoped to acme-api displaying a three-group Summarize Inbox report](assets/screenshots/app/conductor-summarize-inbox-dark.png#only-dark)
+</div>
+</div>
 
-## Side threads while it works: `/side` (`/btw`)
+<div class="pcode-feature-row" markdown>
+<div class="pcode-feature-row__text" markdown>
+<span class="pcode-feature-row__kicker">Unread, Inbox &amp; Peek</span>
 
-`/side why did you pick a recursive descent parser?` (alias `/btw`) opens a
-side thread beside the main turn without interrupting it. It runs in parallel
-against the current context, supports follow-ups, second-opinion back-and-forth
-with the main session, and conductor control over other sessions, and stays
-out of the main history unless you send a message over or merge it in. See
-[side threads](side-questions.md).
+## Always know what is waiting on you
 
-## Sessions that outlive the terminal
+Group the sidebar by status so sessions needing your attention stay at the top, active runs sit underneath with live spinners, and idle conversations drop below the **IDLE** divider. Filter to **Unread**, jump through waiting sessions with <kbd>⌃</kbd><kbd>⌘</kbd><kbd>U</kbd>, and answer Question notifications in one click.
 
-A session runs inside its terminal until you want it to outlive it: `/detach`
-moves it into a background host. Then close the terminal and the turn keeps
-going; `pcode --attach` picks it back up. `/attach` moves between running
-sessions and Ctrl+^ flips back to the last one. `/fork PROMPT` sets a copy of
-the conversation on another approach in its own worktree, and Ctrl+^ flips
-between the two while both work
-([parallel sessions](sessions.md#parallel-sessions)).
+Hover a session row (or hold <kbd>⌥</kbd>) to open a floating **Peek** card right over your current workspace. Read the latest reply and send a quick follow-up from the card's own composer without switching away from what you were doing.
 
-When you have several hosted sessions running at once, you don't have to
-babysit every tab yourself: the built-in **Conductor** lets one session
-inspect, side-query (`ask_host`), and drive your other open or saved sessions
-([conductor](sessions.md#conductor-orchestrating-other-sessions)). Everything
-is saved, so `pcode --continue` resumes the latest conversation in a directory
-and `/resume` searches all of them. See [sessions, hosts and recall](sessions.md).
+[Projects and sessions →](app/sessions.md){ .pcode-feature-row__link }
+</div>
+<div class="pcode-feature-row__media" markdown>
+![Floating Peek card over the active session showing another session's answer and quick-message composer](assets/screenshots/app/peek-card-light.png#only-light)
+![Floating Peek card over the active session showing another session's answer and quick-message composer](assets/screenshots/app/peek-card-dark.png#only-dark)
+</div>
+</div>
 
-## Ask about past sessions
+<div class="pcode-feature-row pcode-feature-row--reverse" markdown>
+<div class="pcode-feature-row__text" markdown>
+<span class="pcode-feature-row__kicker">Side threads</span>
 
-You don't need to dig up an old session to use what's in it. Ask "what did we
-decide about the retry logic last week?" and pcode searches your saved
-conversations for this project (worktrees included), reads the relevant turns,
-and answers with a pointer to where it found them. It also recovers details
-from earlier in the current conversation that compaction dropped from context.
-See [recalling earlier sessions](sessions.md#recalling-earlier-sessions).
+## Get a second opinion with `/side`
 
-## Run several agents on one repo
+Press <kbd>Ctrl</kbd>+<kbd>Q</kbd> or type `/side` to open a native side-thread drawer beside a running turn without pausing or cluttering the main conversation. Pick a different model or provider in the drawer's model picker, go back and forth on a design question while the main agent keeps coding, and click **Summarize** or **Merge** when you want to send the conclusion back.
 
-Two agents in one checkout step on each other: one runs `git checkout` or
-`git stash` and the other's uncommitted edits are gone. With worktrees on,
-every pcode session gets its own git worktree and branch under `.worktrees/`,
-and that becomes its workspace. File tools, the shell and the saved session all
-point there, so the agent needs no instructions and a relative path can't land
-in your main checkout by accident.
+[The composer and side threads →](app/composer.md){ .pcode-feature-row__link }
+</div>
+<div class="pcode-feature-row__media" markdown>
+![Native side-thread drawer open beside the main session with its own composer, Summarize, and Merge buttons](assets/screenshots/app/side-thread-light.png#only-light)
+![Native side-thread drawer open beside the main session with its own composer, Summarize, and Merge buttons](assets/screenshots/app/side-thread-dark.png#only-dark)
+</div>
+</div>
 
+<div class="pcode-feature-row" markdown>
+<div class="pcode-feature-row__text" markdown>
+<span class="pcode-feature-row__kicker">Backlog &amp; Task Board</span>
+
+## Side issues never get buried
+
+When an agent spots an unrelated bug, missing test, or cleanup opportunity mid-turn, it files a Backlog item tagged with the session that found it instead of derailing your current change or burying a note in scrollback. Turn on the experimental **Task Board** (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>B</kbd>) to manage Backlog, Running, Inbox, and Done across your project.
+
+[Task Board →](app/board.md){ .pcode-feature-row__link }
+</div>
+<div class="pcode-feature-row__media" markdown>
+![Task Board for acme-api showing Backlog with agent-filed task, Running, Inbox, and Done columns](assets/screenshots/app/board-overview-light.png#only-light)
+![Task Board for acme-api showing Backlog with agent-filed task, Running, Inbox, and Done columns](assets/screenshots/app/board-overview-dark.png#only-dark)
+</div>
+</div>
+
+<div class="pcode-feature-row pcode-feature-row--reverse" markdown>
+<div class="pcode-feature-row__text" markdown>
+<span class="pcode-feature-row__kicker">Built-in browser</span>
+
+## Preview localhost and hand off logins
+
+Keep a real web browser docked in the **Browser** tab (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>4</kbd>) or expand **Global Browser** (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>G</kbd>) across sessions. Run `/browser pane` to let the agent inspect pages, click elements, and read console errors, then take over in place when a login wall appears (with 1Password and Bitwarden fill) and click **Resume Agent** when you're signed in.
+
+[The built-in browser →](app/browser.md){ .pcode-feature-row__link }
+</div>
+<div class="pcode-feature-row__media" markdown>
+![Inspector Browser tab rendering a local Acme Supply Orders page beside the session](assets/screenshots/app/inspector-browser-light.png#only-light)
+![Inspector Browser tab rendering a local Acme Supply Orders page beside the session](assets/screenshots/app/inspector-browser-dark.png#only-dark)
+</div>
+</div>
+
+</section>
+
+<section class="pcode-section pcode-section--bordered" markdown>
+
+<div class="pcode-section__header" markdown>
+<span class="pcode-section__eyebrow">Engineered for daily work</span>
+
+## Fast UI on top, battle-tested harness underneath
+
+<p class="pcode-section__lead">Every workflow works across Pcode.app and the terminal CLI, backed by persistent session hosts and Pydantic AI.</p>
+</div>
+
+<div class="pcode-grid pcode-grid--3" markdown>
+
+<div class="pcode-card pcode-card--accent" markdown>
+<p class="pcode-card__eyebrow">Rendering</p>
+
+### Smooth scrolling that stays put
+
+Natively rendered Markdown, syntax-highlighted code blocks, configurable text reveal, and a layout engine built so visible answer text never jumps upward when tool rows above fold or settle.
+
+[The transcript →](app/transcript.md){ .pcode-card__link }
+</div>
+
+<div class="pcode-card" markdown>
+<p class="pcode-card__eyebrow">Shell &amp; jobs</p>
+
+### Long-running commands that wake the agent
+
+Slow test suites, CI watches, and dev servers become tracked background jobs that survive restarts, wait on readiness lines, and wake the agent when they exit so it can fix failures automatically.
+
+[Long-running shell work →](guide/shell.md){ .pcode-card__link }
+</div>
+
+<div class="pcode-card" markdown>
+<p class="pcode-card__eyebrow">Branching</p>
+
+### Rewind and fork any conversation
+
+Every conversation is a tree. Press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>3</kbd> (or `/tree`) to jump back to an earlier prompt, edit it, and try another path while keeping the branch you left intact.
+
+[Conversation tree →](conversation-tree.md){ .pcode-card__link }
+</div>
+
+<div class="pcode-card" markdown>
+<p class="pcode-card__eyebrow">Memory &amp; automation</p>
+
+### Cross-session recall &amp; schedules
+
+Ask what you decided last week across any worktree using local SQLite full-text search, or set scheduled prompts to triage overnight CI failures and check dependencies automatically.
+
+[Sessions and recall →](sessions.md){ .pcode-card__link }
+</div>
+
+<div class="pcode-card" markdown>
+<p class="pcode-card__eyebrow">Terminal UI</p>
+
+### First-class terminal mode on macOS &amp; Linux
+
+Prefer your own terminal or SSH? The CLI writes straight into real terminal scrollback with retroactive toggles (`Ctrl+G`, `Ctrl+Z`, `Ctrl+]`), `/tools`, `/diffs`, and background hosts you can attach from anywhere.
+
+[Scrollback and transparency →](guide/scrollback.md){ .pcode-card__link }
+</div>
+
+<div class="pcode-card" markdown>
+<p class="pcode-card__eyebrow">Pydantic AI</p>
+
+### Extend in plain Python
+
+Drop one Python file into `~/.config/pcode/extensions/` (or `.pcode/extensions/` for a repo) to add tools, slash commands, guardrails, or custom sub-agents, and hot-reload with `/reload`.
+
+[Extending pcode →](guide/extending.md){ .pcode-card__link }
+</div>
+
+</div>
+
+</section>
+
+<section class="pcode-section pcode-section--compact" markdown>
+
+!!! warning "Permissions and opt-in OS sandbox"
+    By default, the agent edits files and runs shell commands with your user
+    permissions and no approval prompt. Toggle the OS-level sandbox (macOS
+    Seatbelt / Linux `bwrap`) live from the composer's **Full access / Sandbox**
+    pill or with `/extensions on sandbox`, and read
+    [tool permissions](tools.md#tool-permissions) before pointing pcode at
+    sensitive environments.
+
+</section>
+
+<section class="pcode-section pcode-section--bordered" markdown>
+
+<div class="pcode-link-grid">
+  <a class="pcode-link-card" href="app/">
+    <span class="pcode-link-card__title">Pcode.app Tour →</span>
+    <span class="pcode-link-card__desc">Sidebar, composer, transcript, live diffs, Activity, Browser, Conductor, and shortcuts.</span>
+  </a>
+  <a class="pcode-link-card" href="app/agents/">
+    <span class="pcode-link-card__title">Working with Many Agents →</span>
+    <span class="pcode-link-card__desc">Cross-provider subscriptions, dynamic sub-agents, Conductor, /side, and inbox triage.</span>
+  </a>
+  <a class="pcode-link-card" href="guide/scrollback/">
+    <span class="pcode-link-card__title">Terminal UI &amp; CLI →</span>
+    <span class="pcode-link-card__desc">Real terminal scrollback, live replay toggles, background hosts, and remote workflows.</span>
+  </a>
+</div>
+
+<div class="pcode-cta-band" markdown>
+
+## Ready to run agents in parallel?
+
+Install Pcode.app and the CLI in one command, sign in with your existing subscription, and open your first repository.
+
+<div class="pcode-install-bar" markdown>
 ```sh
-pcode config project set worktree on   # every session in this repo gets a worktree
-pcode --worktree fix-flaky-test        # or just this one, with a readable name
+brew install --cask aweis89/tap/pcode
 ```
+</div>
 
-So you can have one session fixing a bug, another writing a feature and a
-third reviewing a PR, all in the same repository at the same time. When a
-session is done, `/worktree merge` merges your main branch into the worktree
-first, so any conflicts get resolved there and never in your main checkout,
-then fast-forwards main. Leaving a session with unmerged commits asks whether
-to merge it. `/worktree clean` removes finished worktrees and lists any it kept
-and why, so it can't lose work. A setup script can run in each new worktree to
-install dependencies or copy untracked config like `.envrc`.
+<div class="pcode-cta-row" markdown>
+[Get started](getting-started.md){ .pcode-btn-primary }
+[Read the app tour](app/index.md){ .pcode-btn-ghost }
+</div>
 
-See [parallel agents](guide/parallel.md).
+</div>
 
-## Sub-agents in parallel, in plain sight
+</section>
 
-Inside one session the agent can split work across several workers running at
-once: one per failing test, one per API handler, one per repository to survey.
-Each starts with a clean context and its own plan, so the main conversation
-only gets their results.
-
-Sub-agents in most tools are a black box until they return. In pcode, the task
-panel lists each running agent with its purpose, and `/agents` opens a live
-view of all of them: each agent's assignment, plan, streamed text, every tool
-call it makes, and its reasoning if you want it. You can also press `a` to
-answer a worker's question or `m` to steer it mid-run
-([talking to workers](tools.md#talking-to-workers)). Agents can run on a
-different model from the parent (`/subagents`), and with `worker_isolation` on
-each one edits in its own worktree and comes back as a branch to review.
-
-For larger multi-part tasks, opt-in [`/manager`](manager.md) mode
-(`/extensions on manager`) turns the main agent into a coordinator with diff
-review gates, shared `decisions.md` and `lessons.md`, and token budgets. See
-[parallel agents](guide/parallel.md#sub-agents-in-parallel).
-
-## Hand it the browser
-
-`/browser launch` gives the agent a Chrome window to drive: navigate, click,
-type, screenshot, test your dev server on localhost. It runs with its own
-profile, so sign-in pages like Google accept it, and sites you log in to stay
-logged in for later sessions. When a page needs you to sign in, the agent
-leaves it on screen and asks.
-
-`/browser attach` joins the Chrome, Chromium or Edge you already have open
-instead, logins and all, and works in a tab of its own. That's what makes "check
-my email" or "file this in the tracker" possible, and it's also the risky mode:
-the agent can act as every account that browser is signed in to. See
-[the browser](tools.md#browser-per-conversation).
-
-## Drive from Gmail
-
-[`pcode --email-listen`](email.md) lets you kick off and continue locked-down,
-sandboxed worktree sessions from Gmail on your phone, then take over at a
-terminal with `pcode --attach`.
-
-## Built on Pydantic AI
-
-The agent underneath is a [Pydantic AI](https://ai.pydantic.dev/)
-[Harness](https://pydantic.dev/docs/ai/harness/) coder: the same filesystem,
-shell, sub-agent, planning, compaction, MCP and browser capabilities you'd use
-in your own agent. pcode adds the terminal and the parts a library leaves to
-you: MCP servers with OAuth sign-in and deferred tool search, saved sessions
-you can search, fork and ask about, background jobs, a worktree per session,
-observable sub-agents, and subscription sign-in. Any model Pydantic AI supports
-works with `--model`, and an extension is a Pydantic AI capability, so there's
-nothing pcode does that your own code can't hook into. See
-[extending pcode](guide/extending.md).
-
-## Make it yours
-
-An extension is one Python file that can add slash commands, tools, guardrails
-on tool calls, or extra instructions, and `/reload` picks up changes without a
-restart. Skills in your repository become slash commands, and
-[`/reflect`](workspace.md#learning-from-a-session-reflect) turns recurring
-session friction into `AGENTS.md` or skill updates. There are themes, vi mode,
-custom [keybindings](keybindings.md), and per-repository settings. See
-[extending pcode](guide/extending.md).
-
-## Where to go next
-
-- [Getting started](getting-started.md): install, sign in, first session.
-- Guide: [scrollback and transparency](guide/scrollback.md),
-  [a shell for long-running work](guide/shell.md),
-  [parallel agents](guide/parallel.md), [extending pcode](guide/extending.md).
-- Workflows: [manager mode](manager.md),
-  [email remote control](email.md),
-  [conversation tree](conversation-tree.md),
-  [side questions](side-questions.md).
-- Reference: [providers and models](providers.md),
-  [configuration](configuration.md), [commands and keys](commands.md),
-  [keybindings](keybindings.md), [terminal setup](terminal.md),
-  [language servers in Pcode.app](language-servers.md),
-  [tools and sandbox](tools.md), [MCP servers](mcp.md),
-  [working in a repository](workspace.md),
-  [sessions, hosts and recall](sessions.md),
-  [context, limits and caching](context.md), [the transcript](transcript.md).
-
-Working on pcode itself? The contributor notes live in
-[`dev/`](https://github.com/aweis89/pcode/tree/master/dev) in the repository.
+</div>
