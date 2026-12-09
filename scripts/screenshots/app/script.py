@@ -329,12 +329,12 @@ Four sessions have something for you. Here's where each one stands.
 - **Fix cart badge count** (acme-web): the fix is in `CartBadge.tsx` but \
 nothing is committed yet.
 
-**Still running**
+**Not actually done**
 
-- **Add CSV export** (acme-api): the export and its tests are written; two \
-sub-agents are reviewing quoting and test coverage.
+- **Add CSV export** (acme-api): code and tests are written, and two sub-agents \
+are still wrapping up review checks before merge.
 
-**Ready to mark done**
+**Ready to mark read/done**
 
 - **Fix percentage discounts** (acme-api): fix and tests landed, 6 tests pass.
 
@@ -349,12 +349,12 @@ acme-api has three sessions worth a look.
 - **Debug flaky total test**: the cause is float rounding in `total()`. It \
 asks whether to round in the function or loosen the assertion.
 
-**Still running**
+**Not actually done**
 
-- **Add CSV export**: code and tests are in; two sub-agents are reviewing \
-CSV quoting and missing test cases.
+- **Add CSV export**: code and tests are in; two sub-agents are wrapping up \
+review checks on CSV quoting and missing test cases.
 
-**Ready to mark done**
+**Ready to mark read/done**
 
 - **Fix percentage discounts**: the discount is now a percentage, with tests \
 for 25% and 100%. All 6 tests pass.

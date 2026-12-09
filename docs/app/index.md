@@ -297,7 +297,7 @@ opinion and the backlog, see [working with many agents](agents.md).
 | Go back to an earlier point in the conversation | Conversation tree, `⌥⌘3` | [The transcript](transcript.md) |
 | Watch or take over the agent's browser | Inspector **Browser** tab (`⌥⌘4`) | [The built-in browser](browser.md) |
 | Ask about all your sessions at once | Conductor, `⌥⌘K` | [Conductor](conductor.md) |
-| Use another provider's model for a sub-agent | | [Working with many agents](agents.md) |
+| Use another provider's model for a sub-agent | Name `provider:model` in your prompt (or `/subagents`); watch in Activity (`⌥⌘2`) | [Working with many agents](agents.md) |
 | See how much of your plan is left | Usage meters in the title bar, `⇧⌘U` | [Settings, profiles and usage](settings.md) |
 | Run a command yourself | Shell under the session, `⌘J` | This page |
 | Open the session's folder in your editor | `⌘O` | [Keyboard shortcuts](shortcuts.md) |

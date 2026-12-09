@@ -117,8 +117,8 @@ Switch to **Source** to edit files directly in the built-in editor with syntax h
 [Files and changes →](app/files.md){ .pcode-feature-row__link }
 </div>
 <div class="pcode-feature-row__media" markdown>
-![Inspector Files tab showing live unified diffs for acme/orders.py and tests/test_orders.py](assets/screenshots/app/inspector-files-diff-light.png#only-light)
-![Inspector Files tab showing live unified diffs for acme/orders.py and tests/test_orders.py](assets/screenshots/app/inspector-files-diff-dark.png#only-dark)
+![Inspector Files tab in Source mode showing acme/orders.py in the syntax-highlighted native editor](assets/screenshots/app/inspector-files-editor-light.png#only-light)
+![Inspector Files tab in Source mode showing acme/orders.py in the syntax-highlighted native editor](assets/screenshots/app/inspector-files-editor-dark.png#only-dark)
 </div>
 </div>
 
@@ -130,7 +130,7 @@ Switch to **Source** to edit files directly in the built-in editor with syntax h
 
 Press <kbd>⌥</kbd><kbd>⌘</kbd><kbd>K</kbd> to open **Conductor**, or open it scoped directly to one repository from the sidebar. Conductor inspects, side-queries, steers, and starts your other sessions.
 
-Click **Summarize Inbox** when several runs finish at once: Conductor checks every waiting, running, or unread session in scope and sorts them into what needs your input, what is still working, and what is ready to mark done. Ordinary sessions can also talk to each other across hosts.
+Click **Summarize Inbox** when several runs finish at once: Conductor checks every waiting, failed, or unread session in scope and sorts them into what needs your input, what is not actually done, and what is ready to mark read or done. Ordinary sessions can also talk to each other across hosts.
 
 [Conductor →](app/conductor.md){ .pcode-feature-row__link }
 </div>

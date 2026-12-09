@@ -2,8 +2,8 @@
 
 The inspector's **Files** tab (`⌥⌘1`) shows what the session is changing right beside the conversation, streaming edits in live while the agent works. From the same panel you can review git branch diffs, browse the project tree, edit files with language-server support, and drop line references back into [the composer](composer.md).
 
-![Inspector Files tab in Session Diff mode showing syntax-highlighted unified diffs for acme/orders.py and tests/test_orders.py](../assets/screenshots/app/inspector-files-diff-light.png#only-light)
-![Inspector Files tab in Session Diff mode showing syntax-highlighted unified diffs for acme/orders.py and tests/test_orders.py](../assets/screenshots/app/inspector-files-diff-dark.png#only-dark)
+![Inspector Files tab in Session Diff mode showing syntax-highlighted unified diffs for acme/orders.py and tests/test_orders.py](../assets/screenshots/app/hero-light.png#only-light)
+![Inspector Files tab in Session Diff mode showing syntax-highlighted unified diffs for acme/orders.py and tests/test_orders.py](../assets/screenshots/app/hero-dark.png#only-dark)
 
 *The Files tab in Session Diff mode tracks every edit the agent makes with line counts and syntax-highlighted unified diffs.*
 
@@ -142,7 +142,7 @@ Click any file in the **All** tree, pick one from Quick Open, or switch the view
 ![Inspector Files tab in Source mode showing acme/orders.py in the syntax-highlighted editor with open-file tabs](../assets/screenshots/app/inspector-files-editor-light.png#only-light)
 ![Inspector Files tab in Source mode showing acme/orders.py in the syntax-highlighted editor with open-file tabs](../assets/screenshots/app/inspector-files-editor-dark.png#only-dark)
 
-*Switching to Source opens the file directly in Pcode.app's native editor with tabs, syntax highlighting, and language server support.*
+*Switching to Source opens the file directly in Pcode.app's native editor with tabs, syntax highlighting, and a Trust Folder prompt before starting language servers.*
 
 ### Open tabs, editing and saving
 

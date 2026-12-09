@@ -57,11 +57,6 @@ Inbox and Running have no label of their own. Their status marks say which is
 which, and a thin **IDLE** divider separates them from the rest. A project with
 nothing in Inbox or Running shows no divider at all.
 
-![Sidebar grouped by status with unread sessions at the top, running session below, and IDLE divider underneath](../assets/screenshots/app/sidebar-inbox-light.png#only-light){ .shot-compact }
-![Sidebar grouped by status with unread sessions at the top, running session below, and IDLE divider underneath](../assets/screenshots/app/sidebar-inbox-dark.png#only-dark){ .shot-compact }
-
-*Grouped by status: sessions waiting on you sit at the top, active runs sit underneath, and finished idle sessions drop below the IDLE divider.*
-
 A session is in Inbox when any of these is true:
 
 | Reason | Mark on the row |
@@ -366,6 +361,11 @@ sidebar toolbar. The sidebar turns into a search panel.
 - From two characters on, **In conversations** adds sessions whose transcript
   matches, each with its best matching lines. Click a line to open the session
   at that turn.
+
+![Find Session search panel beside the transcript matching saved sessions across acme-api](../assets/screenshots/app/find-session-light.png#only-light)
+![Find Session search panel beside the transcript matching saved sessions across acme-api](../assets/screenshots/app/find-session-dark.png#only-dark)
+
+*Find Session (⇧⌘O) searches titles and full conversation text right beside your active pane.*
 
 Switch between **This Project** and **All Projects** at the top. The magnifier
 on a project header starts the search scoped to that project.

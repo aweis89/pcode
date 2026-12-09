@@ -11,7 +11,7 @@ The transcript is the main conversation area in the center of the Pcode.app wind
 
 Drawing the transcript directly with native macOS text layout avoids the trade-offs of terminal scrollback and browser-based chat panes:
 
-- Text uses native font rendering with **Sans + Mono** by default (Avenir for prose and bundled JetBrains Mono for code and tool rows), or all-**Mono** if you prefer. Tabular digits keep list numbers and numeric table columns aligned, and code ligatures stay off so operators such as `->`, `!=`, and `==` show their literal characters. Pick any installed font, weight, or light and dark theme in **Settings > General** (see [settings, profiles and usage](settings.md)).
+- Text uses native font rendering with **Sans + Mono** by default (Avenir for prose and bundled JetBrains Mono for code and tool rows), or all-**Mono** if you prefer. Tabular digits keep list numbers and numeric table columns aligned. Pick any installed font, weight, or light and dark theme in **Settings > General** (see [settings, profiles and usage](settings.md)).
 - Markdown renders headings, lists, blockquotes, tables, and fenced code blocks cleanly. Wide code blocks and tables scroll horizontally without distorting the rest of the column. Tables automatically right-align numeric columns, and fenced code blocks highlight syntax with language labels and one-click copy.
 - File paths the agent mentions in prose or inline code (such as `src/orders.py:42` or `README.md`) resolve against your workspace on hover. If the file exists and is viewable, clicking it opens straight to that line in the [Files tab](files.md).
 - Completed Markdown blocks settle before they appear, so streamed replies never flash raw `**bold**` markers or re-wrap mid-word.

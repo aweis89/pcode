@@ -124,11 +124,6 @@ Nested workers (`w1.1`) are managed by their own parent rather than the session'
 
 The **Tools** view is the live log of every shell command, background job, MCP call and external tool the session runs, alongside your own `!command` runs (see [`!command`](../commands.md#running-a-command-yourself-command)). File reads, searches and edits stay out of **Tools** because edits belong in [files and changes](files.md) and reads are already in [the transcript](transcript.md).
 
-![Expanded background shell command in Activity > Tools showing command line, live output, and action buttons](../assets/screenshots/app/command-live-output-light.png#only-light)
-![Expanded background shell command in Activity > Tools showing command line, live output, and action buttons](../assets/screenshots/app/command-live-output-dark.png#only-dark)
-
-*Expanding any command or background job (BG) reveals its full command line, output, and Wrap, Copy Output, and Reference actions.*
-
 ### Filtering tools and including sub-agent commands
 
 By default, **All** and **Tools** list the main session's calls while each sub-agent's own commands live inside its expanded card. Whenever the session has more than one tool category, calls across two or more MCP servers, or commands run by sub-agents, a filter menu appears in the toolbar:

@@ -126,7 +126,7 @@ On **Default**, **Sign Out** is hidden when **OpenAI Codex** is falling back to 
 
 ### Rate-limit backups, per-profile models and API keys
 
-Under **Rate-Limit Backups**, click **Add Backup…** to build an ordered list of backup models (`provider:model`, such as `claude:claude-opus-4-6`, `antigravity:gemini-4-neon`, or `openai-codex:gpt-5.4`) or named `/chain`s (`chain:NAME`). You can pick from the profile's available models and chains or type a custom spec, then reorder entries with the up/down arrows or remove them with `×`. When a turn hits a rate limit or quota error, pcode automatically tries these backups in order, skipping the model that just failed.
+Under **Rate-Limit Backups**, click **Add Backup…** to build an ordered list of backup models (`provider:model`, such as `claude:claude-opus-5-5`, `antigravity:gemini-4-neon`, or `openai-codex:gpt-6.2-sol`) or named `/chain`s (`chain:NAME`). You can pick from the profile's available models and chains or type a custom spec, then reorder entries with the up/down arrows or remove them with `×`. When a turn hits a rate limit or quota error, pcode automatically tries these backups in order, skipping the model that just failed.
 
 Switching models with `⌘L` (or `/model`) inside a non-default profile saves `model`, `model_providers`, `advisor_model`, `subagent_models`, `manager_worker_model`, and the `/model` picker's recent-provider order for that profile only, without touching **Default** or other profiles. A profile with no saved model falls back to the global default.
 

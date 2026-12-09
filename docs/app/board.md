@@ -15,7 +15,7 @@ with one click when you are ready for it.
 ![Task Board for acme-api showing Backlog with an agent-filed card, Running, Inbox, and Done columns](../assets/screenshots/app/board-overview-light.png#only-light)
 ![Task Board for acme-api showing Backlog with an agent-filed card, Running, Inbox, and Done columns](../assets/screenshots/app/board-overview-dark.png#only-dark)
 
-*The Task Board (⌥⌘B) for acme-api: agent-filed Backlog items tagged with their source session, live Running work, Inbox cards needing review, and Done.*
+*The Task Board (⌥⌘B) for acme-api: Backlog with an agent-filed card tagged with its source session, Running, Inbox cards ready for review, and Done.*
 
 ## Agents file side issues so they don't get buried
 
@@ -147,7 +147,7 @@ Press `⌘E` or click **Edit** to change it:
 ![Task detail sheet open in read mode showing status pill, ID, project, Markdown body, prompt box, and Mark Done](../assets/screenshots/app/board-task-sheet-light.png#only-light){ .shot-medium }
 ![Task detail sheet open in read mode showing status pill, ID, project, Markdown body, prompt box, and Mark Done](../assets/screenshots/app/board-task-sheet-dark.png#only-dark){ .shot-medium }
 
-*Opening a card shows its full Markdown notes, source session link, and a box to add instructions before starting.*
+*Opening a card shows its status pill, task ID, project, Markdown notes, a box to add instructions before starting, and Mark Done.*
 
 ## Starting a task
 

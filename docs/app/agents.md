@@ -58,12 +58,12 @@ With both settings on, each delegated worker starts on its own branch (`task-w1`
 
 ### Watching and steering workers live in Activity
 
-Press `⌥⌘2` to open the inspector to the **Activity** tab (or run `/agents` in the composer to open it filtered to **Sub-agents**). Every running worker pins to the top under **Active**, with its short model name (`gemini-4-neon`, `gpt-5.6-sol`), workspace mode (`isolated` or `shared`), live phase, worker ID (`w1`, `w2`), and elapsed timer right on the row.
+Press `⌥⌘2` to open the inspector to the **Activity** tab (or run `/agents` in the composer to open it filtered to **Sub-agents**). Every running worker pins to the top under **Active**, with its short model name (`gemini-4-neon`, `gpt-6.2-sol`), workspace mode (`isolated` or `shared`), live phase, worker ID (`w1`, `w2`), and elapsed timer right on the row.
 
 ![Claude session delegating sub-agents to gemini-4-neon and gpt-6.2-sol in the Activity tab](../assets/screenshots/app/activity-overview-light.png#only-light)
 ![Claude session delegating sub-agents to gemini-4-neon and gpt-6.2-sol in the Activity tab](../assets/screenshots/app/activity-overview-dark.png#only-dark)
 
-*A Claude Opus session delegating two parallel review workers — one on gemini-4-neon (Antigravity) and one on gpt-6.2-sol (OpenAI Codex) — watched live in Activity.*
+*A Claude session delegating two parallel review workers — one on gemini-4-neon (Antigravity) and one on gpt-6.2-sol (OpenAI Codex) — watched live in Activity.*
 
 Click any worker row to expand its live stream, plan checklist, tool calls, token usage, worktree branch, and final Markdown report. When a worker needs input, its row and the **Activity** tab header both show an orange `?`.
 
@@ -93,7 +93,7 @@ Every regular session ships with the `conductor` extension enabled by default, s
 `ask_host` and `send_to_host` accept either a running host ID or a saved session ID and automatically resume a stopped session in its original workspace. Workers stay read-only (`list_hosts` and `inspect_host`) so delegated sub-agents cannot spawn or steer sibling sessions on their own. For example, from an `acme-api` feature session you can ask:
 
 ```text
-Start a new session in acme-api on openai-codex:gpt-5.6-sol to audit our SQL migrations for lock risks, wait for it to finish, and summarize what it found.
+Start a new session in acme-api on openai-codex:gpt-6.2-sol to audit our SQL migrations for lock risks, wait for it to finish, and summarize what it found.
 ```
 
 See [orchestrating other sessions](../sessions.md#conductor-orchestrating-other-sessions) for disabling the extension or using it from the terminal.
@@ -102,10 +102,10 @@ See [orchestrating other sessions](../sessions.md#conductor-orchestrating-other-
 
 **Conductor** (`⌥⌘K`, **View > Conductor**, or the sparkles button in the title bar) is a dedicated coordinator card docked on the right of the window (or popped out into its own window from its `…` menu). It does not write code itself; it manages your sessions, worktrees, schedules, and Task Board across one project or your entire fleet.
 
-![Docked Conductor scoped to acme-api showing a three-group Summarize Inbox report](../assets/screenshots/app/conductor-summarize-inbox-light.png#only-light)
-![Docked Conductor scoped to acme-api showing a three-group Summarize Inbox report](../assets/screenshots/app/conductor-summarize-inbox-dark.png#only-dark)
+![Docked Conductor scoped to acme-api showing a Summarize Inbox triage report](../assets/screenshots/app/conductor-summarize-inbox-light.png#only-light)
+![Docked Conductor scoped to acme-api showing a Summarize Inbox triage report](../assets/screenshots/app/conductor-summarize-inbox-dark.png#only-dark)
 
-*Conductor scoped to acme-api after Summarize Inbox: sessions grouped into Needs you, Still running, and Ready to mark done.*
+*Conductor scoped to acme-api after running Summarize Inbox, grouping sessions by status and offering to mark finished work done.*
 
 You can point Conductor at a single project like `acme-api` whenever you want a focused view of that repo's agents:
 

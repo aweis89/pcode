@@ -362,9 +362,19 @@ def snap(
 
 def serve_site() -> None:
     """Serve ROOT/site on localhost for the Browser tab shots."""
-    if not pids(f"http.server {SITE_PORT}"):
+    site_dir = str(ROOT / "site")
+    if not pids(site_dir):
         subprocess.Popen(
-            [sys.executable, "-m", "http.server", str(SITE_PORT), "--bind", "127.0.0.1"],
+            [
+                sys.executable,
+                "-m",
+                "http.server",
+                str(SITE_PORT),
+                "--bind",
+                "127.0.0.1",
+                "--directory",
+                site_dir,
+            ],
             cwd=ROOT / "site",
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -649,12 +659,12 @@ def launch(args: argparse.Namespace) -> None:
     for name in ("PCODE_DEBUG_PLAN_FILE", "PCODE_DEBUG_ACTIVITY_FILE"):
         if os.environ.get(name):
             env[name] = os.environ[name]
-    log = open(ROOT / "app.log", "a")  # noqa: SIM115 - handed to the child
     binary = APP / "Contents/MacOS/ghostty"
     # cwd: the Debug build drops a `default.profraw` wherever it starts.
-    subprocess.Popen(
-        [str(binary)], cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True
-    )
+    with open(ROOT / "app.log", "a") as log:
+        subprocess.Popen(
+            [str(binary)], cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True
+        )
     # `gdbg.py launch` waits for a terminal surface; the workspace window has none.
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
@@ -692,7 +702,7 @@ def quit_app(args: argparse.Namespace, hosts: bool = True) -> None:
         subprocess.run(
             [str(COMMAND), "--kill-hosts", "all"], cwd=ROOT, env=demo_env(), capture_output=True
         )
-    leftovers = [f"{ROOT.resolve()}/", f"{ROOT}/", f"http.server {SITE_PORT}"]
+    leftovers = [f"{ROOT.resolve()}/", f"{ROOT}/"]
     signal_all(leftovers, signal.SIGTERM)
     time.sleep(1)
     signal_all(leftovers, signal.SIGKILL)
@@ -717,7 +727,7 @@ def main() -> None:
         action="store_true",
         help="bring the window to the front and take focus (needed for real shots)",
     )
-    p = sub.add_parser("capture", help="take the shots (after `launch --foreground`)")
+    p = sub.add_parser("capture", help="setup, launch in foreground, and capture all shots")
     p.add_argument("--light", action="store_true", help="the -light variants only")
     sub.add_parser("quit", help="stop the test app and its hosts")
     p = sub.add_parser("g", help="run a gdbg.py command on the test app's socket")

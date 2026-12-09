@@ -88,10 +88,10 @@ you had typed it. Conductor then:
 Nothing is marked or nudged until you say so. The button is disabled while
 Conductor is working on a turn.
 
-![Docked Conductor after running Summarize Inbox on acme-api showing Needs you, Still running, and Ready to mark done groups](../assets/screenshots/app/conductor-summarize-inbox-light.png#only-light)
-![Docked Conductor after running Summarize Inbox on acme-api showing Needs you, Still running, and Ready to mark done groups](../assets/screenshots/app/conductor-summarize-inbox-dark.png#only-dark)
+![Docked Conductor after running Summarize Inbox on acme-api showing a grouped triage report](../assets/screenshots/app/conductor-summarize-inbox-light.png#only-light)
+![Docked Conductor after running Summarize Inbox on acme-api showing a grouped triage report](../assets/screenshots/app/conductor-summarize-inbox-dark.png#only-dark)
 
-*Summarize Inbox triages every session in scope into Needs you, Still running, and Ready to mark done.*
+*Conductor scoped to acme-api after running Summarize Inbox, summarizing each session in scope and offering to mark finished work done.*
 
 ## The card, the window, and closing it
 

@@ -119,7 +119,8 @@ running code the repository ships (its extensions and setup scripts); see
 A few things worth knowing on day one:
 
 - **Enter while the agent is working** steers the running turn with your
-  message. `Esc` (or `Ctrl+C` in the terminal) cancels it.
+  message. `Ctrl+C` (with an empty composer, or clicking the red **Stop** button
+  in Pcode.app) cancels it.
 - **Inspector (`⌘I`)** in Pcode.app shows live diffs in **Files** (`⌥⌘1`),
   every sub-agent and shell command in **Activity** (`⌥⌘2`), and a built-in
   **Browser** (`⌥⌘4`). In the terminal, use **`/tools`**, **`/diffs`**, and

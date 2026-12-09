@@ -5,7 +5,7 @@
 
 [project]
 site_name = "pcode"
-site_description = "A native macOS app and terminal coding agent built to run many AI agents in parallel—using your Claude, Antigravity, or ChatGPT subscriptions."
+site_description = "A native macOS app and terminal coding agent built to run many AI agents in parallel, using your Claude, Antigravity, or ChatGPT subscriptions."
 site_url = "https://aweis89.github.io/pcode/"
 repo_url = "https://github.com/aweis89/pcode"
 repo_name = "aweis89/pcode"
