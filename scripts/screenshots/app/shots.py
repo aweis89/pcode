@@ -244,8 +244,7 @@ def setup(args: argparse.Namespace) -> None:
     quit_app(args)
     shutil.rmtree(ROOT, ignore_errors=True)
     world.build()
-    for key, value in (("experimental", "on"), ("model", MODEL)):
-        pcode("config", "set", key, value, cwd=ROOT)
+    pcode("config", "set", "model", MODEL, cwd=ROOT)
     flagged = seed_sessions()
     seed_tasks(flagged["keep_edits"][0] if flagged["keep_edits"] else "")
     write_ghostty_config("dark")

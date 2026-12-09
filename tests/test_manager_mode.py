@@ -16,6 +16,23 @@ from pcode.preferences import save_preferences
 from pcode.worker_channel import WorkerHub, WorkerUpdate
 
 
+def _manager_extension(workspace):
+    from pcode.ext import load_extensions
+
+    (extension,) = [e for e in load_extensions(workspace).extensions if e.name == "manager"]
+    return extension
+
+
+def test_manager_loads_by_default_and_stays_off_when_turned_off(tmp_path):
+    extension = _manager_extension(tmp_path)
+    assert extension.loaded, extension.error
+    assert [c.name for c in extension.commands] == ["/manager"]
+
+    save_preferences(extensions_off="manager")
+    extension = _manager_extension(tmp_path)
+    assert not extension.loaded and extension.commands == []
+
+
 class FakeAPI:
     def __init__(self, workspace):
         self.workspace = workspace

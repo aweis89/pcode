@@ -5,12 +5,11 @@ and the sessions working on them. You write tasks down as they occur to you,
 agents add the side issues they come across, and each task starts a session
 with one click when you are ready for it.
 
-!!! note "Experimental"
-    The Task Board is unfinished, so it is hidden until you turn on
-    experimental features: **Settings > General > Experimental > Show
-    unfinished features**, or `pcode config set experimental on`. Its menu
-    items, shortcuts, sidebar section and `/todo` in the app all appear with
-    that switch. Turning it off hides them again and keeps your tasks.
+!!! note "Turning it off"
+    The Task Board is on by default. To hide it, turn off **Settings > General
+    > Task Board**, or run `pcode config set task_board off`. Its menu items,
+    shortcuts, sidebar section and `/todo` in the app all go with that switch,
+    and your tasks are kept.
 
 ![Task Board for acme-api showing Backlog with an agent-filed card, Running, Inbox, and Done columns](../assets/screenshots/app/board-overview-light.png#only-light)
 ![Task Board for acme-api showing Backlog with an agent-filed card, Running, Inbox, and Done columns](../assets/screenshots/app/board-overview-dark.png#only-dark)

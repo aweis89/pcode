@@ -63,7 +63,7 @@ Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web 
 - **Unread, Inbox, Peek, and notifications.** Group sessions by status so everything waiting on you stays at the top (`⌃⌘U` jumps to the next unread session). Hover or `⌥`-hover any row to open a floating **Peek** card and send a quick reply from its embedded composer without switching panes.
 - **Conductor per project or across all.** Open **Conductor** (`⌥⌘K`, or scoped to a single project from the sidebar) to inspect, side-query, steer, and start sessions, or click **Summarize Inbox** to triage everything waiting on you.
 - **Second opinions with `/side`.** Press `Ctrl+Q` or type `/side` to open a native side-thread drawer beside a running turn, optionally on a different model or provider, go back and forth without interrupting the main agent, and click **Summarize** or **Merge** to bring the answer back.
-- **Backlog so side issues don't get buried.** Agents file discovered follow-ups straight into your project's Backlog tagged with the session that found them, viewable in the sidebar and the experimental **Task Board** (`⌥⌘B`).
+- **Backlog so side issues don't get buried.** Agents file discovered follow-ups straight into your project's Backlog tagged with the session that found them, viewable in the sidebar and the **Task Board** (`⌥⌘B`).
 - **Built-in browser with human handoff.** Preview `localhost` in the **Browser** tab (`⌥⌘4`) or **Global Browser** (`⌥⌘G`), let the agent drive it with `/browser pane`, and step in cleanly for logins (with 1Password and Bitwarden fill).
 
 <details>
@@ -108,7 +108,7 @@ Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web 
 - [Activity and sub-agents](https://aweis89.github.io/pcode/app/activity/) — plans, cross-provider workers, shell commands, and background jobs
 - [The built-in browser](https://aweis89.github.io/pcode/app/browser/) — side-pane browser, `/browser pane`, human handoff, and Global Browser
 - [Conductor](https://aweis89.github.io/pcode/app/conductor/) — per-project and all-project coordination, Summarize Inbox
-- [Task Board](https://aweis89.github.io/pcode/app/board/) — experimental Kanban board and agent-filed Backlog items
+- [Task Board](https://aweis89.github.io/pcode/app/board/) — Kanban board and agent-filed Backlog items
 - [Settings, profiles and usage](https://aweis89.github.io/pcode/app/settings/) — General, Profiles, AI Logins, Plan Usage meters, and Ghostty config
 - [Keyboard shortcuts](https://aweis89.github.io/pcode/app/shortcuts/) — complete Pcode.app shortcut reference
 

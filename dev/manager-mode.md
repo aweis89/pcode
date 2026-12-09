@@ -91,8 +91,8 @@ workspace mode, with a pending-question panel. Keys: enter transcript,
 
 ## /manager (bundled extension `extensions/manager.py`)
 
-- Opt-in (`DEFAULT_ENABLED = False`): its tools and instructions would sit in
-  every session's prompt otherwise.
+- On by default since it left experimental; `/extensions off manager` (the
+  `extensions_off` preference) removes its tools and instructions.
 - `/manager [on|off|status]`; tools `enter_manager_mode(reason)` and
   `exit_manager_mode()` are always registered (stable tool list), so the model
   can switch the mode on itself for large, separable work and tell the user.

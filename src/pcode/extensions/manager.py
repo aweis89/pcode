@@ -12,7 +12,7 @@ on, the main conversation:
   `manager_worker_model` by default, and isolates workers in worktrees when
   the `worktree` preference is on.
 
-Opt-in (`/extensions on manager`). Once loaded, the tools are registered
+On by default (`/extensions off manager` removes it). Once loaded, the tools are registered
 whether or not the mode is on, so the tool list (and the cached prompt prefix)
 never changes. State is a marker file, so it
 survives `/reload` (which re-imports this module) and restarts. Side
@@ -30,9 +30,6 @@ import pcode.isolated_delegation as iso
 from pcode import worker_channel
 from pcode.extensions.plan_mode import is_side
 from pcode.steering import run_request
-
-# Adds tools and instructions to every session, so it waits for /extensions on manager.
-DEFAULT_ENABLED = False
 
 MANAGER = ".pcode/manager"
 ACTIVE = ".active"

@@ -13,8 +13,8 @@ checks what comes back, and keeps the overall picture. The workers do the
 reading and editing in their own fresh contexts, so the main conversation only
 holds plans, decisions and results.
 
-Manager mode is opt-in. Turn it on once with `/extensions on manager`; that
-adds `/manager` and lets the agent switch the mode on by itself.
+`/manager` is available by default, and the agent can switch the mode on by
+itself. `/extensions off manager` removes both.
 
 ```text
 ❯ /manager on migrate the billing, auth and search services to the new config loader

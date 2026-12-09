@@ -15,7 +15,7 @@
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
 | `sandbox` | Opt-in | Write policy and OS-level shell sandbox (`/allow-writes`) | `/extensions on sandbox` |
-| `manager` | Opt-in | Multi-worker coordination and review ([Manager mode](manager.md)) | `/extensions on manager` |
+| `manager` | On | Multi-worker coordination and review ([Manager mode](manager.md)) | `/extensions off manager` |
 | `workflows` | Opt-in | `run_workflow` scripted sub-agent fan-out ([below](#workflows-opt-in)) | `/extensions on workflows` |
 | `ponytail` | Opt-in | `/ponytail` minimal-diff discipline ruleset | `/extensions on ponytail` |
 
@@ -218,7 +218,7 @@ ask in the conversation: "stop w2" (for a worker running in the background),
 mode the agent marks a worker's result accepted or rejected after checking it,
 which the dashboard shows as `Done · reviewed` or `Done · rejected`.
 
-[Manager mode](manager.md) (opt-in, `/extensions on manager`) builds on all of
+[Manager mode](manager.md) builds on all of
 this for large tasks: the agent coordinates workers and checks every result
 before it counts.
 

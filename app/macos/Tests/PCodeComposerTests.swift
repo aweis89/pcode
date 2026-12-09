@@ -349,10 +349,12 @@ struct PCodeComposerTests {
         #expect(PCodeNativeComposer.enabled(environment: ["PCODE_NATIVE_COMPOSER": "1"], preferences: [:]))
     }
 
-    @Test func experimentalFlag() {
-        #expect(!PCodeExperimental.enabled(preferences: [:]))  // Off by default.
-        #expect(!PCodeExperimental.enabled(preferences: ["experimental": "off"]))
-        #expect(PCodeExperimental.enabled(preferences: ["experimental": "on"]))
+    @Test func taskBoardFlag() {
+        #expect(PCodeTaskBoardVisibility.enabled(preferences: [:]))  // On by default.
+        #expect(!PCodeTaskBoardVisibility.enabled(preferences: ["task_board": "off"]))
+        #expect(PCodeTaskBoardVisibility.enabled(preferences: ["task_board": "on"]))
+        // The retired `experimental` gate no longer hides the board.
+        #expect(PCodeTaskBoardVisibility.enabled(preferences: ["experimental": "off"]))
     }
 
     @Test func preferencesPathFollowsPcode() {

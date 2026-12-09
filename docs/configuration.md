@@ -331,6 +331,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `session_host_idle_minutes` | `0` | whole minutes a [background session](sessions.md#idle-hosts-stop) may sit idle with no terminal before its host stops; `0` stops it 15 seconds after it goes idle, `off` never |
 | `spare_host` | `on` | `on`, `off` (keep one [spare host](sessions.md#host-processes) warmed up so new sessions skip loading libraries; costs one idle process) |
 | `native_composer` | `on` | `on`, `off` (Pcode.app only: session panes take input in a native text box, editable before the session has started; `off` runs the terminal editor in each pane instead; applies to panes opened afterwards) |
+| `task_board` | `on` | `on`, `off` (Pcode.app only: show the Task Board, its sidebar Backlog section and `/todo`, also toggled in Settings > General; a change from the command line applies the next time the app comes to the front) |
 | `worktree` | `off` | `on`, `off` (start new sessions in `.worktrees/` git worktrees; does not enable worker isolation on its own) |
 | `sandbox` | `off` | `on`, `off` (start new sessions inside the filesystem and credential sandbox; `--sandbox`/`--no-sandbox` override once and `/sandbox on|off` toggles live per session) |
 | `worktree_exit` | `ask` | `ask`, `merge`, `keep` (what to do with unmerged commits when a session worktree is left) |
@@ -374,12 +375,6 @@ Settings for [`pcode --email-listen`](email.md). All of them are user-only: a re
 | `debug` | `off` | `on`, `off` (also write request fingerprints to disk with each cache notice) |
 | `profile` | `off` | `off`, `resources`, `cpu`, `memory` (capture each session's resource use; see [profiling](https://github.com/aweis89/pcode/blob/master/dev/profiling.md)) |
 | `stall_log` | `on` | `on`, `off` (when the editor stops responding for roughly 150 ms or more, append what was running to `~/.local/state/pcode/stalls.jsonl`) |
-
-### Experimental
-
-| Key | Built-in default | Values |
-| --- | --- | --- |
-| `experimental` | `off` | `on`, `off` (show features that aren't finished yet; in Pcode.app this is currently the Task Board and `/todo`, also toggled in Settings > General; a change from the command line applies the next time the app comes to the front) |
 
 ## Code highlighting styles
 

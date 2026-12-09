@@ -99,7 +99,7 @@ struct PCodeSettingsView: View {
     @State private var conductorProfileID: UUID = PCodeConductor.loadProfileID()
     @State private var conductorModelChoices: [String] = []
     @ObservedObject private var profileStore = PCodeProfileStore.shared
-    @ObservedObject private var experimental = PCodeExperimental.shared
+    @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
 
     /// The tab shown last, so Settings reopens where it was left.
     @AppStorage("PCodeSettingsTab") private var selectedTab = "general"
@@ -422,15 +422,15 @@ struct PCodeSettingsView: View {
                     }
                 }
 
-                settingRow("Experimental") {
+                settingRow("Task Board") {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(
-                            "Show unfinished features",
-                            isOn: Binding(get: { experimental.enabled }, set: { experimental.set($0) })
+                            "Show the Task Board",
+                            isOn: Binding(get: { taskBoard.enabled }, set: { taskBoard.set($0) })
                         )
                         .toggleStyle(.switch)
                         .controlSize(.small)
-                        Text("Currently the Task Board (⌥⌘B). Same as `pcode config set experimental on`.")
+                        Text("The board (⌥⌘B), its sidebar Backlog section and /todo. Same as `pcode config set task_board on|off`.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -476,7 +476,7 @@ struct PCodeSettingsView: View {
             conductorModelChoices = PCodeCatalogStore().catalog(
                 workspace: PCodeConductor.directoryPath(profileID: conductorProfileID)
             ).snapshot.models.filter { !$0.hasPrefix("team:") }
-            experimental.reload()
+            taskBoard.reload()
             if allFamilies.isEmpty {
                 let discovered = PCodeTypography.discoverSystemFontFamilies()
                 allFamilies = discovered.all

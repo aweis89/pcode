@@ -72,7 +72,7 @@ The title bar describes the session you are looking at. From left to right:
 | Session title | The title, with a spinner or status dot while the session is running, waiting on you or failed |
 | `+N −M` chip | Lines the session has added and removed. Click it to open the session's changes in the inspector. Shown once the session has edits |
 | Usage meters | Percentages of your Claude, Codex and Antigravity subscription limits, for the provider this session uses and any others you used recently. Click, or press `⇧⌘U`, for the **Plan Usage** panel. See [settings, profiles and usage](settings.md) |
-| Shell, board and browser buttons | Show the [shell](#a-shell-under-the-session) under this session (`⌘J`), the [Task Board](board.md) (`⌥⌘B`, experimental) and the [Global Browser](browser.md) (`⌥⌘G`) |
+| Shell, board and browser buttons | Show the [shell](#a-shell-under-the-session) under this session (`⌘J`), the [Task Board](board.md) (`⌥⌘B`) and the [Global Browser](browser.md) (`⌥⌘G`) |
 | Conductor button | Opens [Conductor](conductor.md) (`⌥⌘K`). It carries a dot when sessions are unread |
 | Inspector button | Shows or hides the inspector (`⌘I`) |
 
@@ -271,7 +271,7 @@ menu.
 | --- | --- | --- |
 | [Conductor](conductor.md) | `⌥⌘K` | An agent that knows about your other sessions. Ask what they are up to, have it open or start sessions, or have it summarize your Inbox. Scope it to **All projects** or to one project |
 | [Global Browser](browser.md) | `⌥⌘G` | A browser that belongs to no session. It fills the session area, or pops out into its own window |
-| [Task Board](board.md) | `⌥⌘B` | Experimental. A Kanban board of tasks per project, with a backlog that agents can file into. Turn it on in **Settings > General > Experimental** or with `pcode config set experimental on` |
+| [Task Board](board.md) | `⌥⌘B` | A Kanban board of tasks per project, with a backlog that agents can file into. Turn it off in **Settings > General > Task Board** or with `pcode config set task_board off` |
 
 For running several agents at once, including sub-agents on other providers'
 models, sessions that coordinate with each other, side threads for a second

@@ -235,7 +235,7 @@ The project menu:
 | --- | --- |
 | **New Session** | Start a session in this project |
 | **Open in Conductor** | Open Conductor with this project in view |
-| **Add Task to Backlog…**, **Open Task Board** | Experimental; see [Task Board](board.md) |
+| **Add Task to Backlog…**, **Open Task Board** | See [Task Board](board.md) |
 | **New Schedule…** | Schedule a prompt in this project |
 | **Project Settings…** | Choose the project's profile, or leave it inherited |
 | **Reset Section Height** | Shown after you have resized the project's section |
@@ -273,7 +273,7 @@ at launch, the session asks **Trust this repository?** with **Trust** and
 | Compose button in the sidebar toolbar | The same |
 | `+` on a project header, or **New Session** in its menu | New session in that project |
 | `⇧⌘N` | Pick or add a project, then start there |
-| **File > New Task…**, `⇧⌘T` | Experimental: adds a task to the [Task Board](board.md) backlog rather than starting a session |
+| **File > New Task…**, `⇧⌘T` | Adds a task to the [Task Board](board.md) backlog rather than starting a session |
 
 With no session open, New Session opens the project panel instead.
 
@@ -291,9 +291,9 @@ typing anything is discarded.
 Whether a new session gets its own git worktree follows your `worktree`
 setting; see [one git worktree per session](../workspace.md#one-git-worktree-per-session).
 
-!!! note "Experimental features"
-    The Task Board and its menu items are hidden unless experimental features
-    are on: Settings > General, or `pcode config set experimental on`.
+!!! note "Task Board"
+    The Task Board and its menu items are hidden if you turn the board off:
+    Settings > General, or `pcode config set task_board off`.
 
 ## Reading a session row
 

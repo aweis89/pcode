@@ -194,9 +194,9 @@ See [Conductor](conductor.md) for how the global manager agent works.
 | `Esc` | Dismiss a docked or overlay Conductor card when focus is in its composer |
 | `⌘W` | Close Conductor when popped out in its own window |
 
-### Task Board (experimental)
+### Task Board
 
-The [Task Board](board.md) and its shortcuts are hidden until you enable experimental features: turn on **Show unfinished features** in **Settings > General** (`⌘,`), or run `pcode config set experimental on`.
+The [Task Board](board.md) shortcuts work unless you turn the board off in **Settings > General** (`⌘,`) or with `pcode config set task_board off`.
 
 | Keys | Action |
 | --- | --- |

@@ -8741,7 +8741,7 @@ struct PCodeWorkspaceView: View {
     @State private var sidebarHandleHovered = false
     @State private var projectSettingsGroup: PCodeProjectGroup?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
-    @ObservedObject private var experimental = PCodeExperimental.shared
+    @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
     // those lay glass (blur sampled every frame) over the terminal, which is
@@ -8951,7 +8951,7 @@ struct PCodeWorkspaceView: View {
                 // Also Window > Mark as Unread / Mark as Read (⌥⌘U).
                 Button("") { workspace.toggleSelectedUnread() }
                     .keyboardShortcut("u", modifiers: [.command, .option])
-                if experimental.enabled {
+                if taskBoard.enabled {
                     Button("") { workspace.toggleBoard() }
                         .keyboardShortcut("b", modifiers: [.command, .option])
                     Button("") { workspace.openQuickAddTask() }
@@ -8962,7 +8962,7 @@ struct PCodeWorkspaceView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .onChange(of: experimental.enabled) { enabled in
+        .onChange(of: taskBoard.enabled) { enabled in
             // Its entry points just disappeared, so don't leave the board up with no way out.
             if !enabled {
                 workspace.closeBoard()
@@ -9204,7 +9204,7 @@ private struct PCodeSidebarView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
-    @ObservedObject private var experimental = PCodeExperimental.shared
+    @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
     let onEditProjectSettings: (PCodeProjectGroup) -> Void
@@ -9493,7 +9493,7 @@ private struct PCodeSidebarView: View {
     @ViewBuilder private func folderMenu(_ group: PCodeProjectGroup) -> some View {
         Button("New Session") { workspace.newSession(directory: group.path) }
         Button("Open in Conductor") { workspace.openConductor(forProject: group.path) }
-        if experimental.enabled {
+        if taskBoard.enabled {
             Button("Add Task to Backlog…") { workspace.openQuickAddTask(for: group.path) }
             Button("Open Task Board") { workspace.openBoard(for: group.path) }
         }
@@ -12649,7 +12649,7 @@ struct PCodeSessionPaneView: View {
 private struct PCodeWindowTitleBar: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
-    @ObservedObject private var experimental = PCodeExperimental.shared
+    @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var leadingClearance: CGFloat {
@@ -12667,8 +12667,8 @@ private struct PCodeWindowTitleBar: View {
     /// Gap around the divider between the views toggles and Conductor + inspector.
     private static let dividerWidth: CGFloat = 9
 
-    /// Shell, Task Board (experimental) and Global Browser.
-    private var viewToggleCount: Int { experimental.enabled ? 3 : 2 }
+    /// Shell, Task Board (unless turned off) and Global Browser.
+    private var viewToggleCount: Int { taskBoard.enabled ? 3 : 2 }
 
     /// Where the trailing titlebar content (the usage pill) ends before the right toggles.
     private var trailingClearance: CGFloat {
@@ -12732,7 +12732,7 @@ private struct PCodeWindowTitleBar: View {
                 // Mirrors `toggleShell`'s guard; with the board up the shell would toggle unseen.
                 .disabled(workspace.selectedPane == nil || workspace.isGlobalBrowserFullWidth
                     || workspace.showingBoard)
-                if experimental.enabled {
+                if taskBoard.enabled {
                     titleBarToggle("rectangle.3.group", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
                         workspace.toggleBoard()
                     }

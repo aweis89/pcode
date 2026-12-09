@@ -10,7 +10,7 @@ The window has five tabs:
 
 | Tab | What it configures |
 | --- | --- |
-| **General** | Typography, light and dark themes, transcript presentation, streaming effects, default sandbox, Model Access, Keep Awake, Conductor defaults, and experimental features |
+| **General** | Typography, light and dark themes, transcript presentation, streaming effects, default sandbox, Model Access, Keep Awake, Conductor defaults, and the Task Board |
 | **Profiles** | Named identities for folders, AI provider logins, rate-limit backups, MCP servers, environment variables and secrets, and browser isolation |
 | **Browser** | Where clicked links open, which sites the agent can visit without asking, and the address bar's search engine |
 | **Language Servers** | Built-in language servers for go to definition and completions in the [Files](files.md) editor |
@@ -79,9 +79,9 @@ Configure defaults for [Conductor](conductor.md) (`⌥⌘K`) without changing yo
 | **Scope** | **All projects** | Starting scope when opening Conductor: **All projects** or **Current project** |
 | **Profile** | **Default** | Shown once you have more than one profile; selects which profile's credentials and projects Conductor uses (`conductor_profile`) |
 
-### Experimental
+### Task Board
 
-Toggle **Show unfinished features** (off by default, equivalent to `pcode config set experimental on`). Enabling it reveals entry points for unfinished features without restarting. Currently this gates the [Task Board](board.md) (`⌥⌘B`), its sidebar Backlog section, and `/todo`.
+Toggle **Show the Task Board** (on by default, equivalent to `pcode config set task_board on|off`). Turning it off hides the [Task Board](board.md) (`⌥⌘B`), its sidebar Backlog section, and `/todo` without restarting.
 
 ## Profiles and AI logins
 
@@ -267,7 +267,7 @@ Most agent and workflow defaults live in `~/.config/pcode/preferences.json` and 
 | `conductor_effort` | `default` | `default`, `low`, `medium`, `high`, `xhigh`: reasoning effort for Conductor (also in **Settings > General**) |
 | `conductor_profile` | empty | Account profile ID for Conductor; empty uses **Default** (also in **Settings > General**) |
 | `default_projects_dir` | `~/Projects` | Base directory where Conductor's `create_project` tool creates or clones repositories when no path is given |
-| `experimental` | `off` | `on`, `off`: reveals unfinished features such as the [Task Board](board.md) (also in **Settings > General**) |
+| `task_board` | `on` | `on`, `off`: shows the [Task Board](board.md) and its entry points (also in **Settings > General**) |
 | `paced_scrollback` | `rows` | `rows`, `typed`, `off`: streaming pace for new sessions (also in **Settings > General > Streaming**) |
 | `sandbox` | `off` | `on`, `off`: sandbox new sessions by default (also in **Settings > General > Sandbox**) |
 | `btw_auto_open` | `on` | `on`, `off`: automatically open the `/btw` side chat when a background side answer finishes |

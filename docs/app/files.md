@@ -42,7 +42,7 @@ A fresh session starts with the file list on **All** (the workspace tree) and sh
 
 - **Plan**, the agent's checklist with its progress, as soon as it has one (the same plan as the composer's meter and the [Activity](activity.md) tab).
 - **Read by the agent** (up to 12 files, newest first) once the agent starts reading code; click any row to open that file in **Source**.
-- **Start on a backlog task** (up to 5 unstarted, unblocked tasks on a blank session, with a link to [the Task Board](board.md) if there are more; experimental, enabled in **Settings** › **General**).
+- **Start on a backlog task** (up to 5 unstarted, unblocked tasks on a blank session, with a link to [the Task Board](board.md) if there are more).
 - **Already changed** if the git repo already has uncommitted or branch changes, with a **Show** action that switches straight to **Branch**.
 - **This session**, summarizing the model and effort, sandbox state, every loaded skill, enabled MCP servers, and clickable instruction files (`AGENTS.md`, `CLAUDE.md`, and similar).
 
