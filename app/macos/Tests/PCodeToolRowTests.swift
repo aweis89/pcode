@@ -161,6 +161,13 @@ extension PCodeTranscriptTests {
         scheduler.fireOpen()
         #expect(scheduler.shownItemID == "c")
         #expect(hides == 3)
+        // Overshooting onto another row and coming back to the shown peek drops that dwell.
+        scheduler.hoverChanged(to: "d")
+        scheduler.hoverChanged(to: "c")
+        #expect(scheduler.pendingItemID == nil)
+        scheduler.fireOpen()
+        scheduler.fireClose()
+        #expect(scheduler.shownItemID == "c")
 
         // A click, key press or scroll cancels at once.
         scheduler.cancel()
@@ -311,6 +318,13 @@ extension PCodeTranscriptTests {
         #expect(peek.textView.frame.height > peek.scrollView.frame.height)
         #expect(peek.textView.layer?.mask == nil)
         #expect(peek.hitTest(NSPoint(x: peek.frame.midX, y: peek.frame.midY)) != nil)
+        // Fading out, it lets clicks through; reconfiguring for a new peek restores it.
+        peek.isDismissing = true
+        #expect(peek.hitTest(NSPoint(x: peek.frame.midX, y: peek.frame.midY)) == nil)
+        peek.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 60))
+        _ = peek.configure(text: long, maxWidth: 500, theme: theme)
+        #expect(!peek.isDismissing)
+        #expect(peek.scrollView.contentView.bounds.minY == 0)
 
         // A short peek fits and stays click-through.
         let short = NSAttributedString(string: "one line", attributes: [.font: NSFont.systemFont(ofSize: 12)])

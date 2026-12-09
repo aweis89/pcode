@@ -41,6 +41,9 @@ final class PCodeRowPeekScheduler {
     /// The pointer now hovers `itemID`'s peekable region (`nil`: no peekable row).
     func hoverChanged(to itemID: String?) {
         if let itemID, itemID == shownItemID {
+            // Back on the shown peek: a dwell started on another row meanwhile (an overshoot
+            // past the card's edge) must not replace it.
+            cancelOpen()
             cancelClose()
             return
         }
@@ -136,6 +139,8 @@ final class PCodeRowPeekView: NSView {
     /// The text is taller than the card, so it scrolls: the peek then takes the pointer
     /// (scroll wheel, scroller) and stays open while the pointer rests on it.
     private(set) var isScrollable = false
+    /// Fading out: no longer takes the pointer, so a click there reaches the transcript.
+    var isDismissing = false
 
     override var isFlipped: Bool { true }
 
@@ -173,7 +178,7 @@ final class PCodeRowPeekView: NSView {
     /// A peek that fits is purely informational: clicks, the cursor and scroll go to whatever
     /// is underneath. One that scrolls takes the pointer so it can be scrolled.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard isScrollable, !isHidden, frame.contains(point) else { return nil }
+        guard isScrollable, !isDismissing, !isHidden, frame.contains(point) else { return nil }
         return super.hitTest(point) ?? self
     }
 
@@ -188,6 +193,10 @@ final class PCodeRowPeekView: NSView {
         // Never wider than the room given, even below `minWidth` in a very narrow pane.
         let width = max(1, min(maxWidth, max(Self.minWidth, min(Self.maxWidth, maxWidth))))
         let textWidth = max(1, width - Self.padX * 2)
+        // Re-asserted each time: the system resets it when the scroll bar preference
+        // changes, and a legacy scroller would narrow the clip view and cut the text.
+        scrollView.scrollerStyle = .overlay
+        isDismissing = false
         let textHeight = textView.configure(attributedText: text, width: textWidth)
         let room = max(1, min(Self.maxHeight, maxHeight) - Self.padY * 2)
         let visibleHeight = min(ceil(textHeight), room)
@@ -476,6 +485,7 @@ extension PCodeTranscriptDocumentView {
     func hideRowPeek() {
         rowPeekShownState = nil
         guard let peek = rowPeekView, peek.superview != nil else { return }
+        peek.isDismissing = true
         peek.layer?.removeAllAnimations()
         guard !PCodeMotion.appKitReduceMotion, window != nil else {
             peek.removeFromSuperview()

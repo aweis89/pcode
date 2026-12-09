@@ -1481,6 +1481,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Tell the peek scheduler what the pointer rests on: a collapsed row with something
     /// to peek, and never while a mouse button is down (drag-selecting).
     private func updateRowPeekHover() {
+        guard !isDraggingSelection, NSEvent.pressedMouseButtons == 0 else {
+            rowPeek.hoverChanged(to: nil)
+            return
+        }
         if let shown = rowPeek.shownItemID,
            let location = window?.mouseLocationOutsideOfEventStream,
            isPointerOverRowPeek(location)
@@ -1488,8 +1492,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             rowPeek.hoverChanged(to: shown)
             return
         }
-        guard !isDraggingSelection, NSEvent.pressedMouseButtons == 0,
-              let id = hoveredItemID, mountedViews[id]?.peekAnchorRect != nil
+        guard let id = hoveredItemID, mountedViews[id]?.peekAnchorRect != nil
         else {
             rowPeek.hoverChanged(to: nil)
             return
