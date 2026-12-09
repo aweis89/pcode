@@ -93,7 +93,7 @@ run the routine pieces on a cheaper model while the coordinator stays on the
 session's. Both are read at each delegation, so no reload is needed. See
 [configuration](configuration.md#tools-and-sub-agents).
 
-[Model teams](providers.md#model-teams) (`team:NAME`) pair a lead and worker
+[Model teams](model-teams.md#model-teams) (`team:NAME`) pair a lead and worker
 model in any session without turning on manager mode's review gates or budget.
 You can still turn `/manager` on top of a team; when both are active, the team's
 worker model wins over `manager_worker_model`.

@@ -170,9 +170,12 @@ model remembers its own level. The footer shows the selected effort.
 
 An advisor is a stronger model the session's model can consult before it commits
 to an approach, when it's stuck, or before it calls complex work done. Most of the
-work stays on the cheaper, faster model, and the expensive one only weighs in at
-the moments that matter. A good pairing is Opus 5.5 doing the work with Claude
-Fable 5.2 advising:
+work stays on the cheaper, faster model, and the advisor spends zero tokens until
+it is asked. If you want the stronger model steering the session up front instead
+of relying on the cheaper model to know when to ask, use a
+[model team](#model-teams) (see
+[Model teams and advisor](model-teams.md#teams-vs-advisor) for the tradeoffs). A
+good pairing is Opus 5.5 doing the work with Claude Fable 5.2 advising:
 
 ```text
 ❯ /advisor anthropic:claude-fable-5-2
@@ -182,48 +185,30 @@ Advisor: anthropic:claude-fable-5-2 (next turn).
 - `/advisor` alone opens the model picker. `/advisor off` removes the advisor.
 - The choice carries across `/new` and `/resume`, and the session remembers it, so
   resuming that session later (or moving it into a background host) brings it back.
-  Resuming a session that picked its own advisor, or turned it off, switches to
-  that choice, even if your saved default has changed since. Add `--save` to make
-  it the default for later launches too (`/advisor anthropic:claude-fable-5-2 --save`), or set it from the
-  shell with `pcode config set advisor_model anthropic:claude-fable-5-2`.
-  `/advisor off --save` clears the default.
-- Changes apply from the next turn. Adding or removing the advisor changes the
-  model's tool list, so that turn starts without the prompt cache.
-- The model decides when to consult. Ask for it in your prompt ("check with the
-  advisor before you start") when you want it at a particular point.
-- `/status` shows the advisor while one is set. Only the session's own model gets
-  one; sub-agents and workflow workers don't. A [`/btw`](side-questions.md) side
-  question sees the same tools, to keep sharing the prompt cache, but is refused
-  when it calls a separately run advisor. It can't be stopped from using
-  Anthropic's built-in one.
+  Add `--save` to make it the default for later launches too
+  (`/advisor anthropic:claude-fable-5-2 --save`), or set `advisor_model` with
+  `pcode config set`. `/advisor off --save` clears the default.
+- Changes apply from the next turn and reset the prompt cache once because the
+  tool list changes.
+- Only the session's own model gets an advisor (not sub-agents or workflow
+  workers). Ask for it in your prompt ("check with the advisor before you start")
+  when you want consultation at a specific point.
+- **Anthropic API model advised by a Claude model** uses Anthropic's built-in
+  advisor tool inside the same request (full conversation; encrypted output on
+  Fable 5.2 and Mythos 5.2). **Every other pairing** (including `claude:`) runs
+  as a separate request that sees only the question and context sent to it.
 
-How the advice is produced depends on the pairing:
-
-- **Anthropic API model advised by a Claude model** (`anthropic:` or `claude:`
-  name): Anthropic's own advisor tool runs inside the same request. The advisor
-  reads the whole conversation, and its tokens are billed at its own rates. The
-  newest advisors, Fable 5.2 among them, return their advice encrypted, so pcode
-  can't show what it said. A Fable 5.2 or Mythos 5.2 session only accepts a 5.2
-  advisor this way; any other advisor uses the separate request below.
-- **Every other pairing**, including a Claude Code (`claude:`) session: the
-  advisor runs as a separate request on pcode's own login for that model, the way
-  a [`/btw` question on another model](side-questions.md#choosing-the-model) does.
-  It sees only the question and context the session's model sends it, not the
-  conversation.
-
-`/advisor` refuses a name pcode can't use (an unknown provider, or one you aren't
-signed in to) before anything changes, and a Claude name missing from the `/model`
-catalog too, since Anthropic would fail every request over a name it doesn't know.
-`pcode config set advisor_model` saves the name without checking it. A separately
-run advisor is looked up again each turn, so after a `/logout` it's left out of
-the turn instead of failing it.
+See [Advisor](model-teams.md#advisor) for validation, `/btw` rules, and `/logout`
+behavior.
 
 ## Model teams
 
 A model team pairs a **lead** model (which plans, delegates, and checks results)
-with a **worker** model (which runs delegated tasks by default). It is useful when
-you want a stronger model steering the session while a faster or cheaper model
-handles implementation and broad exploration:
+with a **worker** model (which runs delegated tasks by default). Unlike
+[`/advisor`](#advisor), where the cheaper model drives and decides when to ask, a
+team puts the stronger model in charge of orchestration and verification from the
+start (see [Model teams and advisor](model-teams.md#teams-vs-advisor) for when to
+pick each):
 
 ```text
 ❯ /team add duo anthropic:claude-opus-5-5 openai:gpt-5.4
@@ -232,22 +217,21 @@ Saved model team team:duo: anthropic:claude-opus-5-5 -> openai:gpt-5.4.
 Team team:duo: anthropic:claude-opus-5-5 leads; workers run on openai:gpt-5.4. Continuing the current conversation.
 ```
 
-- Pick a team anywhere you pick the session model: `/model team:NAME`, the
-  `/model` picker, `/team use NAME`, or `pcode -m team:NAME`.
-- The session runs on the lead model, and any `delegate_task` call for a worker
-  with no explicit `model` uses the team's worker model instead. Explicit worker
-  models still win, and side questions or nested workers are untouched.
-- Picking a plain model or a fallback chain clears the team. `/team off` drops
-  the team while staying on its lead model.
+- Manage teams with `/team` (`list`, `add`, `show`, `remove`, `use`, `off`) or in
+  Pcode.app under **Settings > Profiles > Model Teams**.
+- Pick a team anywhere you pick the session model: `⌘L`, `/model team:NAME`,
+  `/team use NAME`, or `pcode -m team:NAME`. Picking a plain model or fallback
+  chain clears the team; `/team off` drops the team while staying on its lead.
 - Each side can be a single model (`provider:model`, `provider@profile:model`,
-  `provider@*:model`) or a fallback chain (`chain:NAME`), but teams cannot nest.
-- Your default team is saved alongside `model` (and per profile), so new sessions
-  start on it. Existing sessions record their team's lead and worker, so `/resume`
-  and background hosts restore it even if the team is later edited or removed.
-- Switching to or from a team does not change the tool list or system prompt, so
-  the prompt cache prefix stays intact.
+  `provider@*:model`) or a fallback chain (`chain:NAME`), never another team.
+- Switching to or from a team leaves the system prompt and tool list unchanged, so
+  the prompt cache stays intact.
 - Teams cannot be used where a single model is required (`/btw`, `/advisor`,
-  `/subagents`, fallback chains, rate-limit backups, or `$MODEL` overrides).
+  `/subagents`, fallback chains, rate-limit backups, Conductor, or `$MODEL`
+  overrides).
+
+See [Model teams](model-teams.md#model-teams) for profile defaults, session
+resume, and how teams interact with Manager mode.
 
 ## Claude Code provider
 

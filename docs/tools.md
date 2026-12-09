@@ -268,6 +268,11 @@ choice it would ignore. Such a list only picks among models you are already
 signed in to, but it does send delegated work to them, so check it in a
 repository you did not write.
 
+If you always want a stronger lead model delegating to a specific worker model
+by default, set up a [model team](model-teams.md#model-teams) (`team:NAME`)
+instead; see [Model teams and advisor](model-teams.md) for how teams,
+`/advisor`, and `/subagents` compare.
+
 ### Worker worktrees
 
 By default workers share their parent's live workspace, uncommitted files

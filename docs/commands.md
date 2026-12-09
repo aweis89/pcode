@@ -61,7 +61,7 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   decide what the conversation keeps. Such a prompt never steers a running turn; it
   queues as its own. `/continue` of it asks the conversation's model.
 - `/team [list | add NAME LEAD WORKER | show NAME | remove NAME | use NAME | off]`:
-  manage named lead-plus-worker [model teams](providers.md#model-teams). `/team use NAME`
+  manage named lead-plus-worker [model teams](model-teams.md#model-teams). `/team use NAME`
   switches to `team:NAME` (same as `/model team:NAME`), and `/team off` drops the team
   while staying on its lead model.
 - `/effort [low|medium|high|xhigh|default]`: set reasoning effort; bare shows the current
@@ -69,7 +69,7 @@ since the editor keeps the keyboard, and clicking a row accepts it.
 - `/advisor [MODEL|off] [--save]`: a stronger model the session's model can consult on hard
   decisions, such as Claude Fable 5.2 advising Opus 5.5. Bare opens the model picker, `off`
   removes it, and `--save` makes the choice the `advisor_model` default
-  ([details](providers.md#advisor)).
+  ([details](model-teams.md#advisor)).
 - `/mcp [list | enable NAME [--save] | enable-all | disable NAME [--save] | logout NAME]`:
   manage [MCP servers](mcp.md).
 - `/env [list | set NAME [--shell] | unset NAME | shell NAME on|off]`: the current

@@ -70,7 +70,7 @@ Click any worker row to expand its live stream, plan checklist, tool calls, toke
 - Use the input field inside a top-level worker's card (`w1`, `w2`) to click **Answer** or **Send** (or press `Return`) directly without interrupting the parent turn, click **Via Parent** to prefill the main composer, or click **Stop** on a running background worker.
 - Workers can delegate sub-agents of their own up to three levels deep under the main session, with dotted IDs such as `w1.1` and `w1.1.1`. Nested rows appear indented under their parent with tree connector lines, stay expanded while anything inside is running or waiting, and fold behind a count chip once the subtree settles.
 
-See [activity and sub-agents](activity.md) for the full inspector controls, [talking to workers](../tools.md#talking-to-workers) for worker messaging, [advisor](../providers.md#advisor) when you want a stronger model to advise mid-turn without running its own tools, and [manager mode](../manager.md) when you want the main agent to act strictly as a coordinator with diff review gates.
+See [activity and sub-agents](activity.md) for the full inspector controls, [talking to workers](../tools.md#talking-to-workers) for worker messaging, [model teams and advisor](../model-teams.md) when you want a standing pairing of a stronger model with a faster or cheaper one (either letting the stronger model orchestrate workers with `team:NAME`, or keeping the cheaper model in charge and consulting `/advisor` only when needed), and [manager mode](../manager.md) when you want the main agent to act strictly as a coordinator with diff review gates.
 
 ## Agents coordinating across sessions, plus Conductor per project
 

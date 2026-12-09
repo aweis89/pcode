@@ -42,6 +42,7 @@ nav = [
   ] },
   { "Workflows" = [
     { "Parallel agents" = "guide/parallel.md" },
+    { "Model teams and advisor" = "model-teams.md" },
     { "Manager mode" = "manager.md" },
     { "Side threads" = "side-questions.md" },
     { "Conversation tree" = "conversation-tree.md" },
