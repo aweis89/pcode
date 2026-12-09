@@ -70,7 +70,7 @@ Each window bar in the **Plan Usage** panel carries a vertical tick mark showing
 
 In **Settings > General**, choose **Sans + Mono** (Avenir + bundled JetBrains Mono) or **Mono** across the transcript, diff viewer, editor, and built-in shell, and pick separate **Light Theme** and **Dark Theme** presets from Ghostty's bundled themes (leaving either side on **Ghostty Config (default)** follows `~/.config/ghostty/config`, without ever modifying standalone Ghostty). Transcript presentation options (prompt framing, tool-call folding, dimmed mid-turn notes, and streaming reveal pace and effects) live here too; see [the transcript](transcript.md).
 
-The same tab controls system and session defaults: whether new sessions start sandboxed (`sandbox`, still toggleable live per session in [the composer](composer.md)), **Keep Awake** (**Off**, **While Working**, or **Always**, optionally **Only while plugged in**), **Model Access** (**Off**, **View Only**, or **Full Control** so agents can inspect or drive Pcode.app windows via `pcode app-ui` without macOS Screen Recording or Accessibility permissions; `GHOSTTY_DEBUG_SOCKET` takes precedence; see [Seeing Pcode.app](../tools.md#seeing-pcodeapp)), and dedicated [Conductor](conductor.md) defaults (`conductor_model`, `conductor_effort`, starting scope, and `conductor_profile`).
+The same tab controls system and session defaults: whether new sessions start sandboxed (`sandbox`, still toggleable live per session in [the composer](composer.md)), **Task Board** (`task_board`, on by default), **Keep Awake** (**Off**, **While Working**, or **Always**, optionally **Only while plugged in**), **Model Access** (**Off**, **View Only**, or **Full Control** so agents can inspect or drive Pcode.app windows via `pcode app-ui` without macOS Screen Recording or Accessibility permissions; `GHOSTTY_DEBUG_SOCKET` takes precedence; see [Seeing Pcode.app](../tools.md#seeing-pcodeapp)), and dedicated [Conductor](conductor.md) defaults (`conductor_model`, `conductor_effort`, starting scope, and `conductor_profile`).
 
 The **Browser** tab sets whether clicked links open in your macOS default browser or the side-pane browser, manages **Trusted** and **Blocked** host rules for agent browsing (localhost is always allowed and manual browsing is never gated), and picks the address-bar search engine (see [the built-in browser](browser.md)). The **Advanced** tab toggles **Emacs** or **Vi** editing and vi options for the composer; see [Vi editing in Pcode.app](../keybindings.md#vi-editing-in-pcodeapp).
 
@@ -99,6 +99,7 @@ Most workflow defaults live in `~/.config/pcode/preferences.json` (`pcode config
 | `default_projects_dir` | `~/Projects` | Base directory where Conductor's `create_project` creates or clones repos when no path is given |
 | `paced_scrollback` | `rows` | `rows`, `typed`, or `off`: streaming reveal pace for new sessions |
 | `sandbox` | `off` | `on` or `off`: sandbox new sessions by default |
+| `task_board` | `on` | `on` or `off`: show the [Task Board](board.md), sidebar Backlog, and `/todo` |
 | `btw_auto_open` | `on` | `on` or `off`: auto-open the `/btw` side drawer when a background side answer finishes |
 
 For all CLI and per-repository preferences, see [Configuration](../configuration.md), and for keyboard shortcuts, see [keyboard shortcuts](shortcuts.md).

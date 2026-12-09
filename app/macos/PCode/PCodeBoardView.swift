@@ -700,7 +700,7 @@ struct PCodeSidebarBacklogSection: View {
     let projectPath: String
     /// Shared with the folder's session rows; see `launchGeometryID`.
     let launchNamespace: Namespace.ID
-    @ObservedObject private var experimental = PCodeExperimental.shared
+    @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
 
     @State private var hoveredTaskID: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -723,7 +723,7 @@ struct PCodeSidebarBacklogSection: View {
     }
 
     var body: some View {
-        if experimental.enabled, !pendingTasks.isEmpty {
+        if taskBoard.enabled, !pendingTasks.isEmpty {
             let collapsed = workspace.isBacklogCollapsed(projectPath)
             let tasksByID = Dictionary(allTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
@@ -891,7 +891,7 @@ struct PCodeSidebarBacklogSection: View {
 // MARK: - App Menu Integration
 
 /// Installs `Task Board` (`⌥⌘B`) in View and `New Task…` (`⌘⇧T`) in File, both hidden
-/// and inert unless `PCodeExperimental` is on.
+/// and inert when `PCodeTaskBoardVisibility` is off.
 final class PCodeBoardMenu: NSObject, NSMenuItemValidation {
     static let shared = PCodeBoardMenu()
 
@@ -919,7 +919,7 @@ final class PCodeBoardMenu: NSObject, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        let enabled = MainActor.assumeIsolated { PCodeExperimental.shared.enabled }
+        let enabled = MainActor.assumeIsolated { PCodeTaskBoardVisibility.shared.enabled }
         menuItem.isHidden = !enabled
         return enabled
     }

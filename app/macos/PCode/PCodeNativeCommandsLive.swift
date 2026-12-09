@@ -178,8 +178,8 @@ extension PCodeNativeCommands {
             }
         case .todo(let text):
             guard let workspace else { return }
-            guard MainActor.assumeIsolated({ PCodeExperimental.shared.enabled }) else {
-                toast("/todo is experimental: turn on Settings > General > Experimental.")
+            guard MainActor.assumeIsolated({ PCodeTaskBoardVisibility.shared.enabled }) else {
+                toast("/todo needs the Task Board: turn it on in Settings > General > Task Board.")
                 return
             }
             let project = pane.map { workspace.projectPath(for: $0) } ?? session.directory

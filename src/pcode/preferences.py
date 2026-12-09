@@ -478,13 +478,14 @@ SETTINGS = {
         description="Pcode.app: type into a native text box; off runs the terminal editor "
         "in each session pane instead (new panes only)",
     ),
-    # Global gate for unfinished features. Pcode.app reads it as
-    # `PCodeExperimental.enabled` to hide entry points (currently the Task Board).
-    "experimental": Setting(
-        "off",
+    # Read by Pcode.app (`PCodeTaskBoardVisibility.enabled`) to show or hide the board's entry
+    # points. Replaces the retired `experimental` gate, which is ignored, so a saved
+    # `experimental off` from before the board shipped does not hide it.
+    "task_board": Setting(
+        "on",
         ("on", "off"),
-        description="Show unfinished features that are not ready to ship "
-        "(Pcode.app: the Task Board)",
+        description="Pcode.app: show the Task Board (⌥⌘B), its sidebar Backlog section "
+        "and /todo; off hides them",
     ),
     # 0 by default: a stopped host costs nothing, since /attach still lists one
     # with an unseen result and resumes it.

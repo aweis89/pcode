@@ -49,7 +49,7 @@ def test_defaults_and_path_do_not_create_files():
         "advisor_model": None,
         "session_host": "off",
         "native_composer": "on",
-        "experimental": "off",
+        "task_board": "on",
         "session_host_idle_minutes": "0",
         "spare_host": "on",
         "email_owner": None,

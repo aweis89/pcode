@@ -66,7 +66,7 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
     assert load_extensions(tmp_path).report(tmp_path) == [
         "browser (bundled): /browser",
         "conductor (bundled): 7 tools",
-        "manager (bundled): off by default (/extensions on manager)",
+        "manager (bundled): 3 tools, 2 hooks, /manager",
         "notify (bundled): 1 tool",
         "plan_mode (bundled): 1 tool, 2 hooks, /plan",
         "ponytail (bundled): off by default (/extensions on ponytail)",
