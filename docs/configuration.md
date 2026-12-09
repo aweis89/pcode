@@ -2,209 +2,93 @@
 
 ## Global configuration
 
-Global defaults are shared across workspaces in `~/.config/pcode/preferences.json`
-(or `$XDG_CONFIG_HOME/pcode/preferences.json`). Inspect and edit them without
-opening a terminal UI or connecting a model:
+Global defaults live in `~/.config/pcode/preferences.json` (or `$XDG_CONFIG_HOME/pcode/preferences.json`). Inspect or edit them from the shell without starting a session:
 
 ```sh
-pcode config                     # List effective startup defaults as JSON
-pcode config diff                # List only settings that differ from defaults
-pcode config path                # Print the resolved config path
+pcode config                     # Effective startup defaults as JSON
+pcode config diff                # Settings differing from defaults
+pcode config path                # Resolved config path
 pcode config get theme
 pcode config set theme light
 pcode config set autocompact on
 pcode config set effort high
 pcode config set model openai-codex:gpt-5.6-luna
 pcode config unset model          # Remove saved model; return to offline preview
-pcode config unset theme          # Restore automatic theme detection
-pcode config reset                # Remove every saved default at once
+pcode config reset                # Remove all saved defaults
 ```
 
-In Pcode.app, **`⌘,` or bare `/config` opens the [Pcode Settings](app/settings.md) window** (and `/config set ...` still updates saved defaults directly). In the terminal, **`/config` opens a full-screen, searchable settings editor**.
-The settings list fills the screen, with the selected setting's details beside it
-(or below it in a narrow terminal), and the layout stays fixed as you browse,
-filter, and edit. Type to search setting names and descriptions; settings whose
-name contains your search come first. Use ↑/↓ to select a setting and press Enter
-to edit it in the details pane. Choose from the available options or enter a value; Enter saves and
-keeps the browser open. Escape cancels the current edit, or closes the browser
-when you are not editing. Invalid values stay in the editor with an explanation.
-Tab switches focus to the details so you can scroll long descriptions and values;
-Shift+Tab returns to the search or value editor.
+Inside a session, bare `/config` opens the searchable settings editor (or [Pcode Settings](app/settings.md) in Pcode.app, also `⌘,`), where you can inspect effective sources and switch between user and project scope. Direct subcommands (`/config list`, `get`, `set`, `unset`, `diff`, `reset`, `project ...`) work with tab completion too.
 
-Each setting shows its built-in default, saved effective value, and whether that
-value comes from the user or project configuration. These are saved defaults,
-not a snapshot of the running conversation. The detail area identifies layout
-settings that apply immediately and warns when a project override takes
-precedence over a user edit.
-
-The scope control shows the shortcut for switching between user and project
-settings. Project scope is available when a workspace is selected and omits
-user-only settings. Toggle **Overrides only** to see just the values saved in the
-selected scope, including explicit overrides equal to the built-in default.
-Removing an override clears that scope's saved value, letting the underlying
-user value or built-in default take over. The scope, filter, and reset shortcuts
-are shown in the browser and follow your configured key prefix; **Keys** opens
-the complete keyboard help.
-
-Explicit commands remain available with tab completion: `/config list` prints
-JSON, and `/config set theme light`, `/config get autocompact`,
-`/config unset effort`, and `/config diff` work without opening the browser.
-**Most config edits affect the next launch, not the running conversation.** To change
-an active setting and save its default immediately, use `/theme light|dark|auto`, `/effort`,
-`/model`, or `/autocompact` instead. The layout settings `attach_tasks`, `attach_activity`,
-`tasks_max_height`, `tasks_min_rows`, `tasks_min_columns`, `task_style`, `frame_style`, `tool_glyphs`, `tool_max_lines`, `tool_linger_seconds`, `show_hints`, and `live_edits` apply immediately through `/config`. CLI overrides such as
-`--theme` and `--model` do not rewrite global defaults, and resumed sessions retain
-their own model.
+**Most config edits take effect on the next launch.** To change an active session and save the default immediately, use `/theme`, `/effort`, `/model`, or `/autocompact` (for the sandbox, `/sandbox on|off` toggles only the current session and `/sandbox default on|off` saves the default for new sessions). Layout settings (`attach_tasks`, `attach_activity`, `tasks_max_height`, `tasks_min_rows`, `tasks_min_columns`, `task_style`, `frame_style`, `tool_glyphs`, `tool_max_lines`, `tool_linger_seconds`, `show_hints`, `live_edits`) also apply immediately via `/config`. CLI flags like `--theme` and `--model` never overwrite saved defaults.
 
 ## Model provider filter
 
-Limit the `/model` selector to specific providers:
+Restrict the `/model` selector to specific providers (takes effect immediately without restart):
 
 ```sh
 pcode config set model_providers openai-codex,anthropic
-pcode config unset model_providers # Restore automatic detection of all active providers
+pcode config unset model_providers   # Show all active providers
 ```
 
-Or run `/config set model_providers openai-codex,anthropic` inside pcode.
-This setting is read each time the selector opens, without a restart. In
-`preferences.json` it is a string: `"model_providers": "openai-codex,anthropic"`.
-Names match exactly: `openai-codex` does not include `openai`, `openai-chat`, or
-`openai-responses`. Unknown provider names are rejected.
+Names match exactly (`openai-codex` does not match `openai` or `openai-responses`). This filters only the picker, not explicit `/model PROVIDER:MODEL`, CLI flags, or resumed sessions.
 
-An unset or empty value shows all automatically detected active providers.
-A nonempty list filters those providers; it does not configure credentials or
-force inactive providers to appear. The current provider is also hidden if it
-is excluded. This only filters the selector, not explicit `/model PROVIDER:MODEL`
-commands, CLI model overrides, or resumed sessions.
-
-`/model` lists the providers you've used most recently first, so when two
-providers offer the same model (`claude:` and `anthropic:`, say), a search
-like `opus` puts the one you normally use at the top. The rest follow
-alphabetically. pcode keeps this order itself, as `recent_providers` in
-`preferences.json`; delete that key to reset it.
+`/model` sorts recently used providers first (tracked as `recent_providers` in `preferences.json`; delete that key to reset).
 
 ## Keybindings
 
-Use [`/bind` and `/unbind`](keybindings.md) to customize main-prompt action keys.
-Mappings are user-only and stored in `bindings.json`, separate from
-`preferences.json`: `$PCODE_CONFIG_DIR/bindings.json` when set, otherwise
-`$XDG_CONFIG_HOME/pcode/bindings.json`, defaulting to
-`~/.config/pcode/bindings.json`. There is no project binding file or project
-configuration override. Writes are locked and atomic.
-
-Binding edits apply immediately in the current terminal. Other running terminals
-pick them up on their next start or a binding management edit, not automatically.
-The editor and prefix preferences (`editing_mode`, `vi_escape_sequence`,
-`vi_key_prefix`, and `key_prefix`) still require restarting the prompt; see
-[Keybindings](keybindings.md) for their setup and how global shortcuts and the
-optional vi leader share mappings. Pcode.app's composer reads the vi settings too,
-and Settings › Advanced in the app edits them; see
-[Vi editing in Pcode.app](keybindings.md#vi-editing-in-pcodeapp).
+Prompt shortcuts are user-wide and stored separately in `bindings.json` (never in `.pcode/preferences.json`). Use `/bind` and `/unbind` to customize keys, or set `key_prefix` and `editing_mode` for leader keys and vi mode. See [Keybindings](keybindings.md) and [Vi editing in Pcode.app](keybindings.md#vi-editing-in-pcodeapp).
 
 ## Independent instances
 
-`PCODE_CONFIG_DIR` points pcode at a different config directory without moving
-the rest of your `XDG_CONFIG_HOME`. Everything pcode keeps there follows it:
-`preferences.json`, `codex-credentials.json` and `mcp-credentials.json` (so
-each instance has its own `/login openai-codex` and MCP sign-ins), `mcp.json`,
-`bindings.json`, `extensions/`, and `worktree-setup`.
-Sessions and other state still live under `XDG_STATE_HOME`; set
-`PCODE_SESSION_DIR` too if those should be separate.
+Set `PCODE_CONFIG_DIR` to isolate an entire config directory (`preferences.json`, `codex-credentials.json`, `mcp-credentials.json`, `mcp.json`, `bindings.json`, `extensions/`, `worktree-setup`) without moving `XDG_CONFIG_HOME`:
 
 ```sh
-PCODE_CONFIG_DIR=~/.config/pcode-work pcode      # separate login and settings
+PCODE_CONFIG_DIR=~/.config/pcode-work pcode
 ```
 
-`PCODE_CODEX_CREDENTIALS_FILE`, `PCODE_MCP_CREDENTIALS_FILE` and
-`PCODE_MCP_CONFIG` still win over the directory for their single file.
+Set `PCODE_SESSION_DIR` as well if you want separate saved sessions. Single-file overrides (`PCODE_CODEX_CREDENTIALS_FILE`, `PCODE_MCP_CREDENTIALS_FILE`, `PCODE_MCP_CONFIG`) take precedence over `PCODE_CONFIG_DIR`.
 
 ## Profile variables and secrets
 
-A profile can carry its own environment variables, such as API keys or the
-tokens an MCP server's `${VAR}` refers to, so you don't need direnv to give
-pcode credentials. Set them in Pcode.app (**Settings > Profiles > Environment
-& Secrets**) or from a session:
+Each profile can store its own API keys, tokens, and `${VAR}` MCP secrets without needing `.envrc` or direnv. Manage them in Pcode.app (**Settings > Profiles > Environment & Secrets**) or via `/env`:
 
 ```text
-/env                          list names (never values)
-/env set GITHUB_TOKEN         prompts for the value, masked
-/env set AWS_PROFILE --shell  also visible to shell commands
-/env shell GITHUB_TOKEN on    change that later
+/env                          list variable names (never values)
+/env set GITHUB_TOKEN         prompts masked; hidden from agent shell commands
+/env set AWS_PROFILE --shell  also exposed to agent shell commands
+/env shell GITHUB_TOKEN on    toggle shell visibility later
 /env unset GITHUB_TOKEN
 ```
 
-- Values are saved owner-only in the profile's folder under
-  `~/.config/pcode/profiles/`, which sandboxed commands can't read. Neither
-  the app nor `/env` ever shows a value again.
-- pcode itself always sees them. Provider keys (`ANTHROPIC_API_KEY`,
-  `GEMINI_API_KEY`, ...) and `${VAR}` in `mcp.json` work as if you had exported
-  them.
-- **Commands the agent runs don't see them unless you mark them `--shell`.**
-  This applies to its shell tool, commands run outside the sandbox, and
-  Antigravity's own tools. Provider API keys stay hidden from commands either way.
-  This depends on the [sandbox](tools.md): with it off, a command can still read
-  the profile's file directly. Your own worktree setup script and git hooks see
-  every variable.
-- A variable already set in the environment wins, so a repository's `.envrc`
-  can still override a profile. `/env` marks such a variable as overridden.
-- A session started in another profile's folder drops the first profile's
-  variables rather than inheriting them.
-- pcode sees a change from `/env` right away. Shell commands see it from the
-  next session.
+- By default, profile variables are visible only to pcode itself (provider keys and `${VAR}` expansion in `mcp.json`). **Agent shell commands, unsandboxed commands, and Antigravity tools cannot see them unless you opt in with `--shell`.** Provider API keys stay hidden from agent commands either way. Keep the [sandbox](tools.md#write-policy-and-shell-sandbox-opt-in) on to prevent shell commands from reading the profile file on disk directly. Worktree setup scripts and git hooks see all profile variables.
+- Values live owner-only under `~/.config/pcode/profiles/` and are never displayed again after saving. Variables already exported in the process environment win (marked overridden in `/env`), so a repo's `.envrc` can still override a profile. Sessions started in another profile's folder drop the first profile's variables.
+- pcode reads `/env` changes immediately; shell commands see `--shell` changes starting with the next session.
 
-Model and provider choices (`model`, `team`, `model_providers`, `advisor_model`,
-`subagent_models`, `manager_worker_model`, and the `/model` picker's recently
-used provider order) are also saved per profile in
-`~/.config/pcode/profiles/<id>/preferences.json` for non-default profiles.
-Switching providers in one profile does not change the default model or provider
-order for Default or other profiles. A profile with no saved model falls back to
-the global default in `preferences.json`.
+Non-default profiles also store their own model and provider defaults (`model`, `team`, `model_providers`, `advisor_model`, `subagent_models`, `manager_worker_model`, `recent_providers`) in `~/.config/pcode/profiles/<id>/preferences.json`, falling back to global `preferences.json` when unset.
 
 ## Per-repository overrides
 
-A workspace's `.pcode/preferences.json` is layered over the user file at launch,
-so a setting can hold for one repository and be committed for everyone who
-clones it. `config list` and `config get` show the merged result;
-`config project` edits the repository file (from `-C DIR` or the current
-directory):
+A repository's `.pcode/preferences.json` layers over user settings at launch (before worktree creation, so `worktree on` here starts every session in a worktree) and can be committed for the team:
 
 ```sh
-pcode config project set worktree on    # this repo only; writes .pcode/preferences.json
-pcode config project list               # the raw overlay
+pcode config project set worktree on    # Writes .pcode/preferences.json
+pcode config project list               # Raw project overlay
 pcode config project unset worktree
-pcode config project reset              # Drop the whole overlay
+pcode config project reset              # Drop the overlay
 ```
 
-A cloned repository must not be able to run code or pick credentials on your
-behalf, so `project_extensions`, `trusted_projects`, `extension_dirs`,
-`extensions_off`, `extensions_on`, and all `email_*` keys are user-only: the project file cannot
-set them, and pcode says so at launch if it tries. `model` and `subagent_models`
-can be set, but only choose among the providers you are signed in to. When the
-repository sets `subagent_models`, `/subagents` shows that list, says it comes
-from the repository, and refuses to change it; edit it with
-`pcode config project set` or `unset` instead. The overlay is read from the
-launch workspace before any worktree is created, so `worktree on` in a
-repository's file is what starts each of its sessions in a worktree.
+To stop a cloned repo from running code or picking credentials on your behalf, `project_extensions`, `trusted_projects`, `folder_trust`, `extension_dirs`, `extensions_off`, `extensions_on`, and all `email_*` keys are **user-only** and ignored in project files. `model` and `subagent_models` are allowed in project files, using only providers you are already signed in to (when a repo sets `subagent_models`, edit it with `pcode config project`).
 
 ## Trusting a repository's own code
 
-A repository can ship code that runs at launch with your permissions:
-`.pcode/extensions/*.py` (see `/extensions`, which lists every extension and its
-state, and turns one on or off) and `.pcode/worktree-setup`. Neither
-runs until you trust that repository. The first interactive launch inside one
-that ships either asks:
+A repository can ship launch-time code in `.pcode/extensions/*.py` and `.pcode/worktree-setup`. Neither runs until you trust that repository; the first interactive launch prompts:
 
-```
+```text
 pcode: /path/to/repo ships code that runs at launch with your permissions: .pcode/worktree-setup
 Trust this repository? [y/N]
 ```
 
-`y` records the repository's primary checkout in `trusted_projects` (so all of
-its worktrees are covered) and never asks again; `n` skips the code for this
-launch and asks next time. `--print` has nobody to ask, so it skips and says so.
-Revoke with `pcode config unset trusted_projects` (or edit the `:`-separated
-list). `pcode config set project_extensions on` trusts every repository, which
-is only sensible on a machine where you wrote all of them.
+Answering `y` saves the repository's primary checkout in `trusted_projects` (covering all its worktrees); `n` skips launch code for that run. `--print` skips untrusted repos automatically. Revoke with `pcode config unset trusted_projects`, or set `project_extensions on` to trust every repo on the machine.
 
 ## Settings reference
 
@@ -214,239 +98,178 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `model` | `null` (offline preview) | A model name, normally `provider:model` |
-| `team` | unset | Name of a [`/team`](model-teams.md#model-teams) new sessions start on; set beside `model` by `/model team:NAME` and cleared when you pick a plain model |
-| `effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` (OpenAI/Codex, Anthropic, Claude Code, Gemini, Antigravity); fallback for models `/effort` has not set |
-| `conductor_model` | empty | Model for Pcode.app's global Conductor agent (`⌥⌘K`); empty falls back to `model`. User-only |
-| `conductor_effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default`; reasoning effort for the global Conductor agent, independent of regular session models. User-only |
-| `conductor_profile` | empty | Account profile ID for the global Conductor agent; empty uses the Default profile. User-only |
-| `default_projects_dir` | `~/Projects` | Absolute directory (or `~/...`) where the Conductor's `create_project` tool clones or creates a project when no `path` is given, as `<dir>/<name>`. User-only |
-| `model_providers` | empty | `,`-separated providers `/model` lists; empty shows every provider you're signed in to or have a key for |
-| `claude_idle_processes` | `1` | Whole number of finished [`claude:`](providers.md#claude-code-provider) CLI processes each session keeps warm (about 120 MB each beyond the first); `0` stops each when its turn ends. None are kept under memory pressure |
-| `claude_idle_total` | `3` | Whole number of finished `claude:` CLI processes kept warm across every session on this machine; past it, the one idle longest stops within a minute. User-only |
-| `claude_idle_minutes` | `10` | Positive integer, minutes a finished `claude:` CLI process is kept warm |
-| `antigravity_idle_minutes` | `10` | Positive integer, minutes an [`antigravity:`](providers.md) session's idle `agy` process is kept (about 150 MB); never stopped while its background work runs, and the next turn resumes the session |
-| `claude_rate_limit_notices` | `on` | `on` or `off`: a notice when your Claude plan usage nears or hits a limit (5-hour, weekly), and when it resets |
-| `first_event_timeout` | `300` | Whole number of seconds a model request may stream nothing (no text, thinking, or tool call) before it is abandoned and retried under `retry_attempts`; `0` disables. Streamed thinking counts, so with `show_thinking off` a high-effort request may need more. Not applied to `claude:` or `antigravity:` |
-| `stream_idle_timeout` | `300` | Whole number of seconds a live model stream may go silent between events before it is abandoned and retried under `retry_attempts`; `0` disables. Not applied to `claude:` or `antigravity:` |
-| `retry_attempts` | `3` | Whole number, automatic retries after a dropped connection or streamed overload; `0` disables. See [retries](sessions.md#retries-and-continue) |
+| `model` | `null` (offline preview) | Model name, normally `provider:model` |
+| `team` | unset | Name of a [`/team`](model-teams.md#model-teams) new sessions start on; set by `/model team:NAME` |
+| `effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` (fallback for models `/effort` hasn't set) |
+| `conductor_model` | empty | Model for Pcode.app's global Conductor (`⌥⌘K`); empty falls back to `model`. User-only |
+| `conductor_effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` for global Conductor. User-only |
+| `conductor_profile` | empty | Account profile ID for global Conductor; empty uses Default. User-only |
+| `default_projects_dir` | `~/Projects` | Base directory where Conductor's `create_project` places new projects when `path` is omitted. User-only |
+| `model_providers` | empty | `,`-separated providers listed in `/model`; empty shows all active providers |
+| `claude_idle_processes` | `1` | Warm [`claude:`](providers.md#claude-code-provider) CLI processes kept per session (`0` stops after each turn; dropped under memory pressure) |
+| `claude_idle_total` | `3` | Max warm `claude:` CLI processes kept across all sessions on this machine. User-only |
+| `claude_idle_minutes` | `10` | Minutes an idle `claude:` CLI process stays warm |
+| `antigravity_idle_minutes` | `10` | Minutes an idle `antigravity:` `agy` process stays warm (never stopped during background work) |
+| `claude_rate_limit_notices` | `on` | `on`, `off` (notify when Claude 5-hour or weekly usage nears/hits a limit and when it resets) |
+| `first_event_timeout` | `300` | Seconds before a silent request is abandoned and retried (`0` disables; not applied to `claude:` or `antigravity:`) |
+| `stream_idle_timeout` | `300` | Seconds a live stream may stall between events before retry (`0` disables; not applied to `claude:` or `antigravity:`) |
+| `retry_attempts` | `3` | Automatic retries after dropped connections or streamed overloads (`0` disables; see [retries](sessions.md#retries-and-continue)) |
 
 ### Editor and keys
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `send_mode` | `steering` | `steering`, `queue`, `interrupt` (what Enter does while a turn runs; see [sending while the agent is working](commands.md#sending-while-the-agent-is-working)) |
-| `editing_mode` | `emacs` | `emacs`, `vi` (prompt editor key bindings, in the terminal and Pcode.app's composer; see [vi editing](commands.md#optional-vi-editing)) |
-| `vi_key_prefix` | `off` | Additional leader for the main prompt's vi normal mode: `<space>` or a single printable non-whitespace character, such as `,` or `\`. Keeps the global prefix. Requires restart; see [Use Space as the vi leader](keybindings.md#use-space-as-the-vi-leader). |
-| `vi_escape_sequence` | `escape` | Escape-only by default; set `jj` (or another printable sequence without spaces) to also leave vi insert mode with that sequence. Escape remains available. Requires restart; see [vi editing](commands.md#optional-vi-editing). |
-| `vi_wrapped_rows` | `on` | `on`, `off` (vi normal-mode `j` / `k` move by wrapped screen row, like vim's `gj` / `gk`; `off` moves by whole line. Requires restart) |
-| `key_prefix` | `ctrl` | Direct Ctrl+letter shortcuts, such as Ctrl+L for models and Ctrl+Y to copy. No global action-menu leader by default. Set `ctrl+b`, `ctrl+p`, `ctrl+space`, `f2` or `"ctrl+x ctrl+p"` to use a leader before the action letter. Ctrl+/ browses contextual help. See [shortcut prefix](commands.md#shortcut-prefix) |
-| `popup_mouse` | `on` | `on`, `off` (popups capture clicks and the wheel, and a drag selects and copies a pane's text; `off` leaves selection to the terminal, Ctrl+Q flips it inside one popup (Ctrl+G in the `/btw` viewer), see [selecting text](commands.md#selecting-and-copying-text-in-popups)) |
-| `tips` | `on` | `on`, `off` (a new session shows what pcode can do, one tip at a time, in the row above its editor; once the session has a name or a finished turn, that row shows those instead) |
-| `btw_auto_open` | `on` | `on`, `off` (open the viewer when a [side answer](side-questions.md) is ready) |
-| `popup_view` | `auto` | `auto`, `popup`, `overlay` (`auto` opens popups in an overlay that Pcode.app lays over the conversation, which keeps streaming behind it, and full screen in any other terminal; `popup` always opens them full screen; `overlay` is the older name for `auto`. In the overlay a popup sits in a rounded panel with its title as a header, so it draws no box of its own: panes are headed by a rule and scroll bars are a thin thumb. The `/model`, `/links` and `/attach` lists are drawn by Pcode.app as native lists with a search field (actions are Cmd+key) where the build supports it, and the `/` and `@` completion menus float over the conversation as a native list. With an overlay and a session host, [side threads open in a drawer](side-questions.md#threads-in-a-drawer) that the main editor replies to) |
+| `send_mode` | `steering` | `steering`, `queue`, `interrupt` (what Enter does mid-turn; see [sending while working](commands.md#sending-while-the-agent-is-working)) |
+| `editing_mode` | `emacs` | `emacs`, `vi` (terminal prompt and Pcode.app composer; see [vi editing](keybindings.md#optional-vi-editing)) |
+| `vi_key_prefix` | `off` | Vi normal-mode leader: `<space>` or a single printable character (requires restart; see [Use Space as the vi leader](keybindings.md#use-space-as-the-vi-leader)) |
+| `vi_escape_sequence` | `escape` | Additional printable sequence without spaces (e.g. `jj`) to leave vi insert mode (requires restart; see [vi editing](keybindings.md#leave-insert-mode-with-jj)) |
+| `vi_wrapped_rows` | `on` | `on`, `off` (vi `j`/`k` move by wrapped row like `gj`/`gk`; requires restart) |
+| `key_prefix` | `ctrl` | Direct Ctrl chords (`ctrl`) or a leader such as `ctrl+b`, `ctrl+space`, `f2`, `"ctrl+x ctrl+p"` (requires restart; see [prefixes](keybindings.md#prefixes-and-action-menus)) |
+| `popup_mouse` | `on` | `on`, `off` (capture mouse clicks, wheel, and drag-to-copy in popups; see [selecting text](commands.md#selecting-and-copying-text-in-popups)) |
+| `tips` | `on` | `on`, `off` (rotating feature tips above the editor in new sessions) |
+| `btw_auto_open` | `on` | `on`, `off` (auto-open the viewer when a [side answer](side-questions.md) is ready) |
+| `popup_view` | `auto` | `auto`, `popup` (`auto` uses Pcode.app native overlays, floating `/` and `@` menus, and the `/btw` drawer; `popup` forces full-screen terminal popups) |
 
 ### Scrollback and display
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
 | `theme` | `auto` | `dark`, `light`, `auto` |
-| `syntax_dark` | `terminal` | `terminal` or a Pygments style, for the dark palette |
-| `syntax_light` | `terminal` | `terminal` or a Pygments style, for the light palette |
-| `spinner` | `dots` | The status row's animation while the model works. A Rich spinner name (`dots`, `line`, `point`) or a smooth Kitty spinner style (`helix`, `gyro`, `octa`, `swept`, `dual`, `orbit`, `wave`, `comet`; falls back to Rich where unsupported). `/config set spinner` lists the ones that fit; applies on next launch |
-| `tool_spinner` | `arc` | The same, for a running tool call's row and the terminal's own waits, so they look different from the model's |
-| `smooth_spinner` | `auto` | `auto`, `off` (in Ghostty and kitty, outside tmux, animate the default and smooth-named spinners via Kitty Graphics Protocol at ~35 fps instead of redrawing Unicode frames from Python; falls back to Rich spinners elsewhere; applies on next launch) |
-| `show_thinking` | `scrollback` | `off`, `activity-panel`, `scrollback` (where the model's readable reasoning shows; `/show-thinking`. `status-line` is still read as `activity-panel`) |
-| `thinking_max_lines` | `10` | Max rows of thinking in the activity panel in `activity-panel` mode, or a share of the screen (`0.2`). A row count is also capped at a quarter of the pane, so a short pane gets fewer. Applies on next launch |
-| `show_edits` | `on` | `on`, `off` (show a diff of each file edit; Ctrl+Z or `/show-edits`) |
-| `live_edits` | `off` | `on`, `off` (preview an edit or workflow script at the bottom while the model writes it) |
-| `diff_renderer` | `delta` | `delta`, `rich` (draw diffs in scrollback and `/diffs` with [delta](https://dandavison.github.io/delta/) when it's installed, falling back to Rich; see [diffs with delta](transcript.md#diffs-with-delta)) |
-| `delta_args` | empty | delta's arguments, quoted as in a shell, such as `--line-numbers`; the only delta configuration pcode reads (git config is ignored), and they override pcode's own choices |
-| `diff_dedent` | `on` | `on`, `off` (strip the indentation every line of a diff hunk shares, so an edit deep in a nested block starts at the left edge; with delta or Rich; see [diffs with delta](transcript.md#diffs-with-delta)) |
-| `diff_layout` | `unified` | `unified`, `side-by-side`, `auto` (delta's layout; `auto` goes side by side at 180 columns or wider) |
-| `show_commands` | `off` | `off`, `activity-panel` (a running command's output live in the activity panel), `scrollback` (that, then each command and its output mirrored into scrollback; `on` is still read as this). Ctrl+G or `/show-commands`; see [command output](transcript.md#command-output-in-scrollback) |
-| `group_tools` | `on` | `on`, `off` (fold each run of tool calls into one line; Ctrl+] or `/group-tools`, see [grouping tool calls](transcript.md#grouping-tool-calls)) |
-| `command_scrollback_lines` | `20` | Positive integer, lines of each command's output mirrored into scrollback |
-| `command_preview_lines` | `10` | Rows (`10`) or a share of the screen (`0.25`) for the live preview of a running command |
-| `tool_error_scrollback` | `off` | `on`, `off` (keep a failed tool call's full diagnostic in scrollback instead of one line) |
-| `error_scrollback_lines` | `20` | Positive integer, lines of an error notice kept in scrollback before it is clipped |
-| `show_activity` | `on` | `on`, `off` (show the [activity panel](commands.md#activity-panel): thinking, tool calls, tasks and running commands together; Ctrl+O or `/show-activity`) |
+| `syntax_dark` | `terminal` | `terminal` or a Pygments style for the dark palette |
+| `syntax_light` | `terminal` | `terminal` or a Pygments style for the light palette |
+| `spinner` | `dots` | Status row spinner: Rich name (`dots`, `line`, `point`) or Kitty smooth style (`helix`, `gyro`, `octa`, `swept`, `dual`, `orbit`, `wave`, `comet`). Next launch |
+| `tool_spinner` | `arc` | Spinner for running tool rows and terminal waits. Next launch |
+| `smooth_spinner` | `auto` | `auto`, `off` (Kitty Graphics Protocol smooth spinners in Ghostty/kitty outside tmux; next launch) |
+| `show_thinking` | `scrollback` | `off`, `activity-panel`, `scrollback` (`/show-thinking` or Ctrl+T) |
+| `thinking_max_lines` | `10` | Max thinking rows in `activity-panel` mode, or a screen fraction (`0.2`). Next launch |
+| `show_edits` | `on` | `on`, `off` (show file edit diffs in scrollback; Ctrl+Z or `/show-edits`) |
+| `live_edits` | `off` | `on`, `off` (preview edits while the model streams them; applies immediately) |
+| `diff_renderer` | `delta` | `delta`, `rich` (see [diffs with delta](transcript.md#diffs-with-delta)) |
+| `delta_args` | empty | Shell-quoted flags passed to delta (git config is ignored) |
+| `diff_dedent` | `on` | `on`, `off` (strip common hunk indentation; see [diffs with delta](transcript.md#diffs-with-delta)) |
+| `diff_layout` | `unified` | `unified`, `side-by-side`, `auto` (`auto` splits at >= 180 columns) |
+| `show_commands` | `off` | `off`, `activity-panel`, `scrollback` (Ctrl+G or `/show-commands`; see [command output](transcript.md#command-output-in-scrollback)) |
+| `group_tools` | `on` | `on`, `off` (fold consecutive tool calls into one line; Ctrl+] or `/group-tools`; see [grouping tool calls](transcript.md#grouping-tool-calls)) |
+| `command_scrollback_lines` | `20` | Output rows per mirrored command block |
+| `command_preview_lines` | `10` | Rows or screen fraction (`0.25`) for live command preview |
+| `tool_error_scrollback` | `off` | `on`, `off` (show full failed-tool diagnostics in scrollback) |
+| `error_scrollback_lines` | `20` | Max wrapped lines per error notice in scrollback |
+| `show_activity` | `on` | `on`, `off` (show the [activity panel](commands.md#activity-panel); Ctrl+O or `/show-activity`) |
 | `show_tasks` | `on` | `on`, `off` (show the task list in the activity panel; `/show-tasks`) |
-| `autohide_tasks` | `on` | `on`, `off` (hide the task list when a turn ends; `/autohide-tasks`) |
-| `tasks_min_rows` | `30` | Hide the activity panel (thinking and tool rows included; the status row says what runs) in a pane shorter than this, such as a stacked split; `0` never hides. Ctrl+O overrides it until the pane crosses the threshold again |
-| `tasks_min_columns` | `100` | Hide the activity panel in a pane narrower than this, such as a side-by-side split; `0` never hides. Ctrl+O overrides it the same way |
-| `show_hints` | `on` | `on`, `off` (show one compact help indicator at the prompt instead of shortcut hints beside individual controls) |
-| `attach_tasks` | `on` | `on`, `off` (draw tasks inside the editor box; `/config` applies immediately) |
-| `attach_activity` | `on` | `on`, `off` (draw the thinking inside the editor box, under the status row; `off` lists it above the box with the tool calls, where it still shows and hides with the panel. `/config` applies immediately) |
-| `tool_glyphs` | `auto` | `on` leads each tool row in the activity panel with a symbol for the call (`$`, `⌕`, `✎`, `⎘`, or their Nerd Font equivalents when `glyphs` uses Nerd Fonts), `off` drops them and spells out the verb once the call settles (shell calls keep `$`), for fonts that draw those symbols badly. `auto` is on except on the Linux console or with ASCII `glyphs` (`/config` applies immediately) |
-| `glyphs` | `auto` | `nerd`, `unicode`, `ascii` (draw icons, marks, borders and spinners as Nerd Fonts, standard Unicode, or plain ASCII stand-ins of the same width). `auto` uses Nerd Font icons in Ghostty and kitty (which bundle them), outside tmux; ASCII on the Linux console, under a non-UTF-8 locale, or in a terminal that draws box-drawing lines two cells wide, and Unicode everywhere else; see [terminal setup](terminal.md#symbols-and-colors). Applies on next launch |
-| `color_depth` | `auto` | `truecolor`, `256`. `auto` uses 24-bit color where the terminal says so (`COLORTERM`) or is one known to support it (iTerm2, Ghostty, kitty, WezTerm, VS Code and others, or tmux whose client has the `RGB` feature), and the terminal's own 256 colors otherwise. `NO_COLOR` and `PROMPT_TOOLKIT_COLOR_DEPTH` win over it. Applies on next launch |
-| `tool_max_lines` | `3` | Max tool calls listed in the activity panel, newest last; `1` shows only the call the status row is on. A short pane gets fewer, sharing a quarter of its height with the thinking rows (`/config` applies immediately) |
-| `tool_linger_seconds` | `10` | Seconds a finished tool call stays listed in the activity panel, so a long wait on the model doesn't keep showing stale calls; `0` keeps it until newer calls push it out (`/config` applies immediately) |
-| `task_style` | `status` | `status` (shade task text by status), `icons` (one text weight, coloured icons only; `/config` applies immediately) |
-| `frame_style` | `shaded` | `borders` (line boxes around the editor and tasks), `shaded` (no lines: the boxes are background shades lifted off the terminal's own background; falls back to borders on a terminal without 24-bit color (see `color_depth`), or under `/syntax terminal` when the terminal never reports its background; `/config` applies immediately). The box drawings elsewhere in these docs show `borders` |
-| `tasks_max_height` | unset | Rows (`20`) or a share of the screen (`0.5`) for the editor box (with the thinking, tool and task rows in it) together with any detached task box; unset keeps the task list to 10 rows or half the screen |
-| `paced_scrollback` | `rows` | `rows`, `typed`, `off` (roll settled blocks in a row per frame, or type prose out; see [the transcript](transcript.md#paced-scrollback)) |
-| `regenerate_on_resize` | `on` | `on`, `off` (rebuild scrollback at the new size after a resize; applies on next launch) |
-| `transcript_max_chars` | `2000000` | Positive integer, retained text budget shared by resume and redraw; applies on next launch |
-| `cache_notices` | `on` | `on`, `off` (footer note, saved with the session, when a request reuses less of the prompt cache; see [prompt cache notices](context.md#prompt-cache-notices)) |
-| `terminal_progress` | `auto` | `auto`, `on`, `off` (the terminal's [tab progress bar](terminal.md#progress-bar) while a turn runs; OSC 9;4) |
+| `autohide_tasks` | `on` | `on`, `off` (hide the task list between turns; `/autohide-tasks`) |
+| `tasks_min_rows` | `30` | Auto-hide activity panel below this pane height (`0` disables; applies immediately) |
+| `tasks_min_columns` | `100` | Auto-hide activity panel below this pane width (`0` disables; applies immediately) |
+| `show_hints` | `on` | `on`, `off` (show compact help hint at the prompt; applies immediately) |
+| `attach_tasks` | `on` | `on`, `off` (draw tasks inside the editor box; applies immediately) |
+| `attach_activity` | `on` | `on`, `off` (draw thinking inside the editor box; applies immediately) |
+| `tool_glyphs` | `auto` | `auto`, `on`, `off` (symbol prefixes on activity-panel tool rows; applies immediately) |
+| `glyphs` | `auto` | `auto`, `nerd`, `unicode`, `ascii` (see [symbols and colors](terminal.md#symbols-and-colors); next launch) |
+| `color_depth` | `auto` | `auto`, `truecolor`, `256` (`NO_COLOR` and `PROMPT_TOOLKIT_COLOR_DEPTH` win; next launch) |
+| `tool_max_lines` | `3` | Max recent tool calls shown in the activity panel (applies immediately) |
+| `tool_linger_seconds` | `10` | Seconds finished tool calls linger in the activity panel (`0` keeps until pushed out; applies immediately) |
+| `task_style` | `status` | `status` (shade text by status), `icons` (colored icons only; applies immediately) |
+| `frame_style` | `shaded` | `shaded`, `borders` (falls back to `borders` without 24-bit color; applies immediately) |
+| `tasks_max_height` | unset | Rows (`20`) or screen fraction (`0.5`) cap for editor box + tasks (applies immediately) |
+| `paced_scrollback` | `rows` | `rows`, `typed`, `off` (see [paced scrollback](transcript.md#paced-scrollback)) |
+| `regenerate_on_resize` | `on` | `on`, `off` (rebuild scrollback after terminal resize; next launch) |
+| `transcript_max_chars` | `2000000` | Retained transcript character budget for redraw and resume (next launch) |
+| `cache_notices` | `on` | `on`, `off` (footer note on prompt-cache drops; see [prompt cache notices](context.md#prompt-cache-notices)) |
+| `terminal_progress` | `auto` | `auto`, `on`, `off` (terminal [tab progress bar](terminal.md#progress-bar); OSC 9;4) |
 | `desktop_notifications` | `on` | `on`, `off` (desktop notification when a background session finishes; OSC 9) |
-| `terminal_title` | `on` | `on`, `off` (set the terminal [tab title](terminal.md#tab-and-pane-titles) to the session's name; OSC 0) |
-| `session_naming` | `on` | `on`, `off` (ask the session's own model for a [title](sessions.md#session-titles) beside the first turn) |
+| `terminal_title` | `on` | `on`, `off` (set terminal [tab title](terminal.md#tab-and-pane-titles) to session name; OSC 0) |
+| `session_naming` | `on` | `on`, `off` (generate an automatic [session title](sessions.md#session-titles) on first turn) |
 
 ### Tools and sub-agents
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `web_search` | `auto` | `auto`, `local`, `off` (provider-native web search when available, pcode's own, or none; see [web search](tools.md#web-search)) |
-| `web_fetch` | `auto` | `auto`, `native`, `local` (provider-native page fetching where it returns the page text, so not on `claude:`; any provider-native fetch, including Claude Code's summaries; or always pcode's own `get_page`, which returns the page text verbatim) |
-| `job_wake` | `on` | `on`, `off` (start a turn when a job the model backgrounded finishes while idle; see [shell jobs](tools.md#shell-jobs)) |
-| `tool_retries` | `3` | Whole number, corrections the model gets per turn when a tool call has invalid arguments |
-| `strict_tools` | `on` | `on`, `off` (constrain `edit_file` arguments with Anthropic strict tool use) |
-| `subagent_models` | empty | `,`-separated models `delegate_task` lists for running a sub-agent; others can still be named per delegation ([`/subagents`](tools.md#sub-agents-on-other-models)); empty runs every sub-agent on the session's model; `/reload` to apply |
-| `advisor_model` | unset | model the session's model can consult on hard decisions, such as `anthropic:claude-fable-5-2` ([`/advisor`](model-teams.md#advisor)); unset for none; applies at launch, `/advisor` changes it now |
-| `worker_concurrency` | `0` | `0` means unlimited; a positive integer caps concurrent built-in workers per session; `/reload` to apply |
-| `manager_worker_model` | unset | model that built-in workers run on in [manager mode](manager.md) when the agent doesn't pick one, such as a cheaper model for routine pieces; unset uses the session's model |
-| `manager_token_budget` | `0` | Whole number, worker tokens [manager mode](manager.md) may spend before it refuses new delegations; `0` is unlimited |
-| `tool_output_mode` | `spill` | `spill`, `truncate`, `off` |
-| `tool_output_threshold` | `10000` | Positive integer, characters that trigger reduction |
-| `tool_output_preview_chars` | `1000` | Positive integer, spill preview characters |
-| `tool_output_max_chars` | `4000` | Positive integer, truncation budget (also spill-failure fallback) |
+| `web_search` | `auto` | `auto`, `local`, `off` (provider-native search, local Exa/DDG, or off; see [web search](tools.md#web-search)) |
+| `web_fetch` | `auto` | `auto`, `native`, `local` (provider-native fetch when verbatim, any native fetch including Claude summaries, or local `get_page`) |
+| `job_wake` | `on` | `on`, `off` (start a turn when a backgrounded shell job finishes while idle; see [shell jobs](tools.md#shell-jobs)) |
+| `tool_retries` | `3` | Validation retries per turn for malformed tool arguments |
+| `strict_tools` | `on` | `on`, `off` (Anthropic strict tool use on `edit_file`) |
+| `subagent_models` | empty | `,`-separated models suggested to `delegate_task` ([`/subagents`](tools.md#sub-agents-on-other-models); `/reload` to apply) |
+| `advisor_model` | unset | Stronger model the session can consult ([`/advisor`](model-teams.md#advisor)) |
+| `worker_concurrency` | `0` | Max concurrent built-in workers per session (`0` = unlimited; `/reload` to apply) |
+| `manager_worker_model` | unset | Default worker model in [manager mode](manager.md) |
+| `manager_token_budget` | `0` | Worker token cap in [manager mode](manager.md) (`0` = unlimited) |
+| `tool_output_mode` | `spill` | `spill`, `truncate`, `off` (see [tool output limits](context.md#tool-output-limits)) |
+| `tool_output_threshold` | `10000` | Characters that trigger spill or truncation |
+| `tool_output_preview_chars` | `1000` | Preview characters shown for spilled output |
+| `tool_output_max_chars` | `4000` | Truncation budget (and fallback if spilling fails) |
 | `tool_output_strategy` | `head_tail` | `head`, `tail`, `head_tail` (truncation only) |
-| `tool_output_retention_hours` | `0` | Whole number, spill retention; `0` keeps indefinitely |
+| `tool_output_retention_hours` | `0` | Prune spill files older than N hours (`0` keeps forever) |
 
 ### Context
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
 | `autocompact` | `on` | `on`, `off` |
-| `autocompact_tokens` | unset | Tokens such as `200000` or `200k` (minimum 50k) at which to compact automatically; unset uses about 90% of the window |
+| `autocompact_tokens` | unset | Token cap (e.g. `200k`, minimum `50k`) for automatic compaction; unset compacts near 90% of window |
 
 ### Sessions and worktrees
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `session_host` | `off` | `on`, `off` (run sessions in a [background host](sessions.md#background-sessions) that outlives the terminal from the start; off runs them in the terminal until [`/detach`](sessions.md#background-sessions) moves one into a host; `--host`/`--no-host` override it once) |
-| `session_host_idle_minutes` | `0` | whole minutes a [background session](sessions.md#idle-hosts-stop) may sit idle with no terminal before its host stops; `0` stops it 15 seconds after it goes idle, `off` never |
-| `spare_host` | `on` | `on`, `off` (keep one [spare host](sessions.md#host-processes) warmed up so new sessions skip loading libraries; costs one idle process) |
-| `native_composer` | `on` | `on`, `off` (Pcode.app only: session panes take input in a native text box, editable before the session has started; `off` runs the terminal editor in each pane instead; applies to panes opened afterwards) |
-| `task_board` | `on` | `on`, `off` (Pcode.app only: show the Task Board, its sidebar Backlog section and `/todo`, also toggled in Settings > General; a change from the command line applies the next time the app comes to the front) |
-| `worktree` | `off` | `on`, `off` (start new sessions in `.worktrees/` git worktrees; does not enable worker isolation on its own) |
-| `sandbox` | `off` | `on`, `off` (start new sessions inside the filesystem and credential sandbox; `--sandbox`/`--no-sandbox` override once and `/sandbox on|off` toggles live per session) |
-| `worktree_exit` | `ask` | `ask`, `merge`, `keep` (what to do with unmerged commits when a session worktree is left) |
-| `worker_isolation` | `off` | `on`, `off` (opt in to isolated built-in worker tasks; also requires effective `worktree=on`, not just the CLI launch override; checked at each delegation) |
+| `session_host` | `off` | `on`, `off` (start sessions in a [background host](sessions.md#background-sessions) by default; `--host`/`--no-host` override once) |
+| `session_host_idle_minutes` | `0` | Minutes an idle unattached host stays alive (`0` = 15s, `off` = never stop; see [idle hosts](sessions.md#idle-hosts-stop)) |
+| `spare_host` | `on` | `on`, `off` (keep one warm [spare host](sessions.md#host-processes) for fast startup) |
+| `native_composer` | `on` | `on`, `off` (Pcode.app native composer vs. terminal editor; applies to new panes) |
+| `task_board` | `on` | `on`, `off` (Pcode.app: show the Task Board, sidebar Backlog, and `/todo`; also in Settings > General) |
+| `worktree` | `off` | `on`, `off` (start new git sessions in `.worktrees/` worktrees) |
+| `sandbox` | `off` | `on`, `off` (start new sessions sandboxed; `--sandbox`/`--no-sandbox` override once, `/sandbox on|off` toggles live) |
+| `worktree_exit` | `ask` | `ask`, `merge`, `keep` (handling of unmerged commits when leaving a session worktree) |
+| `worker_isolation` | `off` | `on`, `off` (give built-in workers their own worktrees; also requires effective `worktree=on`) |
 
 ### Email remote control
 
-Settings for [`pcode --email-listen`](email.md). All of them are user-only: a repository's `.pcode/preferences.json` cannot set them.
+Settings for [`pcode --email-listen`](email.md). All are user-only.
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `email_owner` | unset | the Gmail address allowed to control pcode by email; set by `pcode --email-setup` |
-| `email_mcp` | `off` | `on`, `off` (start default MCP servers in email-started sessions; they run outside the sandbox) |
-| `email_turn_minutes` | `30` | wall-clock minutes per email-started turn; `0` is no limit |
-| `email_turn_requests` | `100` | model requests per email-started turn, sub-agents included; `0` is no limit |
-| `email_turn_tool_calls` | `100` | tool calls per email-started turn, sub-agents included; `0` is no limit |
-| `email_concurrent_sessions` | `2` | email sessions that may be working at once |
-| `email_max_sessions` | `20` | sessions one `--email-listen` may start |
-| `email_session_inputs` | `20` | emails that may wait in one session |
-| `email_max_inputs` | `100` | emails that may wait across every session |
+| `email_owner` | unset | Gmail address allowed to control pcode by email (`pcode --email-setup`) |
+| `email_mcp` | `off` | `on`, `off` (enable default MCP servers in email-started sessions; they run outside the sandbox) |
+| `email_turn_minutes` | `30` | Wall-clock minutes per email turn (`0` = no limit) |
+| `email_turn_requests` | `100` | Model requests per email turn, sub-agents included (`0` = no limit) |
+| `email_turn_tool_calls` | `100` | Tool calls per email turn, sub-agents included (`0` = no limit) |
+| `email_concurrent_sessions` | `2` | Max concurrent active email sessions |
+| `email_max_sessions` | `20` | Max sessions one `--email-listen` process may start |
+| `email_session_inputs` | `20` | Max queued emails per session |
+| `email_max_inputs` | `100` | Max queued emails across all sessions |
 
 ### Repository instructions, skills and extensions
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `repo_context_walk_up` | `on` | `on`, `off` (inherit ancestor instruction files) |
-| `repo_context_nested` | `off` | `off`, `pointer`, `contents` (discover instructions on file-tool traversal) |
-| `skill_commands` | `prefix` | `prefix`, `bare`, `both`, `off` (how discovered skills appear as slash commands) |
-| `skill_dirs` | `~/.agents/skills:.agents/skills` | `:`-separated directories searched for skills; relative entries resolve against the workspace |
-| `project_extensions` | `off` | `on`, `off` (`on` trusts every repository's `.pcode/extensions` and `worktree-setup`) |
-| `trusted_projects` | empty | `:`-separated repository paths whose shipped code may run; the launch prompt appends here |
-| `folder_trust` | `on` | `on`, `off` (treat undecided folders as untrusted with `authority='none'` until trusted with `/trust yes`; user-only) |
-| `extension_dirs` | empty | `:`-separated extra directories searched for extensions, after the user one |
-| `extensions_off` | empty | `,`-separated extension names that never load (`/extensions off NAME`) |
-| `extensions_on` | empty | `,`-separated opt-in extension names to load (`/extensions on NAME`) |
+| `repo_context_walk_up` | `on` | `on`, `off` (inherit ancestor `AGENTS.md` / `CLAUDE.md` files) |
+| `repo_context_nested` | `off` | `off`, `pointer`, `contents` (discover nested instructions during file-tool traversal) |
+| `skill_commands` | `prefix` | `prefix`, `bare`, `both`, `off` (slash-command naming for skills) |
+| `skill_dirs` | `~/.agents/skills:.agents/skills` | `:`-separated skill search directories (relative entries resolve against workspace) |
+| `project_extensions` | `off` | `on`, `off` (`on` trusts every repo's `.pcode/extensions` and `worktree-setup`) |
+| `trusted_projects` | empty | `:`-separated trusted repository paths |
+| `folder_trust` | `on` | `on`, `off` (treat undecided folders as untrusted until `/trust yes`; user-only) |
+| `extension_dirs` | empty | `:`-separated extra extension directories |
+| `extensions_off` | empty | `,`-separated disabled extension names |
+| `extensions_on` | empty | `,`-separated enabled opt-in extension names |
 
 ### Diagnostics
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `debug` | `off` | `on`, `off` (also write request fingerprints to disk with each cache notice) |
-| `profile` | `off` | `off`, `resources`, `cpu`, `memory` (capture each session's resource use; see [profiling](https://github.com/aweis89/pcode/blob/master/dev/profiling.md)) |
-| `stall_log` | `on` | `on`, `off` (when the editor stops responding for roughly 150 ms or more, append what was running to `~/.local/state/pcode/stalls.jsonl`) |
+| `debug` | `off` | `on`, `off` (write request fingerprints alongside cache notices) |
+| `profile` | `off` | `off`, `resources`, `cpu`, `memory` (capture session resource profile; see [profiling](https://github.com/aweis89/pcode/blob/master/dev/profiling.md)) |
+| `stall_log` | `on` | `on`, `off` (log editor stalls >= 150 ms to `~/.local/state/pcode/stalls.jsonl`) |
 
 ## Code highlighting styles
 
-Each palette gets its own setting: `syntax_dark` applies whenever the resolved
-theme is dark, `syntax_light` whenever it is light. `/syntax NAME` changes the
-setting for the palette in use and saves it as that palette's default; `/syntax`
-alone reports the current one. Tab completion lists the choices, and an unknown
-name is rejected with the full list.
+`syntax_dark` and `syntax_light` choose colors independently for the dark and light palettes (`/syntax NAME` sets and saves the active palette's choice).
 
-Both default to `terminal`, which is not a Pygments style: it hands every color
-to the terminal's own ANSI palette. Scrollback uses named colors, fenced code
-uses `ansi_dark` / `ansi_light` with no painted background, and the prompt, task
-rows and completion popup use ANSI names too (the selected popup row is
-reversed). pcode then looks right in whatever scheme the terminal runs.
+Both default to `terminal`, which uses your terminal's own ANSI palette across scrollback, code blocks, and UI chrome. Any Pygments style name (such as `dracula`, `gruvbox-dark`, `monokai`, `nord`, `one-dark`, `solarized-dark`, or light styles like `github`, `gruvbox-light`, `solarized-light`, `tango`, `xcode`, plus any installed Pygments plugin) switches scrollback and UI chrome to pcode's palette derived from that style.
 
-`/theme-preview` draws a sample of every style on one line, marks the one in
-use, and repeats the commands below, so a style can be chosen by eye rather than
-by name. The `terminal` row is drawn with the palette's ANSI style.
-
-Any other value is a Pygments style. The completion menu and the prompt chrome
-(the chevron, plan rows, the frame, `@file` references) are painted from it, so the screen matches the
-code on it. A Pygments style only colors code, though, so any color it leaves
-out or that would be unreadable falls back to the palette's own. The two are
-judged against different backgrounds: the menu brings the style's own surface
-with it, while chrome lands on the terminal's background, so a light style
-chosen while the dark palette is active keeps its popup but leaves the chrome
-on the palette. Picking any Pygments style also switches scrollback headings,
-links, quotes and tables from ANSI names to the palette's own colors.
-
-These are the styles that come with Pygments; installing a Pygments style plugin
-package adds to the list automatically.
-
-Darker backgrounds: `coffee`, `dracula`, `fruity`, `github-dark`, `gruvbox-dark`,
-`inkpot`, `lightbulb`, `material`, `monokai`, `native`, `night-owl`, `nord`,
-`nord-darker`, `one-dark`, `paraiso-dark`, `rrt`, `solarized-dark`, `stata-dark`,
-`vim`, `zenburn`.
-
-Lighter backgrounds: `abap`, `algol`, `algol_nu`, `arduino`, `autumn`, `borland`,
-`bw`, `colorful`, `default`, `emacs`, `friendly`, `friendly_grayscale`,
-`gruvbox-light`, `igor`,
-`lilypond`, `lovelace`, `manni`, `murphy`, `paraiso-light`, `pastie`, `perldoc`,
-`rainbow_dash`, `sas`, `solarized-light`, `staroffice`, `stata-light`, `tango`,
-`trac`, `vs`, `xcode`.
-
-Styles differ in how much they color: some leave plain identifiers and
-punctuation at the default foreground, so a snippet that is mostly names can look
-unhighlighted even though the lexer ran. Compare a few against your own terminal
-background before settling on one.
-
-Outside the editor, `pcode config set syntax_dark NAME` and
-`pcode config set syntax_light NAME` save the same two settings.
+Run `/theme-preview` (or `pcode --theme-preview`) to see a live gallery of every installed style against your terminal background.
 
 ## Notes
 
-Automatic compaction still requires a known context window; setting its global
-preference does not validate a particular model or trigger a compaction. For custom
-deployments, use `PCODE_CONTEXT_WINDOW` as described in
-[context compaction](context.md#context-compaction). MCP configuration and
-credentials are separate from these non-secret defaults.
-
-Writes are atomic and serialized across terminals. Unknown JSON keys are preserved;
-invalid setting values fall back to built-in defaults. Normal startup tolerates a
-malformed file, but config commands report it and refuse to overwrite it: use
-`pcode config path` to find and repair it first. Invalid commands exit nonzero.
-
-At startup pcode looks up the latest release on PyPI, at most once a day and
-without delaying the session, and shows a warning with the upgrade command for
-your install (Homebrew, uv, pipx or pip) when a newer version is out. Development
-and editable installs skip it; set `PCODE_NO_UPDATE_CHECK=1` to turn it off.
-
-`PCODE_CONFIG_DIR` overrides the user config directory for preferences, extensions,
-MCP configuration, keybindings, worktree setup, and stored logins. Otherwise pcode uses
-`$XDG_CONFIG_HOME/pcode`, defaulting to `~/.config/pcode`. Per-file overrides
-(`PCODE_CODEX_CREDENTIALS_FILE`, `PCODE_MCP_CONFIG`)
-take precedence.
+- Custom deployments without a catalog entry can pass `PCODE_CONTEXT_WINDOW` for compaction and footer display (see [Context compaction](context.md#context-compaction)).
+- If `preferences.json` is malformed, normal startup falls back to defaults, while `pcode config` refuses to overwrite it until you fix it (`pcode config path` prints its location).
+- Set `PCODE_NO_UPDATE_CHECK=1` to disable startup release-update notices.

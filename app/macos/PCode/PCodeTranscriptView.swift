@@ -1408,6 +1408,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     override func mouseMoved(with event: NSEvent) {
+        // Resting on a scrollable peek keeps it (and its row's hover) open.
+        if isPointerOverRowPeek(event.locationInWindow) {
+            updateRowPeekHover()
+            NSCursor.arrow.set()
+            return
+        }
         let point = convert(event.locationInWindow, from: nil)
         updateHover(at: point)
         let superPoint = superview?.convert(event.locationInWindow, from: nil) ?? point
@@ -1475,8 +1481,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Tell the peek scheduler what the pointer rests on: a collapsed row with something
     /// to peek, and never while a mouse button is down (drag-selecting).
     private func updateRowPeekHover() {
-        guard !isDraggingSelection, NSEvent.pressedMouseButtons == 0,
-              let id = hoveredItemID, mountedViews[id]?.peekAnchorRect != nil
+        guard !isDraggingSelection, NSEvent.pressedMouseButtons == 0 else {
+            rowPeek.hoverChanged(to: nil)
+            return
+        }
+        if let shown = rowPeek.shownItemID,
+           let location = window?.mouseLocationOutsideOfEventStream,
+           isPointerOverRowPeek(location)
+        {
+            rowPeek.hoverChanged(to: shown)
+            return
+        }
+        guard let id = hoveredItemID, mountedViews[id]?.peekAnchorRect != nil
         else {
             rowPeek.hoverChanged(to: nil)
             return

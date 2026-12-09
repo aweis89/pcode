@@ -1,32 +1,29 @@
 # Scheduled prompts
 
-A schedule runs a prompt on a timetable: every few hours, every weekday
-morning, or once at a set time. Each run starts a new session in the project
-with that prompt, as if you had opened one and typed it. Use it for work that
-recurs, such as triaging overnight CI failures, checking for dependency
-updates, or writing a weekly summary of merged changes.
-
-A schedule belongs to a project, so every worktree of a repository sees the
+Any pcode session can schedule its own follow-up in plain English ("check back
+on this CI run in an hour") or create recurring unattended runs ("every weekday
+at 9, check whether CI on main is red and file a task for each failure").
+Schedules belong to a project, so every worktree of a repository shares the
 same ones.
 
-## Adding one
+## Adding a schedule
 
-**In Pcode.app.** Open a project's `…` menu (or right-click it) in the
-sidebar and choose **New Schedule…**. Fill in the prompt, how often it repeats,
-and optionally a model and thinking effort, an end date, and whether each run
-gets its own worktree. Schedules appear in a **Scheduled** group under the
-project, showing when each runs next and how its last run went. A row's menu
-has **Run Now**, **Edit**, **Pause** / **Resume**, **Open Last Run**, and **Delete**.
+**By asking any session (or Conductor):**
 
-**By asking.** Any session can create one:
+> Check back on this CI run in an hour and fix anything that failed.
 
 > Every weekday at 9, check whether CI on main is red and open a task for each
 > failure.
 
-The agent uses `schedule_create` and tells you the time it worked out for the
-next run. The Conductor can do the same for any project.
+The agent calls `schedule_create` and reports when the next run is set for.
 
-**From a shell.**
+**In Pcode.app:** choose **New Schedule…** from a project's `…` menu (or
+**Schedule a Prompt…** on a specific session) to set the prompt, cadence,
+optional model/effort, and worktree isolation. Schedules appear under the
+project's **Scheduled** group with controls to run now, pause, edit, or inspect
+the last run.
+
+**From a shell:**
 
 ```sh
 pcode schedules add "Nightly deps" --rule "daily 02:00" -p "Check for outdated dependencies and open a PR."
@@ -39,68 +36,57 @@ pcode schedules run 3f9c              # run it now and wait for the result
 
 | Rule | Runs |
 | --- | --- |
-| `every 30m`, `every 2h`, `every 1d` | on that interval, counted from when it was created. Five minutes is the shortest. |
+| `every 30m`, `every 2h`, `every 1d` | on that interval from creation (minimum 5 minutes) |
 | `daily 09:00` | every day at that local time |
-| `weekly mon,wed,fri 09:00` | on those days; `mon-fri` and `weekdays` work too |
-| `once 2026-12-07T09:00` | one time |
-| `in 20m` | one time, that long from now |
+| `weekly mon,wed,fri 09:00` | on those days (`mon-fri` and `weekdays` also work) |
+| `once 2027-01-15T09:00` | once at that local time |
+| `in 20m` | once, that long from now |
 
-Times are local and 24-hour. A schedule remembers the time zone it was created
-in and follows its daylight saving changes: a daily 02:30 still runs once on
-the night that hour is skipped, and once on the night it happens twice.
+Times are 24-hour local time in the timezone where the schedule was created,
+adjusting automatically for daylight saving time. `--max-runs`, `--expires`,
+and pausing all stop a schedule without deleting it.
 
-`--max-runs`, `--expires` (a date or a time) and pausing all stop a schedule
-without deleting it.
+## Follow-ups in an existing session
 
-## What a run is
+When you ask a session to "check back on this in an hour" (or use `--session ID`
+/ **Schedule a Prompt…** on a session), the scheduled prompt targets that same
+session instead of creating a new one. It waits until the session is idle so it
+never interrupts active work, and resumes a stopped session first.
 
-A run is an ordinary session. It shows in the sidebar, keeps its transcript,
-can be attached to and continued, and is unread until you look at it. By
-default it gets its own [worktree](workspace.md), so runs do not disturb your
-checkout or each other; `--no-worktree` runs in the project directory instead.
+Reserve existing-session targeting for one-off follow-ups; recurring schedules
+should start fresh sessions so they don't keep re-sending a growing transcript.
 
-Nobody is watching a run, so write the prompt to stand on its own: say what to
-look at, what to change, and what to do with the result (open a pull request,
-file a task, or just report).
+## What an unattended run is
 
-A few rules keep unattended runs in check:
+Each recurring run starts an ordinary session: it appears in the sidebar, keeps
+its transcript, stays unread until you inspect it, and can be continued like
+any other session. By default it gets its own [worktree](workspace.md) so it
+cannot disturb your checkout (`--no-worktree` runs in the project directory).
 
-- **One at a time.** If a schedule's previous run is still working when the
-  next is due, that slot is skipped.
-- **A time limit.** A run's turn is stopped after 60 minutes
-  (`--max-minutes`, 0 for none).
-- **Normal settings.** A run uses the project's usual model, tools and
-  sandbox setting. `--sandbox` forces the [shell sandbox](tools.md) on for a
-  schedule's runs.
-- **Trusted projects only.** A project whose extensions or setup script you
-  have not trusted yet is not run; the schedule shows why.
-- **No schedules from schedules.** A session that a schedule started cannot
-  create schedules, and neither can workers or side questions. Schedules an
-  agent creates are marked with the session that made them, raise a
+Write unattended prompts to stand on their own: say what to inspect, what to
+change, and where to put the output (open a PR, file a task, or report back).
+
+Guardrails on unattended runs:
+
+- If a schedule's previous run is still working when the next slot arrives,
+  that slot is skipped (one active run at a time).
+- Each turn stops after 60 minutes by default (`--max-minutes`, `0` for none).
+- Runs inherit the project's model, tools, and sandbox settings (`--sandbox`
+  forces the [shell sandbox](tools.md#write-policy-and-shell-sandbox-opt-in)
+  on).
+- Projects whose extensions or setup script have not been trusted yet are
+  skipped until you trust them.
+- Scheduled runs, workers, and side threads cannot create new schedules.
+  Agent-created schedules record which session created them, send a
   notification, and are capped at ten per project.
-
-## Sending to an existing session
-
-A schedule can send its prompt to one existing session instead of starting a
-new one each time: **Schedule a Prompt…** in a session's menu, `--session ID`,
-or asking a session to "check back on this in an hour". The prompt waits until
-that session is idle and then runs as its own turn; it never interrupts a turn
-in progress. A stopped session is resumed first.
-
-This suits one-off follow-ups. For anything recurring, prefer new sessions:
-each run against an old session sends its whole conversation again.
 
 ## When runs happen
 
-Pcode.app fires schedules. It checks on launch, when the Mac wakes, and at each
-due time. Nothing runs while the app is closed or the Mac is asleep.
+Pcode.app fires schedules on launch, on Mac wake, and at each due time (nothing
+runs while the app is closed or the Mac is asleep). When catching up after
+sleep, a schedule that missed multiple slots runs once rather than bursting,
+and a one-time schedule more than six hours late is marked missed.
 
-When it catches up afterwards, a schedule that missed several slots runs once,
-not once per missed slot. A one-time schedule found more than six hours late is
-marked missed instead of run.
-
-Without the app, something else has to tick. `pcode schedules run-due --all`
-starts whatever is due in every project and returns at once, so a cron job or a
-launchd agent can call it every minute. Give that job the environment your
-sessions need (provider credentials, `PATH`), since it does not get your
-shell's.
+Without Pcode.app running, invoke `pcode schedules run-due --all` every minute
+from cron or launchd. Pass the environment your sessions need (provider
+credentials and `PATH`), since cron does not inherit your interactive shell.

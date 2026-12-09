@@ -1,679 +1,187 @@
 # Sessions and recovery
 
-Live conversations save automatically when the first model prompt is submitted.
-Opening the app, using commands, or quitting without a prompt creates no session.
+Live conversations save automatically on the first submitted prompt. Opening pcode, running commands, or quitting without sending a prompt creates no session.
 
-### Session lifecycle quick reference
+## Session lifecycle quick reference
 
 | Action | Local session (default) | Hosted session (`--host` or after `/detach`) |
 | --- | --- | --- |
-| **Lifetime** | Runs in this terminal; ends when you quit or close it | Runs in a background host; outlives the terminal until [idle](#idle-hosts-stop) |
-| **`/detach`** | Moves the conversation, worktree, and jobs into a host (you stay on it) | Quits this terminal and leaves the host running for `pcode --attach` |
-| **`/attach`** | Opens the host picker; switching ends this session (refused mid-turn) | Opens the host picker; switches views while this host keeps running |
-| **`Ctrl+^` (`/attach -`)** | Returns to the previous session (carried on in a host) | Toggles between the last two sessions mid-turn without stopping either |
+| **Lifetime** | Runs in this terminal; ends on quit or close | Runs in a background host; outlives the terminal until [idle](#idle-hosts-stop) |
+| **`/detach`** | Moves conversation, worktree, and jobs into a host (stays attached) | Quits this terminal and leaves the host running for `pcode --attach` |
+| **`/attach`** | Opens host picker; switching ends this session (refused mid-turn) | Opens host picker; switches views while this host keeps running |
+| **`Ctrl+^` (`/attach -`)** | Returns to the previous session (carried on in a host) | Flips between the last two sessions mid-turn without stopping either |
 | **`/fork PROMPT`** | Starts a copy in a new host and worktree; moves this session to a host once idle | Starts a copy in a new host and worktree; this terminal stays put |
-| **`/resume` / `--continue`** | Reopens a saved session in place (or a copy if open in another local terminal) | Reopens a saved session in a host, or attaches where it is already running |
+| **`/resume` / `--continue`** | Reopens a saved session in place (or a copy if open in another local terminal) | Reopens a saved session in a host, or attaches where it already runs |
 | **`pcode --attach ID -p`** | — | Sends one prompt or slash command to a running (or stopped) host and detaches |
 
 ## Background sessions
 
-A session starts inside its terminal: one process, quick to start, gone when
-you quit. When you want it to outlive the terminal, `/detach` moves it into a
-*session host*: a headless pcode process that owns the conversation while the
-terminal only draws it. The terminal stays on it, and from then on it can
-leave, switch to another session, or close, and the work carries on.
-
-- `/detach` moves the conversation, its worktree and its running background
-  commands (they keep their IDs). Mid-turn, the turn stops at its last
-  checkpoint and the host picks it up again with `/continue`, ahead of any
-  messages you had queued, which move too. A compaction in progress finishes
-  first; a side question is cancelled.
-  A session needs its first prompt (which saves it) before it can move.
-  Anything you type while it moves goes to the host once it is there.
-- Once it is in a host, `/detach` again (or closing the terminal) quits and
-  leaves the host running for `pcode --attach`.
-- `pcode --host` (or `session_host on`) starts every session in a host instead,
-  so any turn can be walked away from. `--print` runs in-process either way
-  unless it is given `--attach` (see
-  [Scripting a running host](#scripting-a-running-host)).
+Sessions start inside the terminal by default. Run `/detach` to move a saved session (along with its worktree, queued prompts, and running shell jobs) into a headless **session host** while staying attached; mid-turn, the turn pauses at its last checkpoint and resumes automatically in the host. Once hosted, `/detach` again (or closing the terminal) leaves it running in the background. Pass `--host` (or set `session_host on`) to start sessions hosted from the beginning.
 
 ```sh
-pcode                            # start a session in this terminal
-pcode --host                     # start it in a background host instead
+pcode                            # start in this terminal
+pcode --host                     # start in a background host
 pcode --hosts                    # list running hosts (--json for scripts)
-pcode --attach                   # reattach to the newest host in this repository
-pcode --attach 3f9c              # ...or to one by host or session ID prefix
-pcode --kill-hosts idle          # stop hosts with nothing running (or: stale, all)
-pcode --restart-hosts stale      # restart hosts on older pcode code (or: all)
+pcode --attach                   # reattach to the newest host in this repo
+pcode --attach 3f9c              # reattach by host or session ID prefix
+pcode --kill-hosts idle          # stop idle hosts (or: stale, all)
+pcode --restart-hosts stale      # restart hosts on older code (or: all)
 ```
 
-`--kill-hosts idle` is for the hosts a forgotten terminal tab keeps alive: an
-attached terminal keeps a host from [stopping itself](#idle-hosts-stop). It
-stops every host that has nothing running, terminal attached or not, the
-same way the host would have stopped itself with no terminal: a worktree with
-unmerged work is kept (an untouched one is removed) and a reply you haven't
-read stays in `/attach`. A host
-running a turn, a command, a side question or a background command is skipped
-and listed with the reason. A terminal still showing a stopped host says so and
-prints the `pcode --continue` command that resumes it. `stale` stops hosts
-still running older pcode code, and `all` stops every host.
+`--kill-hosts idle` stops idle hosts even if a forgotten terminal tab is still attached, preserving unmerged worktrees and unread replies while skipping any host with active work.
 
 Inside a hosted session:
 
-- `/attach` opens a picker over every running host, with what each one is doing,
-  plus [stopped sessions](#idle-hosts-stop) with a reply you haven't read.
-  Enter shows that session in this terminal (resuming a stopped one); Ctrl+N
-  starts a new one; Ctrl+X (or Delete in the list), pressed twice, stops one
-  or drops a stopped one from the list. A turn you switch away from keeps
-  running. Both are [shortcuts](commands.md#shortcut-prefix). A
-  [fork](#forking-a-session-on-purpose) is listed under the session it was
-  copied from, as in `/resume`. `/switch` still works as another name for
-  `/attach`.
-- `/attach HOST` goes straight to one by host or session ID prefix, and
-  `/attach -` (or Ctrl+^) back to the
-  one this terminal showed before. Pressed again, it flips back.
-- `/new PROMPT` starts a new session working on PROMPT and leaves it in the
-  background; this terminal stays where it is, and `/attach -` goes to the new
-  one. Bare `/new` starts a fresh conversation in place instead.
-- `/fork` and `/fork PROMPT` do the same with a copy of this conversation, in a
-  worktree of its own ([forking](#forking-a-session-on-purpose)).
-- `/resume` resumes a saved conversation in a host of its own, or shows it where
-  it is already running.
-- `/restart` restarts this session's host on the pcode installed now and picks the
-  conversation up again in the same worktree. A host keeps the code it started
-  with, so this is how a long-running session gets a fix you just merged; the
-  picker and `--hosts` mark hosts that are on older code.
-  The host starts its own replacement, so it keeps the environment it was
-  started with (credentials from that project's `.envrc`, say) rather than
-  taking this terminal's. Mid-turn, the turn stops at its last checkpoint and
-  the new host continues it with `/continue`, then runs whatever was queued.
-- `/restart all` (or `pcode --restart-hosts stale`) does the same for every host on
-  older code, busy ones included, this one last. Another terminal showing a host that
-  restarted says which host it became, for `/attach`. Hosts started by a pcode older than
-  this feature can't restart from elsewhere: `/restart` each of those once in
-  its own terminal.
-- Quitting (Ctrl+D, `/quit`, or `/stop`) ends this session's host, asking about
-  the worktree the way a local exit does. `/detach` quits but leaves the host
-  running for `pcode --attach`, as closing the terminal window does, until it
-  [goes idle](#idle-hosts-stop).
-
-From a session running in its terminal, `/attach` works too, but showing
-another session ends this one (so it refuses while a turn is in progress).
-`/attach -` (Ctrl+^) brings it back, carried on in a host, and so do `/resume`
-and `pcode --continue`. To keep it running instead, `/detach` it first, or let
-`/fork PROMPT` or `/new PROMPT` move it for you (see
-[parallel sessions](#parallel-sessions)).
+- `/attach` (alias `/switch`) lists running hosts and stopped sessions with unread replies (with forks nested under their parent). Enter attaches or resumes; Ctrl+N starts a new session; Ctrl+X (or Delete) twice stops or dismisses one. `/attach HOST` jumps directly; `/attach -` (**Ctrl+^**) toggles back to the previous session.
+- `/new PROMPT` and `/fork PROMPT` launch background hosts while this terminal stays put.
+- `/restart` restarts this host on the currently installed pcode without losing the conversation, worktree, or original environment (continuing an in-flight turn from its checkpoint); `/restart all` restarts every stale host.
+- Quitting (Ctrl+D, `/quit`, `/stop`) ends the host and runs normal worktree exit checks; `/detach` leaves the host running until [idle](#idle-hosts-stop).
 
 ### Parallel sessions
 
-Two hosted sessions run side by side, and you switch between them mid-turn
-without stopping either. The quickest way to get there is to fork the session
-you're in:
+Hosted sessions run side by side and switch mid-turn without stopping either:
 
 ```text
-/detach                         # move this session into a host; you stay on it
-/fork try the other approach    # a copy starts on that in its own worktree
-Ctrl+^                          # look at the copy; this one keeps working
-Ctrl+^                          # and back
+/detach                         # move this session into a host (stay attached)
+/fork try the other approach    # copy starts working in its own worktree
+Ctrl+^                          # switch to the copy; original keeps working
+Ctrl+^                          # switch back
 ```
 
-Both sessions have the whole conversation so far, so the copy needs no
-briefing: give it a different approach to the same problem, the tests while
-this one writes the code, or a risky refactor you'd rather not do in place. In
-a git repository the copy works in a worktree of its own, so their edits never
-collide, and it merges into the mainline like any session's. `/attach` lists
-both with what each is doing, and a desktop notification says when the one you
-aren't looking at finishes a turn.
-
-`/detach` is the step that makes this work when the session runs in its
-terminal (the default): a turn there lives in the terminal's process, so
-showing another session would end it. Skip it and `/fork PROMPT` still works,
-mid-turn too. This session then moves into a host by itself once it is idle,
-when its turn (and any side question) ends, as it does after `/new PROMPT`; from then on switching away leaves it running. Until then the copy
-works in the background but this terminal stays here: Ctrl+^ says it is
-waiting rather than ending this session. Run `/detach` before a
-long turn, or turn on `session_host`, and you can switch at any moment.
+Because the copy inherits full history, it needs no briefing, and in git it gets its own worktree so edits never collide. If you skip `/detach`, `/fork PROMPT` and `/new PROMPT` still run the new session in the background and automatically move your current session into a host once it goes idle.
 
 ### Scripting a running host
 
-`--attach` with `--print` sends one message or command to a running host
-without opening the editor, then detaches. The host keeps running until it
-[goes idle](#idle-hosts-stop), and any terminal attached to it sees the turn as
-usual. Once it has stopped, `--attach` with the session's ID (or a prefix)
-carries the conversation on instead.
+`--attach` with `--print` (`-p`) sends one prompt or slash command to a running host without opening the editor, prints the turn (reply on stdout, notes on stderr), and detaches. If the host has already stopped, passing its session ID prefix resumes it automatically.
 
 ```sh
-pcode --attach 3f9c -p "Run the tests and summarize failures"   # reply on stdout
-pcode --attach 3f9c -p /compact                                  # a session command
-pcode --attach 3f9c -p /stop                                     # end the host
+pcode --attach 3f9c -p "Run the tests and summarize failures"
+pcode --attach 3f9c -p /compact
+pcode --attach 3f9c -p /stop
 ```
 
-`--attach` takes an optional HOST, so it swallows the word after it: write
-`pcode --attach -p "..."` or `pcode --attach 3f9c "..." -p`, never
-`pcode -p --attach "..."`, which reads the message as a host ID.
+Write `pcode --attach -p "..."` or `pcode --attach 3f9c "..." -p` (not `pcode -p --attach "..."`, which parses the prompt as a host ID).
 
-- A message waits behind whatever the host is already doing, then runs as its
-  own turn, never mixed into one already running. That turn is printed: the
-  reply on stdout, tools and notes on stderr, as for a local `--print` (notes
-  another terminal causes meanwhile appear there too). The exit status says
-  whether the turn succeeded. It fails at once if the message is dropped
-  before running, because the host's queue was cleared (a Ctrl+C in another
-  terminal, or a turn ahead of it failing).
-- The message is always sent to the model: a leading `!` does not make it a
-  shell command, as it would typed into an attached terminal.
-- A session command (`/compact`, `/effort high`, `/model NAME`, ...) runs in the
-  host, and pcode exits once it has, including compaction or MCP work it started.
-  It exits non-zero if the command did not run (its queue was cleared) or
-  reported an error or a warning, such as `/compact` refused while a turn runs.
-  Anything else the host reports meanwhile counts too. A command that opens a
-  picker (a bare `/model`) fails, since nobody is there to pick. Commands that
-  queue a turn of their own (a skill, `/continue`) exit without waiting for it. A
-  command that ends the session (`/worktree finish`) succeeds; a host stopped
-  under a command by anything else is a failure.
-- `/stop` ends the host, which tidies its own worktree the way `worktree_exit`
-  says, without asking, since nobody is there to be asked. Its notes about that
-  go to the host's log. Other terminal commands (`/tree`, `/attach`, ...) need
-  the editor and are refused.
-- Ctrl+C only detaches (exit status 130): the message's turn keeps running, or
-  stays queued, in the host. Stop it from an attached terminal, where Ctrl+C
-  also clears the host's queue.
-- The session's own settings apply: `-m`, `--no-save`, `--worktree`, and
-  `--continue` are ignored. (`pcode --continue ID -p ...` without `--attach`
-  still runs a copy of the session locally, even while a host runs it.)
-- The host must be running this version of pcode or later. An older one
-  refuses with a message saying so, and `/restart` in an attached terminal
-  updates it.
+- Prompts wait behind active work and run as their own turn (leading `!` is sent to the model, not executed as a shell command). Exit status reflects turn success; Ctrl+C detaches (exit 130) while leaving the turn running in the host.
+- Session commands (`/compact`, `/effort`, `/model NAME`, `/stop`) run in the host and exit non-zero on error, warning, or interactive picker commands.
+- The host's own session settings apply (`-m`, `--no-save`, `--worktree`, and `--continue` are ignored).
 
-Other sessions stay out of this terminal: the footer says nothing about them,
-and their turns never write into this transcript. The picker (`/attach`) lists
-them, newest and unseen first. When one finishes a turn a desktop
-notification goes out, whether or not a terminal is showing it: pcode asks the
-terminal to raise it (OSC 9, which Ghostty shows by default), once per turn however many
-terminals are open; `pcode config set desktop_notifications off` turns it off.
-In Pcode.app, finished turns use [unread markers and the Dock badge](app/sessions.md)
-instead of desktop turn-finished notifications.
-While a turn runs, the tab also shows a
-[progress bar](terminal.md#progress-bar).
+Background sessions stay out of other terminals' scrollback. When a hosted turn finishes, pcode sends an OSC 9 desktop notification (`desktop_notifications off` disables; Pcode.app uses unread badges instead) and drives the tab [progress bar](terminal.md#progress-bar) while active.
 
 ### Idle hosts stop
 
-A host only runs while it has something to do: a terminal attached, a turn
-running or queued, a slash command, compaction or MCP work, a running command,
-or a side question. Fifteen seconds after the last of those ends it stops
-itself, so a session you sent off in the background closes soon after its turn
-finishes. The fifteen seconds cover switching away and straight back, and
-`/attach -` to a session stopped since resumes it. A session stopped this way
-keeps unmerged commits in its worktree, even under `worktree_exit merge`, ready
-to be resumed.
-
-Nothing is lost. If that last turn finished with no terminal watching, `/attach`
-keeps listing the session, marked `stopped`, until you open it: Enter resumes it
-in a new host on the pcode installed now. `/resume` or `pcode --continue` brings
-any conversation back.
-
-`session_host_idle_minutes` makes hosts wait longer: a number of idle minutes,
-or `off` to never stop on their own.
+A host stays alive while it has an attached terminal, running/queued work, background shell jobs, or a side thread. Fifteen seconds after going idle with no terminal attached, it stops automatically, keeping unmerged worktree commits intact and leaving unread sessions listed as `stopped` in `/attach` (Enter or `Ctrl+^` resumes them). Set `session_host_idle_minutes` to wait longer, or `off` to never auto-stop.
 
 ### Host processes
 
-Each session has its own host process, started by the terminal that asked for
-it, so it inherits that terminal's environment (direnv credentials, `PATH`, tool
-versions) exactly as a local session would. One session crashing or hanging
-does not affect the others. Switching to a session mid-turn picks the turn up
-where it is, streaming text and running commands included.
+Each hosted session runs in its own OS process, inheriting its launching terminal's environment (`PATH`, `.envrc` credentials), so a crash in one never affects another. To speed up launches, pcode keeps a warm credential-free spare process per install (`spare_host off` disables). With `worktree on`, new hosts create their own worktrees from the main checkout and tidy them on exit without prompting (keeping any unmerged work).
 
-To make new sessions open faster, pcode keeps a spare host waiting in the
-background with its libraries already loaded (about a second of startup). Each
-new session's host is copied from it in a few milliseconds and then takes on
-the environment, directory, and arguments that session would have started
-with, so a session opens in about a tenth of a second, even when Pcode.app
-reopens many at once. The spare holds no credentials. It never starts a
-session once pcode or its installed packages have changed since it started,
-and it exits within a minute of such a change, or after 12 hours unused;
-sessions it already started keep running. There is one spare per pcode install
-(each worktree's virtual environment counts), each roughly 150 MB; `spare_host
-off` turns them off. A session whose environment sets `PYTHON*` variables
-always starts a fresh process.
-
-While the terminal waits on a host (starting up, connecting, finishing a slash
-command, or loading the `/resume` list), a `◈` spinner row above the editor
-names the wait and counts the seconds. Waits under a quarter of a second show
-nothing.
-
-With the `worktree` setting on, a new host makes its own worktree like a local
-session, and `/new PROMPT` (or Ctrl+N in `/attach`) starts from the main
-checkout so the new session never shares yours. A host tidies its worktree when it stops, without asking:
-unmerged work is kept with a note in the host's log.
-
-Host sockets, status files, and logs live in `~/.local/state/pcode/hosts/`.
-`PCODE_HOST_DIR` overrides it; keep that path short, since a Unix socket path is
-limited to about 100 bytes.
-
-### What works in a hosted session
-
-Everything. The host runs the session's commands (`/model`, `/effort`, `/compact`,
-`/continue`, `/new`, `/tree`, `/btw`, `/mcp`, `/jobs`, `/worktree`, `/login`,
-`/reload`, skills, and extension commands), and opens their pickers in the
-terminal that typed them. The terminal runs its own (`/attach`, `/resume`,
-`/status`, `/tools`, `/diffs`, `/links`, `/agents`, `/help`, `/config`, and the
-display commands).
-MCP sign-ins that need a browser open it from the host, on the same machine.
-
-A host started by an older pcode keeps running that code until it stops. A
-terminal on a different protocol version is refused with a message saying so.
+Host sockets and logs live in `~/.local/state/pcode/hosts/` (override with `PCODE_HOST_DIR`, keeping the path short for Unix socket limits).
 
 ## Resuming
 
 ```sh
 pcode --sessions
-pcode --continue                             # this directory's newest session
+pcode --continue                             # newest session in this directory
 pcode --continue SESSION_ID
-pcode --continue SESSION_ID --fork           # branch off a copy, keep the original
-pcode -m openai-codex:gpt-5.6-sol --no-save  # opt out for a sensitive session
+pcode --continue SESSION_ID --fork           # branch a copy, keep the original
+pcode -m openai-codex:gpt-5.6-sol --no-save  # opt out of saving
 ```
 
-`-c` / `--continue` restores the saved model, workspace, and message history. It
-accepts an unambiguous ID prefix (at least 8 characters); without an ID it picks
-the newest session whose workspace is the current directory (or `-C`), not the
-newest overall. It redraws the saved transcript (up to `transcript_max_chars`,
-default 2,000,000 characters), replacing the terminal's screen and scrollback
-like `/redraw`, then waits for your next message. It never re-runs tools. See
-[transcript regeneration](transcript.md#regenerating-the-terminal-transcript).
+`-c` / `--continue` restores the saved model, workspace, and message history (accepting an 8+ character ID prefix) and redraws the transcript without re-running tools (see [transcript regeneration](transcript.md#regenerating-the-terminal-transcript)). A different `-m` or a `-C` in another repo is rejected.
 
-A different explicit `-m` is rejected on resume, as is a `-C` in another
-repository; `-C` pointing at another worktree of the same repository is fine and
-the session goes back to its own directory. Continuing a session that another
-process already has open
-[continues a copy](#continuing-a-session-that-is-open-elsewhere).
+`/resume` browses saved sessions in the current repository and its linked worktrees (forks nested under their parent). Type immediately to search prompts, responses, tool calls, titles, worktree names, or 4+ character ID prefixes. Shortcuts (using your [shortcut prefix](keybindings.md#prefixes-and-action-menus)): **Ctrl+F** focus search, **Ctrl+R** prompts only, **Ctrl+G** all workspaces, **Ctrl+X** (or Delete) archive, **Ctrl+A** view archived sessions (**Ctrl+T** restore, **Ctrl+X** twice to delete permanently).
 
-`/resume` opens a full-screen browser of saved conversations in the current
-repository and its linked worktrees (or the exact workspace outside Git), newest
-first and labeled by date, short session ID, name, and first prompt, with the
-selected session's prompts, responses, and tool calls alongside. A
-[fork](#forking-a-session-on-purpose) is listed under the session it was copied
-from, so a family of attempts reads as a tree, ordered by its most recently
-updated member. Searching lists matches flat, best first.
-
-- It opens in the search line: typing searches prompts, responses, and tool calls
-  (file paths, shell commands) across sessions. A session is listed when every
-  space-separated word appears somewhere in it, not necessarily in one turn; the
-  pane shows the turns holding any of the words, marks each match, and scrolls to
-  the first. The best matches come first: a session whose name, title or ID the
-  query names, then one with every word in a single turn, then the one with more
-  matching turns, and otherwise the newest.
-- A session ID prefix of at least four characters, the full name of the `pcode-*`
-  worktree it ran in, or a word of its name or [title](#session-titles) (or the
-  start of one, from three letters) finds that session with every turn.
-  `/rename NAME` names the current session (`/rename -` clears it).
-- ↑/↓ move the selection while you type (Ctrl+U/Ctrl+D by half a page).
-- Tab moves to the session list, and Tab again to the content pane, where arrows
-  scroll by line, PageUp/PageDown by page, and Ctrl+U/Ctrl+D by half a page.
-- From anywhere, Ctrl+F returns to the search, Ctrl+R narrows it to prompts only,
-  and Ctrl+G includes every workspace (these are
-  [shortcuts](commands.md#shortcut-prefix)).
-- Enter resumes the selected session in place, restoring its model, history, and
-  plan. Esc cancels.
-- Ctrl+X (or Delete in the session list) [archives](#archiving-sessions) the
-  selected session. Ctrl+A switches to the archived sessions, where Ctrl+T
-  restores one and Ctrl+X, pressed twice, deletes it permanently. The active
-  session and one open in another process are refused; use `/delete` to remove
-  the active session.
+Resuming a session from another worktree of the same repository switches the workspace (file tools, shell, extensions, skills) to that worktree and tidies the one you left. Sessions from another repository are refused.
 
 ### Archiving sessions
 
-Archiving hides a session without deleting anything, so it is the default way
-to tidy up. An archived session drops out of `--sessions`, `/resume`, the
-workspace picker, the newest-session pick of `--continue`, and
-`session_history` searches, and every board task bound to it is archived with
-it. Restoring brings back the session and its tasks. A task's done state is
-never changed.
+Archiving hides finished sessions from `--sessions`, `/resume`, `--continue` (newest-pick), and `session_history` without deleting data, archiving linked Task Board tasks alongside them.
 
 ```sh
 pcode --archive-session SESSION_ID
-pcode --sessions --archived                  # list archived sessions
+pcode --sessions --archived
 pcode --unarchive-session SESSION_ID
 pcode --delete-session SESSION_ID            # permanent
 ```
 
-All three refuse a session open in another process. `/delete` still deletes
-the current session permanently. `--continue SESSION_ID`
-still opens an archived session, and it stays archived until you restore it.
-In Pcode.app, the archive button on a session row (or Archive Session in its
-menu) archives it at once, closing it first if it is open. **Archived** at the
-foot of the sidebar lists archived sessions with Restore and Delete
-Permanently.
-
-A session from another worktree of the same repository switches the workspace to
-that worktree: file tools, the shell, extensions, and skill commands move there,
-and the worktree being left is tidied as on exit (an untouched `pcode-` worktree
-is removed; unmerged work is kept with a note). Sessions from another repository
-are refused.
+All commands refuse sessions open in another process (`/delete` removes the active session). `--continue SESSION_ID` can still open an archived session directly. In Pcode.app, archive from any session row and restore or permanently delete from **Archived** at the bottom of the sidebar.
 
 ### Session titles
 
-When a new session's first turn starts, pcode asks the session's own model for a
-short title, in the background and at low effort, so it usually arrives while
-the turn is still running. `/resume` lists it before the
-first prompt and finds the session by its words, `/attach` lists it in place of
-the first prompt, and the terminal [tab](terminal.md#tab-and-pane-titles) shows it.
-Between turns it also heads the editor box (`┌─ Fix the flaky login test ──┐`,
-or `┌─ Tasks 3/5 · Fix the flaky login test ──┐` above an attached task list), so coming back
-to a pane tells you what it was about; while a turn runs, the
-status row takes that border, and a session with no title or name yet keeps a
-plain rule.
-`/rename NAME` replaces it everywhere, and `/rename -` goes back to the title.
+On a new session's first turn, pcode asks the session's model for a short title in the background (low effort, first message only) to display in `/resume`, `/attach`, the editor header, and the terminal [tab](terminal.md#tab-and-pane-titles). Disable with `pcode config set session_naming off`.
 
-A title only sees your first message, so it can miss where a long session ended
-up. A bare `/rename` asks again with the whole conversation. Like a
-[side question](side-questions.md), the request goes beside the conversation and
-is not added to it, so a turn in progress keeps running, and it uses the
-session's own model, so the prompt cache the conversation already built covers
-most of it. It still sends the whole conversation, so it costs more than the
-automatic title. The answer becomes the session's name. A `/rename NAME` typed
-while it runs wins, and Ctrl+C with no turn running stops it.
-
-The automatic title request carries only your first message, not the conversation or the
-reply, so it costs well under a thousand tokens. If the request fails, nothing
-is shown and the session lists by its first prompt as before; pcode asks again
-the next time the session is opened, not on every turn. Sessions from before
-titles existed get one when their next turn starts.
-`pcode config set session_naming off` turns titles off.
+`/rename NAME` overrides the title (`-` clears it). Bare `/rename` re-titles the session in the background from the full conversation without interrupting a running turn.
 
 ### Continuing a session that is open elsewhere
 
-`--continue` or `/resume` on a session that another pcode process has open,
-even one in the middle of a turn, continues a copy of it instead of refusing.
-The copy is a new session with its own ID, and the transcript opens with a note
-naming the original. The original is only read, never written, and keeps
-running undisturbed.
+Running `--continue` or `/resume` on a session open in another unhosted terminal opens a **copy** with its own ID rather than failing, leaving the original untouched. An in-flight turn copies from its last settled step. Both share the same working directory, and quitting either leaves a shared `pcode-` worktree intact while the other remains active.
 
-A turn still running in the original is copied the way a crash would leave it:
-the copy picks up from that turn's last settled step (or from the turn before,
-if it has not settled one yet). `/continue` carries the turn on from there, a new
-message starts from the same point, and `/tree` can go back to the last
-finished turn instead. A copy you ask for with `/fork` treats a running turn
-[differently](#forking-a-session-on-purpose).
-
-The copy works in the same directory as the original, so if both edit files
-their changes land in one checkout. Quitting either one does not remove or
-merge a shared `pcode-` worktree while the other is still open in it, or has
-turns it could be resumed with there.
-
-A session still running in a [background host](#background-sessions) is not
-copied: `--continue` and `/resume` show it where it runs instead.
+Sessions running in a [background host](#background-sessions) are not copied; `--continue` and `/resume` attach to the live host instead.
 
 ### Forking a session on purpose
 
-`pcode --continue SESSION --fork` always continues a copy, whether or not the
-session is open anywhere, including one running in a background host. Use it to
-try a different direction from the same history while keeping the original
-conversation exactly as it was. The copy gets its own ID and works in the same
-directory as the original, as above. To branch from an earlier point inside one
-session instead, use [`/tree`](conversation-tree.md).
+- **From the CLI:** `pcode --continue SESSION --fork` always branches a copy in the same directory (even for a hosted session).
+- **Inside a session:** `/fork [PROMPT]` copies the conversation into a new background host and, in git, a new `pcode-<id>` worktree from the current commit (uncommitted changes stay behind). With `PROMPT`, the copy starts immediately while this terminal stays put (`Ctrl+^` switches to it).
+- **Forking mid-turn:** bare `/fork` opens the copy idle just before the active turn with that turn's prompt loaded in the editor so you can edit it, switch models, or resend (keeping steps already taken on a `/tree` branch). `/fork PROMPT` (or `--fork-keep-turn`) keeps the turn from its last settled step so your new prompt can build on it.
 
-`/fork` does this from inside the session, for
-[parallel work](#parallel-sessions) that should not share files. The copy runs in a background host and, in a git repository, in
-a new `pcode-<id>` worktree started from the commit this session's checkout is
-on. Uncommitted changes stay behind, and pcode says so.
-With a prompt, `/fork PROMPT` sets the copy working on it and this terminal
-stays where it is, even if this session runs in the terminal and is mid-turn;
-`/attach -` (Ctrl+^) then goes to the copy. Bare, the terminal switches to the
-copy, and `/attach -` comes back. Outside git, or before the first commit, the
-copy shares this session's directory instead.
-
-Forking while a turn is running does not start a second agent on the same
-question. A bare `/fork` (or `--fork` with no prompt) leaves the copy idle just
-before that turn, with the turn's prompt in the editor: send it as it is, edit
-it first, or pick another model with `/model` to see how that one answers. The
-steps the turn had taken so far, and anything you steered into it, are kept on
-their own branch in the copy's [`/tree`](conversation-tree.md). `/fork PROMPT`
-keeps the turn instead, from its last settled step, so the new prompt can refer
-to what was underway; `--fork-keep-turn` asks for the same from the command
-line. A turn that a crash cut short, with no session still running it, is also
-kept, so `/continue` carries it on in the copy.
-
-The fork's worktree merges into the mainline like any session's. Its branch
-starts with every commit this session had made when you forked, so merging the
-fork lands those too. A fork that never committed anything past that point is
-removed on exit like any untouched worktree, and this session's commits stay
-where they were.
-
-Every copy records the session it came from: `/resume` lists it under that
-session and its header says `forked from <id>`.
+Every fork records its origin (`forked from <id>`) and nests under its parent in `/resume` and `/attach`. To branch within a single session instead, use [`/tree`](conversation-tree.md).
 
 ### When the workspace was deleted
 
-A session worktree can be removed by something other than the session that owns
-it: a sibling session merging and removing it, `/worktree clean`, or `git
-worktree prune`. The conversation is still resumable. `--continue` then
-continues in an explicit `-C DIR` of the same repository, or else in the
-checkout the worktree was made from, and says on stderr which directory it
-switched to; `/resume` continues in the workspace you are already in. Only a
-session whose repository is also gone is refused, and the message names the
-directory it was looking for.
-
-A workspace that disappears *during* a session is not recoverable in place: the
-shell and file tools resolve every path against it, so the next tool call stops
-the turn with a message naming the deleted directory, rather than retrying a
-command that cannot succeed. Quit and continue the session elsewhere.
+If a session's worktree was removed externally, `--continue` falls back to `-C DIR` or the repo's main checkout (and `/resume` stays in the current workspace). Only a session whose repository is gone is refused. If a workspace is deleted mid-session, the next tool call stops with an error; quit and resume elsewhere.
 
 ## Recalling earlier sessions
 
-The model can look things up in your saved sessions without resuming them, so
-you can ask "What did we decide about editor flicker?" or "Did we already try
-bumping the timeout?" It searches, then reads the matching turns, and cites the
-session and turn it found them in. This is the bundled `session_history`
-extension.
+The bundled `session_history` extension lets the model search and read past saved sessions (`search_sessions`, `read_session`) without resuming them, citing session IDs and turns ("What did we decide about editor flicker?" or pasting an 8-char ID and asking "what happened in this one?").
 
-By default it searches the current repository, including its linked worktrees
-(even ones since deleted). Ask about "this directory only" to narrow it, or
-"across all my projects" to widen it; it only searches other projects when you
-ask. It can also search the current conversation, which recovers details that
-`/compact` or automatic compaction dropped from the model's context.
-
-You can also point it at a session directly: paste its ID, or the first eight
-characters as `/resume` shows them, and ask "what happened in this one?" It
-gets an overview of that session (its title and every turn's prompt, outcome,
-and any failure) and reads the turns it needs from there.
-
-What it can find:
-
-- Saved prompts, steering messages you sent mid-turn, the model's replies,
-  tool summaries and commands, and why a turn or a tool call failed.
-- Not full tool output, reasoning, or conversations run with `--no-save`.
-
-Results from abandoned `/tree` branches and failed attempts are labeled as
-such, and the model is told to treat past claims as evidence, not proof that a
-change shipped.
-
-Search runs over a local index, a `.history-index-*.sqlite3` file in the
-session directory (mode 0600). It holds the redacted text of what recall can
-find, and only sessions whose transcript changed are read again, so a search
-takes a fraction of a second. The first search after upgrading builds it,
-which takes seconds for a few hundred sessions. When a session is deleted, its
-text is removed from the index on the next search. Deleting the file is always
-safe: the next search rebuilds it. An index left by another pcode version is
-removed once nothing has used it for a week.
+- Defaults to the current repo and its worktrees (even deleted ones); ask for "this directory only" or "across all my projects" to adjust scope. Also searches the current session to recover details dropped by compaction.
+- Searches prompts, steering messages, replies, tool summaries/commands, and failure reasons (not full tool output, reasoning, or `--no-save` sessions). Abandoned `/tree` branches and failed attempts are clearly labeled.
+- Runs locally over a fast keyword index in the session directory (automatically updated and safe to delete to rebuild).
 
 ### Semantic search (opt-in)
 
-Search is keyword-based by default, runs locally, and needs no credentials or
-network. To add embedding-based matching, set a model before launching:
+Add embedding-based search alongside keyword matching by setting an embedding model at launch:
 
 ```sh
 PCODE_HISTORY_EMBEDDING_MODEL=openai:text-embedding-3-small pcode
 ```
 
-This sends redacted excerpts of your history and the search queries to that
-provider, using its normal credentials. Redaction is best-effort, so do not
-enable a hosted model for history you cannot send off-machine. Local embedding
-models need their provider's optional dependencies. No model is chosen for you,
-and if the provider fails, search falls back to keywords with a warning.
-
-Embeddings need a provider that offers them. Claude models, including
-signing in with a Claude subscription, have none, so this needs another
-provider's key or a local model. Vectors are cached in
-`.history-embeddings.sqlite3` in the session directory
-(mode 0600). It holds content hashes and vectors, not transcript text, but
-vectors are still sensitive. Old vectors stay after a session is deleted; delete
-the file with pcode stopped to clear the cache (also needed if a provider changes
-a model's vector size under the same name).
-
-To turn recall off, run `/extensions off session_history`, then `/reload`.
-Recall uses the same session storage location as the rest of pcode.
+Excerpts and queries are sent to that embedding provider (best-effort redaction only, so avoid hosted embeddings for restricted history; Claude subscriptions have no embedding models). Disable recall altogether with `/extensions off session_history` and `/reload`.
 
 ## Conductor: orchestrating other sessions
 
-In Pcode.app, [Conductor](app/conductor.md) (`⌥⌘K`) is a dedicated coordinator
-card or window you can scope to one project or run across all projects, with
-**Summarize Inbox** and project creation tools built in.
-
-In any session, the bundled `conductor` extension is enabled by default and lets one session
-inspect, side-query, drive, start, and stop other open or recently stopped `/attach`
-hosts. Tools that talk to a session (`ask_host` and `send_to_host`) also accept
-a saved session ID and automatically resume that historical session in its
-original workspace (inheriting the conductor's environment).
+**Every ordinary session** (alongside Pcode.app's dedicated [Conductor](app/conductor.md), `⌥⌘K`) ships with the bundled `conductor` extension enabled by default, letting any session or [`/side`](side-questions.md) thread inspect, query, start, steer, and stop other sessions across repositories:
 
 | Tool | Who can call it | What it does |
 | --- | --- | --- |
-| `list_hosts` | Parent and workers | Lists open and recently stopped `/attach` hosts, filterable by `workspace` substring, `state` (`all`, `working`, `idle`, `stopped`), and `include_stopped`. |
-| `inspect_host` | Parent and workers | Reads a live host's in-memory state (plan, running jobs, side questions, activity, and busy reason) by host ID or session ID prefix. |
-| `ask_host` | Parent only | Runs a headless [`/btw`](side-questions.md) side question against another session's full context without mutating its main thread or waiting behind an active turn. Accepts an optional `model` override. Note that the target's side question still has access to its workspace tools, so ask for inspection or reporting only if you do not want workspace edits. |
-| `send_to_host` | Parent only | Sends a prompt to another host's main conversation (or auto-resumes a saved session). If the host is mid-turn, the prompt steers that turn, joining at its next model request the way your own Enter does; otherwise it starts a turn. `wait=False` (the default) returns once queued so you can fan work out in parallel and then call `wait_for_hosts`; `wait=True` waits up to `timeout` seconds (1–1800, default 120) and returns the reply of the turn the prompt landed in. |
-| `wait_for_hosts` | Parent only | Waits for one or more running hosts to finish their active and queued turns, with `mode="all"` (every host) or `mode="any"` (return as soon as one finishes), up to `timeout` seconds (1–1800, default 120). |
-| `stop_host` | Parent only | Stops another running host. With `force=False` (the default), refuses atomically on the host if it is busy or has an attached terminal; `force=True` stops it anyway. Never deletes the session's worktree. |
-| `start_session` | Parent only | Spawns a new session host in this project (when `project` is omitted) or another project directory/name, with optional `prompt`, `model`/`effort` overrides, `task_id` link, `worktree`, and `wait`. |
+| `list_hosts` | Parent and workers | Lists open and recently stopped `/attach` hosts, filterable by `workspace`, `state` (`all`, `working`, `idle`, `stopped`), and `include_stopped`. |
+| `inspect_host` | Parent and workers | Reads a live host's state (plan, running jobs, side threads, activity, busy reason) by host or session ID prefix. |
+| `ask_host` | Parent only | Runs a headless [`/btw`](side-questions.md) side question against another session's full context without mutating its thread or waiting behind an active turn (optional `model` override). Also accepts a saved session ID and auto-resumes it in its original workspace. (The target side thread still has workspace tools, so ask for read-only reporting if you don't want edits.) |
+| `send_to_host` | Parent only | Sends a prompt to another host's main conversation (or auto-resumes a saved session). Steers an active turn or starts a new one. `wait=False` (default) queues and returns immediately for parallel fan-out; `wait=True` waits up to `timeout` seconds (1–1800, default 120) and returns the reply. |
+| `wait_for_hosts` | Parent only | Waits for one or more hosts to finish active and queued turns (`mode="all"` or `"any"`, `timeout` 1–1800s, default 120). |
+| `stop_host` | Parent only | Stops another running host. `force=False` (default) refuses if busy or attached; `force=True` stops anyway. Never deletes worktrees. |
+| `start_session` | Parent only | Hands off work to a new session host in this project or another project directory/name, with optional `prompt`, `model`/`effort` overrides, `task_id`, `worktree`, and `wait`. |
 
-Conductor tools cannot target the current session from the main thread (interactive [`/side`](side-questions.md) threads can target `"self"` to inspect or message their own main session), and cannot auto-resume a
-session that is currently open in an unhosted local terminal or whose workspace
-no longer exists.
-
-To turn conductor off, run `/extensions off conductor`, then `/reload`. It is
-automatically disabled in unattended
-[email remote-control](email.md#the-remote-profile) hosts so a remote session
-cannot inspect or drive other local hosts.
+Main threads cannot target themselves (interactive `/side` threads can target `"self"` to inspect or message their own main session), and auto-resume skips sessions open in unhosted terminals or missing workspaces. Disable with `/extensions off conductor` and `/reload`; automatically disabled in [email remote-control](email.md#the-remote-profile) sessions.
 
 ## Where sessions are stored
 
-Default location: `$XDG_STATE_HOME/pcode/sessions`, or
-`~/.local/state/pcode/sessions`. Override with `--session-dir PATH` or
-`PCODE_SESSION_DIR`. Each session directory contains:
+Sessions live under `$XDG_STATE_HOME/pcode/sessions` (default `~/.local/state/pcode/sessions`; override with `--session-dir` or `PCODE_SESSION_DIR`). Each session directory contains `session.json`, `steps.sqlite3`, `transcript.jsonl`, and `errors.log`.
 
-- `session.json`: model, workspace, timestamps, completed-turn usage, and package versions.
-- `steps.sqlite3`: full message snapshots (including tool arguments and results
-  and provider reasoning metadata) used for resume, and a record of tool effects.
-- `transcript.jsonl`: submitted prompts, streamed text, tool summaries, bounded
-  tool arguments and results, and failure details (HTTP status, provider
-  code and message).
-- `errors.log`: tracebacks from failed turns and side questions.
-
-A failed turn also records the configured model's provider and base URL (without
-userinfo, query, or fragment) in the transcript and `errors.log`. That is the
-configured route, not proof of which endpoint failed inside a delegated run.
-Quota exhaustion and rate limits get specific guidance rather than the generic
-login/connectivity hint.
-
-Session directories are mode 0700 and data files are 0600. **These files contain
-conversation and repository content in plaintext.** They stay outside the repo by
-default; do not commit or share them without inspection. HTTP headers, stored
-provider credentials, and auth tokens are not deliberately captured, and error
-details redact known token formats, credential assignments, and credential
-values from the environment, but that is best-effort. Message snapshots are kept
-verbatim for replay, so anything sensitive you paste or a tool returns can be
-stored. Use `--no-save` when that is inappropriate. Delete a closed session's
-directory to remove it; conversations are never deleted for you.
-
-### Disk use
-
-Each turn keeps its two newest checkpoints in `steps.sqlite3`, and every message
-is stored once however many checkpoints include it, so a long session grows with
-what was said rather than with how many times it was saved. Sessions saved by
-older pcode versions kept every step, or a whole copy of the conversation in each
-checkpoint, and can reach gigabytes. To shrink them:
-
-```sh
-pcode --sessions --compact   # Drop superseded checkpoints, store messages once, report space freed.
-```
-
-This rewrites each closed session's store in place, skipping any open in another
-process, and reports what it reclaimed. It also clears messages no checkpoint
-still uses. Sessions saved or compacted this way can't be resumed by older pcode
-versions, so restart any pcode still running an older version first. No conversation is lost: `--continue`,
-`/resume`, `/tree` navigation to earlier turns, and recall all work afterwards.
+**Privacy:** directories are mode 0700 and files 0600, but **conversations, repository snippets, and tool outputs are stored in plaintext** (redaction on errors is best-effort). Keep them out of version control and use `--no-save` for sensitive sessions. Sessions are never deleted automatically; reclaim disk space across closed sessions with `pcode --sessions --compact`, or delete a closed session's directory directly.
 
 ## Checkpoints
 
-A checkpoint is saved after every completed tool call, not just when an answer
-succeeds. If the request after a completed tool fails, its result is kept for the
-next turn and for resume. Text that was streaming when a turn was interrupted is
-kept in the transcript even when it cannot become a checkpoint.
-
-Resume continues from the most recent checkpoint. Tool calls that were still
-pending are not replayed, and their unknown outcomes are recorded. Interrupted
-tools may already have changed the workspace; resuming does not undo that.
-Checkpoints do not restore files, running processes, or in-memory state such as
-the planner.
-
-Rewinding to an earlier step *within* a turn is not offered; `/tree` moves
-between turns.
+pcode checkpoints after every completed tool call, not just at turn end. Resuming continues from the most recent checkpoint without replaying finished or pending tools (interrupted tools may still have left workspace edits). Checkpoints do not restore files, running processes, or in-memory state; use `/tree` to move between turns.
 
 ## Retries and `/continue`
 
-Dropped provider connections, transport timeouts, and recognized overload errors
-inside a provider response stream get three automatic retries by default (four
-attempts per submitted turn). The retry picks up from the failed
-request's checkpoint, completed tool results included, without adding a
-"continue" prompt. Partial output from the failed attempt may stay on screen but
-is not sent again. Retries show the failure and attempt count.
+Dropped connections, timeouts, and streamed overload errors retry automatically up to `retry_attempts` times (default 3) from the last checkpoint without adding a "continue" message. Auth, HTTP status, tool errors, and cancellations are not retried (Anthropic rate-limit and server errors surface immediately instead of silent SDK backoff).
 
-```sh
-pcode config set retry_attempts 5   # Five extra attempts per turn, next launch
-pcode config set retry_attempts 0   # Disable automatic retries
-```
-
-Authentication failures, HTTP status errors, tool errors, and cancellation are
-not retried. For Anthropic, rate-limit, billing, and server errors surface
-immediately instead of waiting through hidden SDK backoff. Other providers' SDKs may retry internally.
-
-One HTTP error is handled automatically. Anthropic ties each server-side
-`web_search` result to the account that ran the search, so a session resumed
-under a different API key or account fails with
-`Invalid encrypted_content in search_result block`, and would keep failing since
-the results are in the history. pcode drops those results, keeping each page's
-title and URL and the model's own reading of them, says how many it removed, and
-sends the turn again. This happens once per turn and does not use the retry
-budget; if the request still fails, the error is reported.
-
-A tool call whose arguments don't match the tool's schema has its own budget.
-The model is told what was wrong and gets three corrections per turn by default;
-past that the turn ends with a message naming the tool and the rejected field.
-`edit_file`'s `replacements` array is the usual cause on Anthropic models.
-
-```sh
-pcode config set tool_retries 5   # More corrections before a turn is abandoned
-pcode config set tool_retries 0   # Fail on the first rejected tool call
-```
-
-`strict_tools` (on by default) also sends `edit_file` with Anthropic's
-[strict tool use][strict] flag. It reduces those malformed arguments only
-slightly; the correction budget is what actually recovers them. On OpenAI's
-and Google's own APIs the provider decides for every tool (OpenAI constrains
-the schemas it can; Gemini validates whole requests on models that support
-it); elsewhere pcode's file and shell tools go without strict mode, and schemas
-it cannot support are left alone.
-
-```sh
-pcode config set strict_tools off   # Leave edit_file arguments unconstrained
-```
+- **Cross-account Anthropic web search:** if a resumed session hits `Invalid encrypted_content in search_result block` under a different login, pcode strips the encrypted payloads (keeping titles, URLs, and the model's reading) and retries once automatically.
+- **Malformed tool arguments:** schema validation failures get `tool_retries` (default 3) automatic correction turns (`strict_tools`, on by default, also enables Anthropic [strict tool use][strict] on `edit_file`).
 
 [strict]: https://platform.claude.com/docs/en/build-with-claude/structured-outputs
 
-`/continue` (or its alias `/retry`) retries manually while idle, without adding
-another message. The original prompt appears above the task bar with the running
-spinner as a label only; it is not sent again. Completed tool results stay in
-context and are not re-run; if the last answer completed, only that answer is
-regenerated. An empty conversation cannot be continued. If you interrupt a turn
-while its tools are running, their effects may already be in place, and replaying
-the request would run them again. `/continue` then sends a short note listing the
-tool calls that started and how far each got, and asks the model to check the
-current state before carrying on with your request.
+Run `/continue` (alias `/retry`) while idle to manually resume a failed or cancelled turn from its last checkpoint without sending a new prompt or re-running finished tools. If a turn was interrupted mid-tool, `/continue` tells the model which calls started so it checks workspace state before proceeding.

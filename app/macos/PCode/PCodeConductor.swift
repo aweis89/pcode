@@ -6,18 +6,9 @@ import SwiftUI
 // MARK: - Global Conductor Configuration & Scope
 
 /// Active scope selected in the Conductor header.
-enum PCodeConductorScope: String, CaseIterable, Identifiable {
+enum PCodeConductorScope: String {
     case all
     case currentProject
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .all: return "All projects"
-        case .currentProject: return "Current project"
-        }
-    }
 }
 
 /// Persistent preferences and paths for the global Conductor agent.
@@ -325,17 +316,17 @@ enum PCodeConductor {
     struct GlobalOpenTarget: Equatable {
         /// Profile ID Conductor should use when opened globally.
         let profileID: UUID
-        /// Whether any explicit folder/dropdown project pin (`conductorSelectedProjectPath`)
-        /// should be cleared so `.currentProject` tracks the active project instead of a stale pin.
-        let clearExplicitProject: Bool
+        /// Whether Conductor should reset to `.all` (dropping any project pin): the global
+        /// toggle opens a Conductor that is not scoped to any project.
+        let scopeToAllProjects: Bool
     }
 
-    /// Decide which profile Conductor should open with from the global toggle/button (`⌥⌘K` / titlebar).
+    /// Decide how Conductor opens from the global toggle/button (`⌥⌘K` / titlebar).
     ///
-    /// When Conductor is idle and the main window has an active project (open Board or selected pane),
-    /// follow that project's profile and clear any stale explicit folder pin. While a turn is running
-    /// in Conductor, keep the current profile (falling back to Default only if deleted) and pin intact
-    /// instead of interrupting an in-flight turn.
+    /// When Conductor is idle it opens scoped to all projects, and if the main window has an
+    /// active project (open Board or selected pane) it follows that project's profile. While a
+    /// turn is running in Conductor, keep the current profile (falling back to Default only if
+    /// deleted) and scope intact instead of changing an in-flight turn's context.
     static func resolveGlobalOpenTarget(
         currentProfileID: UUID,
         activeWindowProjectPath: String?,
@@ -343,14 +334,14 @@ enum PCodeConductor {
         config: PCodeProfilesConfig
     ) -> GlobalOpenTarget {
         let fallbackProfileID = config.profile(id: currentProfileID)?.id ?? PCodeProfile.defaultID
-        guard !isConductorRunning,
-              let activePath = activeWindowProjectPath,
-              !activePath.isEmpty
-        else {
-            return GlobalOpenTarget(profileID: fallbackProfileID, clearExplicitProject: false)
+        guard !isConductorRunning else {
+            return GlobalOpenTarget(profileID: fallbackProfileID, scopeToAllProjects: false)
+        }
+        guard let activePath = activeWindowProjectPath, !activePath.isEmpty else {
+            return GlobalOpenTarget(profileID: fallbackProfileID, scopeToAllProjects: true)
         }
         let targetProfileID = config.resolve(forPath: activePath).profile.id
-        return GlobalOpenTarget(profileID: targetProfileID, clearExplicitProject: true)
+        return GlobalOpenTarget(profileID: targetProfileID, scopeToAllProjects: true)
     }
 
     /// Resolve the Conductor scope after switching to `targetProfileID`.

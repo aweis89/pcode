@@ -95,7 +95,6 @@ struct PCodeSettingsView: View {
     @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
     @State private var conductorModel: String = PCodeConductor.loadModel()
     @State private var conductorEffort: String = PCodeConductor.loadEffort()
-    @State private var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
     @State private var conductorProfileID: UUID = PCodeConductor.loadProfileID()
     @State private var conductorModelChoices: [String] = []
     @ObservedObject private var profileStore = PCodeProfileStore.shared
@@ -365,34 +364,19 @@ struct PCodeSettingsView: View {
                             }
                         }
 
-                        HStack(spacing: 12) {
-                            Picker("Effort", selection: $conductorEffort) {
-                                Text("Default").tag("default")
-                                Text("Low").tag("low")
-                                Text("Medium").tag("medium")
-                                Text("High").tag("high")
-                                Text("XHigh").tag("xhigh")
-                            }
-                            .pickerStyle(.menu)
-                            .controlSize(.small)
-                            .fixedSize()
-                            .onChange(of: conductorEffort) { _, next in
-                                PCodeConductor.saveEffort(next)
-                                PCodeWorkspaceController.existing?.workspace.applyConductorDefaults(effort: next)
-                            }
-
-                            Picker("Scope", selection: $conductorScope) {
-                                ForEach(PCodeConductorScope.allCases) { option in
-                                    Text(option.label).tag(option)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .controlSize(.small)
-                            .fixedSize()
-                            .onChange(of: conductorScope) { _, next in
-                                PCodeConductor.saveScope(next)
-                                PCodeWorkspaceController.existing?.workspace.setConductorScope(next)
-                            }
+                        Picker("Effort", selection: $conductorEffort) {
+                            Text("Default").tag("default")
+                            Text("Low").tag("low")
+                            Text("Medium").tag("medium")
+                            Text("High").tag("high")
+                            Text("XHigh").tag("xhigh")
+                        }
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .onChange(of: conductorEffort) { _, next in
+                            PCodeConductor.saveEffort(next)
+                            PCodeWorkspaceController.existing?.workspace.applyConductorDefaults(effort: next)
                         }
 
                         if profileStore.profiles.count > 1 {
@@ -469,7 +453,6 @@ struct PCodeSettingsView: View {
             streamingPace = PCodeStreamingPaceMode.loadDefaultFromPreferences()
             conductorModel = PCodeConductor.loadModel()
             conductorEffort = PCodeConductor.loadEffort()
-            conductorScope = PCodeConductor.loadScope()
             profileStore.reload()
             let loadedProfile = PCodeConductor.loadProfileID()
             conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? PCodeProfile.defaultID

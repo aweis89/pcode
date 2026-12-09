@@ -12,7 +12,6 @@ from pydantic_ai.models.function import FunctionModel
 from pcode.agent import create_coder
 from pcode.context_breakdown import ANONYMOUS_LABEL, instruction_rows, source_id
 from pcode.pcode_docs import (
-    MAX_DOC_CHARS,
     PCODE_DOCS_ID,
     PcodeDocs,
     build_index,
@@ -215,17 +214,17 @@ def test_large_doc_returns_heading_outline_instead_of_full_text(tmp_path):
     assert "truncated" not in sub.lower()
 
 
-def test_real_repo_docs_exceeding_50k_chars_return_outline():
-    """Real checkout docs (like docs/commands.md > 50k chars) use the outline fallback."""
-    docs = PcodeDocs(include_harness_docs=False)
+def test_real_repo_docs_exceeding_limit_return_outline():
+    """Real checkout docs exceeding max_chars use the outline fallback."""
+    docs = PcodeDocs(include_harness_docs=False, max_chars=10_000)
     commands_doc = docs.index.read("docs/commands.md")
-    assert f"exceeds the {MAX_DOC_CHARS:,}-char limit" in commands_doc
+    assert "exceeds the 10,000-char limit" in commands_doc
     assert "`docs/commands.md#slash-commands`" in commands_doc
 
     # Reading a real section by anchor returns its content.
     section = docs.index.read("docs/commands.md#running-a-command-yourself-command")
     assert "## Running a command yourself:" in section
-    assert len(section) <= MAX_DOC_CHARS
+    assert len(section) <= 10_000
 
 
 def test_search_ranking_and_snippets(tmp_path):

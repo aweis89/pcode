@@ -1,21 +1,18 @@
 # Keybindings
 
-Use `/bind` to customize the main prompt's action keys without replacing the
-whole editor keymap. For example, give the copy action another key:
+Use `/bind` to put any slash command, extension command, or built-in `@action` on a prompt shortcut key:
 
-> /bind e @copy
+```text
+/bind k /show-thinking off
+/bind r /reflect
+/bind e @copy
+```
 
-With the default prefix, **Ctrl+E** now copies your draft, or the last response
-when the draft is empty, instead of moving to the end of the line. Ctrl+Y still
-works: adding a binding does not remove another key for the same action. To move copy rather than duplicate it, also run
-`/unbind y`.
+With the default `ctrl` prefix, **Ctrl+E** now copies your draft (or opens `/copy` to choose a response when the draft is empty). Adding a binding leaves existing keys alone; run `/unbind y` to remove the original.
 
-Bindings apply only to the main prompt. They do not change
-[popup keys](commands.md#popup-keys), search fields, or ordinary editor motions.
+Bindings apply only to the main prompt. They do not change [popup keys](commands.md#popup-keys), search fields, or ordinary editor motions.
 
 ## Sending and newlines
-
-In the main prompt:
 
 | Key | Action |
 | --- | --- |
@@ -23,249 +20,122 @@ In the main prompt:
 | Shift+Enter | Insert a newline |
 | Ctrl+Enter | Interrupt the current turn and send the draft; send normally when idle |
 | Ctrl+J | Insert a newline (portable fallback) |
+| ↓ | Insert a newline when on the last line with nothing to complete or recall |
+| Alt+Enter | Insert a newline (Emacs mode only) |
 
-Ctrl+Enter overrides the selected send mode for that send only. An empty draft
-has no effect. Slash commands and `!shell` drafts retain their normal behavior.
+Ctrl+Enter overrides the active send mode for that send only (no effect on an empty draft).
 
-Shift+Enter and Ctrl+Enter require a terminal that reports modified Enter keys
-separately. Pcode requests extended keyboard reporting while the editor owns the
-terminal and restores the previous mode when it hands the terminal back. Terminal
-multiplexers must support forwarding those keys too. If Shift+Enter still submits,
-use Ctrl+J and check your terminal or multiplexer configuration; pcode cannot
-distinguish keys that arrive as identical bytes. In tmux, pcode requests its
-extended-key mode while editing and restores the previous mode afterward; tmux's
-`extended-keys` option must not be `off`. Outside tmux, pcode requests Kitty's
-keyboard protocol. Other terminals need to send distinct modified-key reports
-without that request, or use a terminal mapping for Shift+Enter to Ctrl+J.
+Shift+Enter and Ctrl+Enter need a terminal that reports modified Enter keys distinctly. pcode requests Kitty's keyboard protocol outside tmux and `modifyOtherKeys` inside tmux while editing, restoring the previous mode afterward. If Shift+Enter still submits, use Ctrl+J (or map Shift+Enter to send LF / `\x0a` in your terminal) and check [Newlines in tmux](terminal.md#newlines-in-tmux) if you use tmux.
 
 ## Prefixes and action menus
 
-The default global `key_prefix` is **`ctrl`**: hold Ctrl while pressing the
-action key, such as **Ctrl+L** for models or **Ctrl+Y** to copy. There is no global
-action-menu leader by default. **Ctrl+/** opens contextual help, and the shortcuts
-it lists still work while it is open.
+The default `key_prefix` is **`ctrl`**: hold Ctrl while pressing the action key (**Ctrl+L** for models, **Ctrl+Y** to copy). There is no global leader by default. **Ctrl+/** opens contextual help, and shortcuts listed there work immediately while it is open (in Emacs mode, Ctrl+/ replaces Ctrl+_ undo; Ctrl+X Ctrl+U still undoes).
 
-To use a global leader, set it explicitly:
+To use a global leader instead, set `key_prefix` and restart:
 
-> pcode config set key_prefix ctrl+b
+```sh
+pcode config set key_prefix ctrl+b           # Ctrl+B, then key
+pcode config set key_prefix ctrl+p           # Ctrl+P, then key
+pcode config set key_prefix "ctrl+x ctrl+p"  # multi-key leader sequence
+pcode config set key_prefix ctrl             # direct Ctrl chords (default)
+pcode config unset key_prefix                # restore default
+```
 
-After restarting, press and release Ctrl+B, then press an action key. The leader
-opens a menu showing available actions, including custom bindings; **Esc**
-dismisses it without changing your draft.
+With a leader configured, press and release it to open the action menu (including custom bindings), then press the plain action key; **Esc** dismisses it without touching your draft. The leader works regardless of focus, including inside popup search lines.
 
-Choose another global leader, a sequence of leaders, or restore direct Ctrl chords:
+A leader takes over its old editor key (for example, `ctrl+b` replaces backward-character; if tmux also uses Ctrl+B, pass it through or pick another leader such as `ctrl+space`, `ctrl+]`, `ctrl+\`, or `f2`). Valid leader keys are `ctrl+`<letter>, `ctrl+space`, `ctrl+]`, `ctrl+\`, `ctrl+^`, and `f1`–`f24`. Terminal-reserved chords (`ctrl+c`, `ctrl+d`, `ctrl+h`, `ctrl+i`, `ctrl+j`, `ctrl+m`, `ctrl+[`, `ctrl+_`) are refused.
 
-> pcode config set key_prefix ctrl+p
-
-> pcode config set key_prefix "ctrl+x ctrl+p"
-
-> pcode config set key_prefix ctrl
-
-Restore the default with `pcode config unset key_prefix`. Restart the terminal
-session after changing prompt prefix settings. A leader takes over its old
-editor function; for example, a configured Ctrl+B replaces backward-character
-movement, so use the left arrow instead. If tmux also uses Ctrl+B, send its prefix
-through or choose a different pcode leader. See
-[Shortcut prefix](commands.md#shortcut-prefix) for accepted global leader keys
-and terminal restrictions.
-
-In direct `ctrl` mode, an action key such as `y` means **Ctrl+Y**, not a leader
-followed by `y`. Only terminal-safe Ctrl chords are available this way. Other
-mappings require a real global leader or an enabled vi normal-mode leader.
-Bindings never take over reserved chords such as Ctrl+C, Ctrl+J, or Enter.
-For example, `/bind c @copy` works behind Ctrl+B or the vi leader; it does not
-replace Ctrl+C in direct `ctrl` mode.
+In direct `ctrl` mode, only terminal-safe Ctrl chords work; bindings never override reserved keys like Ctrl+C, Ctrl+J, or Enter. Keys without a direct Ctrl chord (uppercase letters, digits, punctuation, or reserved letters like `c`) require a global leader or an enabled vi leader.
 
 ## Managing bindings
 
 | Command | Effect |
 | --- | --- |
-| `/bind` or `/bind list` | List effective prompt bindings, distinguishing defaults, custom bindings, and disabled keys |
+| `/bind` or `/bind list` | List effective prompt bindings (defaults, custom, disabled) |
 | `/bind KEY` | Show the binding for one key |
-| `/bind KEY /command args` | Save a slash command and its arguments for that key |
-| `/bind KEY @action` | Save one named built-in action for that key |
+| `/bind KEY /command args` | Bind a slash or extension command and its arguments |
+| `/bind KEY @action` | Bind a named built-in action |
 | `/unbind KEY` | Disable a key, including a default binding |
-| `/bind reset KEY` | Restore that key's default, or remove it if it was an added key |
-| `/bind reset` | Remove all customizations and restore every default |
-| `/bind actions` | List the available named built-in actions |
+| `/bind reset KEY` | Restore one key's default, or remove an added key |
+| `/bind reset` | Restore every default binding |
+| `/bind actions` | List available `@action` targets |
 
-`KEY` is one printable, non-whitespace character, not a chord name such as
-`ctrl+c`. With a leader, keys can include uppercase letters, digits, punctuation,
-and letters whose Ctrl chords are reserved. Uppercase and lowercase keys are
-distinct behind a leader. These mappings still need a usable leader when no
-terminal-safe direct Ctrl chord exists.
+`KEY` is one printable, non-whitespace character (not a chord name like `ctrl+c`). Uppercase and lowercase keys are distinct behind a leader.
 
-For example, configure a global leader and bind a command with arguments:
-
-> pcode config set key_prefix ctrl+b
-
-Restart pcode, then run:
-
-> /bind T /show-thinking off
-
-Press Ctrl+B, then uppercase `T`, to turn thinking display off. The arguments are
-saved verbatim; pressing the key runs the command rather than typing it into the
-editor. Use `/bind T` to inspect it, `/unbind T` to disable it, or `/bind reset T`
-to remove the added key.
-
-A target is either a slash command with its arguments or one named `@action`.
-Bindings are not shell commands or keystroke macros. Unknown commands and invalid
-declared argument choices are rejected when you set a binding. Commands that
-accept free-form arguments, such as `/config`, validate their own syntax when
-run. A saved extension command can become unavailable if that extension is
-unloaded; pressing its key then reports an error without touching your draft or
-sending a prompt to the model.
-
-### Drafts and command behavior
-
-A bound key runs its target directly. It does not insert command text into the
-editor, replace the draft, move its cursor, or submit it to the model. Custom
-bindings appear alongside the built-in actions in the prompt's action menu.
-
-That protects the draft from the shortcut itself, not from the command's intended
-behavior. A binding to a session-switching command still switches sessions; a
-binding to `/quit` still exits. Choose the target you actually want to run.
+Arguments to `/command args` are saved verbatim, and pressing the key runs the target directly without inserting text into the editor or altering your draft. Unknown commands and invalid declared choices are rejected when saving; free-form commands validate when run. If a bound extension command is later unloaded, pressing its key reports an error without touching your draft.
 
 ## Default actions
 
-These are the built-in prompt mappings. Hold Ctrl while pressing each key by
-default (for example, `l` means Ctrl+L and `^` means Ctrl+^), or use your configured
-global or vi leader. Ctrl+/ browses contextual help. `/bind actions` lists the named
-targets you can reuse on another key.
+Hold Ctrl with each key by default, or press your global or vi leader first.
 
 | Key | Named target | Action |
 | --- | --- | --- |
 | `s` | `@send-mode` | Cycle the send mode for the next send |
 | `l` | `@model` | Open the model picker |
-| `n` | `@effort-up` | Increase thinking effort |
-| `p` | `@effort-down` | Decrease thinking effort |
+| `n` | `@effort-up` | Increase reasoning effort |
+| `p` | `@effort-down` | Decrease reasoning effort |
 | `o` | `@tasks` | Show or hide the activity panel |
 | `t` | `@thinking` | Choose thinking visibility |
-| `g` | `@commands` | Cycle command output: off, live in the activity panel, mirrored to scrollback |
-| `^` | `@previous-session` | Return to the session previously shown in this terminal |
-| `y` | `@copy` | Copy the draft, or the last response when the draft is empty |
-| `q` | `@side-threads` | Open the [`/btw` viewer](side-questions.md#the-popup) (with a [drawer](side-questions.md#threads-in-a-drawer): open the thread last shown, or go back to the conversation from one) |
-| `\` | `@next-side-thread` | While a [thread is open in the drawer](side-questions.md#threads-in-a-drawer), open the next older one, wrapping to the newest |
+| `g` | `@commands` | Cycle command output: off, activity panel, scrollback |
+| `^` | `@previous-session` | Switch to the previous session (`/attach -`) |
+| `y` | `@copy` | Copy the draft, or open `/copy` to choose a response when the draft is empty |
+| `q` | `@side-threads` | Open or toggle the [`/btw` viewer](side-questions.md#the-popup) (or [drawer](side-questions.md#threads-in-a-drawer)) |
+| `\` | `@next-side-thread` | Cycle to the next [`/btw`](side-questions.md#threads-in-a-drawer) thread in the drawer |
 
-Three more defaults run a slash command, much as if you had bound them yourself;
-`/unbind KEY` disables them and `/bind reset KEY` restores them:
+Three more defaults run slash commands directly (disable with `/unbind KEY`, restore with `/bind reset KEY`):
 
 | Key | Command | Action |
 | --- | --- | --- |
-| `v` | `/paste-image` | Paste an image from the clipboard into the prompt, as Ctrl+V does in Claude Code and Codex |
+| `v` | `/paste-image` | Paste an image from the clipboard into the prompt |
 | `z` | `/show-edits` | Show or hide edit diffs in scrollback |
-| `]` | `/group-tools` | Fold runs of tool calls into one line, or expand them |
+| `]` | `/group-tools` | Fold or expand runs of tool calls |
 
-They take Ctrl+V, Ctrl+Z and Ctrl+], which the Emacs-style editor leaves
-unbound, uses only to insert a literal `^Z` (pcode never suspends), or uses
-for character search. With vi editing, Ctrl+V is also quoted insert and
-visual-block selection; run `/unbind v` to get those back. Terminals that paste
-text on Ctrl+V never send it to pcode, so there use `/bind` to put
-`/paste-image` on another key. Edit diffs were on Ctrl+V before images were; to
-put them back, run `/bind v /show-edits`.
+With vi editing, Ctrl+V is also quoted insert and visual-block selection; run `/unbind v` to get those back. If your terminal intercepts Ctrl+V to paste text, bind `/paste-image` to another key.
 
-`@copy` is different from binding
-`/copy`, which operates on responses rather than choosing between the draft and
-the last response. Likewise, `@thinking` opens the visibility selector, while
-`/show-thinking off` selects a specific mode.
-
-Adding or overriding one key leaves all other defaults intact. To restore `y`
-after disabling or overriding it, run `/bind reset y`.
+`@copy` differs from binding `/copy`: `@copy` copies the draft when one is present and runs `/copy` when the editor is empty, whereas `/copy` always copies from conversation responses. Likewise, `@thinking` opens the visibility selector, while `/show-thinking off` sets a specific mode.
 
 ## Optional vi editing
 
-The prompt uses Emacs-style editing by default. Enable vi editing for the next
-launch:
+The prompt uses Emacs-style editing by default. Enable vi editing for the next launch:
 
-> pcode config set editing_mode vi
+```sh
+pcode config set editing_mode vi
+```
 
-The editor starts in insert mode. Escape enters normal mode; `i` or `a` returns
-to insert mode. Normal-mode motions and editing commands work, while Enter still
-submits and Ctrl+J inserts a newline. Restore Emacs editing with
-`pcode config unset editing_mode` and restart.
+The editor starts in insert mode; Escape enters normal mode, `i`/`a` resume inserting, and `o`/`O` open lines below/above. Enter still submits (or accepts a completion), and Ctrl+J inserts a newline. Because Escape switches modes, Escape then Enter submits rather than inserting a newline (making Alt+Enter Emacs-only). Vi mode waits 100 ms for terminal escape sequences to complete so Escape feels instant.
+
+In normal mode, `j` and `k` move by wrapped screen row (`gj`/`gk`), stepping into history at the top or bottom of the prompt; operators like `dj` still act on whole lines. Set `pcode config set vi_wrapped_rows off` for line-at-a-time `j`/`k`. Restore Emacs editing with `pcode config unset editing_mode` and restart.
 
 ### Leave insert mode with jj
 
-To use `jj` instead of reaching for Escape:
+```sh
+pcode config set vi_escape_sequence jj
+```
 
-> pcode config set vi_escape_sequence jj
-
-Restart after setting it. This requires `editing_mode vi` and applies only in the
-main prompt's insert mode, not in popup search fields. Escape still works. Other printable sequences without
-spaces, such as `jk`, are allowed. Type the sequence without pausing for a second
-between keys: a partial sequence waits up to one second before insertion, and a
-nonmatching next key inserts the pending text immediately. Bracketed paste treats
-the sequence as text, not a mode change. Restore Escape-only behavior with
-`pcode config unset vi_escape_sequence` and restart.
+Restart after setting it. Works in the main prompt's insert mode (not popup search fields) for any printable sequence without spaces (`jj`, `jk`, etc.); Escape still works. Type the sequence within a second (a non-matching key inserts the pending text immediately, and bracketed paste always inserts literally). Restore Escape-only with `pcode config unset vi_escape_sequence`.
 
 ### Use Space as the vi leader
 
-Add a leader that works only in the main prompt's vi normal mode:
+Add a leader that works in the main prompt's vi normal mode:
 
-> pcode config set vi_key_prefix '<space>'
+```sh
+pcode config set vi_key_prefix '<space>'
+```
 
-Inside pcode, use `/config set vi_key_prefix <space>` instead. The shell command
-needs quotes so the shell does not interpret `<space>` as redirection. Restart
-to apply it. The default is `off`; a single printable character such as `,` or
-`\` also works.
+Inside pcode, use `/config set vi_key_prefix <space>` (the shell command needs quotes). A single printable character like `,` or `\` also works; default is `off`. Restart to apply.
 
-After Escape or `jj`, press Space to see every key the prompt understands, the
-same list Ctrl+/ shows, then press an action key. Space `l` opens the model
-picker; after `/bind c @copy`, Space `c` copies your draft or last response.
-The global prefix and vi leader share the same mapping, so customization applies
-to both. The global prefix continues to work too.
-
-Escape, Ctrl+C, or pressing the vi leader again dismisses its menu. If your vi
-leader is also an action key, that key dismisses its own menu instead of running
-the action; use the global shortcut or bind the action to another key.
-
-The vi leader is inactive in insert, replace, and visual modes, while an operator
-awaits a motion, and in popup search fields. Space still inserts a space in
-insert mode, and bracketed paste never invokes shortcuts. Disable the vi leader
-with `pcode config unset vi_key_prefix` and restart. See
-[Optional vi editing](commands.md#optional-vi-editing) for further editing and
-newline details.
+In normal mode, press Space to open the action list, then press an action key: Space `l` opens the model picker, and after `/bind c @copy`, Space `c` copies your draft or opens `/copy`. The vi leader shares its mappings with the global prefix, which stays active. Escape, Ctrl+C, or pressing the leader again dismisses the menu. The vi leader is inactive in insert, replace, visual, and operator-pending modes, and in popup search fields. Disable with `pcode config unset vi_key_prefix`.
 
 ### Vi editing in Pcode.app
 
-Pcode.app's composer follows the same settings: `editing_mode vi`,
-`vi_escape_sequence`, `vi_wrapped_rows`, and `vi_key_prefix`. You can also set
-them in **Settings › Advanced**, which writes the same preferences, so the
-terminal prompt picks them up on its next launch. Open composers apply a change
-made there right away. A change made with `pcode config` reaches session panes
-opened after it. The composer starts in insert mode
-and returns to it after each send. Normal mode shows a block caret.
+Pcode.app's native composer follows `editing_mode`, `vi_escape_sequence`, `vi_wrapped_rows`, and `vi_key_prefix`, editable in **Settings > Advanced** (where changes apply to open composers immediately; `pcode config` changes apply to panes opened afterward). The composer starts in insert mode, returns to it after each send, and shows a block caret in normal mode.
 
-Normal and visual mode support counts and the common motions (`h j k l w b e W B
-E 0 ^ $ gg G f F t T ; ,`), the `d`, `c` and `y` operators with text objects
-(`iw aw i" a' i( a{ i[ i<` and the rest), plus `dd cc yy D C Y x X s S p P r ~ J
-u` and Ctrl+R. `v` and `V` select characters and lines, and a mouse selection
-acts as a visual one. Enter still sends, and Escape in normal mode closes the
-/btw side chat.
+Normal and visual mode support counts, standard motions (`h j k l w b e W B E 0 ^ $ gg G f F t T ; ,`), `d`/`c`/`y` operators with text objects (`iw aw i" a' i( a{ i[ i<` etc.), `dd cc yy D C Y x X s S p P r ~ J u`, Ctrl+R, `v`/`V`, and mouse selections. Enter sends, and Escape in normal mode closes the `/btw` drawer.
 
-After the leader, the next key runs its entry from `bindings.json`, so `/bind`
-changes apply in the app too, read at each press. A toast lists what the leader
-can do. Slash-command targets run as if typed in the composer, without touching
-your draft. Most actions map to their app counterparts (`@model` opens the model
-picker, `@tasks` toggles the plan). `@thinking` and `@commands` have none in the
-app. Pressing the leader again, Escape, or Ctrl+C dismisses it.
+Leader presses read `bindings.json` live, so `/bind` changes work in Pcode.app too. Slash-command targets run without touching your draft, and most `@action` targets map to their app equivalents (`@thinking` and `@commands` are terminal-only).
 
 ## Storage and when changes apply
 
-Bindings are user-wide, not project settings. `/bind` and `/unbind` save to
-`bindings.json` in the user configuration directory:
+Bindings are user-wide and saved in `bindings.json` inside your config directory (`$PCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/pcode`, or `~/.config/pcode`). Project `.pcode/preferences.json` files cannot define them.
 
-1. `$PCODE_CONFIG_DIR`, when set;
-2. otherwise `$XDG_CONFIG_HOME/pcode`;
-3. otherwise `~/.config/pcode`.
-
-They are separate from `preferences.json`; a project's `.pcode/preferences.json`
-cannot define them. Writes are locked and atomic so simultaneous edits do not
-partially overwrite the file.
-
-Binding changes apply immediately in the terminal where you make them. Other
-running terminals do not automatically synchronize: they read the file on their
-next start or when you make a `/bind` management edit there (including `/unbind`).
-Changing `key_prefix`, `editing_mode`, `vi_escape_sequence`, or `vi_key_prefix`
-requires restarting the prompt. See
-[Configuration](configuration.md#keybindings) for the storage overview.
+`/bind` and `/unbind` apply immediately in the current terminal (other running terminals read the file on next start or on their own `/bind` edit). Changes to `key_prefix`, `editing_mode`, `vi_escape_sequence`, and `vi_key_prefix` require restarting the prompt. See [Configuration](configuration.md#keybindings).

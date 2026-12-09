@@ -161,6 +161,13 @@ extension PCodeTranscriptTests {
         scheduler.fireOpen()
         #expect(scheduler.shownItemID == "c")
         #expect(hides == 3)
+        // Overshooting onto another row and coming back to the shown peek drops that dwell.
+        scheduler.hoverChanged(to: "d")
+        scheduler.hoverChanged(to: "c")
+        #expect(scheduler.pendingItemID == nil)
+        scheduler.fireOpen()
+        scheduler.fireClose()
+        #expect(scheduler.shownItemID == "c")
 
         // A click, key press or scroll cancels at once.
         scheduler.cancel()
@@ -184,7 +191,8 @@ extension PCodeTranscriptTests {
         #expect(groupText.components(separatedBy: "\n").count == 5)
 
         // A single call: its summary, then the first lines of output.
-        let output = (1...30).map { "line \($0)" }.joined(separator: "\n")
+        let total = PCodeRowPeekContent.maxOutputLines + 20
+        let output = (1...total).map { "line \($0)" }.joined(separator: "\n")
         let call = PCodePeekToolCall(
             id: 9, name: "shell", detail: "make test", failed: false, elapsedSeconds: 3.0,
             command: "make test", output: output)
@@ -194,7 +202,17 @@ extension PCodeTranscriptTests {
         #expect(toolText.contains("line 1\n"))
         #expect(toolText.contains("line \(PCodeRowPeekContent.maxOutputLines)"))
         #expect(!toolText.contains("line \(PCodeRowPeekContent.maxOutputLines + 1)\n"))
-        #expect(toolText.contains("\(30 - PCodeRowPeekContent.maxOutputLines) more lines"))
+        #expect(toolText.contains("\(total - PCodeRowPeekContent.maxOutputLines) more lines"))
+
+        // A sub-agent's report drops the model-facing YAML frontmatter.
+        let delegate = PCodePeekToolCall(
+            id: 11, name: "delegate_task", detail: "worker", failed: false, elapsedSeconds: 5,
+            command: "", output: "---\nworker_id: w7\nworkspace_mode: shared\n---\n\nEdited the docs.")
+        let delegateItem = PCodeTranscriptItem(id: "call-11", payload: .tool(delegate, isExpanded: false), spacingAfter: 4)
+        let delegateText = PCodeRowPeekContent.attributedText(for: delegateItem, typography: snap, theme: theme)?.string ?? ""
+        #expect(delegateText.contains("Edited the docs."))
+        #expect(!delegateText.contains("worker_id"))
+        #expect(!delegateText.contains("workspace_mode"))
 
         // A collapsed note: more of its text than the two collapsed lines.
         let long = String(repeating: "word ", count: 120)
@@ -279,6 +297,41 @@ extension PCodeTranscriptTests {
         let after = doc.layoutEngine.entries.map { ($0.yOffset, $0.height) }
         #expect(before.map(\.0) == after.map(\.0))
         #expect(before.map(\.1) == after.map(\.1))
+    }
+
+    @Test @MainActor func aLongPeekScrollsFromItsTopAndTakesThePointer() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let peek = PCodeRowPeekView()
+        let host = NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 800))
+        host.addSubview(peek)
+        let long = NSAttributedString(
+            string: (1...80).map { "line \($0)" }.joined(separator: "\n"),
+            attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        let size = peek.configure(text: long, maxWidth: 500, theme: theme)
+        peek.frame = CGRect(origin: CGPoint(x: 10, y: 10), size: size)
+        #expect(size.height <= PCodeRowPeekView.maxHeight + 0.5)
+        #expect(peek.isScrollable)
+        // The text starts at the top of the card (no blank band) and the rest scrolls.
+        #expect(peek.scrollView.frame.minY == PCodeRowPeekView.padY)
+        #expect(peek.scrollView.contentView.bounds.minY == 0)
+        #expect(peek.textView.frame.minY == 0)
+        #expect(peek.textView.frame.height > peek.scrollView.frame.height)
+        #expect(peek.textView.layer?.mask == nil)
+        #expect(peek.hitTest(NSPoint(x: peek.frame.midX, y: peek.frame.midY)) != nil)
+        // Fading out, it lets clicks through; reconfiguring for a new peek restores it.
+        peek.isDismissing = true
+        #expect(peek.hitTest(NSPoint(x: peek.frame.midX, y: peek.frame.midY)) == nil)
+        peek.scrollView.contentView.scroll(to: NSPoint(x: 0, y: 60))
+        _ = peek.configure(text: long, maxWidth: 500, theme: theme)
+        #expect(!peek.isDismissing)
+        #expect(peek.scrollView.contentView.bounds.minY == 0)
+
+        // A short peek fits and stays click-through.
+        let short = NSAttributedString(string: "one line", attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        let shortSize = peek.configure(text: short, maxWidth: 500, theme: theme)
+        peek.frame = CGRect(origin: CGPoint(x: 10, y: 10), size: shortSize)
+        #expect(!peek.isScrollable)
+        #expect(peek.hitTest(NSPoint(x: peek.frame.midX, y: peek.frame.midY)) == nil)
     }
 
     @Test @MainActor func clickKeyScrollResizeAndKeyLossAllCloseThePeek() async throws {

@@ -2,7 +2,7 @@
 
 **A native macOS app and terminal coding agent built to run many agents in parallel, without the chaos.**
 
-Use your existing Claude, Antigravity (Gemini), and ChatGPT (Codex) subscriptions through their official SDKs and CLIs, or connect 25+ API providers. Run multiple models in one window, delegate sub-agents across providers, watch live diffs and every command output in the side panel, and triage your fleet with Unread, Peek, and Conductor.
+Use your existing Claude, Antigravity (Gemini), and ChatGPT (Codex) subscriptions together through their official SDKs and CLIs, or connect 25+ API providers. Watch a whole fleet of sessions from one native sidebar with Peek, delegate sub-agents across providers, hand off side tasks to new sessions without losing your place, and triage everything with Conductor.
 
 **[Documentation](https://aweis89.github.io/pcode/)** · **[Pcode.app Tour](https://aweis89.github.io/pcode/app/)** · **[Install](#install)** · **[Quick start](#quick-start)** · **[Share feedback](https://github.com/aweis89/pcode/discussions/4)**
 
@@ -48,28 +48,27 @@ git diff | pcode -p --no-save                   # non-interactive: reply to stdo
 pcode --continue                                # resume this directory's newest session
 ```
 
-> **Permissions & sandboxing:** By default, the agent edits files and runs shell commands with your permissions and no approval prompt. Toggle the built-in OS-level sandbox (macOS Seatbelt / Linux `bwrap`) from the composer's **Full access / Sandbox** pill or with `/extensions on sandbox`, and read [tool permissions](https://aweis89.github.io/pcode/tools/#tool-permissions) before pointing `pcode` at anything you care about.
+> **Permissions & sandboxing:** By default, the agent edits files and runs shell commands with your permissions and no approval prompt. Toggle the built-in OS-level sandbox (macOS Seatbelt / Linux `bwrap`) from the composer's **Full access / Sandbox** pill or with `/sandbox on`, and read [tool permissions](https://aweis89.github.io/pcode/tools/#tool-permissions) before pointing `pcode` at anything you care about.
 
 ---
 
-## Pcode.app: native macOS speed for parallel agents
+## Pcode.app: what a terminal UI can't give you
 
-Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web view for your conversation), giving you smooth streaming reveal, crisp typography, and scrolling where visible answer text never jumps upward as tool rows above fold or settle.
+Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web view for your conversation). Visible answer text never jumps upward as tool rows above fold or settle, and running turns survive closing the window or restarting the app.
 
-- **One app, every subscription, with live usage meters.** Sign in with your personal **Claude**, **Antigravity (Gemini)**, and **ChatGPT (Codex)** plans through each provider's official SDK or CLI, switch models mid-turn (`⌘L`), and track session and weekly limits for all three side by side in the title bar (`⇧⌘U`).
-- **Dynamic sub-agents across providers.** Ask a Claude session in plain English to delegate a code review to Gemini Neon or a test sweep to Codex Sol (optionally in isolated worktrees, nested up to three levels deep) and watch every worker's stream, tools, and report live in the **Activity** tab (`⌥⌘2`).
-- **Live diffs and a native source editor.** The **Files** tab (`⌥⌘1`) shows session changes as the agent makes them, switches cleanly between Diff and Source modes with [language servers](https://aweis89.github.io/pcode/language-servers/), and drops `@path:Lstart-Lend` references back into your prompt with `⌘L`.
-- **Total observability.** Every shell command, background job, MCP call, and full output is inspectable live in **Activity** (`⌥⌘2`), and stays replayable after you resume a session.
-- **Unread, Inbox, Peek, and notifications.** Group sessions by status so everything waiting on you stays at the top (`⌃⌘U` jumps to the next unread session). Hover or `⌥`-hover any row to open a floating **Peek** card and send a quick reply from its embedded composer without switching panes.
-- **Conductor per project or across all.** Open **Conductor** (`⌥⌘K`, or scoped to a single project from the sidebar) to inspect, side-query, steer, and start sessions, or click **Summarize Inbox** to triage everything waiting on you.
-- **Second opinions with `/side`.** Press `Ctrl+Q` or type `/side` to open a native side-thread drawer beside a running turn, optionally on a different model or provider, go back and forth without interrupting the main agent, and click **Summarize** or **Merge** to bring the answer back.
-- **Backlog so side issues don't get buried.** Agents file discovered follow-ups straight into your project's Backlog tagged with the session that found them, viewable in the sidebar and the **Task Board** (`⌥⌘B`).
-- **Built-in browser with human handoff.** Preview `localhost` in the **Browser** tab (`⌥⌘4`) or **Global Browser** (`⌥⌘G`), let the agent drive it with `/browser pane`, and step in cleanly for logins (with 1Password and Bitwarden fill).
+- **One app, every subscription, working together.** Sign in with your personal **Claude**, **Antigravity (Gemini)**, and **ChatGPT (Codex)** plans through each provider's official SDK or CLI, switch models mid-turn (`⌘L`), route a single prompt inline (`$provider:model+effort`), pair models with [teams or `/advisor`](https://aweis89.github.io/pcode/model-teams/), and track all three plans side by side in the title bar (`⇧⌘U`).
+- **Delegate across providers and steer workers live.** Ask a Claude session to delegate a review to Gemini or tests to Codex (in isolated git worktrees, nested up to three levels deep, with optional [Manager mode](https://aweis89.github.io/pcode/manager/) review gates). Watch every worker's stream, plan, and tool calls in **Activity** (`⌥⌘2`), and answer or steer workers directly without interrupting the parent.
+- **See a whole fleet at a glance with Sidebar & Peek.** Group sessions by status so anything waiting on you stays at the top (`⌃⌘U` jumps to the next unread session) and answer Question notifications in one click. Hover or `⌥`-hover any row to float a **Peek** card over your workspace and send a quick reply from its own composer without switching away.
+- **Any session can drive other sessions, plus Conductor.** Sub-agents are for delegation (the report comes back). For a clean handoff, any ordinary session can spin up a separate session in this repo or another project, steer a running session, or question another session's full context without interrupting it (`ask_host`, including saved sessions). Open **Conductor** (`⌥⌘K`, global or per-project) to triage finished runs with **Summarize Inbox**.
+- **Side threads that debate and hand off.** Press `Ctrl+Q` or type `/side` to run a side thread beside an active turn without pausing or cluttering main. Fan one question out to up to four models at once, debate main's live plan, or hand off side work to a brand-new session while main keeps coding, then click **Summarize** or **Merge** when you want the result back.
+- **Pre-disk live diffs and a native source editor.** **Files** (`⌥⌘1`) renders diffs from streaming tool arguments before edits hit disk, switches to a native source editor with [language servers](https://aweis89.github.io/pcode/language-servers/), and drops `@path:Lstart-Lend` references into your prompt with `⌘L`.
+- **Backlog & Task Board.** Agents file unrelated bugs and follow-ups straight into Backlog (tagged with the session that found them) instead of derailing your diff. Manage Backlog, Running, Inbox, and Done on the **Task Board** (`⌥⌘B`).
+- **Built-in browser with private login handoff.** Let the agent drive a docked browser (`/browser pane`) or **Global Browser** (`⌥⌘G`), pause automatically on sign-in walls so 1Password/Bitwarden fill never reaches the model, and click **Resume Agent**.
 
 <details>
 <summary>See cross-provider sub-agents in Activity and Conductor's Summarize Inbox</summary>
 
-| Cross-provider sub-agents & live commands (`⌥⌘2`) | Conductor scoped to one project (`⌥⌘K`) |
+| Cross-provider sub-agents & live commands (`⌥⌘2`) | Conductor (`⌥⌘K`), here scoped to one project |
 | --- | --- |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/activity-overview-dark.png" /><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/activity-overview-light.png" /><img alt="Activity tab with gemini-4-neon and gpt-6.2-sol sub-agents" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/activity-overview-dark.png" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/conductor-summarize-inbox-dark.png" /><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/conductor-summarize-inbox-light.png" /><img alt="Docked Conductor running Summarize Inbox on acme-api" src="https://raw.githubusercontent.com/aweis89/pcode/master/docs/assets/screenshots/app/conductor-summarize-inbox-dark.png" /></picture> |
 

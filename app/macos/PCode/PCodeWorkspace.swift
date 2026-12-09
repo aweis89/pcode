@@ -3493,8 +3493,8 @@ final class PCodeWorkspace: ObservableObject {
             if target.profileID != conductorProfileID {
                 setConductorProfile(target.profileID)
             }
-            if target.clearExplicitProject, conductorSelectedProjectPath != nil {
-                conductorSelectedProjectPath = nil
+            if target.scopeToAllProjects {
+                setConductorScope(.all)
             }
         } else if PCodeProfileStore.shared.profile(id: conductorProfileID) == nil {
             setConductorProfile(PCodeProfile.defaultID)

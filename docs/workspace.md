@@ -2,217 +2,76 @@
 
 ## Repository instructions (`AGENTS.md` / `CLAUDE.md`)
 
-The main agent and workers always load the workspace's own `CLAUDE.md` and
-`AGENTS.md`. Two settings control whether they also pick up files from parent
-directories and from subdirectories:
+The main agent and workers always load the workspace's `CLAUDE.md` and `AGENTS.md`, plus optional personal overrides (`CLAUDE.local.md` / `AGENTS.local.md`, kept out of Git via `.gitignore` or `.git/info/exclude`). Two settings control ancestor and subdirectory discovery (restart to apply):
 
 ```sh
-pcode config set repo_context_walk_up off   # Only workspace-local files at startup
-pcode config set repo_context_walk_up on    # Also inherit ancestors (default)
-pcode config set repo_context_nested pointer  # Notify the agent of nested files
-pcode config set repo_context_nested contents # Inject nested instruction contents
-pcode config set repo_context_nested off      # Disable nested discovery (default)
+pcode config set repo_context_walk_up off       # Only workspace-local files
+pcode config set repo_context_walk_up on        # Inherit ancestors too (default)
+pcode config set repo_context_nested pointer    # Notify agent of nested files
+pcode config set repo_context_nested contents   # Inject nested file contents
+pcode config set repo_context_nested off        # Disable nested discovery (default)
 ```
 
-The same commands work as `/config` inside pcode. They are read when an agent is
-created (launch, resume, or a model change), so restart pcode to apply a change
-reliably. `pcode config unset KEY` restores the default. Turning both off still
-loads the workspace's own instructions; neither setting blocks explicit file
-reads or removes instructions already in a saved conversation.
+- **Parent layering (`repo_context_walk_up`):** walks broadest-first from your home directory (or filesystem root outside home) down to the workspace without stopping at `.git`, loading `CLAUDE.md`, `AGENTS.md`, then `.local.md` overrides in each directory. Because it crosses `.git`, you can layer personal and org-wide conventions cleanly:
 
-**Parent directories (`repo_context_walk_up`).** For a workspace under your home
-folder, the walk stops at home (inclusive); elsewhere it goes to the filesystem
-root. A symlinked workspace inherits from its real location, and a `.git`
-directory does not stop the walk. Instructions load broadest first, workspace
-last, with `CLAUDE.md` before `AGENTS.md` in each directory (both load when they
-differ). `/status` lists the files loaded without printing them.
+  ```text
+  ~/AGENTS.md                  # global preferences across every repo
+  ~/work/AGENTS.md             # org conventions, service map, shared state
+  ~/work/api/AGENTS.md         # repo instructions (committed)
+  ~/work/api/AGENTS.local.md   # personal overrides (untracked)
+  ```
 
-**Personal instructions (`AGENTS.local.md` / `CLAUDE.local.md`).** For notes
-that are yours alone (a sandbox URL, a preferred test command, a habit the team
-doesn't share), put them in `AGENTS.local.md` or `CLAUDE.local.md` beside the
-shared file and keep them out of Git, through `.gitignore` or, without touching
-anything tracked, `.git/info/exclude`. They load after `CLAUDE.md` and
-`AGENTS.md` in the same directory, so they come later and take precedence, and
-they work without a shared file. Claude Code reads `CLAUDE.local.md` the same
-way. With `repo_context_walk_up` on, session worktrees pick up the main
-checkout's local file through the parent walk. A symlink to a file outside the
-directory (say, `~/notes/project.md`) is ignored; copy it in instead.
+  Linked worktrees inherit the main checkout's `.local.md` automatically. `/status` lists loaded files.
+- **Subdirectories (`repo_context_nested`):** after the agent reads, lists, or greps inside a subdirectory, `pointer` notes any instruction file there and `contents` injects its text (surfaced once per directory per turn).
 
-Because the walk runs broadest-first all the way to your home directory and
-does not stop at `.git`, you can layer instructions across repositories as
-shared memory and state:
-
-```text
-~/AGENTS.md                  # global preferences across every repo
-~/work/AGENTS.md             # org conventions, service map, shared state
-~/work/api/AGENTS.md         # repo instructions (committed)
-~/work/api/AGENTS.local.md   # your local notes & overrides (untracked)
-```
-
-Every session under `~/work/`—including linked worktrees—inherits the parent
-files automatically, so cross-repo architecture notes, shared conventions, and
-personal memory stay in one place instead of being copied into every
-repository.
-
-**Subdirectories (`repo_context_nested`).** After the agent reads, lists, or
-greps inside a directory of the workspace, pcode checks that directory for an
-instruction file. `pointer` adds a note telling the agent to read it if
-relevant; `contents` adds the file's text to the conversation. Each directory is
-surfaced at most once per turn, and only its first match (`CLAUDE.md`, then
-`AGENTS.md`, then the `.local.md` variants) is used. Directories skipped over
-when jumping straight to a deeper file are not checked, and shell commands, writes, and edits never trigger it.
-This works whether or not the parent walk is on.
-
-The agent is also told which `.claude`, `.agents`, `.codex`, and `.grok` asset
-files exist in the workspace, as a list of paths only: nothing is read and no
-hooks run. Discovered instructions are sent to the selected model, so review
-inherited and nested files when working in a shared directory tree.
+The agent is also given a paths-only list of `.claude`, `.agents`, `.codex`, and `.grok` asset files in the workspace (nothing is read and no hooks run).
 
 ## Ponytail (opt-in)
 
-The bundled `ponytail` extension adds the ruleset from
-[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) to the
-instructions: climb a ladder before writing code (does this need to exist,
-does the codebase already have it, does the stdlib, does a native feature, can it
-be one line) and never simplify away validation, error handling, security, or
-accessibility. It ships off; `/extensions on ponytail` turns it on.
-
-`/ponytail lite|full|ultra|off` sets the intensity, `/ponytail status` reports
-it. `lite` names the lazier alternative and lets you pick, `full` (the default)
-enforces the ladder, `ultra` challenges the requirement itself, and `off` keeps
-the command but injects nothing. A change applies on the reload the command asks
-for, not mid-turn.
-
-The level is not per session. It is read from `PONYTAIL_DEFAULT_MODE`, then
-`defaultMode` in `$XDG_CONFIG_HOME/ponytail/config.json` (or
-`~/.config/ponytail/config.json`), the same file ponytail's plugins for other
-agents use, so one level covers all of them. The command writes that file and
-says so when the environment variable overrides what it just saved.
-
-The ruleset reaches this conversation only: a `delegate_task` sub-agent does not
-inherit it. The review, audit, and debt skills the upstream plugins ship are not
-included; copy them under `.agents/skills/` if you want them as
-[skill commands](#skills-as-slash-commands).
+`/extensions on ponytail` adds the [ponytail](https://github.com/DietrichGebert/ponytail) minimal-diff discipline ruleset to the main session's instructions (sub-agents do not inherit it). Use `/ponytail lite|full|ultra|off|status` to dial intensity (`full` is the default); the setting persists in `~/.config/ponytail/config.json` (overridable via `PONYTAIL_DEFAULT_MODE`) and applies on reload.
 
 ## Learning from a session (`/reflect`)
 
-When a session went sideways before it went right, `/reflect` turns that into a
-change to your instructions, skills or extensions so the next session doesn't
-repeat it:
+When a session hits friction before succeeding, `/reflect` mines what happened and proposes exact diffs to your instructions, skills, or extensions so future sessions avoid the same mistake:
 
-```
+```text
 /reflect
 /reflect the tmux test that kept timing out
+/reflect --project            # search across this repo's saved sessions & worktrees
+/reflect --all the tmux tests # search across every project on this machine
 ```
 
-The model reviews the conversation for moments where an attempt failed and a
-later one worked, or where the same mistake repeated. From those it picks the
-one lesson the evidence best supports and proposes the cheapest change that
-carries it, as exact diffs. Nothing changes until you approve, and "nothing
-worth changing" is a normal answer.
-
-It also sorts what went wrong. A step that was skipped, a convention nobody
-mentioned, or a misleading tool result can be fixed with a file. A plain
-reasoning slip can't, so it doesn't produce a lesson. Deleting a rule that
-turned out false or stale counts as a lesson too, and is often the best one.
-
-**Looking across sessions.** One session is thin evidence: a mistake that
-happened once may not happen again. Widen the search to saved sessions:
-
-```
-/reflect --project            # this project, its worktrees included
-/reflect --all the tmux tests  # every project on this machine
-```
-
-The model searches past sessions for the same failure instead of reading them
-all, so a mistake made in four sessions counts as stronger evidence than one.
-It also checks whether each lesson you applied before actually stopped the
-mistake; if it came back anyway, the next proposal uses a stronger form. With
-`--all`, a lesson only goes to your user scope when it shows up in more than
-one project (or to a shared file above them, such as one employer's folder), a
-lesson about some other project is pointed out rather than applied, and
-nothing from another project (names, paths, quotes) is copied into your
-files. This searches the same saved history as
-[recalling earlier sessions](sessions.md#recalling-earlier-sessions), so
-sessions that weren't saved, or a machine with recall turned off, give it
-nothing extra to work with.
-
-**Where changes go.** Habits that would help in any project go to your user
-scope (with `--all`, only once they show up in more than one); anything about this codebase goes to the project. The prompt lists the
-exact files for this machine, worked out the same way pcode finds them for
-the workspace:
+- Looks for failed-then-fixed patterns and repeated mistakes, proposing the cheapest concrete change (or deleting a false/stale rule). Nothing changes until you approve, and "nothing worth changing" is a valid outcome.
+- `--project` and `--all` use [session recall](sessions.md#recalling-earlier-sessions) to weigh recurring failures and verify whether past lessons actually stuck. With `--all`, user-scope edits require evidence across multiple projects and never leak project-specific paths or quotes.
+- Prefers a focused skill or hook over bloating always-on instructions, respects generated files (like chezmoi sources), and routes by scope:
 
 | Scope | Instructions | Skills | Extensions |
 | --- | --- | --- | --- |
-| User | `CLAUDE.md` / `AGENTS.md` in your home directory | `skill_dirs` entries outside the workspace (default `~/.agents/skills`) | `extensions/` in pcode's config directory |
-| Project | `CLAUDE.md` / `AGENTS.md` in the workspace | `.agents/skills` (or the `.claude`, `.codex` or `.grok` one already in use) and `skill_dirs` entries inside the workspace | `.pcode/extensions` |
+| User | `~/CLAUDE.md` / `~/AGENTS.md` | Outside-workspace `skill_dirs` (default `~/.agents/skills`) | `~/.config/pcode/extensions/` |
+| Project | Workspace `CLAUDE.md` / `AGENTS.md` | `.agents/skills` (or active `.claude`/`.codex`/`.grok` dir) | `.pcode/extensions/` |
 
-Instruction files pcode loads from directories between the two (the root of a
-monorepo, or a folder holding all of one employer's repositories) are offered
-for lessons about everything under them. A worktree's copy of the main
-checkout's file is not: the worktree's own file is the project file. User
-instructions are only offered when pcode loads them, so with
-`repo_context_walk_up` off, or a workspace outside your home, cross-project
-habits go to a user skill instead.
-
-The model prefers a skill or a hook over another always-on instruction line,
-since every line is paid for on every turn. It reads each target before
-editing it: a file that says it's generated from elsewhere (by a dotfiles
-manager, for instance), or only points at another file, is edited at that
-source, and rules a file states about its own contents still apply.
-
-**Lesson log.** Each reflection with something to propose appends an entry to
-`$XDG_STATE_HOME/pcode/reflect/lessons.md` (`~/.local/state/...` by default),
-declined proposals included. Later reflections read it, so a declined idea
-isn't proposed again without new evidence, and a lesson that didn't stick gets
-a stronger form instead of a reworded line.
-
-The approach is adapted from [Harness²](https://arxiv.org/abs/2610.14224),
-which found that harness changes grounded in what a run actually did, rather
-than in guesses, carry over to later tasks.
+- Records every proposal (including declined ones) in `~/.local/state/pcode/reflect/lessons.md` so later reflections don't repeat rejected ideas and escalate lessons that didn't stick.
 
 ## Skills as slash commands
 
-Every `SKILL.md` under those asset directories becomes a command, so you can
-invoke a skill deliberately instead of hoping the model notices it. A skill in
-`.claude/skills/cache-report/SKILL.md` is named after its directory:
+Every `SKILL.md` under the workspace's `.claude`, `.agents`, `.codex`, and `.grok` directories, as well as under `skill_dirs` (default `~/.agents/skills:.agents/skills`), becomes a slash command named after its directory:
 
-```
+```text
 /skill:cache-report check the last session
 ```
 
-The command sends a normal message asking the model to read that file and follow
-it, with anything you type after the command appended. It is queued like a typed
-message, so send mode, steering, and Ctrl+C behave as usual. The skill body is
-not preloaded; the model reads the file itself.
-
-`skill_dirs` adds directories searched after the asset directories, so skills
-can live outside the workspace:
+Running it sends a prompt telling the model to read that `SKILL.md` and follow it, with your trailing text appended. Only the path is preloaded until invoked, keeping prompt overhead tiny.
 
 ```sh
-pcode config set skill_dirs '~/.agents/skills:.agents/skills'   # default
-pcode config set skill_dirs '~/.agents/skills:/opt/team/skills' # share a checkout
-pcode config set skill_dirs ''                                  # asset directories only
+pcode config set skill_dirs '~/.agents/skills:/opt/team/skills'  # ':'-separated; workspace wins on name collisions
+pcode config set skill_commands prefix|bare|both|off             # '/skill:NAME' (default), '/NAME', both, or off
 ```
 
-Entries are separated by `:`, `~` expands to your home directory, and a relative
-entry resolves against the workspace. Each directory is searched recursively.
-Asset directories come first and the first skill with a given name wins, so a
-workspace skill shadows a user-level one.
-
-Naming follows `skill_commands`: `prefix` gives `/skill:NAME` (default), `bare`
-gives `/NAME`, `both` registers the bare name as an alias of the prefixed one,
-and `off` registers nothing. A bare name that collides with a built-in command is
-dropped and the built-in wins. Skills are found at launch, so restart after
-adding one or changing these settings. `/status` lists the registered
-commands, and each skill's frontmatter `description` labels it in the completion
-menu.
+Built-in commands take precedence over bare skill names. Restart after adding skills or changing settings; `/status` lists registered skills.
 
 ### MCP servers a skill needs
 
-A skill that only works with certain [MCP servers](mcp.md) can list them under
-the frontmatter's `metadata` (the Agent Skills spec's slot for client-specific
-fields, so other assistants reading the file ignore it):
+A skill can declare required [MCP servers](mcp.md) in its frontmatter `metadata` (ignored by other clients):
 
 ```yaml
 ---
@@ -223,109 +82,47 @@ metadata:
 ---
 ```
 
-`/skill:NAME` then enables each listed server that is configured in `mcp.json`
-and not already on, exactly as `/mcp enable` would (including an OAuth browser
-sign-in if needed), and sends the skill's prompt once they are up. A server that
-fails to enable is reported and stays off while the rest proceed; Ctrl+C during
-sign-in cancels the prompt too. Names missing from `mcp.json` get a warning.
-Servers cannot change under a running turn, so invoking the skill mid-turn
-prints the `/mcp enable` commands to run afterward instead.
-
-This applies only to the slash command. When the model decides on its own to
-read a `SKILL.md`, nothing is enabled.
+Invoking `/skill:triage-incident` automatically enables each listed server from `mcp.json` (opening OAuth sign-in if needed) before sending the skill's prompt. Servers cannot change mid-turn, so running the skill while a turn is active prints the `/mcp enable` commands instead. This runs only via the slash command, not when the model reads `SKILL.md` on its own.
 
 ## One git worktree per session
 
-Several sessions editing one checkout trample each other: one session's
-`git checkout` or `stash` eats another's uncommitted edits. pcode can give each
-session its own worktree and make that the workspace, so file tools, the shell,
-repository instructions, and the saved session all point there. The model needs
-no instructions and relative paths cannot land in the main checkout by mistake.
+Running multiple sessions in one checkout causes collisions. Give each session its own `.worktrees/pcode-*` git worktree so file tools, the shell, instructions, and saved state all stay isolated:
 
 ```sh
-pcode --worktree                      # .worktrees/pcode-<session-id-prefix>, branch of the same name
+pcode --worktree                      # .worktrees/pcode-<session-id-prefix>
 pcode --worktree fix-thing            # .worktrees/pcode-fix-thing
-pcode config project set worktree on  # default for this repository (committed in .pcode/)
-pcode config set worktree on          # default for every git repository
-pcode --no-worktree                   # stay in the current checkout this once
+pcode config project set worktree on  # default for this repo (.pcode/preferences.json)
+pcode config set worktree on          # default for every git repo
+pcode --no-worktree                   # stay in current checkout this once
 ```
 
-The worktree lives under `.worktrees/` in the main checkout (added to
-`.git/info/exclude`, so `git status` stays clean without touching `.gitignore`)
-and branches from the main checkout's current branch, reusing a branch of that
-name if one exists. Session worktrees and branches are always prefixed `pcode-`,
-so `git worktree list` and `git branch` show which ones pcode made. Starting
-pcode inside an existing worktree, outside git, or with `--continue` never
-creates another one. Resuming a session (`pcode -c`, or
-`pcode -C .worktrees/NAME -c` from elsewhere) lands back in its worktree.
+`.worktrees/` is added to `.git/info/exclude` (never touching `.gitignore`) and branches from the main checkout's current branch. Launching inside an existing worktree, outside git, or with `--continue` does not create another worktree.
 
-Git cannot install dependencies or copy untracked config, so after checkout pcode
-runs two optional scripts inside the new worktree, each with `PCODE_MAIN`,
-`PCODE_WORKTREE`, and `PCODE_BRANCH` set:
+**Setup hooks:** after checkout, pcode runs optional setup scripts inside the new worktree with `PCODE_MAIN`, `PCODE_WORKTREE`, and `PCODE_BRANCH` set (a non-zero exit aborts launch and cleans up):
 
 | Script | Runs |
 | --- | --- |
-| `~/.config/pcode/worktree-setup` | always (for what every repo needs: `direnv allow`, copying `.envrc`) |
-| `<repo>/.pcode/worktree-setup` | only in a trusted repository (launch prompt, or `project_extensions on`), since it is code shipped with the repo |
+| `~/.config/pcode/worktree-setup` | Always (for shared tasks like `direnv allow` or copying `.envrc`) |
+| `<repo>/.pcode/worktree-setup` | Only in [trusted repositories](configuration.md#trusting-a-repositorys-own-code) |
 
-An executable script runs directly (give it a shebang); anything else runs
-through `sh`. A non-zero exit aborts the launch and removes the half-made
-worktree.
+**Commands inside a session:**
 
-Inside the session:
+- `/worktree` shows branch status and unmerged commits.
+- `/worktree merge` merges the main branch into the worktree (so conflicts resolve there, never in mainline) and fast-forwards main. Works mid-turn on committed work; refuses uncommitted changes.
+- `/worktree resolve` asks the model to resolve merge conflicts, run tests, and commit the merge.
+- `/worktree finish` merges, removes the worktree and branch, and exits.
+- `/worktree remove` deletes a clean, merged worktree directory (keeping its branch).
+- `/worktree list` lists all worktrees (including isolated worker tasks).
+- `/worktree clean` removes every other clean, fully merged, unlocked worktree and its branch.
 
-- `/worktree` shows the branch and what is unmerged.
-- `/worktree merge` merges the main branch into the worktree (so conflicts are
-  resolved there, never in the main checkout) and then fast-forwards the main
-  branch. It works while a turn is running, so work the model already committed
-  can land without waiting, but refuses a worktree with uncommitted changes.
-- `/worktree finish` merges, then removes the worktree and its branch and quits.
-- `/worktree remove` deletes the directory once it is merged and clean; the
-  branch stays.
-- `/worktree list` shows every worktree.
-- `/worktree clean` removes every other worktree of the repository (and its
-  branch) with nothing uncommitted, nothing untracked, and nothing the main
-  branch lacks. Anything else is listed with the reason it was kept, and a
-  worktree locked with `git worktree lock` is skipped. It also works from the
-  main checkout.
+Workers still share the session's worktree unless `worker_isolation` is also `on`; see [Worker worktrees](tools.md#worker-worktrees).
 
-Nothing is ever forced. Actions other than `merge` wait for a running turn to
-finish. `/resume` can pick a session from another worktree of the repository and
-move this session there; see [sessions](sessions.md).
-
-When a merge stops on conflicts it names the files, and `/worktree resolve`
-hands them to the model with the branch names, asking it to resolve each so both
-sides survive, run the tests, and commit the merge (never abort it). Run
-`/worktree merge` or `finish` again afterwards. pcode never starts a merge or
-asks the model to resolve one without you typing the command; a conflict at exit
-prints the resume command and the same hint.
-
-Workers still share the session's workspace by default, even with
-`worktree=on`. To give each worker its own checkout, also set
-`worker_isolation=on` (default `off`). Isolated tasks use `task-<id>` branches
-starting at the parent session's current commit, not the main branch, and
-`/worktree list` shows their owner and status. Pending tasks, and parents that
-own them, are protected from removal and `finish` until the task's result is
-integrated or explicitly discarded. Clean integrated task checkouts can be
-cleaned up even before the parent merges, and a task whose setup failed keeps
-its checkout for inspection. See [worker worktrees](tools.md#worker-worktrees).
-
-Leaving a session tidies its own worktree (one pcode made, prefixed `pcode-`;
-hand-made ones are only reported):
+**Cleanup on exit** (applies to `pcode-` worktrees; never pushes, and skipped if another [copied session](sessions.md#continuing-a-session-that-is-open-elsewhere) is still using the same worktree):
 
 | State on exit | What happens |
 | --- | --- |
-| Untouched: clean, nothing unmerged | Removed with its branch, no question. A session that never had a turn is deleted too; otherwise it is repointed at the main checkout so `pcode -c` still works. |
-| Committed but unmerged | `worktree_exit`: `ask` (default) prompts `Merge and remove the worktree? [Y/n]`; `merge` does it silently; `keep` leaves it. A merge that conflicts or cannot fast-forward keeps everything and prints how to resume. |
-| Uncommitted changes | Kept, with the resume command. pcode does not commit for you at exit. |
+| Untouched (clean, nothing unmerged) | Removed with its branch automatically (sessions with turns repoint to main checkout for `pcode -c`) |
+| Committed but unmerged | Follows `worktree_exit`: `ask` (default), `merge` (silent), or `keep`. Conflicts always keep the worktree and print the resume command |
+| Uncommitted changes | Always kept with the resume command; pcode never auto-commits |
 
-When Pcode.app puts a pane it isn't showing to sleep, an untouched worktree is
-removed too, but the session keeps pointing at it: waking the pane recreates the
-worktree at the same path, fresh from the main branch. Anything else is kept
-and never merged.
-
-`--print` has nobody to ask, so it only does the untouched cleanup. Merging
-never pushes; push from the main checkout when you are ready. None of this
-happens while another session is still open in the same worktree (a
-[copied session](sessions.md#continuing-a-session-that-is-open-elsewhere) and its
-original, for instance): the worktree is kept with a note naming that session.
+In Pcode.app, sleeping panes remove untouched worktrees and recreate them fresh from main when woken; worktrees with changes are always preserved.

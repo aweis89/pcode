@@ -21,18 +21,14 @@ keeps running whether or not anyone is waiting on it.
 - If the agent has already finished its turn, a job it started finishing
   **wakes it up**: a new turn starts on its own so it can act on the result.
 
-The footer below the editor shows `1 job` or `N jobs` for all active jobs,
-including those the agent is waiting on, and the count disappears when none
-remain.
-
 ![The footer shows 1 job while CI runs and the agent answers something else](../assets/screenshots/jobs.svg)
 
-`/jobs` lists them beside each one's live output. Ctrl+W pins a job's output
-into the preview and Ctrl+K stops it. Jobs outlive the turn and even pcode: if
-you quit with a job running, the next pcode adopts it. Inside a `/detach`
-[background session](../sessions.md#background-sessions), jobs and job-wake
-keep running even after you close the terminal, so a finished CI run or build
-can still wake the hosted agent while you're away.
+`/jobs` lists running and recent jobs beside each one's live output. `Ctrl+W`
+pins a job's output into the preview and `Ctrl+K` stops it. Jobs outlive the
+turn and even pcode: if you quit with a job running, the next pcode adopts it.
+Inside a `/detach` [background session](../sessions.md#background-sessions),
+jobs and job-wake keep running even after you close the terminal, so a finished
+CI run or build can still wake the hosted agent while you're away.
 
 ![The /jobs popup: the job list on the left, the command and its live output on the right](../assets/screenshots/jobs-popup.svg)
 
@@ -60,16 +56,11 @@ The same pattern works for anything slow:
 - Typing a follow-up while the agent waits on a command ends the wait, not the
   command. In the default `steering` send mode your message reaches the agent
   right away, and the job keeps running.
-- Ctrl+C means stop, so it also stops the command the turn was waiting on. A
+- `Ctrl+C` means stop, so it also stops the command the turn was waiting on. A
   job the agent explicitly backgrounded keeps running; stop it from `/jobs`.
 - `pcode config set job_wake off` turns off waking; the agent then hears about
   finished jobs at your next message.
 - Stopping a job stops everything it started, so a server releases its port.
-- `/extensions on sandbox` enforces an OS-level read/write sandbox (macOS
-  Seatbelt / Linux `bwrap`) on both file tools and agent shell commands—protecting
-  SSH keys, credentials, and `.git/hooks/` while letting you grant extra paths
-  with `/allow-writes` ([write policy and shell sandbox](../tools.md#write-policy-and-shell-sandbox-opt-in)).
-  Commands you run yourself with `!command` run unsandboxed.
 
 For the details, see [shell jobs](../tools.md#shell-jobs). To run a command
 yourself without asking the agent, prefix it with `!` in the editor; see

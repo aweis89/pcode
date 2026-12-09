@@ -1,115 +1,89 @@
 # Manager mode
 
-Some tasks are too big for one context. Migrating five services, building a
-feature that touches the API, the CLI and the docs, or chasing a bug through a
-codebase you don't know: by the time the agent has read everything, the
-conversation is full of file contents and command output, compaction starts
-dropping things at random, and the end of the task gets less care than the
-start.
-
-Manager mode splits the job differently. The main agent becomes a coordinator:
-it plans, writes briefs, hands each piece to a [worker](tools.md#sub-agents),
-checks what comes back, and keeps the overall picture. The workers do the
-reading and editing in their own fresh contexts, so the main conversation only
-holds plans, decisions and results.
-
-`/manager` is available by default, and the agent can switch the mode on by
-itself. `/extensions off manager` removes both.
+Manager mode turns the main agent into a coordinator for large, separable work.
+Instead of filling one context window with file reads and command output, it
+plans the job, writes self-contained briefs for [workers](tools.md#sub-agents),
+reviews every diff before accepting it, and keeps the main conversation focused
+on architecture and decisions.
 
 ```text
 ❯ /manager on migrate the billing, auth and search services to the new config loader
 ```
 
-## When to use it
-
-It pays off when the work splits into pieces that don't touch each other much:
-
-- a large task with several loosely coupled parts (one service, module or
-  endpoint each)
-- a long task whose exploration would otherwise flood the conversation
-- work where you want each change checked before it's built on
-
-It isn't worth it for a small fix, or for tightly coupled changes where every
-piece depends on the others; one agent working straight through does those
-better. The agent knows this too: once the extension is on, it can switch
-manager mode on by itself when a task looks large and separable, and it tells you when it does
-and why. Saying "don't use manager mode for this" works as well as `/manager off`.
+You don't have to remember to invoke it yourself. When a request is large and
+splits into loosely coupled pieces, the agent can enter manager mode on its own
+and tell you why. Saying "don't use manager mode for this" works just as well as
+`/manager off`.
 
 ## What changes while it's on
 
-- **The agent coordinates.** It hands substantial work to workers so its own
-  context stays on planning and checking. Nothing stops it from editing: a
-  one-line fix or a small follow-up it makes itself, at its own judgement.
-- **Results get checked.** The agent reads each worker's diff, runs a focused
-  test or asks a reviewer worker, then marks the worker accepted or rejected.
-  A plan step linked to a worker can't be ticked off until that worker is
-  accepted, so "done" in the task list means someone looked.
-- **Independent pieces run in parallel.** Workers on separate pieces run in the
-  background while the agent keeps going (and keeps talking to you); a step
-  that depends on another gets the earlier worker's report in its brief.
-- **Decisions are written down.** Choices every worker must stay consistent with
-  ("exports use CSV", "keep the old flag as an alias") go in
-  `.pcode/manager/decisions.md`, and the agent passes the relevant ones into
-  each brief. You can edit that file yourself between turns.
-- **It learns between runs.** When manager mode ends, the agent adds a few
-  lessons to `.pcode/manager/lessons.md` in the project's main checkout (briefs
-  that went wrong, splits that worked), and they're read back at the start of
-  every later managed turn, in any session or worktree of that project.
+- Plan steps have a diff review gate. The manager inspects each worker's diff,
+  runs a focused test or delegates a reviewer worker, and marks the worker
+  accepted or rejected. A plan step linked to a worker cannot be checked off
+  until that worker is accepted, so a checked box means someone verified it.
+- Lessons carry across sessions in `.pcode/manager/lessons.md`. When manager
+  mode ends, the agent writes down what worked and what went wrong (briefs that
+  missed context, splits that caused conflicts) in the project's main checkout.
+  Every future managed turn on that project reads those lessons back, across
+  sessions and worktrees.
+- Shared choices stay in `.pcode/manager/decisions.md` ("exports use CSV",
+  "keep the old flag as an alias") and get passed into each brief. You can edit
+  that file yourself between turns.
+- Independent workers run in parallel in clean contexts while the manager keeps
+  coordinating and talking to you; dependent steps receive earlier workers'
+  reports in their briefs. The manager can still make small fixes itself.
 
-Watch it all in `/agents`: each worker's id, the plan step it's on, its state,
-whether it's been reviewed, and its token count. A worker that gets stuck can
-ask the agent a question; you can answer it from there, or send a worker a
-message. See [talking to workers](tools.md#talking-to-workers).
+Watch workers live, answer their questions, or steer them mid-turn from
+`/agents` (see [parallel agents](guide/parallel.md#see-and-steer-every-worker-live-agents)
+and [talking to workers](tools.md#talking-to-workers)).
 
-![The /agents live dashboard showing running workers, their plans, and tool calls](assets/screenshots/agents.svg)
+## When to use it
+
+Manager mode shines on multi-service migrations, features spanning API/CLI/docs,
+or broad investigations that would otherwise trigger heavy compaction. Skip it
+for small fixes or tightly coupled edits where one agent working straight
+through is faster.
 
 ## Workers in their own worktrees
 
-If [`worktree`](workspace.md#one-git-worktree-per-session) is on, manager mode
-gives every worker its own checkout and branch for the session, as if
-[`worker_isolation`](tools.md#worker-worktrees) were on too, so parallel workers
-can't trip over each other's edits. The agent merges each accepted worker's
-branch into the session's branch. Isolated workers start
-from the session's last commit, so the agent commits a checkpoint before
-delegating. Isolated workers
-can't be resumed for a follow-up, so a rework gets a fresh worker briefed with
-the review note. With `worktree` off, workers share the session's checkout, and
-`/manager status` says so.
+With [`worktree`](workspace.md#one-git-worktree-per-session) on, manager mode
+gives every worker its own checkout and branch (just like
+[`worker_isolation`](tools.md#worker-worktrees)) so parallel workers cannot
+collide. The manager commits a checkpoint before delegating and merges each
+accepted worker's branch into the session branch. Isolated workers cannot be
+resumed, so rejected work goes to a fresh worker briefed with the review notes.
+With `worktree` off, workers share the session's checkout, and `/manager status`
+says so.
 
 ## Cost controls
 
-Workers spend tokens, and several in parallel spend them fast. Two settings
-keep that in check:
+Parallel workers burn tokens quickly. Two settings keep spend predictable:
 
 ```sh
-pcode config set manager_token_budget 2000000            # stop delegating after ~2M worker tokens
+pcode config set manager_token_budget 2000000                     # stop delegating after ~2M worker tokens
 pcode config set manager_worker_model anthropic:claude-sonnet-5   # default model for workers
 ```
 
-Once the budget is spent, the agent can't start new workers: it finishes with
-what it has and tells you, and you can raise the budget to carry on. The worker
-model applies when the agent doesn't pick one itself, which makes it easy to
-run the routine pieces on a cheaper model while the coordinator stays on the
-session's. Both are read at each delegation, so no reload is needed. See
-[configuration](configuration.md#tools-and-sub-agents).
+Once the budget runs out, the manager stops launching new workers, finishes with
+what it has, and tells you so you can raise the cap if needed. Both settings are
+read on each delegation with no reload required (see
+[configuration](configuration.md#tools-and-sub-agents)).
 
 [Model teams](model-teams.md#model-teams) (`team:NAME`) pair a lead and worker
-model in any session without turning on manager mode's review gates or budget.
-You can still turn `/manager` on top of a team; when both are active, the team's
-worker model wins over `manager_worker_model`.
+model without manager mode's review gates or budget. When you use `/manager` on
+top of a team, the team's worker model wins over `manager_worker_model`.
 
 ## Commands
 
-- `/manager on [request]` switches it on; any text after `on` is sent as the
-  first request. Bare `/manager request` does the same.
-- `/manager status` shows whether it's on and why, each worker with its state,
-  review and tokens, the budget used, the worker model, and whether workers get
-  their own worktrees.
-- `/manager off` switches it off.
+- `/manager on [request]` (or bare `/manager request`) turns manager mode on and
+  optionally sends the first request.
+- `/manager status` shows why it's on, every worker's state, review status, and
+  tokens, budget used, worker model, and worktree isolation.
+- `/manager off` turns it off for the current session. To disable manager mode
+  and automatic self-entry permanently, run `/extensions off manager` and
+  `/reload`.
 
-Manager mode is saved in `.pcode/manager/`, so it stays on across `/reload` and
-restarts until it's switched off. The worker list and the token count behind
-the budget live in memory, so they start over after a `/reload` or restart. It works alongside [`/plan`](commands.md):
-plan first, then let the manager carry the plan out. Side questions and the
-workers themselves are never affected. `/extensions off manager` removes it
-again, including the agent's ability to switch it on.
+Manager mode persists in `.pcode/manager/` across `/reload` and restarts until
+turned off (the live worker list and token counter reset on reload/restart). It
+pairs cleanly with [`/plan`](commands.md): plan first, then let manager mode
+execute it. Side questions and workers themselves are unaffected.
