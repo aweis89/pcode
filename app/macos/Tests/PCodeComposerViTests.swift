@@ -138,6 +138,12 @@ struct PCodeComposerViTests {
         #expect(!PCodeViSettings.isValidEscapeSequence(""))
         #expect(!PCodeViSettings.isValidEscapeSequence("j j"))
         #expect(!PCodeViSettings.isValidEscapeSequence("escape"))
+        // What Python's isprintable() refuses, the app refuses too.
+        #expect(!PCodeViSettings.isValidEscapeSequence("j\u{E0A0}"))
+        #expect(PCodeViSettings.leader("é") == "é")
+        #expect(PCodeViSettings.leader("e\u{301}") == nil)
+        #expect(PCodeViSettings.leader("👍🏽") == nil)
+        #expect(PCodeViSettings.leader("\u{E0A0}") == nil)
     }
 
     @Test func leaderBindingsLayerUserOverrides() {

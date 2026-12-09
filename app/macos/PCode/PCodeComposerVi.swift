@@ -39,8 +39,16 @@ struct PCodeViSettings: Equatable {
         value != "escape" && !value.isEmpty && value.unicodeScalars.allSatisfy(isPrintableKey)
     }
 
+    /// Python's `str.isprintable()` without whitespace: no control, format, private-use
+    /// or unassigned characters, so the terminal accepts whatever the app saves.
     private static func isPrintableKey(_ scalar: Unicode.Scalar) -> Bool {
-        !CharacterSet.whitespacesAndNewlines.contains(scalar) && !CharacterSet.controlCharacters.contains(scalar)
+        switch scalar.properties.generalCategory {
+        case .control, .format, .privateUse, .unassigned, .surrogate,
+             .spaceSeparator, .lineSeparator, .paragraphSeparator:
+            return false
+        default:
+            return !CharacterSet.whitespacesAndNewlines.contains(scalar)
+        }
     }
 
     /// Each setting as `preferences.json` stores it, nil (unset) for its default, as
@@ -70,7 +78,8 @@ struct PCodeViSettings: Equatable {
     /// non-whitespace character. Anything else is no leader.
     static func leader(_ value: String) -> String? {
         if value == "<space>" { return " " }
-        guard value.count == 1, value.unicodeScalars.allSatisfy(isPrintableKey) else { return nil }
+        // One code point, as Python's `len(value) == 1`: no flags or skin-toned emoji.
+        guard value.unicodeScalars.count == 1, value.unicodeScalars.allSatisfy(isPrintableKey) else { return nil }
         return value
     }
 }

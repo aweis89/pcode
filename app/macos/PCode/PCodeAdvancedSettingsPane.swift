@@ -26,6 +26,11 @@ struct PCodeAdvancedSettingsPane: View {
     @State private var sequence = ""
     @State private var wrappedRows = true
 
+    /// The text fields save on Return or when focus leaves them, never mid-word:
+    /// a half-typed `jk` must not leave `j` as the escape sequence.
+    private enum Field { case leader, sequence }
+    @FocusState private var focused: Field?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             PCodeSettingRow(label: "Editing") {
@@ -63,10 +68,10 @@ struct PCodeAdvancedSettingsPane: View {
         .onAppear(perform: reload)
         .onChange(of: enabled) { _, _ in save() }
         .onChange(of: leaderChoice) { _, _ in save() }
-        .onChange(of: customLeader) { _, _ in save() }
         .onChange(of: useSequence) { _, _ in save() }
-        .onChange(of: sequence) { _, _ in save() }
         .onChange(of: wrappedRows) { _, _ in save() }
+        .onChange(of: focused) { old, _ in if old != nil { save() } }
+        .onDisappear(perform: save)
     }
 
     private var leader: some View {
@@ -83,6 +88,8 @@ struct PCodeAdvancedSettingsPane: View {
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 44)
                         .multilineTextAlignment(.center)
+                        .focused($focused, equals: .leader)
+                        .onSubmit(save)
                 }
             }
             if leaderChoice == .custom, !customLeader.isEmpty, PCodeViSettings.leader(customLeader) == nil {
@@ -109,6 +116,8 @@ struct PCodeAdvancedSettingsPane: View {
                     TextField("", text: $sequence, prompt: Text("jj"))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 60)
+                        .focused($focused, equals: .sequence)
+                        .onSubmit(save)
                 }
             }
             if useSequence, !sequence.isEmpty, !PCodeViSettings.isValidEscapeSequence(sequence) {
@@ -135,18 +144,20 @@ struct PCodeAdvancedSettingsPane: View {
         wrappedRows = saved.wrappedRows
     }
 
-    /// What the controls ask for, or nil while a typed value is incomplete or invalid
-    /// (the saved setting stays until it is fixed).
+    /// What the controls ask for, or nil while a typed value is invalid (the saved
+    /// setting stays until it is fixed). An empty field means none: no leader, or
+    /// Escape alone.
     private var requested: PCodeViSettings? {
         var settings = PCodeViSettings(enabled: enabled, wrappedRows: wrappedRows)
         switch leaderChoice {
         case .off: settings.leader = nil
         case .space: settings.leader = " "
+        case .custom where customLeader.isEmpty: settings.leader = nil
         case .custom:
             guard let key = PCodeViSettings.leader(customLeader) else { return nil }
             settings.leader = key
         }
-        if useSequence {
+        if useSequence, !sequence.isEmpty {
             guard PCodeViSettings.isValidEscapeSequence(sequence) else { return nil }
             settings.escapeSequence = sequence
         }
