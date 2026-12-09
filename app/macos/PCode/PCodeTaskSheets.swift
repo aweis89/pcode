@@ -860,7 +860,8 @@ struct PCodeTaskModelPill: View {
                 .environment(\.colorScheme, colorScheme)
         }
         .onAppear {
-            defaultModel = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath).model
+            let seed = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath)
+            defaultModel = seed.team?.spec ?? seed.model
         }
         .onDisappear { picker?.cancel() }
     }

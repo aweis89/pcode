@@ -772,6 +772,31 @@ struct PCodeSessionSeedTests {
         #expect(trusted.team == PCodeModelTeamInfo(name: "fast", lead: "openai:gpt-5", worker: "chain:cheap"))
         #expect(trusted.effort == "xhigh")
 
+        // A trusted project that overrides only `model` drops any lower-layer `team`.
+        try writeJSON([
+            "model": "claude:claude-opus-4-6",
+            "team": "duo",
+        ], to: cfg.appendingPathComponent("preferences.json"))
+        let plainModelRepo = root.appendingPathComponent("plain-model-repo", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: plainModelRepo.appendingPathComponent(".pcode", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try writeJSON(
+            ["model": "openai:gpt-5.4"],
+            to: plainModelRepo.appendingPathComponent(".pcode/preferences.json")
+        )
+        let projectPlain = PCodeSessionSeed.load(
+            directory: plainModelRepo.path,
+            projectPath: plainModelRepo.path,
+            info: nil,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { _ in true }
+        )
+        #expect(projectPlain.model == "openai:gpt-5.4")
+        #expect(projectPlain.team == nil)
+
         // Default profile with only "team" set (no "model") expands to team.lead and computes lead effort.
         let otherRepo = root.appendingPathComponent("other", isDirectory: true)
         try FileManager.default.createDirectory(at: otherRepo, withIntermediateDirectories: true)

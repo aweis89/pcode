@@ -5113,11 +5113,9 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 and _wt.main_checkout(workspace) is not None
             ):
                 worktree_arg = True
-        prefs = load_preferences()
-        default_model = prefs.get("model") or (
-            f"team:{prefs['team']}" if prefs.get("team") else None
-        )
-        model = saved_model or args.model or default_model
+        from pcode.preferences import default_startup_model
+
+        model = saved_model or args.model or default_startup_model()
         try:
             spawn_kwargs = {
                 "identity": app_host_id(),
@@ -5497,12 +5495,11 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
         set_project_root(workspace)
         apply_profile_env(workspace)
+        from pcode.preferences import default_startup_model
+
         # A task's own model beats the saved default, so that fallback waits for the claim.
         if not args.resume and not args.model and not args.task:
-            prefs = load_preferences()
-            args.model = prefs.get("model") or (
-                f"team:{prefs['team']}" if prefs.get("team") else None
-            )
+            args.model = default_startup_model()
         if rejected := rejected_project_keys():
             print(
                 f"pcode: ignoring user-only settings in .pcode/preferences.json: "
@@ -5526,7 +5523,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             if not args.prompt:
                 args.prompt = claimed_task.prompt_text()
             if not args.model:
-                args.model = claimed_task.model or load_preferences().get("model")
+                args.model = claimed_task.model or default_startup_model()
             if (
                 worktree_arg is None
                 and not args.no_worktree

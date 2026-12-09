@@ -2074,11 +2074,9 @@ class AgentRuntime:
         )
 
     def _team_capabilities(self) -> list:
-        if self.team is None:
-            return []
         from pcode.teams import TeamCapability
 
-        return [TeamCapability(self.team)]
+        return [TeamCapability(lambda: self.team)]
 
     async def _translator(
         self, context: TurnContext, agent: Agent, *, provider_continuation: bool = False

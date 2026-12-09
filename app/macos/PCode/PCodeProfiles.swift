@@ -1330,6 +1330,17 @@ final class PCodeProfileStore: ObservableObject {
             guard self.profile(id: profileID) != nil else { return }
             if output.status == 0, let catalog = Self.parseFallbackCatalogJSON(output.stdout) {
                 self.fallbackCatalogByProfile[profileID] = catalog
+                // Teams live globally in `<config_dir>/teams.json`, so keep other
+                // cached profiles' team lists in sync when any profile refreshes.
+                for (otherID, existing) in self.fallbackCatalogByProfile
+                    where otherID != profileID && existing.teams != catalog.teams {
+                    self.fallbackCatalogByProfile[otherID] = PCodeFallbackCatalog(
+                        chains: existing.chains,
+                        models: existing.models,
+                        providers: existing.providers,
+                        teams: catalog.teams
+                    )
+                }
             } else {
                 self.fallbackCatalogErrorByProfile[profileID] =
                     output.errorMessage ?? "Could not load available models."
@@ -1340,30 +1351,39 @@ final class PCodeProfileStore: ObservableObject {
     // MARK: - Model teams
 
     /// Create or replace team `name` via `team-save`, then reload the catalog.
-    /// Returns the CLI's error message on failure.
+    /// Returns the CLI's error message on failure. Pass `recordError: false`
+    /// when a sheet renders the returned error inline.
     @discardableResult
-    func saveTeam(name: String, lead: String, worker: String, profileID: UUID) -> Task<String?, Never> {
-        runTeamCommand(["team-save", name, lead, worker], profileID: profileID)
+    func saveTeam(
+        name: String, lead: String, worker: String, profileID: UUID, recordError: Bool = true
+    ) -> Task<String?, Never> {
+        runTeamCommand(["team-save", name, lead, worker], profileID: profileID, recordError: recordError)
     }
 
     @discardableResult
     func removeTeam(_ name: String, profileID: UUID) -> Task<String?, Never> {
-        runTeamCommand(["team-remove", name], profileID: profileID)
+        runTeamCommand(["team-remove", name], profileID: profileID, recordError: true)
     }
 
     func clearTeamError(for profileID: UUID) {
         teamErrorByProfile.removeValue(forKey: profileID)
     }
 
-    private func runTeamCommand(_ action: [String], profileID: UUID) -> Task<String?, Never> {
-        clearTeamError(for: profileID)
+    private func runTeamCommand(
+        _ action: [String], profileID: UUID, recordError: Bool
+    ) -> Task<String?, Never> {
+        if recordError { clearTeamError(for: profileID) }
         return Task { @MainActor [weak self] in
             guard let self else { return nil }
             let output = await self.runProfileCLI(action, profileID: profileID, serial: true)
             let error = output.status == 0 ? nil : (output.errorMessage ?? "\(action[0]) failed.")
             guard self.profile(id: profileID) != nil else { return error }
-            if let error { self.teamErrorByProfile[profileID] = error }
-            await self.refreshFallbackCatalog(for: profileID).value
+            if let error {
+                if recordError { self.teamErrorByProfile[profileID] = error }
+            }
+            if error == nil || recordError {
+                await self.refreshFallbackCatalog(for: profileID).value
+            }
             return error
         }
     }

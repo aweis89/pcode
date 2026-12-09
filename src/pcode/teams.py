@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -241,27 +242,34 @@ def _explicit_model(call, args: dict) -> bool:
 class TeamCapability(AbstractCapability):
     """The main conversation's team: default worker model and the lead's reminder.
 
-    Adds no tools or instructions, so the cached prompt prefix is untouched.
+    Accepts a `Team` or a live `() -> Team | None` getter so mid-turn switches
+    take effect on the next model request or delegation. Adds no tools or
+    instructions, so the cached prompt prefix is untouched.
     """
 
-    team: Team
+    team: Team | Callable[[], Team | None]
     # The run that already got this turn's reminder; shared by copies.
     _reminded: dict = field(default_factory=dict, repr=False)
 
+    def _current_team(self) -> Team | None:
+        return self.team() if callable(self.team) else self.team
+
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
-        if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
+        team = self._current_team()
+        if team is None or tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
             return args
         if str(args.get("agent_name") or "worker") != "worker":
             return args
         if _explicit_model(call, args):
             return args
-        return {**args, "model": self.team.worker}
+        return {**args, "model": team.worker}
 
     async def before_model_request(self, ctx, request_context):
         # Once per user turn, persisted in history so the prompt prefix stays
         # cached; skip mid-turn requests and a retry that already carries it.
         # See `remind` in `pcode.extensions.manager`.
-        if _side(ctx):
+        team = self._current_team()
+        if team is None or _side(ctx):
             return request_context
         from pcode.steering import run_request
 
@@ -277,7 +285,7 @@ class TeamCapability(AbstractCapability):
             and not any(isinstance(p, ToolReturnPart) for p in parts)
             and not any(str(p.content).startswith(REMINDER_TAG) for p in prompts)
         ):
-            parts.append(UserPromptPart(reminder(self.team)))
+            parts.append(UserPromptPart(reminder(team)))
         return request_context
 
 

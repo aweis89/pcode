@@ -348,7 +348,7 @@ def test_completions_order_and_single_model_filtering(tmp_path, monkeypatch):
 def test_startup_flag_saved_default_and_missing_saved_team(tmp_path, monkeypatch):
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setenv("PCODE_STATE_DIR", str(tmp_path / "state"))
-    from pcode.preferences import load_preferences, save_preferences
+    from pcode.preferences import default_startup_model, load_preferences, save_preferences
 
     save_team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
 
@@ -358,21 +358,33 @@ def test_startup_flag_saved_default_and_missing_saved_team(tmp_path, monkeypatch
     assert app1.model == "anthropic:claude-opus-4-6"
     assert app1.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
 
-    # 2. Saved default (`model` + `team`) starts on that team.
+    # 2. Saved default (`model` + `team`) resolves via default_startup_model() and activates team.
     save_preferences(model="anthropic:claude-opus-4-6", team="duo")
-    app2, _ = _make_app(tmp_path, monkeypatch, model="anthropic:claude-opus-4-6")
+    assert default_startup_model() == "team:duo"
+    app2, _ = _make_app(tmp_path, monkeypatch, model=default_startup_model())
     app2.controller._adopt_startup_team()
     assert app2.model == "anthropic:claude-opus-4-6"
     assert app2.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
 
+    # 2b. Explicit plain `-m <lead>` does NOT re-enable the saved default team.
+    app_plain, _ = _make_app(tmp_path, monkeypatch, model="anthropic:claude-opus-4-6")
+    app_plain.controller._adopt_startup_team()
+    assert app_plain.model == "anthropic:claude-opus-4-6"
+    assert app_plain.team is None
+
     # 3. Saved team deleted: falls back to plain saved model, warns once, clears `team`.
     remove_team("duo")
-    app3, buf3 = _make_app(tmp_path, monkeypatch, model="anthropic:claude-opus-4-6")
+    app3, buf3 = _make_app(tmp_path, monkeypatch, model=default_startup_model())
     app3.controller._adopt_startup_team()
     assert app3.model == "anthropic:claude-opus-4-6"
     assert app3.team is None
     assert "no longer exists" in buf3.getvalue()
     assert load_preferences().get("team") is None
+
+    # 4. Standalone `team` preference (without `model`) resolves via default_startup_model().
+    save_team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
+    save_preferences(model=None, team="duo")
+    assert default_startup_model() == "team:duo"
 
 
 def test_resume_restores_saved_team_even_after_team_removed(tmp_path, monkeypatch):
@@ -617,16 +629,18 @@ def test_team_capability_reminder_once_per_turn_and_absent_without_team():
 
     async def stream_check():
         runtime = AgentRuntime(Agent(FunctionModel(stream_function=respond)))
-        assert runtime._team_capabilities() == []
+        caps = runtime._team_capabilities()
+        assert len(caps) == 1 and isinstance(caps[0], TeamCapability)
+        assert caps[0]._current_team() is None
         _ = [event async for event in runtime.stream("plain turn")]
         assert not any(
             str(getattr(part, "content", "")).startswith(REMINDER_TAG)
             for msg in seen_requests[-1]
             for part in getattr(msg, "parts", ())
         )
+        # Live getter picks up mid-turn activation and deactivation immediately.
         runtime.team = team
-        caps = runtime._team_capabilities()
-        assert len(caps) == 1 and isinstance(caps[0], TeamCapability)
+        assert caps[0]._current_team() == team
         assert caps[0].get_instructions() is None
         assert caps[0].get_toolset() is None
         _ = [event async for event in runtime.stream("team turn")]
@@ -638,6 +652,14 @@ def test_team_capability_reminder_once_per_turn_and_absent_without_team():
         ]
         assert len(reminders) == 1
         assert "team:duo" in str(reminders[0].content)
+        # Mid-turn deactivation stops worker injection on the existing capability instance.
+        runtime.team = None
+        assert caps[0]._current_team() is None
+        tool_def = SimpleNamespace(name="delegate_task")
+        call = SimpleNamespace(args_as_dict=lambda: {"task": "do it"})
+        assert await caps[0].before_tool_execute(
+            _ctx("run-after-off"), call=call, tool_def=tool_def, args={"task": "do it"}
+        ) == {"task": "do it"}
         runtime.close()
 
     asyncio.run(stream_check())
@@ -685,3 +707,62 @@ def test_tui_footer_and_remote_controller_surface_team(tmp_path, monkeypatch):
     remote = RemoteController(Mock(), app.activity)
     remote.apply_state(app.controller.session_state())
     assert remote.team == Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
+
+
+def test_review_fixes_layer_precedence_conductor_validation_and_empty_use(tmp_path, monkeypatch):
+    import json
+
+    from pcode.preferences import (
+        SETTINGS,
+        default_startup_model,
+        load_preferences,
+        save_preferences,
+        set_project_root,
+    )
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("PCODE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr("pcode.trust.is_folder_trusted", lambda _root: True)
+
+    # 1. Trusted project `model` override drops inherited user `team`.
+    save_preferences(model="anthropic:claude-opus-4-6", team="duo")
+    project = tmp_path / "repo"
+    (project / ".pcode").mkdir(parents=True)
+    (project / ".pcode" / "preferences.json").write_text(
+        json.dumps({"model": "openai:gpt-5.4"}), encoding="utf-8"
+    )
+    set_project_root(project)
+    try:
+        merged = load_preferences(workspace=project)
+        assert merged.get("model") == "openai:gpt-5.4"
+        assert "team" not in merged
+        assert default_startup_model(merged) == "openai:gpt-5.4"
+    finally:
+        set_project_root(None)
+
+    # 2. Preference validation: `conductor_model` refuses `team:`, and `team` validates names.
+    with pytest.raises(ValueError, match="team"):
+        SETTINGS["conductor_model"].validate("conductor_model", "team:duo")
+    with pytest.raises(ValueError, match="without the 'team:' prefix"):
+        SETTINGS["team"].validate("team", "team:duo")
+    with pytest.raises(ValueError):
+        SETTINGS["team"].validate("team", "bad/name")
+    SETTINGS["team"].validate("team", "duo")
+
+    # 3. Conductor refuses `team:` in activation, startup, and /model completions.
+    save_team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
+    app, _ = _make_app(tmp_path, monkeypatch, model="openai:gpt-5")
+    app.controller.conductor_mode = True
+    assert all(
+        not c.text.startswith(TEAM_PREFIX) for c in app.controller.model_command_completions("")
+    )
+    with pytest.raises(ValueError, match="Conductor uses a single model"):
+        asyncio.run(app.controller.activate_model("team:duo"))
+    app.controller.model = "team:duo"
+    with pytest.raises(ValueError, match="Conductor uses a single model"):
+        app.controller._adopt_startup_team()
+
+    # 4. `/team use team:` rejects empty team name before reaching create_agent.
+    app_normal, _ = _make_app(tmp_path, monkeypatch, model="openai:gpt-5")
+    with pytest.raises(ValueError):
+        asyncio.run(app_normal.controller.manage_teams("use team:"))

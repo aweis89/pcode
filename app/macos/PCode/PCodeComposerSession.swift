@@ -1189,7 +1189,13 @@ final class PCodeComposerSession: ObservableObject {
             let modelMatches = next.model == awaiting || next.team?.spec == awaiting
             let teamMatches: Bool
             if let expectedTeam = awaitingConfigTeam {
-                teamMatches = next.team?.name == expectedTeam?.name
+                if let expectedTeam {
+                    teamMatches = next.team == expectedTeam
+                } else if awaiting.hasPrefix("team:") {
+                    teamMatches = next.team?.spec == awaiting
+                } else {
+                    teamMatches = next.team == nil
+                }
             } else {
                 teamMatches = true
             }
@@ -1567,8 +1573,9 @@ final class PCodeComposerSession: ObservableObject {
         guard !choice.isEmpty else { return }
         if isConductor && choice.hasPrefix("team:") { return }
         let currentChoice = state.team?.spec ?? state.model
-        guard choice != currentChoice || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else { return }
         let resolved = resolveModelChoice(choice)
+        let teamDefinitionChanged = resolved.team != state.team || resolved.model != state.model
+        guard choice != currentChoice || teamDefinitionChanged || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else { return }
         var next = state
         next.model = resolved.model
         next.team = isConductor ? nil : resolved.team

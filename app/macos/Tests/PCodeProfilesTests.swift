@@ -485,6 +485,33 @@ struct PCodeProfilesTests {
 
         store.clearTeamError(for: work.id)
         #expect(store.teamErrorByProfile[work.id] == nil)
+
+        // Sheet saves (`recordError: false`) return the error inline without flashing teamErrorByProfile.
+        cli.respond(to: "team-save", stdout: "", stderr: "Error: invalid worker\n", status: 1)
+        let inlineError = await store.saveTeam(
+            name: "bad", lead: "claude:claude-opus-4-6", worker: "bad:model", profileID: work.id, recordError: false
+        ).value
+        #expect(inlineError == "Error: invalid worker")
+        #expect(store.teamErrorByProfile[work.id] == nil)
+
+        // Saving in one profile syncs the global team list into other already-cached profiles.
+        let defaultID = PCodeProfile.defaultID
+        cli.respond(
+            to: "fallback-catalog",
+            stdout: #"{"chains":[],"models":["openai:gpt-5"],"providers":{},"teams":[]}"#
+        )
+        await store.refreshFallbackCatalog(for: defaultID).value
+        #expect(store.fallbackCatalogByProfile[defaultID]?.teams.isEmpty == true)
+        cli.respond(to: "team-save", stdout: "", stderr: "", status: 0)
+        cli.respond(
+            to: "fallback-catalog",
+            stdout: #"{"chains":[],"models":[],"providers":{},"teams":[{"name":"synced","lead":"claude:claude-opus-4-6","worker":"openai-codex:gpt-5.4"}]}"#
+        )
+        let syncErr = await store.saveTeam(
+            name: "synced", lead: "claude:claude-opus-4-6", worker: "openai-codex:gpt-5.4", profileID: work.id
+        ).value
+        #expect(syncErr == nil)
+        #expect(store.fallbackCatalogByProfile[defaultID]?.teams.map(\.name) == ["synced"])
     }
 
     @Test func modelTeamHelpersDecodeShortWorkerAndLoadFromDisk() throws {

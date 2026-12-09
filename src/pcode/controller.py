@@ -4736,9 +4736,15 @@ class SessionController:
         from pcode.live import AgentRuntime
         from pcode.teams import is_team_spec, resolve_team
 
-        team = await asyncio.to_thread(resolve_team, model) if is_team_spec(model) else None
-        if team is not None:
+        if is_team_spec(model):
+            if self.conductor_mode:
+                raise ValueError(
+                    "Conductor uses a single model; model teams are for project sessions."
+                )
+            team = await asyncio.to_thread(resolve_team, model)
             model = team.lead
+        else:
+            team = None
         recovering = self.startup_error is not None
         starting = recovering or (self.starts_on_model and not self.model)
         if model == self.model and not recovering and self._pending_failover_model is None:
@@ -4872,40 +4878,57 @@ class SessionController:
     def _adopt_startup_team(self) -> None:
         """Expand the team a session starts on, before its agent is built.
 
-        A resumed session gets back the team it recorded. A `team:NAME` model
-        (`-m`) runs on the team's lead. Otherwise a saved `team` default applies
-        when the session starts on the saved default model; a team that no
-        longer exists is dropped from the defaults, with a warning once.
+        A `team:NAME` model (`-m` or resolved from the saved `team` default by
+        `default_startup_model`) runs on the team's lead. If a saved default
+        team no longer exists on disk, it is dropped from defaults and falls
+        back to the saved plain `model` with a warning. A resumed session on
+        its saved model gets back the team snapshot it recorded; an explicit
+        plain model (`-m <lead>` or task model) stays plain.
         """
-        from pcode.teams import TEAM_PREFIX, Team, get_team, is_team_spec, resolve_team
+        from pcode.teams import TEAM_PREFIX, Team, get_team, is_team_spec, parse_team_name
 
         model = self.model or ""
-        if is_team_spec(model):
-            team = resolve_team(model)
-            self.model, self.team = team.lead, team
+        if self.conductor_mode:
+            if is_team_spec(model):
+                raise ValueError(
+                    "Conductor uses a single model; model teams are for project sessions."
+                )
+            self.team = None
             return
+        if is_team_spec(model):
+            name = parse_team_name(model) or ""
+            team = get_team(name)
+            if team is not None:
+                self.model, self.team = team.lead, team
+                return
+            preferences = load_preferences()
+            saved_team = str(preferences.get("team") or "").strip().removeprefix(TEAM_PREFIX)
+            fallback = str(preferences.get("model") or "").strip()
+            if saved_team == name and fallback and not is_team_spec(fallback):
+                self.view.warning(
+                    f"The saved team {TEAM_PREFIX}{name} no longer exists; starting on {fallback}."
+                )
+                self.persist_defaults(team=None)
+                self.model, self.team = fallback, None
+                return
+            if saved_team == name:
+                self.persist_defaults(team=None)
+            raise ValueError(f"Unknown model team: {TEAM_PREFIX}{name}. List with /team.")
         saved = self._saved_session
         if self.resuming and saved is not None:
-            self.team = Team.from_dict(saved.info.team)
+            self.team = Team.from_dict(saved.info.team) if saved.info.model == model else None
             return
-        if self.conductor_mode or not model:
-            return
-        preferences = load_preferences()
-        name = str(preferences.get("team") or "").strip()
-        if not name or model != preferences.get("model"):
-            return
-        team = get_team(name)
-        if team is None:
-            self.view.warning(
-                f"The saved team {TEAM_PREFIX}{name} no longer exists; starting on {model}."
-            )
-            self.persist_defaults(team=None)
-            return
-        self.model, self.team = team.lead, team
 
     async def manage_teams(self, argument: str) -> None:
         """`/team`: list, add, show, remove, use, or leave model teams."""
-        from pcode.teams import TEAM_PREFIX, get_team, list_teams, remove_team, save_team
+        from pcode.teams import (
+            TEAM_PREFIX,
+            get_team,
+            list_teams,
+            remove_team,
+            save_team,
+            validate_team_name,
+        )
 
         tokens = argument.split()
         action = tokens[0].lower() if tokens else "list"
@@ -4969,7 +4992,8 @@ class SessionController:
         if action == "use":
             if len(tokens) != 2:
                 raise ValueError("Usage: /team use NAME")
-            await self.switch_model(TEAM_PREFIX + tokens[1].removeprefix(TEAM_PREFIX))
+            name = validate_team_name(tokens[1].removeprefix(TEAM_PREFIX))
+            await self.switch_model(TEAM_PREFIX + name)
             return
         if action == "off":
             if len(tokens) != 1:
@@ -5723,7 +5747,10 @@ class SessionController:
         if target:
             await self.switch_model(target)
             return
-        model = await self.pick_model(self.team.spec if self.team else self.model, teams=True)
+        model = await self.pick_model(
+            self.team.spec if self.team else self.model,
+            teams=not self.conductor_mode,
+        )
         if model is not None:
             await self.switch_model(model)
 
@@ -5751,7 +5778,10 @@ class SessionController:
             )
             return None
         values = [*chain_entries, *model_catalog(providers, current)]
-        return await self.view.choose_model(values, providers, current)
+        picker_providers = set(providers) | {"chain"}
+        if teams:
+            picker_providers.add("team")
+        return await self.view.choose_model(values, picker_providers, current)
 
     def model_command_completions(self, argument: str):
         """Complete `/model` arguments: `team:NAME` and `chain:NAME` entries, then the catalog."""
@@ -5763,13 +5793,14 @@ class SessionController:
         if " " in argument:
             return
         needle = argument.casefold()
-        for team in list_teams().values():
-            if needle in team.spec.casefold():
-                yield Completion(
-                    team.spec,
-                    start_position=-len(argument),
-                    display_meta=f"{team.lead} -> {team.worker}",
-                )
+        if not getattr(self, "conductor_mode", False):
+            for team in list_teams().values():
+                if needle in team.spec.casefold():
+                    yield Completion(
+                        team.spec,
+                        start_position=-len(argument),
+                        display_meta=f"{team.lead} -> {team.worker}",
+                    )
         for name, members in list_chains().items():
             entry = f"{CHAIN_PREFIX}{name}"
             if needle in entry.casefold():

@@ -209,7 +209,16 @@ class Setting:
                 raise ValueError(f"{key} must be one of: {', '.join(self.choices)}")
         elif not value or any(char.isspace() for char in value):
             raise ValueError(f"{key} must be a non-empty model name without whitespace.")
-        elif key in ("manager_worker_model", "advisor_model"):
+        elif key == "team":
+            from pcode.teams import TEAM_PREFIX, validate_team_name
+
+            if value.startswith(TEAM_PREFIX):
+                raise ValueError(
+                    f"team must be a /team name without the '{TEAM_PREFIX}' prefix "
+                    f"(use {value.removeprefix(TEAM_PREFIX)!r})."
+                )
+            validate_team_name(value)
+        elif key in ("manager_worker_model", "advisor_model", "conductor_model"):
             from pcode.teams import refuse_team
 
             refuse_team(value)
@@ -1226,7 +1235,10 @@ def load_preferences(
 ) -> dict[str, str]:
     """User defaults, overlaid with the active profile and `.pcode/preferences.json`."""
     merged = load_user_preferences()
-    for key, value in load_profile_preferences(profile_id, workspace=workspace).items():
+    profile = load_profile_preferences(profile_id, workspace=workspace)
+    if profile.get("model") is not None and "team" not in profile:
+        merged.pop("team", None)
+    for key, value in profile.items():
         if value is None:
             merged.pop(key, None)
         else:
@@ -1235,10 +1247,21 @@ def load_preferences(
     if not project:
         return merged
     blocked = blocked_project_keys(project, workspace=workspace)
-    for key, value in project.items():
-        if key not in blocked:
-            merged[key] = value
+    allowed_project = {key: value for key, value in project.items() if key not in blocked}
+    if "model" in allowed_project and "team" not in allowed_project:
+        merged.pop("team", None)
+    merged.update(allowed_project)
     return merged
+
+
+def default_startup_model(preferences: dict[str, str] | None = None) -> str | None:
+    """The saved default startup choice: `team:NAME` when a team is saved, else `model`."""
+    prefs = load_preferences() if preferences is None else preferences
+    team = str(prefs.get("team") or "").strip().removeprefix("team:")
+    if team:
+        return f"team:{team}"
+    model = str(prefs.get("model") or "").strip()
+    return model or None
 
 
 def overlay_popups() -> bool:

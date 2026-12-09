@@ -314,6 +314,11 @@ struct PCodeSessionSeed: Equatable {
         for (key, value) in user where isValidPreferenceValue(value, forKey: key) {
             merged[key] = value
         }
+        if let profileModel = profile["model"] as? String,
+           isValidPreferenceValue(profileModel, forKey: "model"),
+           !profile.keys.contains("team") {
+            merged.removeValue(forKey: "team")
+        }
         for key in profileScopedSettings where profile.keys.contains(key) {
             if profile[key] is NSNull {
                 merged.removeValue(forKey: key)
@@ -321,10 +326,17 @@ struct PCodeSessionSeed: Equatable {
                 merged[key] = str
             }
         }
+        var allowedProject: [String: Any] = [:]
         for (key, value) in project {
             if userOnlySettings.contains(key) || key.hasPrefix("email_") { continue }
             if !projectTrusted && trustedProjectOnlySettings.contains(key) { continue }
             guard isValidPreferenceValue(value, forKey: key) else { continue }
+            allowedProject[key] = value
+        }
+        if allowedProject["model"] != nil && allowedProject["team"] == nil {
+            merged.removeValue(forKey: "team")
+        }
+        for (key, value) in allowedProject {
             merged[key] = value
         }
         return merged

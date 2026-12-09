@@ -1666,6 +1666,7 @@ private struct PCodeProfileTeamsSection: View {
 
     /// `nil` = closed; `.some(nil)` = adding; `.some(team)` = editing that team.
     @State private var sheetTeam: PCodeModelTeamInfo??
+    @State private var removingTeams: Set<String> = []
 
     private var catalog: PCodeFallbackCatalog? { store.fallbackCatalogByProfile[profile.id] }
     private var isLoading: Bool { store.loadingFallbackCatalogProfiles.contains(profile.id) }
@@ -1763,12 +1764,19 @@ private struct PCodeProfileTeamsSection: View {
             .accessibilityLabel("Edit \(display.title)")
 
             Button {
-                store.removeTeam(team.name, profileID: profile.id)
+                guard !removingTeams.contains(team.name) else { return }
+                removingTeams.insert(team.name)
+                let task = store.removeTeam(team.name, profileID: profile.id)
+                Task { @MainActor in
+                    _ = await task.value
+                    removingTeams.remove(team.name)
+                }
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.tertiary)
             }
             .buttonStyle(.plain)
+            .disabled(removingTeams.contains(team.name))
             .help("Remove team")
             .accessibilityLabel("Remove \(display.title)")
         }
@@ -1875,7 +1883,7 @@ private struct PCodeTeamSheet: View {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(saving ? "Saving…" : "Save") { save() }
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
                     .disabled(!canSave)
             }
         }
@@ -1939,14 +1947,14 @@ private struct PCodeTeamSheet: View {
         guard canSave else { return }
         saving = true
         saveError = nil
-        let task = store.saveTeam(name: trimmedName, lead: lead, worker: worker, profileID: profileID)
+        let task = store.saveTeam(
+            name: trimmedName, lead: lead, worker: worker, profileID: profileID, recordError: false
+        )
         Task { @MainActor in
             let error = await task.value
             saving = false
             if let error {
                 saveError = error
-                // Shown here instead; don't leave it behind under the section too.
-                store.clearTeamError(for: profileID)
             } else {
                 dismiss()
             }

@@ -157,11 +157,13 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             args.model = claimed_task.model
         if worktree_arg is None and not args.no_worktree and worktree.main_checkout(workspace):
             worktree_arg = True
+    from pcode.preferences import default_startup_model
+
     prefs = load_preferences()
     if conductor:
         model = saved_model or args.model or prefs.get("conductor_model") or prefs.get("model")
     else:
-        model = saved_model or args.model or prefs.get("model")
+        model = saved_model or args.model or default_startup_model(prefs)
     try:
         spawn_kwargs = {
             "identity": app_host_id(),
