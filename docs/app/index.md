@@ -72,6 +72,7 @@ The title bar describes the session you are looking at. From left to right:
 | Session title | The title, with a spinner or status dot while the session is running, waiting on you or failed |
 | `+N −M` chip | Lines the session has added and removed. Click it to open the session's changes in the inspector. Shown once the session has edits |
 | Usage meters | Percentages of your Claude, Codex and Antigravity subscription limits, for the provider this session uses and any others you used recently. Click, or press `⇧⌘U`, for the **Plan Usage** panel. See [settings, profiles and usage](settings.md) |
+| Shell, board and browser buttons | Show the [shell](#a-shell-under-the-session) under this session (`⌘J`), the [Task Board](board.md) (`⌥⌘B`, experimental) and the [Global Browser](browser.md) (`⌥⌘G`) |
 | Conductor button | Opens [Conductor](conductor.md) (`⌥⌘K`). It carries a dot when sessions are unread |
 | Inspector button | Shows or hides the inspector (`⌘I`) |
 
@@ -91,8 +92,7 @@ when several agents are working:
   composer, so you can send a quick reply from there.
 
 The toolbar at the top of the sidebar has session search, the **Unread**
-filter, the sort control, new session, open or add project, the shell, and
-the Global Browser. Drag the sidebar's right edge to resize it; double-click
+filter, the sort control, new session, and open or add project. Drag the sidebar's right edge to resize it; double-click
 the edge to reset it. All of this is covered in
 [projects and sessions](sessions.md).
 
@@ -212,7 +212,7 @@ windows of their own: [Conductor](conductor.md) and the
 
 ### A shell under the session
 
-Press `⌘J`, or click the terminal button in the sidebar toolbar, to open a
+Press `⌘J`, or click the terminal button in the title bar, to open a
 shell along the bottom of the current session. It is a full terminal, opened
 in the session's directory, for running the tests or `git status` yourself
 without leaving the app.

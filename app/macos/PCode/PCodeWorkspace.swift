@@ -9218,16 +9218,15 @@ private struct PCodeSidebarView: View {
     }
 
     /// The sidebar's one header row: search, the Unread filter and sort order on the left;
-    /// create (new session, add folder) and views (shell, board, browser) on the right.
-    /// The sidebar and inspector toggles live in the window title bar. Narrower sidebars
-    /// get a shorter Unread pill, then fold the views group into a … menu.
+    /// create (new session, add folder) on the right. Window-level toggles (sidebar, shell,
+    /// board, browser, Conductor, inspector) live in the title bar, which keeps this row
+    /// about the session list. Narrower sidebars get a shorter Unread pill.
     private var sidebarHeader: some View {
-        // Compute once so ViewThatFits doesn't recount unread sessions three times.
+        // Compute once so ViewThatFits doesn't recount unread sessions twice.
         let unreadCount = workspace.unreadCount
         return ViewThatFits(in: .horizontal) {
-            sidebarHeaderRow(unreadCount: unreadCount, unread: .full, foldViews: false)
-            sidebarHeaderRow(unreadCount: unreadCount, unread: .compact, foldViews: false)
-            sidebarHeaderRow(unreadCount: unreadCount, unread: .compact, foldViews: true)
+            sidebarHeaderRow(unreadCount: unreadCount, unread: .full)
+            sidebarHeaderRow(unreadCount: unreadCount, unread: .compact)
         }
         .padding(.horizontal, 10)
         .padding(.top, 7)
@@ -9236,12 +9235,9 @@ private struct PCodeSidebarView: View {
 
     private func sidebarHeaderRow(
         unreadCount: Int,
-        unread: PCodeUnreadFilterToggle.Style,
-        foldViews: Bool
+        unread: PCodeUnreadFilterToggle.Style
     ) -> some View {
-        // Tight spacing: the full row (with the experimental board) is ~224pt and has to
-        // fit the default 250pt sidebar.
-        HStack(spacing: 1) {
+        HStack(spacing: 3) {
             sidebarIconButton(
                 "magnifyingglass",
                 active: workspace.sessionSearchActive,
@@ -9273,27 +9269,7 @@ private struct PCodeSidebarView: View {
             sidebarIconButton("folder.badge.plus", help: "Open or add project… (⌘⇧N)") {
                 workspace.openDirectoryPicker()
             }
-            sidebarHeaderDivider
-            if foldViews {
-                sidebarViewsMenu
-            } else {
-                sidebarIconButton("terminal", help: "Toggle the shell under this session (⌘J)") {
-                    workspace.toggleShell()
-                }
-                if experimental.enabled {
-                    sidebarIconButton("rectangle.3.group", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
-                        workspace.toggleBoard()
-                    }
-                }
-                sidebarIconButton("globe", active: globalBrowserShowing, help: "Global Browser (⌥⌘G)") {
-                    workspace.toggleGlobalBrowser()
-                }
-            }
         }
-    }
-
-    private var globalBrowserShowing: Bool {
-        workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut
     }
 
     private func sidebarIconButton(
@@ -9305,40 +9281,12 @@ private struct PCodeSidebarView: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .foregroundStyle(active ? Color.accentColor : Color.primary)
-                .frame(width: 18, height: 22)
+                .frame(width: 24, height: 22)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .help(help)
         .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
-    }
-
-    private var sidebarHeaderDivider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.14))
-            .frame(width: 1, height: 14)
-            .padding(.horizontal, 2.5)
-            .accessibilityHidden(true)
-    }
-
-    /// The views group folded into one menu, for sidebars too narrow for the full row.
-    private var sidebarViewsMenu: some View {
-        Menu {
-            Button("Toggle Shell (⌘J)") { workspace.toggleShell() }
-            if experimental.enabled {
-                Button("Toggle Task Board (⌥⌘B)") { workspace.toggleBoard() }
-            }
-            Button("Global Browser (⌥⌘G)") { workspace.toggleGlobalBrowser() }
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .foregroundStyle(workspace.showingBoard || globalBrowserShowing ? Color.accentColor : Color.primary)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: 24, height: 22)
-        .fixedSize()
-        .help("Shell, Task Board and Global Browser")
-        .accessibilityLabel("Views")
     }
 
     var body: some View {
@@ -12701,6 +12649,7 @@ struct PCodeSessionPaneView: View {
 private struct PCodeWindowTitleBar: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject private var experimental = PCodeExperimental.shared
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var leadingClearance: CGFloat {
@@ -12711,12 +12660,24 @@ private struct PCodeWindowTitleBar: View {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
-    /// Room for toggles at each end: the sidebar's after the traffic lights, and
-    /// Conductor + inspector toggles at the trailing edge.
+    /// Room for toggles at each end: the sidebar's after the traffic lights, and the
+    /// views (shell, board, browser), Conductor and inspector toggles at the trailing edge.
     private static let toggleWidth: CGFloat = 26
     private static let trailingInset: CGFloat = 12
+    /// Gap around the divider between the views toggles and Conductor + inspector.
+    private static let dividerWidth: CGFloat = 9
+
+    /// Shell, Task Board (experimental) and Global Browser.
+    private var viewToggleCount: Int { experimental.enabled ? 3 : 2 }
+
     /// Where the trailing titlebar content (the usage pill) ends before the right toggles.
-    static let trailingClearance: CGFloat = trailingInset + toggleWidth * 2 + 4
+    private var trailingClearance: CGFloat {
+        Self.trailingInset + Self.toggleWidth * CGFloat(viewToggleCount + 2) + Self.dividerWidth + 4
+    }
+
+    private var globalBrowserShowing: Bool {
+        workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut
+    }
 
     private var showingGlobalBrowserTitle: Bool {
         workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut && !workspace.showingBoard
@@ -12729,7 +12690,7 @@ private struct PCodeWindowTitleBar: View {
 
             Group {
                 let leading = leadingClearance + Self.toggleWidth
-                let trailing = Self.trailingClearance
+                let trailing = trailingClearance
                 if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
                         store: workspace.globalBrowserStore,
@@ -12765,6 +12726,24 @@ private struct PCodeWindowTitleBar: View {
                 ) { workspace.toggleSidebarAutoHide() }
                     .padding(.leading, leadingClearance - 4)
                 Spacer(minLength: 0)
+                titleBarToggle("terminal", help: "Toggle the shell under this session (⌘J)") {
+                    workspace.toggleShell()
+                }
+                // Mirrors `toggleShell`'s guard.
+                .disabled(workspace.selectedPane == nil || workspace.isGlobalBrowserFullWidth)
+                if experimental.enabled {
+                    titleBarToggle("rectangle.3.group", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
+                        workspace.toggleBoard()
+                    }
+                }
+                titleBarToggle("globe", active: globalBrowserShowing, help: "Global Browser (⌥⌘G)") {
+                    workspace.toggleGlobalBrowser()
+                }
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.35))
+                    .frame(width: 1, height: 14)
+                    .padding(.horizontal, (Self.dividerWidth - 1) / 2)
+                    .accessibilityHidden(true)
                 conductorTitleBarToggle
                     .padding(.trailing, 2)
                 titleBarToggle("sidebar.right", help: "Toggle Session Inspector (⌘I)") {

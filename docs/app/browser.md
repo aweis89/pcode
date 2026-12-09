@@ -109,7 +109,7 @@ Before the agent opens or acts on a site that is not already trusted, Pcode show
 
 ## Global Browser
 
-Press `⌥⌘G`, choose **View > Global Browser**, or click the globe button in the sidebar toolbar to open the **Global Browser**. Unlike the inspector's **Browser** tab, the Global Browser belongs to no project or session, stays put while you switch sessions, and never accepts agent control. Use it for documentation, pull requests, dashboards, or reference pages you want open across several sessions.
+Press `⌥⌘G`, choose **View > Global Browser**, or click the globe button in the title bar to open the **Global Browser**. Unlike the inspector's **Browser** tab, the Global Browser belongs to no project or session, stays put while you switch sessions, and never accepts agent control. Use it for documentation, pull requests, dashboards, or reference pages you want open across several sessions.
 
 ![Global Browser open full-width inside Pcode.app showing the Acme Supply Orders page and Attach toolbar menu](../assets/screenshots/app/global-browser-light.png#only-light)
 ![Global Browser open full-width inside Pcode.app showing the Acme Supply Orders page and Attach toolbar menu](../assets/screenshots/app/global-browser-dark.png#only-dark)

@@ -48,7 +48,7 @@ turn it on there may already be a backlog waiting.
 
 | To | Do this |
 | --- | --- |
-| Show or hide the board | `⌥⌘B`, **View > Task Board**, or the board button in the sidebar toolbar |
+| Show or hide the board | `⌥⌘B`, **View > Task Board**, or the board button in the title bar |
 | Open a specific project's board | The project's menu in the sidebar > **Open Task Board** |
 | Switch project | The project menu in the board's header. A number after a name is that project's unstarted tasks |
 | Find a card | **Filter cards…** matches titles, the preview line, task IDs and worktree names |
