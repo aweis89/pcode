@@ -127,6 +127,27 @@ struct PCodeInspectorModelsTests {
         #expect(!state(1512).isOpen)
     }
 
+    /// Resizing across the threshold opens or closes the inspector by the same rule.
+    @Test @MainActor func resizingAcrossTheThresholdAppliesThatSizesDefault() throws {
+        let suite = "PCodeInspectorResizeTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let state = PCodeInspectorState(windowWidth: 1920, openDefaults: defaults)
+        state.isExpanded = true
+        #expect(state.isOpen)
+        state.windowSizeClassChanged(windowWidth: 1512)
+        #expect(!state.isOpen)
+        #expect(!state.isExpanded)
+        state.windowSizeClassChanged(windowWidth: 1920)
+        #expect(state.isOpen)
+
+        // A remembered choice for a size wins over the built-in default.
+        defaults.set(true, forKey: PCodeInspectorState.openByDefaultCompactKey)
+        state.windowSizeClassChanged(windowWidth: 1512)
+        #expect(state.isOpen)
+    }
+
     /// A new session lists the workspace tree until its first edit, then its edits; a list
     /// the user picked, or a file they opened to read, is left alone.
     @Test @MainActor func newSessionListFollowsTheFirstEditUnlessTheUserChose() {

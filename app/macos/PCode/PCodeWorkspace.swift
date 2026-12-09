@@ -13518,6 +13518,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         workspace.window = window
         PCodeInspectorState.workspaceWindow = window
+        lastWindowWasCompact = PCodeInspectorState.isCompactWindow(width: window.frame.width)
         syncTitlebarMetrics(for: window)
         workspace.followAppearance()
         workspace.windowVisible = { [weak window] in
@@ -13565,6 +13566,8 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     private var fontSizeKeyMonitor: Any?
     private weak var windowActivityMonitor: PCodeWindowActivityMonitor?
     private var windowActivityToken: UUID?
+    /// The inspector size class at the last resize (`windowDidResize`).
+    private var lastWindowWasCompact: Bool?
 
     deinit {
         if let fontSizeKeyMonitor {
@@ -13590,6 +13593,18 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         workspace.selectedMaybeSeen()
+    }
+
+    /// Resizing across `PCodeInspectorState.openByDefaultMinWindowWidth` opens or closes
+    /// every session's inspector by the same rule a new session starts with.
+    func windowDidResize(_ notification: Notification) {
+        guard let width = window?.frame.width else { return }
+        let compact = PCodeInspectorState.isCompactWindow(width: width)
+        defer { lastWindowWasCompact = compact }
+        guard let last = lastWindowWasCompact, last != compact else { return }
+        for pane in workspace.panes {
+            pane.inspectorState.windowSizeClassChanged(windowWidth: width)
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {

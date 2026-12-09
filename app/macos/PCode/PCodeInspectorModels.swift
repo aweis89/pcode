@@ -1110,6 +1110,15 @@ final class PCodeInspectorState: ObservableObject {
         isExpanded = false
     }
 
+    /// The window was resized across `openByDefaultMinWindowWidth`: open or close as a
+    /// new session would at the new width. Sets `isOpen` directly rather than `reveal()`,
+    /// so a resize doesn't push the `/btw` card aside.
+    func windowSizeClassChanged(windowWidth width: CGFloat?) {
+        let open = Self.opensByDefault(windowWidth: width, defaults: openDefaults)
+        guard open != isOpen else { return }
+        if open { isOpen = true } else { close() }
+    }
+
     func toggleExpanded() {
         reveal()
         isExpanded.toggle()
