@@ -460,12 +460,12 @@ def set_profile_fallback_models(
     """Validate and save rate-limit backup models/chains for `profile_id`."""
     from filelock import FileLock
 
-    from pcode.fallback_chains import _validate_chain_member
+    from pcode.fallback_chains import validate_model_member
 
     cleaned: list[str] = []
     seen: set[str] = set()
     for raw in models:
-        member = _validate_chain_member(raw)
+        member = validate_model_member(raw)
         if member not in seen:
             seen.add(member)
             cleaned.append(member)
@@ -711,7 +711,8 @@ def run_profile_auth_cli(argv: list[str]) -> int:
         "<status|login <provider>|logout <provider>|mcp-status|mcp-login NAME|"
         "mcp-logout NAME|mcp-default NAME on|off|inherit|mcp-add NAME URL [...]|"
         "mcp-remove NAME|env-list|env-set NAME [--shell]|env-unset NAME|"
-        "env-shell NAME on|off|fallback-catalog> [--profile <id>]",
+        "env-shell NAME on|off|fallback-catalog|team-save NAME LEAD WORKER|"
+        "team-remove NAME> [--profile <id>]",
         file=sys.stderr,
     )
     return 2

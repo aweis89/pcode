@@ -1113,6 +1113,8 @@ struct PCodeComposerTests {
         #expect(S.btwTargetWord(model: "openai:gpt-5", effort: "high") == "$openai:gpt-5+high")
         #expect(S.btwTargetWord(model: nil, effort: "low") == "+low")
         #expect(S.btwTargetWord(model: "opus", effort: nil) == nil)  // No provider: not a target word.
+        #expect(S.btwTargetWord(model: "team:duo", effort: nil) == nil)  // Teams cannot be used in /btw.
+        #expect(S.btwTargetWord(model: "team:duo", effort: "high") == "+high")
         #expect(S.btwTargetWord(model: nil, effort: "bogus") == nil)
         #expect(S.btwTargeted("why?", target: "+high") == "+high why?")
         #expect(S.btwTargeted("why?", target: nil) == "why?")

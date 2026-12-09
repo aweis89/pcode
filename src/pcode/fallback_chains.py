@@ -189,12 +189,19 @@ def check_no_cycles(chains: dict[str, list[str]], start: str) -> None:
     visit(start, ())
 
 
-def _validate_chain_member(member: str) -> str:
+def validate_model_member(member: str) -> str:
+    """Validate one model spec a chain, a team or rate-limit backups may hold.
+
+    That is `PROVIDER:MODEL`, `PROVIDER@PROFILE:MODEL`, `PROVIDER@*:MODEL`,
+    or `chain:NAME`; never a `team:NAME`. Returns it stripped.
+    """
     from pcode.models import has_provider
+    from pcode.teams import refuse_team
 
     cleaned = member.strip()
     if not cleaned or any(ch.isspace() for ch in cleaned):
-        raise ValueError(f"Invalid model entry in chain: {member!r}.")
+        raise ValueError(f"Invalid model entry: {member!r}.")
+    refuse_team(cleaned)
     if is_chain_spec(cleaned):
         validate_chain_name(cleaned.removeprefix(CHAIN_PREFIX))
         return cleaned
@@ -214,7 +221,7 @@ def save_chain(
 ) -> list[str]:
     """Create or replace fallback chain `name`, checking for cycles before writing."""
     validated_name = validate_chain_name(name)
-    cleaned = [_validate_chain_member(m) for m in models]
+    cleaned = [validate_model_member(m) for m in models]
     if not cleaned:
         raise ValueError("A fallback chain must include at least one model.")
     target = path if path is not None else chains_path()

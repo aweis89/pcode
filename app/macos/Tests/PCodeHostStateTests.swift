@@ -174,6 +174,68 @@ struct PCodeHostStateTests {
         #expect(clientState.rateLimitFallbackFrom == "")
     }
 
+    @Test func decodesTeamInWelcomeMetadataAndClientState() {
+        let duo = PCodeModelTeamInfo(
+            name: "duo",
+            lead: "claude:claude-opus-4-6",
+            worker: "openai-codex:gpt-5.4"
+        )
+        let teamDict: [String: Any] = [
+            "name": "duo",
+            "lead": "claude:claude-opus-4-6",
+            "worker": "openai-codex:gpt-5.4",
+        ]
+
+        let welcome = PCodeHostSocketClient.decodeWelcome([
+            "type": "ready", "id": "h1", "session_id": "s1", "title": "t", "state": "idle",
+            "model": "claude:claude-opus-4-6",
+            "team": teamDict,
+            "history": [], "calls": [],
+        ])
+        #expect(welcome.team == duo)
+
+        let noTeamWelcome = PCodeHostSocketClient.decodeWelcome([
+            "type": "ready", "id": "h1", "session_id": "s1", "title": "t", "state": "idle",
+            "team": NSNull(),
+            "history": [], "calls": [],
+        ])
+        #expect(noTeamWelcome.team == nil)
+
+        let metaEvent = PCodeHostEventDecoder.decodeRPCCall(
+            method: "session_metadata",
+            args: [[
+                "model": "claude:claude-opus-4-6",
+                "effort": "high",
+                "context": "12k/200k",
+                "team": teamDict,
+            ]],
+            kwargs: [:])
+        #expect(metaEvent == .sessionMetadata(
+            model: "claude:claude-opus-4-6",
+            effort: "high",
+            context: "12k/200k",
+            rateLimitFallbackFrom: "",
+            team: duo))
+
+        var clientState = PCodeHostClientState()
+        clientState.applySession([
+            "model": "claude:claude-opus-4-6",
+            "team": teamDict,
+            "teams": [teamDict, ["name": "bad"]],
+        ])
+        #expect(clientState.team == duo)
+        #expect(clientState.teams == [duo])
+
+        // Switching back to a plain model clears `team`.
+        clientState.applySession([
+            "model": "claude:claude-opus-4-6",
+            "team": NSNull(),
+            "teams": [teamDict],
+        ])
+        #expect(clientState.team == nil)
+        #expect(clientState.teams == [duo])
+    }
+
     @Test func formatsModelProviderEffortAndContextRatio() {
         let split = PCodeSessionMetadataDisplay.splitModel("antigravity:gemini-4-neon")
         #expect(split.provider == "antigravity")

@@ -152,7 +152,7 @@ pcode credentials. Set them in Pcode.app (**Settings > Profiles > Environment
 - pcode sees a change from `/env` right away. Shell commands see it from the
   next session.
 
-Model and provider choices (`model`, `model_providers`, `advisor_model`,
+Model and provider choices (`model`, `team`, `model_providers`, `advisor_model`,
 `subagent_models`, `manager_worker_model`, and the `/model` picker's recently
 used provider order) are also saved per profile in
 `~/.config/pcode/profiles/<id>/preferences.json` for non-default profiles.
@@ -215,6 +215,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | Key | Built-in default | Values |
 | --- | --- | --- |
 | `model` | `null` (offline preview) | A model name, normally `provider:model` |
+| `team` | unset | Name of a [`/team`](providers.md#model-teams) new sessions start on; set beside `model` by `/model team:NAME` and cleared when you pick a plain model |
 | `effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` (OpenAI/Codex, Anthropic, Claude Code, Gemini, Antigravity); fallback for models `/effort` has not set |
 | `conductor_model` | empty | Model for Pcode.app's global Conductor agent (`⌥⌘K`); empty falls back to `model`. User-only |
 | `conductor_effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default`; reasoning effort for the global Conductor agent, independent of regular session models. User-only |

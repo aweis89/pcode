@@ -190,7 +190,12 @@ enum PCodeHostEvent: Equatable {
     /// `/show-thinking` changed on the host (`thinking_mode`); carries pcode's mode name.
     case thinkingMode(String)
     /// Model, effort, and context window usage for the native window titlebar (`session_metadata`).
-    case sessionMetadata(model: String, effort: String, context: String, rateLimitFallbackFrom: String = "")
+    case sessionMetadata(
+        model: String,
+        effort: String,
+        context: String,
+        rateLimitFallbackFrom: String = "",
+        team: PCodeModelTeamInfo? = nil)
     /// What the session started with, for the session pane (`session_context`).
     case sessionContext(PCodeSessionContext)
 
@@ -618,11 +623,13 @@ enum PCodeHostEventDecoder {
             let effort = (dict["effort"] as? String) ?? ""
             let context = (dict["context"] as? String) ?? ""
             let fallbackFrom = (dict["rate_limit_fallback_from"] as? String) ?? ""
+            let team = PCodeModelTeamInfo.decode(dict["team"])
             return .sessionMetadata(
                 model: model,
                 effort: effort,
                 context: context,
-                rateLimitFallbackFrom: fallbackFrom)
+                rateLimitFallbackFrom: fallbackFrom,
+                team: team)
         case "session_context":
             guard let dict = args.first as? [String: Any] else { return nil }
             return .sessionContext(PCodeSessionContext(payload: dict))
@@ -1848,6 +1855,7 @@ final class PCodeHostSocketClient {
         var showThinking: String? = nil
         var model: String = ""
         var rateLimitFallbackFrom: String = ""
+        var team: PCodeModelTeamInfo? = nil
         var effort: String = ""
         var context: String = ""
         /// What the session started with (`session_context`); empty from a host too old to say.
@@ -2069,6 +2077,7 @@ final class PCodeHostSocketClient {
             showThinking: obj["show_thinking"] as? String,
             model: (obj["model"] as? String) ?? "",
             rateLimitFallbackFrom: (obj["rate_limit_fallback_from"] as? String) ?? "",
+            team: PCodeModelTeamInfo.decode(obj["team"]),
             effort: (obj["effort"] as? String) ?? "",
             context: (obj["context"] as? String) ?? "",
             sessionContext: PCodeSessionContext(

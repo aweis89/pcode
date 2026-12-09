@@ -83,7 +83,9 @@ extension PCodeComposerSession {
         let effort = (effort ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let suffix = effortLevels.contains(effort) ? "+\(effort)" : ""
         let parts = PCodeSessionMetadataDisplay.splitModel(model)
-        if parts.provider != nil, !model.contains(where: \.isWhitespace) { return "$\(model)\(suffix)" }
+        if let provider = parts.provider, provider.lowercased() != "team", !model.contains(where: \.isWhitespace) {
+            return "$\(model)\(suffix)"
+        }
         return suffix.isEmpty ? nil : suffix
     }
 

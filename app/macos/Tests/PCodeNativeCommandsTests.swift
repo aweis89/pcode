@@ -393,4 +393,89 @@ struct PCodeNativeCommandsTests {
         ]
         #expect(PCodeNativeCommands.messages(rows) == [.init(role: .user, text: "hi"), .init(role: .assistant, text: "a\n\nb")])
     }
+
+    @Test func modelProvidersListAndPickerTextHandleTeams() throws {
+        let models = ["team:duo", "chain:fast", "anthropic:claude-opus-4-6", "openai-codex:gpt-5.4"]
+        let withTeams = PCodeNativeCommands.modelProviders(models, includeTeams: true)
+        #expect(withTeams.contains("team"))
+        #expect(withTeams.contains("chain"))
+
+        let withoutTeams = PCodeNativeCommands.modelProviders(models, includeTeams: false)
+        #expect(!withoutTeams.contains("team"))
+        #expect(withoutTeams.contains("chain"))
+
+        // Custom pattern matches team: only when included in providers.
+        let patternWith = try #require(PCodePickMatch.anchored(PCodeNativeCommands.customModelPattern(withTeams)))
+        #expect(PCodePickMatch.fullMatch(patternWith, "team:custom"))
+        let patternWithout = try #require(PCodePickMatch.anchored(PCodeNativeCommands.customModelPattern(withoutTeams)))
+        #expect(!PCodePickMatch.fullMatch(patternWithout, "team:custom"))
+
+        let duo = PCodeModelTeamInfo(
+            name: "duo",
+            lead: "claude:claude-opus-4-6",
+            worker: "openai-codex:gpt-5.4"
+        )
+        let list = PCodeNativeCommands.modelList(
+            ["team:duo", "team:mystery", "anthropic:claude-opus-4-6"],
+            providers: withTeams,
+            current: "team:duo",
+            teams: [duo]
+        )
+        let items = try #require(list["items"] as? [[String: Any]])
+        #expect(items[0]["label"] as? String == "Team · duo")
+        #expect(items[0]["detail"] as? String == "claude:claude-opus-4-6 → openai-codex:gpt-5.4")
+        #expect(items[0]["marker"] as? String == "current")
+        #expect((items[0]["search"] as? [String]) == [
+            "team:duo", "team duo", "claude:claude-opus-4-6", "openai-codex:gpt-5.4",
+        ])
+        #expect(items[1]["label"] as? String == "Team · mystery")
+        #expect(items[1]["detail"] as? String == "Model team")
+        #expect(items[1]["marker"] as? String == "")
+        #expect(list["selected"] as? String == "team:duo")
+
+        // Native picker row text for known, fallback, and custom team entries.
+        let knownRow = PCodePicker.Row(
+            id: "team:duo", label: "Team · duo",
+            detail: "claude:claude-opus-4-6 → openai-codex:gpt-5.4", marker: "current", guide: "", confirm: "")
+        let knownText = PCodeNativePickerView.modelText(knownRow)
+        #expect(knownText.title == "duo")
+        #expect(knownText.subtitle == "Team · claude-opus-4-6 → gpt-5.4")
+
+        let chainWorkerRow = PCodePicker.Row(
+            id: "team:chained", label: "Team · chained",
+            detail: "claude:claude-opus-4-6 → chain:fast", marker: "", guide: "", confirm: "")
+        #expect(PCodeNativePickerView.modelText(chainWorkerRow).subtitle == "Team · claude-opus-4-6 → chain:fast")
+
+        let fallbackDetailRow = PCodePicker.Row(
+            id: "team:mystery", label: "Team · mystery", detail: "Model team", marker: "", guide: "", confirm: "")
+        #expect(PCodeNativePickerView.modelText(fallbackDetailRow).subtitle == "Model team")
+
+        let emptyDetailRow = PCodePicker.Row(
+            id: "team:mystery", label: "Team · mystery", detail: "", marker: "", guide: "", confirm: "")
+        let emptyDetailText = PCodeNativePickerView.modelText(emptyDetailRow)
+        #expect(emptyDetailText.title == "mystery")
+        #expect(emptyDetailText.subtitle == "Model team")
+
+        let customRow = PCodePicker.Row(
+            id: "team:custom", label: "team:custom", detail: "", marker: PCodePicker.customMarker, guide: "", confirm: "")
+        let customText = PCodeNativePickerView.modelText(customRow)
+        #expect(customText.title == "custom")
+        #expect(customText.subtitle == "Custom team")
+    }
+
+    @Test func sessionRowsIncludesTeamAfterModel() {
+        var state = PCodeHostClientState()
+        state.model = "claude:claude-opus-4-6"
+        state.team = PCodeModelTeamInfo(
+            name: "duo",
+            lead: "claude:claude-opus-4-6",
+            worker: "openai-codex:gpt-5.4"
+        )
+        state.effort = "high"
+        state.sessionID = "s1"
+
+        let rows = PCodeNativeCommands.sessionRows(state: state, hostID: "ab12cd34")
+        #expect(rows.map(\.label) == ["Host", "Model", "Team", "Effort", "Session"])
+        #expect(rows[2].value == "team:duo: claude:claude-opus-4-6 → openai-codex:gpt-5.4")
+    }
 }

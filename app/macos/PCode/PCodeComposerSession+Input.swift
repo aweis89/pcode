@@ -150,6 +150,9 @@ extension PCodeComposerSession {
         if snapshot.models.isEmpty, !completion.catalog.snapshot.models.isEmpty {
             snapshot.models = completion.catalog.snapshot.models
         }
+        if snapshot.teams.isEmpty, session["teams"] == nil, !completion.catalog.snapshot.teams.isEmpty {
+            snapshot.teams = completion.catalog.snapshot.teams
+        }
         let excludedCommands = isConductor ? PCodeCommandCatalog.conductorExcludedCommands : []
         if snapshot != completion.catalog.snapshot || completion.catalog.excludedCommands != excludedCommands {
             completion.catalog = PCodeCommandCatalog(snapshot: snapshot, excludedCommands: excludedCommands)
