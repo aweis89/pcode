@@ -113,6 +113,39 @@ struct PCodeComposerViTests {
         #expect(PCodeViSettings.leader("ab") == nil)
     }
 
+    @Test func settingsRoundTripThroughPreferences() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vi-prefs-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let env = ["PCODE_CONFIG_DIR": dir.path]
+        PCodePreferences.set("theme", value: "dark", environment: env)
+        let chosen = PCodeViSettings(enabled: true, leader: " ", escapeSequence: "jk", wrappedRows: false)
+        chosen.save(over: PCodeViSettings(), environment: env)
+        let prefs = PCodePreferences.load(environment: env)
+        #expect(prefs["editing_mode"] as? String == "vi")
+        #expect(prefs["vi_key_prefix"] as? String == "<space>")
+        #expect(prefs["vi_escape_sequence"] as? String == "jk")
+        #expect(prefs["vi_wrapped_rows"] as? String == "off")
+        #expect(prefs["theme"] as? String == "dark")
+        #expect(PCodeViSettings(preferences: prefs) == chosen)
+        // Back to the defaults: the keys are unset, as `pcode config unset` leaves them.
+        PCodeViSettings().save(over: chosen, environment: env)
+        let reset = PCodePreferences.load(environment: env)
+        #expect(Set(reset.keys) == ["theme"])
+    }
+
+    @Test func escapeSequenceValidation() {
+        #expect(PCodeViSettings.isValidEscapeSequence("jj"))
+        #expect(!PCodeViSettings.isValidEscapeSequence(""))
+        #expect(!PCodeViSettings.isValidEscapeSequence("j j"))
+        #expect(!PCodeViSettings.isValidEscapeSequence("escape"))
+        // What Python's isprintable() refuses, the app refuses too.
+        #expect(!PCodeViSettings.isValidEscapeSequence("j\u{E0A0}"))
+        #expect(PCodeViSettings.leader("é") == "é")
+        #expect(PCodeViSettings.leader("e\u{301}") == nil)
+        #expect(PCodeViSettings.leader("👍🏽") == nil)
+        #expect(PCodeViSettings.leader("\u{E0A0}") == nil)
+    }
+
     @Test func leaderBindingsLayerUserOverrides() {
         let merged = PCodeViLeaderBindings.merged(["s": "/compact", "q": NSNull(), "x": "@model", "bad": 3])
         #expect(merged["s"] == "/compact")
