@@ -7,7 +7,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | Group | Commands |
 | --- | --- |
 | **App** | `/help` (`/commands`), `/config`, `/bind`, `/unbind`, `/quit` (`/exit`) |
-| **Model** | `/model`, `/effort`, `/advisor`, `/login`, `/logout`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
+| **Model** | `/model`, `/team`, `/effort`, `/advisor`, `/login`, `/logout`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
 | **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
@@ -49,7 +49,8 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   also work mid-turn, to switch accounts without stopping a long run: the turn carries on,
   and its requests use the new login once you finish in the browser. Ctrl+C (or Ctrl+D)
   stops the turn first, and the waiting sign-in only when nothing else is running.
-- `/model`: searchable model picker for configured providers. Keeps the conversation;
+- `/model`: searchable model picker for configured providers, fallback chains (`chain:NAME`), and
+  model teams (`team:NAME`). Keeps the conversation;
   chosen mid-run, the running turn's next request already uses it. To switch for one prompt only, put
   a `$PROVIDER:MODEL` word anywhere in it (optionally `+EFFORT`, as in `fix this $openai:gpt-5+high`)
   or a bare `+EFFORT` word; that turn runs there and the next prompt is back on the
@@ -59,6 +60,10 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   compaction is skipped for its turn, since that model's window and summarizer would
   decide what the conversation keeps. Such a prompt never steers a running turn; it
   queues as its own. `/continue` of it asks the conversation's model.
+- `/team [list | add NAME LEAD WORKER | show NAME | remove NAME | use NAME | off]`:
+  manage named lead-plus-worker [model teams](providers.md#model-teams). `/team use NAME`
+  switches to `team:NAME` (same as `/model team:NAME`), and `/team off` drops the team
+  while staying on its lead model.
 - `/effort [low|medium|high|xhigh|default]`: set reasoning effort; bare shows the current
   level ([details](providers.md#reasoning-effort)).
 - `/advisor [MODEL|off] [--save]`: a stronger model the session's model can consult on hard

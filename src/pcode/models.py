@@ -259,12 +259,15 @@ def has_provider(name: str) -> bool:
     `openai-codex@work:gpt-5.6-luna`, `openai@*:gpt-5`, or `chain:work`.
 
     Model ids can hold `:` themselves (`llama3:8b`), so only a known provider
-    (or `chain:`) before the first one counts.
+    (or `chain:`) before the first one counts. A `team:NAME` counts too, so a
+    `$team:NAME` word reaches `side_model` and is refused there by name rather
+    than sent to the model as text.
     """
     from pcode.accounts import base_provider
     from pcode.fallback_chains import is_chain_spec
+    from pcode.teams import is_team_spec
 
-    if is_chain_spec(name):
+    if is_chain_spec(name) or is_team_spec(name):
         return True
     return base_provider(name) in PROVIDERS
 

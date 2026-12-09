@@ -170,6 +170,12 @@ class Setting:
                 } - PROVIDERS.keys()
                 if unknown:
                     raise ValueError(f"Unknown model providers: {', '.join(sorted(unknown))}")
+            elif key == "subagent_models":
+                from pcode.teams import refuse_team
+
+                for entry in value.split(","):
+                    if entry.strip():
+                        refuse_team(entry)
         elif self.vi_escape_sequence:
             if not value or not value.isprintable() or any(char.isspace() for char in value):
                 raise ValueError(
@@ -203,6 +209,10 @@ class Setting:
                 raise ValueError(f"{key} must be one of: {', '.join(self.choices)}")
         elif not value or any(char.isspace() for char in value):
             raise ValueError(f"{key} must be a non-empty model name without whitespace.")
+        elif key in ("manager_worker_model", "advisor_model"):
+            from pcode.teams import refuse_team
+
+            refuse_team(value)
 
 
 # Compaction keeps up to an eighth of its budget verbatim plus a summary, on top
@@ -419,6 +429,12 @@ SETTINGS = {
         None,
         description="Model /manager workers run on when the agent names none; "
         "unset uses the session's model",
+    ),
+    # Saved beside `model` (which holds the team's lead) by /model team:NAME.
+    "team": Setting(
+        None,
+        description="Model team new sessions start on (a /team name); set by /model team:NAME, "
+        "cleared by picking a plain model",
     ),
     "manager_token_budget": Setting(
         "0",
@@ -1029,6 +1045,7 @@ TRUSTED_PROJECT_ONLY = frozenset(
         "advisor_model",
         "subagent_models",
         "manager_worker_model",
+        "team",
         "effort",
         "delta_args",
         "worktree",
@@ -1057,6 +1074,7 @@ PROFILE_SCOPED_SETTINGS = frozenset(
         "advisor_model",
         "subagent_models",
         "manager_worker_model",
+        "team",
     }
 )
 

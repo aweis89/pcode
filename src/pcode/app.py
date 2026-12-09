@@ -253,8 +253,15 @@ class PreviewApp:
         # Ctrl+S picks a mode for the next prompt only; the saved default stands.
         self.send_mode_once: str | None = None
         self.model = model
+        from pcode.teams import Team
+
         self.controller.rate_limit_fallback_from = (
             saved_session.info.rate_limit_fallback_from
+            if saved_session is not None and saved_session.info.model == model
+            else None
+        )
+        self.controller.team = (
+            Team.from_dict(saved_session.info.team)
             if saved_session is not None and saved_session.info.model == model
             else None
         )
@@ -659,6 +666,7 @@ class PreviewApp:
     runtime = _controller_attribute("runtime")
     model = _controller_attribute("model")
     rate_limit_fallback_from = _controller_attribute("rate_limit_fallback_from")
+    team = _controller_attribute("team")
     workspace = _controller_attribute("workspace")
     session_dir = _controller_attribute("session_dir")
     save_sessions = _controller_attribute("save_sessions")
@@ -3529,6 +3537,11 @@ class PreviewApp:
         width = get_app().output.get_size().columns
         location = plain(location_label(self.workspace, self.branch), limit=None)
         model = self.model if self.model else "preview"
+        if self.model and self.team is not None:
+            worker = self.team.worker
+            if ":" in worker and not worker.startswith("chain:"):
+                worker = worker.partition(":")[2]
+            model = f"{self.model} → {worker}"
         if self.model and (effort := self.current_effort()) != "n/a":
             model += f" ({effort})"
         # Read left to right and cut from the right: the path leads, then send
@@ -5100,7 +5113,11 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 and _wt.main_checkout(workspace) is not None
             ):
                 worktree_arg = True
-        model = saved_model or args.model or load_preferences().get("model")
+        prefs = load_preferences()
+        default_model = prefs.get("model") or (
+            f"team:{prefs['team']}" if prefs.get("team") else None
+        )
+        model = saved_model or args.model or default_model
         try:
             spawn_kwargs = {
                 "identity": app_host_id(),
@@ -5404,8 +5421,9 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     from pcode.dock import editor_only_requested
 
     launch_workspace = args.workspace or Path.cwd()
+    launch_prefs = load_preferences(workspace=launch_workspace)
     has_model = bool(
-        args.model or args.resume or load_preferences(workspace=launch_workspace).get("model")
+        args.model or args.resume or launch_prefs.get("model") or launch_prefs.get("team")
     )
     hosted = (
         args.attach is not None
@@ -5481,7 +5499,10 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         apply_profile_env(workspace)
         # A task's own model beats the saved default, so that fallback waits for the claim.
         if not args.resume and not args.model and not args.task:
-            args.model = load_preferences().get("model")
+            prefs = load_preferences()
+            args.model = prefs.get("model") or (
+                f"team:{prefs['team']}" if prefs.get("team") else None
+            )
         if rejected := rejected_project_keys():
             print(
                 f"pcode: ignoring user-only settings in .pcode/preferences.json: "
