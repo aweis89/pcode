@@ -215,7 +215,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | Key | Built-in default | Values |
 | --- | --- | --- |
 | `model` | `null` (offline preview) | A model name, normally `provider:model` |
-| `team` | unset | Name of a [`/team`](providers.md#model-teams) new sessions start on; set beside `model` by `/model team:NAME` and cleared when you pick a plain model |
+| `team` | unset | Name of a [`/team`](model-teams.md#model-teams) new sessions start on; set beside `model` by `/model team:NAME` and cleared when you pick a plain model |
 | `effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` (OpenAI/Codex, Anthropic, Claude Code, Gemini, Antigravity); fallback for models `/effort` has not set |
 | `conductor_model` | empty | Model for Pcode.app's global Conductor agent (`⌥⌘K`); empty falls back to `model`. User-only |
 | `conductor_effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default`; reasoning effort for the global Conductor agent, independent of regular session models. User-only |
@@ -305,7 +305,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `tool_retries` | `3` | Whole number, corrections the model gets per turn when a tool call has invalid arguments |
 | `strict_tools` | `on` | `on`, `off` (constrain `edit_file` arguments with Anthropic strict tool use) |
 | `subagent_models` | empty | `,`-separated models `delegate_task` lists for running a sub-agent; others can still be named per delegation ([`/subagents`](tools.md#sub-agents-on-other-models)); empty runs every sub-agent on the session's model; `/reload` to apply |
-| `advisor_model` | unset | model the session's model can consult on hard decisions, such as `anthropic:claude-fable-5-2` ([`/advisor`](providers.md#advisor)); unset for none; applies at launch, `/advisor` changes it now |
+| `advisor_model` | unset | model the session's model can consult on hard decisions, such as `anthropic:claude-fable-5-2` ([`/advisor`](model-teams.md#advisor)); unset for none; applies at launch, `/advisor` changes it now |
 | `worker_concurrency` | `0` | `0` means unlimited; a positive integer caps concurrent built-in workers per session; `/reload` to apply |
 | `manager_worker_model` | unset | model that built-in workers run on in [manager mode](manager.md) when the agent doesn't pick one, such as a cheaper model for routine pieces; unset uses the session's model |
 | `manager_token_budget` | `0` | Whole number, worker tokens [manager mode](manager.md) may spend before it refuses new delegations; `0` is unlimited |

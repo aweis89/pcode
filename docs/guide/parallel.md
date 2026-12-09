@@ -113,9 +113,14 @@ different vendor for a second opinion:
 ❯ /subagents openai-codex:gpt-6-astra anthropic:claude-sonnet-5
 ```
 
-If you want a second opinion from a stronger model *without* delegating a whole
-tool-using worker, use [`/advisor`](../providers.md#advisor) instead—it advises
-the main agent on the current context without running tools of its own.
+For a standing pairing of a stronger model with a faster or cheaper one, choose
+between [model teams](../model-teams.md#model-teams) (`team:NAME`, where the
+stronger lead plans, delegates to workers on the cheaper model, and verifies
+their diffs) and [`/advisor`](../model-teams.md#advisor) (where the cheaper
+model runs the session and only consults the stronger model when it decides to
+ask, spending zero advisor tokens otherwise). See
+[teams vs. advisor](../model-teams.md#teams-vs-advisor) for when each fits
+better.
 
 ### Agents in their own worktrees
 
