@@ -118,6 +118,9 @@ struct PCodeSettingsView: View {
             PCodeLSPSettingsPane()
                 .tabItem { Label("Language Servers", systemImage: "curlybraces") }
                 .tag(PCodeLSPSettingsPane.tab)
+            PCodeAdvancedSettingsPane()
+                .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+                .tag(PCodeAdvancedSettingsPane.tab)
         }
         .padding(.top, 8)
     }
@@ -719,7 +722,7 @@ struct PCodeThemePicker: View {
 }
 
 /// A right-aligned label and its control, as every settings tab lays them out.
-private struct PCodeSettingRow<Content: View>: View {
+struct PCodeSettingRow<Content: View>: View {
     let label: String
     let content: Content
 
@@ -1197,7 +1200,7 @@ private struct PCodeSectionHeader: View {
     }
 }
 
-private struct PCodeSectionFootnote: View {
+struct PCodeSectionFootnote: View {
     let text: String
     var color: Color = .secondary
 

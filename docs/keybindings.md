@@ -229,8 +229,11 @@ newline details.
 ### Vi editing in Pcode.app
 
 Pcode.app's composer follows the same settings: `editing_mode vi`,
-`vi_escape_sequence`, `vi_wrapped_rows`, and `vi_key_prefix`. They apply to
-session panes opened after you change them. The composer starts in insert mode
+`vi_escape_sequence`, `vi_wrapped_rows`, and `vi_key_prefix`. You can also set
+them in **Settings › Advanced**, which writes the same preferences, so the
+terminal prompt picks them up on its next launch. Open composers apply a change
+made there right away. A change made with `pcode config` reaches session panes
+opened after it. The composer starts in insert mode
 and returns to it after each send. Normal mode shows a block caret.
 
 Normal and visual mode support counts and the common motions (`h j k l w b e W B

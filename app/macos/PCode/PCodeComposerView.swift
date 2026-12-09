@@ -134,21 +134,38 @@ final class PCodeComposerTextView: NSTextView {
     private var viCaretColor = NSColor.textColor
 
     func configureVi(_ settings: PCodeViSettings) {
+        if !viObserving {
+            viObserving = true
+            // Settings › Advanced applies to composers already open.
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(viSettingsChanged), name: PCodeViSettings.didChange, object: nil)
+            // The block caret, like the bar, shows only in the key window.
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(viWindowKeyChanged(_:)), name: name, object: nil)
+            }
+        }
+        // Unchanged settings keep the engine, and with it the mode and register.
+        guard vi?.settings != (settings.enabled ? settings : nil) else { return }
+        let hadVi = vi != nil
         vi = settings.enabled ? PCodeViEngine(settings: settings) : nil
-        guard let vi else { return }
-        vi.onModeChange = { [weak self] mode in
+        vi?.onModeChange = { [weak self] mode in
             guard let self else { return }
             // Each stay in insert mode is its own undo step, as vim's.
             self.breakUndoCoalescing()
             self.viModeChanged()
             self.onViModeChange?(mode)
         }
+        // Without vi before or after, nothing about the caret changes.
+        guard hadVi || vi != nil else { return }
         viModeChanged()
-        // The block caret, like the bar, shows only in the key window.
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(viWindowKeyChanged(_:)), name: name, object: nil)
-        }
+        onViModeChange?(vi?.mode ?? .insert)
+    }
+
+    private var viObserving = false
+
+    @objc private func viSettingsChanged() {
+        configureVi(.load())
     }
 
     /// Vi left or entered insert mode: the completion menu belongs to insert mode.
@@ -158,7 +175,7 @@ final class PCodeComposerTextView: NSTextView {
     var viInserting: Bool { vi.map { $0.mode == .insert } ?? true }
 
     @objc private func viWindowKeyChanged(_ note: Notification) {
-        if note.object as? NSWindow === window { needsDisplay = true }
+        if vi != nil, note.object as? NSWindow === window { needsDisplay = true }
     }
 
     /// A fresh prompt starts in insert mode, as the terminal's does after a send.
@@ -469,7 +486,7 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.placeholder = "Message pcode… (⇧↩ for newline)"
         textView.setAccessibilityLabel("Message")
-        textView.configureVi(PCodeViSettings(preferences: PCodePreferences.load()))
+        textView.configureVi(.load())
         documentView = textView
         textView.postsFrameChangedNotifications = true
         NotificationCenter.default.addObserver(

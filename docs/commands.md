@@ -696,8 +696,8 @@ for the details.
 ### In Pcode.app
 
 Pcode.app's composer uses the same settings (`editing_mode`, `vi_escape_sequence`,
-`vi_wrapped_rows`, `vi_key_prefix`) and your `/bind` mappings. A change applies to
-session panes opened after it, with no restart. See
+`vi_wrapped_rows`, `vi_key_prefix`) and your `/bind` mappings, and can set them
+in Settings › Advanced, where a change applies to open composers at once. See
 [Vi editing in Pcode.app](keybindings.md#vi-editing-in-pcodeapp) for what it supports.
 
 ### Escape timing and newlines

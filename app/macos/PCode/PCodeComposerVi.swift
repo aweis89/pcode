@@ -1,10 +1,13 @@
 import AppKit
 import Foundation
 
-/// The terminal editor's vi settings (`pcode.preferences`), read when a composer is made:
-/// `editing_mode vi`, the `vi_key_prefix` leader, `vi_escape_sequence` (such as `jj`) and
-/// `vi_wrapped_rows`.
+/// The terminal editor's vi settings (`pcode.preferences`), read when a composer is made
+/// and again when Settings › Advanced changes them: `editing_mode vi`, the `vi_key_prefix`
+/// leader, `vi_escape_sequence` (such as `jj`) and `vi_wrapped_rows`.
 struct PCodeViSettings: Equatable {
+    /// Posted after Settings saves them, so open composers re-read them.
+    static let didChange = Notification.Name("PCodeViSettingsDidChange")
+
     var enabled = false
     /// One printable key that, in normal mode, starts a leader shortcut (`bindings.json`).
     var leader: String?
@@ -24,22 +27,50 @@ struct PCodeViSettings: Equatable {
         enabled = (preferences["editing_mode"] as? String) == "vi"
         leader = Self.leader(preferences["vi_key_prefix"] as? String ?? "off")
         let sequence = preferences["vi_escape_sequence"] as? String ?? "escape"
-        let printable = !sequence.isEmpty && sequence.unicodeScalars.allSatisfy {
-            !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)
-        }
-        escapeSequence = sequence != "escape" && printable ? sequence : nil
+        escapeSequence = Self.isValidEscapeSequence(sequence) ? sequence : nil
         wrappedRows = (preferences["vi_wrapped_rows"] as? String) != "off"
+    }
+
+    static func load() -> PCodeViSettings { PCodeViSettings(preferences: PCodePreferences.load()) }
+
+    /// As `pcode.preferences` accepts `vi_escape_sequence`: printable, no whitespace,
+    /// and not the word `escape` (which means Escape alone).
+    static func isValidEscapeSequence(_ value: String) -> Bool {
+        value != "escape" && !value.isEmpty && value.unicodeScalars.allSatisfy(isPrintableKey)
+    }
+
+    private static func isPrintableKey(_ scalar: Unicode.Scalar) -> Bool {
+        !CharacterSet.whitespacesAndNewlines.contains(scalar) && !CharacterSet.controlCharacters.contains(scalar)
+    }
+
+    /// Each setting as `preferences.json` stores it, nil (unset) for its default, as
+    /// `pcode config unset` leaves it.
+    var preferenceValues: [String: String?] {
+        [
+            "editing_mode": enabled ? "vi" : nil,
+            "vi_key_prefix": leader.map { $0 == " " ? "<space>" : $0 },
+            "vi_escape_sequence": escapeSequence,
+            "vi_wrapped_rows": wrappedRows ? nil : "off",
+        ]
+    }
+
+    /// Write the settings that differ from `previous`, leaving the rest of the file
+    /// (and anything set from the terminal meanwhile) alone, then tell open composers.
+    func save(over previous: PCodeViSettings, environment: [String: String] = ProcessInfo.processInfo.environment) {
+        let old = previous.preferenceValues
+        let changed = preferenceValues.filter { key, value in old[key] != value }
+        guard !changed.isEmpty else { return }
+        for (key, value) in changed.sorted(by: { $0.key < $1.key }) {
+            PCodePreferences.set(key, value: value, environment: environment)
+        }
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 
     /// As `pcode.preferences.parse_vi_key_prefix`: off, `<space>`, or one printable
     /// non-whitespace character. Anything else is no leader.
     static func leader(_ value: String) -> String? {
         if value == "<space>" { return " " }
-        guard value.count == 1,
-              value.unicodeScalars.allSatisfy({
-                  !CharacterSet.whitespacesAndNewlines.contains($0) && !CharacterSet.controlCharacters.contains($0)
-              })
-        else { return nil }
+        guard value.count == 1, value.unicodeScalars.allSatisfy(isPrintableKey) else { return nil }
         return value
     }
 }

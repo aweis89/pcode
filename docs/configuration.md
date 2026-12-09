@@ -98,7 +98,7 @@ The editor and prefix preferences (`editing_mode`, `vi_escape_sequence`,
 `vi_key_prefix`, and `key_prefix`) still require restarting the prompt; see
 [Keybindings](keybindings.md) for their setup and how global shortcuts and the
 optional vi leader share mappings. Pcode.app's composer reads the vi settings too,
-in each session pane it opens; see
+and Settings › Advanced in the app edits them; see
 [Vi editing in Pcode.app](keybindings.md#vi-editing-in-pcodeapp).
 
 ## Independent instances
