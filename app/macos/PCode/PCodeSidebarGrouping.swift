@@ -3,7 +3,7 @@ import SwiftUI
 
 /// How session rows are ordered inside each sidebar project folder.
 enum PCodeSidebarSortMode: String, CaseIterable, Equatable {
-    /// Conveyor-belt grouping: Inbox -> Running -> Inactive (starred, then newest).
+    /// Conveyor-belt grouping: Pinned -> Inbox -> Running -> Inactive (newest first).
     case byStatus = "status"
     /// Classic order: drafts, starred, open, hosted, recent.
     case classic = "classic"
@@ -26,6 +26,8 @@ enum PCodeSidebarSortMode: String, CaseIterable, Equatable {
 /// Logical sections inside a project folder when `PCodeSidebarSortMode.byStatus` is active.
 enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     case drafts
+    /// Pinned (starred) families, whatever their status, so they never move as turns run.
+    case pinned
     case needsYou
     case running
     case inactive
@@ -34,6 +36,7 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     var title: String? {
         switch self {
         case .drafts: return nil
+        case .pinned: return "Pinned"
         case .needsYou: return "Inbox"
         case .running: return "Running"
         case .inactive: return "Idle"
@@ -44,9 +47,12 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     var showsCount: Bool {
         switch self {
         case .needsYou, .running: return true
-        case .drafts, .inactive: return false
+        case .drafts, .pinned, .inactive: return false
         }
     }
+
+    /// Whether clicking the section's header hides its rows (only Idle does; see `headerState`).
+    var isCollapsible: Bool { self == .inactive }
 }
 
 /// Whether any `NSMenu` is open. A sidebar row mounts its hover controls (and their
@@ -172,6 +178,8 @@ enum PCodeSidebarGrouping {
         let runningSince: Date?
         /// Most recent response or creation date (newest-first order in `Inactive`).
         let recencyDate: Date?
+        /// When the session was created (fixed oldest-first order in `Pinned`).
+        let createdDate: Date?
 
         init(
             id: ID,
@@ -185,7 +193,8 @@ enum PCodeSidebarGrouping {
             waitingSince: Date?,
             finishedAt: Date?,
             runningSince: Date?,
-            recencyDate: Date?
+            recencyDate: Date?,
+            createdDate: Date? = nil
         ) {
             self.id = id
             self.key = key
@@ -199,6 +208,7 @@ enum PCodeSidebarGrouping {
             self.finishedAt = finishedAt
             self.runningSince = runningSince
             self.recencyDate = recencyDate
+            self.createdDate = createdDate
         }
     }
 
@@ -258,9 +268,11 @@ enum PCodeSidebarGrouping {
     /// Partition and sort a folder's rows into non-empty conveyor-belt sections, keeping fork
     /// families together so parent/child relationships stay clear as either side changes state:
     /// 1. `drafts`: blank new panes (preserves input order)
-    /// 2. `needsYou`: families with any waiting/failed/unread/sticky member (waiting first, FIFO)
-    /// 3. `running`: families with any running member (oldest start first)
-    /// 4. `inactive`: remaining families (starred first, then newest activity across the family)
+    /// 2. `pinned`: families with any starred member, whatever their status (oldest created
+    ///    first, so pinned rows hold still while turns start and finish)
+    /// 3. `needsYou`: families with any waiting/failed/unread/sticky member (waiting first, FIFO)
+    /// 4. `running`: families with any running member (oldest start first)
+    /// 5. `inactive`: remaining families (newest activity across the family first)
     static func familySections<ID: Hashable>(
         _ candidates: [Candidate<ID>],
         sticky: PCodeSidebarStickyRow? = nil
@@ -405,14 +417,20 @@ enum PCodeSidebarGrouping {
         }
 
         var drafts: [(members: [Int], offset: Int)] = []
+        var pinned: [(members: [Int], date: Date?, offset: Int)] = []
         var needsYou: [(members: [Int], isWaiting: Bool, date: Date?, offset: Int)] = []
         var running: [(members: [Int], date: Date?, offset: Int)] = []
-        var inactive: [(members: [Int], isStarred: Bool, date: Date?, offset: Int)] = []
+        var inactive: [(members: [Int], date: Date?, offset: Int)] = []
 
         for root in familyOrder {
             let members = (familyMembers[root] ?? [root]).sorted(by: compareMembers)
             if classified[root].section == .drafts {
                 drafts.append((members, classified[root].offset))
+                continue
+            }
+            if members.contains(where: { classified[$0].isStarred }) {
+                let minOffset = members.map { classified[$0].offset }.min() ?? root
+                pinned.append((members, candidates[root].createdDate, minOffset))
                 continue
             }
             let needsMembers = members.filter { classified[$0].section == .needsYou }
@@ -432,10 +450,18 @@ enum PCodeSidebarGrouping {
                 running.append((members, earliestDate, minOffset))
                 continue
             }
-            let hasStarred = members.contains { classified[$0].isStarred }
             let latestDate = members.compactMap { classified[$0].recencyDate }.max()
             let minOffset = members.map { classified[$0].offset }.min() ?? root
-            inactive.append((members, hasStarred, latestDate, minOffset))
+            inactive.append((members, latestDate, minOffset))
+        }
+
+        pinned.sort { lhs, rhs in
+            switch (lhs.date, rhs.date) {
+            case (let a?, let b?) where a != b: return a < b
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default: return lhs.offset < rhs.offset
+            }
         }
 
         needsYou.sort { lhs, rhs in
@@ -458,7 +484,6 @@ enum PCodeSidebarGrouping {
         }
 
         inactive.sort { lhs, rhs in
-            if lhs.isStarred != rhs.isStarred { return lhs.isStarred }
             switch (lhs.date, rhs.date) {
             case (let a?, let b?) where a != b: return a > b
             case (.some, nil): return true
@@ -495,6 +520,7 @@ enum PCodeSidebarGrouping {
 
         var result: [FamilySection<ID>] = []
         if !drafts.isEmpty { result.append(makeSection(kind: .drafts, groups: drafts.map(\.members))) }
+        if !pinned.isEmpty { result.append(makeSection(kind: .pinned, groups: pinned.map(\.members))) }
         if !needsYou.isEmpty { result.append(makeSection(kind: .needsYou, groups: needsYou.map(\.members))) }
         if !running.isEmpty { result.append(makeSection(kind: .running, groups: running.map(\.members))) }
         if !inactive.isEmpty { result.append(makeSection(kind: .inactive, groups: inactive.map(\.members))) }
@@ -503,9 +529,10 @@ enum PCodeSidebarGrouping {
 
     /// Partition and sort a folder's rows into non-empty conveyor-belt sections:
     /// 1. `drafts`: blank new panes (preserves input order)
-    /// 2. `needsYou`: waiting first, then failed/unread/sticky, oldest arrival first (FIFO queue)
-    /// 3. `running`: actively running turns, oldest start first
-    /// 4. `inactive`: starred first, then everything else newest first
+    /// 2. `pinned`: starred rows whatever their status, oldest created first
+    /// 3. `needsYou`: waiting first, then failed/unread/sticky, oldest arrival first (FIFO queue)
+    /// 4. `running`: actively running turns, oldest start first
+    /// 5. `inactive`: everything else newest first
     static func sections<ID: Hashable>(
         _ candidates: [Candidate<ID>],
         sticky: PCodeSidebarStickyRow? = nil
@@ -531,21 +558,25 @@ enum PCodeSidebarGrouping {
         let count: Int
     }
 
-    /// Only Idle has a header: a thin divider under the active rows, whose status marks
+    /// Idle has a header: a thin divider under the active rows, whose status marks
     /// (spinner, waiting and unread dots) already say which is which, so Inbox and
-    /// Running need no label. Idle is also the only section that collapses; collapse
-    /// state saved for another section (before its header went) is ignored, so those
-    /// rows can't be stranded out of sight. A collapsed Idle keeps its header even in a
-    /// quiet folder (which otherwise shows none), so its hidden rows have a way back.
+    /// Running need no label, unless one sits right under Pinned (`followsPinned`),
+    /// where its header is the line that ends the pinned rows. Pinned itself is the top
+    /// of the folder and needs none. Idle is the only section that collapses; collapse
+    /// state saved for another section is ignored, so those rows can't be stranded out
+    /// of sight. A collapsed Idle keeps its header even in a quiet folder (which
+    /// otherwise shows none), so its hidden rows have a way back.
     static func headerState(
         kind: PCodeSidebarSectionKind,
         showHeaders: Bool,
         collapsedKinds: Set<PCodeSidebarSectionKind>,
         activeCount: Int,
-        rowCount: Int
+        rowCount: Int,
+        followsPinned: Bool = false
     ) -> HeaderState {
-        guard kind == .inactive else {
-            return HeaderState(showsHeader: false, isCollapsed: false, count: activeCount)
+        guard kind.isCollapsible else {
+            let divides = followsPinned && (kind == .needsYou || kind == .running)
+            return HeaderState(showsHeader: showHeaders && divides, isCollapsed: false, count: activeCount)
         }
         let isCollapsed = collapsedKinds.contains(kind)
         return HeaderState(
@@ -1167,14 +1198,21 @@ struct PCodeSidebarStatusSectionHeader: View {
 
     var body: some View {
         if let title = section.title {
-            Button(action: onToggle) {
+            if section.isCollapsible {
+                Button(action: onToggle) {
+                    label(title)
+                }
+                .buttonStyle(.plain)
+                .help(isCollapsed ? "Show \(title)" : "Hide \(title)")
+                .accessibilityLabel(showsCount ? "\(title), \(count)" : title)
+                .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+                .accessibilityAddTraits(.isHeader)
+            } else {
                 label(title)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(showsCount ? "\(title), \(count)" : title)
+                    .accessibilityAddTraits(.isHeader)
             }
-            .buttonStyle(.plain)
-            .help(isCollapsed ? "Show \(title)" : "Hide \(title)")
-            .accessibilityLabel(showsCount ? "\(title), \(count)" : title)
-            .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
-            .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -1188,7 +1226,7 @@ struct PCodeSidebarStatusSectionHeader: View {
                 .font(.system(size: 7, weight: .semibold))
                 .foregroundStyle(.tertiary)
                 .frame(width: 8)
-                .opacity(isCollapsed || hovering ? 1 : 0)
+                .opacity(section.isCollapsible && (isCollapsed || hovering) ? 1 : 0)
             Text(title.uppercased())
                 .font(.system(size: 8.5, weight: .medium))
                 .kerning(0.45)
@@ -1218,7 +1256,7 @@ struct PCodeSidebarStatusSectionHeader: View {
         switch section {
         case .needsYou: return Color.accentColor.opacity(0.85)
         case .running: return Color.secondary.opacity(0.85)
-        case .inactive, .drafts: return Color.secondary.opacity(0.5)
+        case .pinned, .inactive, .drafts: return Color.secondary.opacity(0.5)
         }
     }
 }

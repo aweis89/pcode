@@ -9,11 +9,11 @@ Pcode.app tracks sessions across every repository in one sidebar, grouped by wha
 
 ## Status-grouped sidebar: Inbox, Running, Idle
 
-When you have several agents working across different repos, the sidebar sorts each project by status so anything needing attention rises to the top:
+When you have several agents working across different repos, the sidebar sorts each project by status so anything needing attention rises to the top. Pinned sessions sit above all of it, oldest first, and stay put while their turns start and finish (their row marks still show when one is running or needs you):
 
 1. **Inbox**: sessions flagged with a question or blocker, paused on an approval, failed or interrupted, or holding an unread reply. Waiting sessions come first (longest-waiting on top), followed by failed and unread ones.
 2. **Running**: sessions with an active turn, longest-running first.
-3. **Idle**: everything else, separated by a collapsible **IDLE** divider, with pinned sessions first and then most recent.
+3. **Idle**: everything else, separated by a collapsible **IDLE** divider, most recent first.
 
 The session you have open stays put in Inbox while you read it so the list never jumps under your pointer. Sending a prompt clears any Inbox state; for failed turns, you can also clear or restore the error from the row menu. Forks stay grouped with their parent: if any fork needs you, the whole family moves into Inbox.
 
