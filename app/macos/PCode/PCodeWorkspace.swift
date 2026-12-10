@@ -11053,7 +11053,8 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     }
 
     private var effectiveHoverControlsWidth: CGFloat {
-        hoverControlsWidth > 0 ? hoverControlsWidth : 78
+        // Before the first measurement: 18pt buttons with 2pt gaps (4, or 5 with Hide).
+        hoverControlsWidth > 0 ? hoverControlsWidth : (onHide == nil ? 78 : 98)
     }
 
     @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat) -> some View {
