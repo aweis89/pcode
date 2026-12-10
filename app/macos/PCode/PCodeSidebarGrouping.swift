@@ -1330,6 +1330,7 @@ final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
             return false
         }
         menuItem.state = Self.menuState(for: workspace.sidebarSortMode)
-        return true
+        // Sort By applies only to project folders; Status and None set their own order.
+        return workspace.sidebarGroupMode == .project
     }
 }

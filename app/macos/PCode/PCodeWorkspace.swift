@@ -11241,14 +11241,16 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
         }
         .textCase(nil)
         .padding(.vertical, compact ? 2.5 : 5)
-        .padding(.horizontal, 6)
+        // The header sits 4pt in from the section edge; widen the hover pill (and the area
+        // that responds to the pointer) by that much so it lines up with the row pills.
+        .padding(.horizontal, 4)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(hovering ? PCodeSidebarStyle.hoverFill(colorScheme: colorScheme) : Color.clear)
         )
-        .padding(.horizontal, -6)
         .contentShape(Rectangle())
         .onHover(perform: hoverChanged)
+        .padding(.horizontal, -4)
     }
 
     private var hoverMenuButton: some View {
