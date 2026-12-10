@@ -2205,11 +2205,19 @@ extension PCodeSidebarTests {
         #expect(PCodeSidebarGrouping.flatSections([PCodeSidebarGrouping.Candidate<String>]()).isEmpty)
     }
 
-    @Test func layoutModeTitlesAndRawValues() {
-        #expect(PCodeSidebarLayoutMode(rawValue: "flat") == .flat)
-        #expect(PCodeSidebarLayoutMode(rawValue: "folders") == .folders)
-        #expect(PCodeSidebarLayoutMode.flat.title == "Flat List")
-        #expect(PCodeSidebarLayoutMode.folders.title == "Project Folders")
+    @Test func groupModeKeepsLegacyRawValues() {
+        // Saved by the old Flat List / Project Folders setting; must still load.
+        #expect(PCodeSidebarGroupMode(rawValue: "flat") == .status)
+        #expect(PCodeSidebarGroupMode(rawValue: "folders") == .project)
+        #expect(PCodeSidebarGroupMode(rawValue: "none") == PCodeSidebarGroupMode.none)
+        #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Project", "Status", "None"])
+        #expect(PCodeSidebarSortMode.allCases.map(\.title) == ["Status", "Recent"])
         #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Running", "Unread", "Idle"])
+    }
+
+    @Test func sortControlHelpNamesSortOnlyForProjects() {
+        #expect(PCodeSidebarSortControl.help(groupMode: .project, sortMode: .classic)
+            == "Group by Project, sort by Recent")
+        #expect(PCodeSidebarSortControl.help(groupMode: .status, sortMode: .classic) == "Group by Status")
     }
 }

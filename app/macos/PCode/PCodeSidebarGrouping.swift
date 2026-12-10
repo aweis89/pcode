@@ -1,29 +1,36 @@
 import AppKit
 import SwiftUI
 
-/// Top-level sidebar presentation: flat 3-section status list or project folders.
-enum PCodeSidebarLayoutMode: String, CaseIterable, Equatable {
-    /// Flat list across all projects: Running, Unread, Idle.
-    case flat = "flat"
-    /// Project folder sections with per-folder grouping/sorting.
-    case folders = "folders"
+/// How the sidebar groups sessions: into project folders, status sections, or not at all.
+///
+/// Raw values predate the Group By menu (`folders` was "Project Folders", `flat` was
+/// "Flat List") and stay so saved preferences keep working.
+enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
+    /// Project folder sections, each ordered by `PCodeSidebarSortMode`.
+    case project = "folders"
+    /// Running, Unread, and Idle sections across all projects.
+    case status = "flat"
+    /// One list across all projects, most recent first.
+    case none = "none"
 
     var title: String {
         switch self {
-        case .flat: return "Flat List"
-        case .folders: return "Project Folders"
+        case .project: return "Project"
+        case .status: return "Status"
+        case .none: return "None"
         }
     }
 
     var shortHelp: String {
         switch self {
-        case .flat: return "All sessions grouped into Running, Unread, and Idle"
-        case .folders: return "Sessions grouped inside project folders"
+        case .project: return "Sessions grouped inside project folders"
+        case .status: return "All sessions grouped into Running, Unread, and Idle"
+        case .none: return "All sessions in one list, most recent first"
         }
     }
 }
 
-/// Logical sections in flat sidebar mode (`PCodeSidebarLayoutMode.flat`).
+/// Logical sections in status grouping (`PCodeSidebarGroupMode.status`).
 enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
     case running
     case unread
@@ -64,15 +71,15 @@ enum PCodeSidebarSortMode: String, CaseIterable, Equatable {
 
     var title: String {
         switch self {
-        case .byStatus: return "Group by Status"
-        case .classic: return "Open, Then Recent"
+        case .byStatus: return "Status"
+        case .classic: return "Recent"
         }
     }
 
     var shortHelp: String {
         switch self {
-        case .byStatus: return "Sessions grouped by status (Inbox, Running, Idle)"
-        case .classic: return "Sessions grouped by open, hosted, and recent"
+        case .byStatus: return "Pinned, then needs you, running, and idle"
+        case .classic: return "Open sessions, then most recent"
         }
     }
 }
@@ -1239,45 +1246,31 @@ struct PCodeSidebarNewConversationButton: View {
     }
 }
 
-/// Compact layout & sort-mode picker in the sidebar's header row.
+/// The sidebar header's view options: Group By, plus Sort By when grouped by project
+/// (status and ungrouped lists set their own order).
 struct PCodeSidebarSortControl: View {
-    var layoutMode: PCodeSidebarLayoutMode = .flat
-    let mode: PCodeSidebarSortMode
-    var onSelectLayout: ((PCodeSidebarLayoutMode) -> Void)? = nil
-    let onSelect: (PCodeSidebarSortMode) -> Void
+    let groupMode: PCodeSidebarGroupMode
+    let sortMode: PCodeSidebarSortMode
+    let onSelectGroup: (PCodeSidebarGroupMode) -> Void
+    let onSelectSort: (PCodeSidebarSortMode) -> Void
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Menu {
-            if let onSelectLayout {
-                Section("Sidebar Layout") {
-                    ForEach(PCodeSidebarLayoutMode.allCases, id: \.self) { option in
-                        Button {
-                            onSelectLayout(option)
-                        } label: {
-                            if option == layoutMode {
-                                Label(option.title, systemImage: "checkmark")
-                            } else {
-                                Text(option.title)
-                            }
-                        }
-                    }
+            Picker("Group By", selection: Binding(get: { groupMode }, set: onSelectGroup)) {
+                ForEach(PCodeSidebarGroupMode.allCases, id: \.self) { option in
+                    Text(option.title).tag(option)
                 }
-                Divider()
             }
-            Section("Folder Order") {
-                ForEach(PCodeSidebarSortMode.allCases, id: \.self) { option in
-                    Button {
-                        onSelect(option)
-                    } label: {
-                        if option == mode {
-                            Label(option.title, systemImage: "checkmark")
-                        } else {
-                            Text(option.title)
-                        }
+            .pickerStyle(.menu)
+            if groupMode == .project {
+                Picker("Sort By", selection: Binding(get: { sortMode }, set: onSelectSort)) {
+                    ForEach(PCodeSidebarSortMode.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
                     }
                 }
+                .pickerStyle(.menu)
             }
         } label: {
             Image(systemName: "slider.horizontal.3")
@@ -1294,19 +1287,24 @@ struct PCodeSidebarSortControl: View {
         .contentShape(Rectangle())
         .fixedSize()
         .onHover { hovering = $0 }
-        .help("Sidebar view: \(layoutMode.title) — \(layoutMode.shortHelp)")
-        .accessibilityLabel("Sidebar view and sort options")
-        .accessibilityValue(layoutMode == .flat ? layoutMode.title : "\(layoutMode.title), \(mode.title)")
+        .help(Self.help(groupMode: groupMode, sortMode: sortMode))
+        .accessibilityLabel("Sidebar group and sort options")
+        .accessibilityValue(Self.help(groupMode: groupMode, sortMode: sortMode))
+    }
+
+    static func help(groupMode: PCodeSidebarGroupMode, sortMode: PCodeSidebarSortMode) -> String {
+        let group = "Group by \(groupMode.title)"
+        return groupMode == .project ? "\(group), sort by \(sortMode.title)" : group
     }
 }
 
 // MARK: - View menu item
 
-/// Adds "Group Sessions by Status" to the View menu so the sort mode is also discoverable
-/// and toggleable from the menu bar.
+/// Adds "Sort Sessions by Status" to the View menu so the project folders' Sort By is
+/// also discoverable and toggleable from the menu bar.
 final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
     static let shared = PCodeSidebarSortMenu()
-    static let title = "Group Sessions by Status"
+    static let title = "Sort Sessions by Status"
 
     func install(in viewMenu: NSMenu) {
         guard !viewMenu.items.contains(where: { $0.action == #selector(toggleGroupByStatus(_:)) }) else { return }

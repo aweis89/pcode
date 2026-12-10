@@ -21,7 +21,7 @@ The session you have open stays put in Inbox while you read it so the list never
 
 A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use the **Unread** filter at the top of the sidebar for a single oldest-first triage queue across every repo, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)).
 
-You can switch the sidebar sort to **Open, Then Recent** from the toolbar sort menu or **View > Group Sessions by Status**.
+The options button at the top of the sidebar picks how sessions are grouped. **Group By > Project** shows a folder per project, and **Status** shows Running, Unread, and Idle across every project. **None** shows one list, most recent first. When grouped by project, **Sort By** switches each folder between **Status** (the order above) and **Recent** (open sessions, then most recent), which **View > Sort Sessions by Status** also toggles.
 
 ## Peek and quick-reply without switching sessions
 

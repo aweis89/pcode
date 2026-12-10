@@ -2415,20 +2415,25 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// The row opened from the filtered list, kept there until another is selected.
     @Published private(set) var unreadFilterSticky: String?
-    /// Top-level sidebar presentation: flat 3-section list (default) or project folders.
-    @Published var sidebarLayoutMode: PCodeSidebarLayoutMode = {
-        if let raw = UserDefaults.standard.string(forKey: PCodeWorkspace.sidebarLayoutModeKey),
-           let parsed = PCodeSidebarLayoutMode(rawValue: raw) {
+    /// How the sidebar groups sessions: status sections (default), project folders, or none.
+    @Published var sidebarGroupMode: PCodeSidebarGroupMode = {
+        if let raw = UserDefaults.standard.string(forKey: PCodeWorkspace.sidebarGroupModeKey),
+           let parsed = PCodeSidebarGroupMode(rawValue: raw) {
             return parsed
         }
-        return .flat
+        return .status
     }() {
         didSet {
-            if sidebarLayoutMode != oldValue {
-                UserDefaults.standard.set(sidebarLayoutMode.rawValue, forKey: Self.sidebarLayoutModeKey)
+            if sidebarGroupMode != oldValue {
+                UserDefaults.standard.set(sidebarGroupMode.rawValue, forKey: Self.sidebarGroupModeKey)
                 statusGroupSticky = nil
             }
         }
+    }
+    /// Whether rows sit in status sections (Inbox, Running, ...), where the selected row is
+    /// pinned in place so reading it does not move it.
+    var showsStatusSections: Bool {
+        sidebarGroupMode == .status || (sidebarGroupMode == .project && sidebarSortMode == .byStatus)
     }
     /// How sessions are grouped inside each folder: by status (default) or classic order.
     @Published var sidebarSortMode: PCodeSidebarSortMode = {
@@ -4669,16 +4674,13 @@ final class PCodeWorkspace: ObservableObject {
     private static let sidebarWidthKey = "PCodeWorkspaceSidebarWidth"
     private static let sidebarAutoHideKey = "PCodeWorkspaceSidebarAutoHide"
     private static let sidebarSortModeKey = "PCodeWorkspaceSidebarSortMode"
-    private static let sidebarLayoutModeKey = "PCodeWorkspaceSidebarLayoutMode"
+    /// Named for the old Flat List / Project Folders setting; `PCodeSidebarGroupMode` keeps its values.
+    private static let sidebarGroupModeKey = "PCodeWorkspaceSidebarLayoutMode"
 
-    func setSidebarLayoutMode(_ mode: PCodeSidebarLayoutMode) {
-        guard sidebarLayoutMode != mode else { return }
+    func setSidebarGroupMode(_ mode: PCodeSidebarGroupMode) {
+        guard sidebarGroupMode != mode else { return }
         peek.clearHoverAndUnpinned()
-        sidebarLayoutMode = mode
-    }
-
-    func toggleSidebarLayoutMode() {
-        setSidebarLayoutMode(sidebarLayoutMode == .flat ? .folders : .flat)
+        sidebarGroupMode = mode
     }
 
     func setSidebarSortMode(_ mode: PCodeSidebarSortMode) {
@@ -7107,7 +7109,7 @@ final class PCodeWorkspace: ObservableObject {
     /// already selected (e.g. finished while unfocused, failed, or paused for approval), so
     /// dwell-reading or clearing the error does not jump it out from under the cursor.
     private func pinSelectedIfInNeedsYou() {
-        guard sidebarLayoutMode == .flat || sidebarSortMode == .byStatus, let pane = selectedPane else { return }
+        guard showsStatusSections, let pane = selectedPane else { return }
         let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
         let row = PCodeSidebarRow.pane(pane)
         guard let pin = PCodeSidebarGrouping.sticky(
@@ -7353,12 +7355,37 @@ final class PCodeWorkspace: ObservableObject {
         PCodeProjectGroup.isUnread(row, unseenIDs: unseenIDs)
     }
 
-    /// Every session row, in sidebar order (flat sections in Flat mode, else folders top to bottom).
+    /// Every session row, in sidebar order (as the current Group By lays them out).
     var sidebarRows: [PCodeSidebarRow] {
-        if sidebarLayoutMode == .flat {
+        switch sidebarGroupMode {
+        case .status:
             return flatSidebarSections().flatMap { $0.entries.map(\.row) }
+        case .none:
+            return ungroupedSidebarRows.map(\.row)
+        case .project:
+            return projectGroups.flatMap { laidOutRows(for: $0, collapsedParents: []).map(\.row) }
         }
-        return projectGroups.flatMap { laidOutRows(for: $0, collapsedParents: []).map(\.row) }
+    }
+
+    /// Group By None: every session across all folders, drafts first, then most recent first.
+    var ungroupedSidebarRows: [(row: PCodeSidebarRow, folder: String)] {
+        var seenKeys: Set<String> = []
+        var entries: [(row: PCodeSidebarRow, folder: String, isDraft: Bool, date: Date)] = []
+        for group in projectGroups {
+            let drafts = group.draftPaneIDs
+            for row in group.visualRows where seenKeys.insert(row.key).inserted {
+                var isDraft = false
+                if case .pane(let pane) = row { isDraft = drafts.contains(pane.id) }
+                entries.append((row, group.name, isDraft, recencyDate(for: row) ?? .distantPast))
+            }
+        }
+        // Stable: ties keep folder order.
+        let ordered = entries.enumerated().sorted { a, b in
+            if a.element.isDraft != b.element.isDraft { return a.element.isDraft }
+            if a.element.date != b.element.date { return a.element.date > b.element.date }
+            return a.offset < b.offset
+        }
+        return ordered.map { (row: $0.element.row, folder: $0.element.folder) }
     }
 
     /// Flat sidebar sections (`Running`, `Unread`, `Idle`) across all project folders.
@@ -7926,7 +7953,7 @@ final class PCodeWorkspace: ObservableObject {
                 unreadFilterSticky = PCodeUnread.sticky(
                     afterSelecting: selectedKey, shown: unreadFilterRows.map(\.row.key))
             }
-            if sidebarLayoutMode == .flat || sidebarSortMode == .byStatus {
+            if showsStatusSections {
                 let row = PCodeSidebarRow.pane(pane)
                 statusGroupSticky = PCodeSidebarGrouping.sticky(
                     forSelectedKey: selectedKey,
@@ -9339,10 +9366,10 @@ private struct PCodeSidebarView: View {
             }
             if !workspace.sessionSearchActive && !workspace.unreadFilterOn {
                 PCodeSidebarSortControl(
-                    layoutMode: workspace.sidebarLayoutMode,
-                    mode: workspace.sidebarSortMode,
-                    onSelectLayout: { workspace.setSidebarLayoutMode($0) },
-                    onSelect: { workspace.setSidebarSortMode($0) }
+                    groupMode: workspace.sidebarGroupMode,
+                    sortMode: workspace.sidebarSortMode,
+                    onSelectGroup: { workspace.setSidebarGroupMode($0) },
+                    onSelectSort: { workspace.setSidebarSortMode($0) }
                 )
             }
         }
@@ -9445,8 +9472,17 @@ private struct PCodeSidebarView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     if workspace.unreadFilterOn {
                         unreadList(now: now)
-                    } else if workspace.sidebarLayoutMode == .flat {
+                    } else if workspace.sidebarGroupMode == .status {
                         flatList(now: now)
+                    } else if workspace.sidebarGroupMode == .none {
+                        PCodeCrossFolderRowsView(
+                            workspace: workspace,
+                            peekTarget: workspace.peekTargetMirror,
+                            pendingSelection: workspace.pendingSelection,
+                            rows: workspace.ungroupedSidebarRows,
+                            now: now,
+                            rowMenu: { rowMenu($0) }
+                        )
                     } else {
                         let layout = sidebarFolderLayoutSnapshot()
                         let activePaths = layout.activeGroups.map(\.path)
@@ -9546,7 +9582,7 @@ private struct PCodeSidebarView: View {
         if rows.isEmpty {
             PCodeUnreadEmptyState { workspace.unreadFilterOn = false }
         } else {
-            PCodeUnreadRowsView(
+            PCodeCrossFolderRowsView(
                 workspace: workspace,
                 peekTarget: workspace.peekTargetMirror,
                 pendingSelection: workspace.pendingSelection,
@@ -9846,9 +9882,10 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     }
 }
 
-/// The unread filter's flat list. Observes Peek itself so a Peek change re-resolves the
-/// rows here, not the whole sidebar.
-private struct PCodeUnreadRowsView<RowMenu: View>: View {
+/// A list of rows from every folder, each naming its folder: the unread filter and
+/// Group By None. Observes Peek itself so a Peek change re-resolves the rows here, not
+/// the whole sidebar.
+private struct PCodeCrossFolderRowsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
     @ObservedObject var pendingSelection: PCodePendingSelection
@@ -11020,6 +11057,7 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     @State private var trailingSlotWidth: CGFloat = 18
     /// The SF Symbol of the hover button under the pointer.
     @State private var hoveredButton: String?
+    @Environment(\.colorScheme) private var colorScheme
 
     private var nonDefaultProfileName: String? {
         guard !compact else { return nil }
@@ -11072,18 +11110,24 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     }
 
     var body: some View {
-        let labelContent = HStack(spacing: 5) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                .frame(width: 10)
-            Image(systemName: isCollapsed ? "folder" : "folder.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+        let labelContent = HStack(spacing: 7) {
+            // A quiet folder at rest; on hover it turns into the disclosure chevron so the
+            // header still says it collapses.
+            Group {
+                if hovering {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                } else {
+                    Image(systemName: "folder")
+                        .font(.system(size: 12))
+                }
+            }
+            .foregroundStyle(.secondary)
+            .frame(width: 15)
             Text(group.name)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
+                .font(.system(size: 13))
+                .foregroundStyle(hovering ? Color.primary.opacity(0.85) : Color.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let profileName = nonDefaultProfileName {
@@ -11196,7 +11240,13 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
             }
         }
         .textCase(nil)
-        .padding(.vertical, compact ? 2.5 : 4)
+        .padding(.vertical, compact ? 2.5 : 5)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(hovering ? PCodeSidebarStyle.hoverFill(colorScheme: colorScheme) : Color.clear)
+        )
+        .padding(.horizontal, -6)
         .contentShape(Rectangle())
         .onHover(perform: hoverChanged)
     }
