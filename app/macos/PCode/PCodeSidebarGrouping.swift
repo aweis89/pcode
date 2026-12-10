@@ -1195,7 +1195,10 @@ enum PCodeSidebarMotion {
 
 /// Full-width `+ New Conversation` button pinned at the top of the sidebar.
 /// `project` names where ⌘N will start the session, so the target is never a guess;
-/// nil means no session is selected and the button opens the project picker instead.
+/// nil means no session is selected and ⌘N falls back to choosing a project.
+/// The label never truncates: the project name shrinks first and drops out entirely
+/// when the sidebar is too narrow to show a useful part of it. The ⌘N hint always
+/// holds its space and only fades in on hover, so hovering never shifts the name.
 struct PCodeSidebarNewConversationButton: View {
     var project: String? = nil
     let action: () -> Void
@@ -1211,23 +1214,24 @@ struct PCodeSidebarNewConversationButton: View {
                 Text("New Conversation")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Color.primary.opacity(0.9))
-                    .lineLimit(1)
-                    .layoutPriority(1)
+                    .fixedSize()
                 Spacer(minLength: 4)
                 if let project {
-                    Text(project)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    // Full name if it fits, else a middle-truncated one at least 40pt
+                    // wide, else nothing: a bare "…" tells the reader nothing.
+                    ViewThatFits(in: .horizontal) {
+                        projectText(project).fixedSize()
+                        projectText(project)
+                            .frame(minWidth: 40, idealWidth: 40, maxWidth: .infinity, alignment: .trailing)
+                        Color.clear.frame(width: 0, height: 0)
+                    }
                 }
-                if hovering {
-                    Text("⌘N")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                        .fixedSize()
-                        .accessibilityHidden(true)
-                }
+                Text("⌘N")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+                    .opacity(hovering ? 1 : 0)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity)
@@ -1254,7 +1258,16 @@ struct PCodeSidebarNewConversationButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(project.map { "New conversation in \($0) (⌘N)" } ?? "Choose a project for a new conversation (⌘N)")
-        .accessibilityLabel(project.map { "New Conversation in \($0)" } ?? "New Conversation")
+        .accessibilityLabel(project.map { "New Conversation in \($0 == "~" ? "Home" : $0)" } ?? "New Conversation")
+        .accessibilityHint("Command N")
+    }
+
+    private func projectText(_ project: String) -> some View {
+        Text(project)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
     }
 }
 
