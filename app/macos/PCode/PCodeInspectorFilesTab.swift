@@ -173,7 +173,6 @@ struct PCodeInspectorFilesTabView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .clipped()
                 .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: showsColumn)
 
                 let dropdownOpen = collapses && state.isFileListDropdownPresented
