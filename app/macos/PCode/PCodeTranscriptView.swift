@@ -7671,6 +7671,35 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     }
     /// Whether the docked composer has a selection of its own (it then keeps Cmd+C).
     var composerHasSelection: (() -> Bool)?
+    /// A file or image dropped on the transcript goes to the pane's composer, as if dropped
+    /// there: true when it took it. Nil (a transcript with no composer) takes no drops.
+    var onDropFiles: ((NSPasteboard) -> Bool)? {
+        didSet {
+            guard (onDropFiles == nil) != (oldValue == nil) else { return }
+            if onDropFiles == nil {
+                unregisterDraggedTypes()
+            } else {
+                registerForDraggedTypes([.fileURL, .png, .tiff])
+            }
+        }
+    }
+
+    private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard onDropFiles != nil, PCodePastedImage.canPaste(sender.draggingPasteboard) else { return [] }
+        return .copy
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        dropOperation(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        dropOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onDropFiles?(sender.draggingPasteboard) ?? false
+    }
     /// Maps the app's typography before the rows use it (an inspector card draws smaller).
     private let typographyTransform: ((PCodeTypographySnapshot) -> PCodeTypographySnapshot)?
     /// Set when this transcript sits inside another scroll view (an inspector card): a

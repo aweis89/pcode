@@ -1533,6 +1533,10 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 paneFor()?.focusInput()
             }
         }
+        // A file or image dropped on the scrollback goes to this pane's native composer.
+        scrollView.onDropFiles = nativePane?.composer == nil ? nil : { board in
+            paneFor()?.composer?.pasteImage(from: board) ?? false
+        }
         scrollView.transcriptDocumentView.onUserScrolledToEnd = {
             guard let pane = paneFor() else { return }
             PCodeWorkspaceController.existing?.workspace.userReachedTranscriptEnd(pane)
