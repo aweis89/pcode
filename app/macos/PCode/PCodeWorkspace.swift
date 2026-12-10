@@ -7469,8 +7469,8 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Visual display items for `group`, including status section headers when
-    /// `sidebarSortMode == .byStatus` and the folder has active (`Inbox` / `Running`) rows.
+    /// Visual display items for `group`: rows and quiet-fork toggles, ordered by status
+    /// section when `sidebarSortMode == .byStatus`.
     func folderDisplayItems(
         for group: PCodeProjectGroup,
         collapsedParents: Set<String>? = nil

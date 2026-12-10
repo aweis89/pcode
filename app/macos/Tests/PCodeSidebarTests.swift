@@ -635,7 +635,7 @@ struct PCodeSidebarTests {
     @Test func effectiveFolderHeightNeverExceedsContentAndAutoShrinks() {
         // Overflowing content stays capped at customHeight.
         #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: 300, contentHeight: 560) == 300)
-        // Collapsing a subsection (e.g. Idle or forks) shrinks content below customHeight: auto-shrinks with no empty space.
+        // Collapsing a subsection (e.g. forks) shrinks content below customHeight: auto-shrinks with no empty space.
         #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: 300, contentHeight: 180) == 180)
         // Single-row content shorter than minFolderHeight never inflates to minFolderHeight.
         #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: 300, contentHeight: 28) == 28)
@@ -1267,7 +1267,7 @@ struct PCodeSidebarTests {
         ) == nil)
     }
 
-    @Test func statusGroupingSectionsQuietFolders() {
+    @Test func statusGroupingOrdersQuietFolderSections() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
         let quiet = PCodeSidebarGrouping.sections([
@@ -1980,7 +1980,7 @@ struct PCodeSidebarTests {
         ])
         #expect(reinserted["a"] == .init(renderID: "a#0", arrivalDirection: .neutral))
 
-        // Mixed headers + duplicate row keys emit unique ForEach IDs and never disturb header IDs.
+        // Duplicate row keys mixed with quiet-fork toggles emit unique ForEach IDs.
         let info1 = try makeInfo("dup-1", workspace: "/tmp/demo", updated: "2026-12-01T10:05:00Z")
         let info2 = try makeInfo("other-2", workspace: "/tmp/demo", updated: "2026-12-01T10:04:00Z")
         let e1a = PCodeSidebarForkTree.Entry(

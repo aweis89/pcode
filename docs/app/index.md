@@ -21,7 +21,7 @@ browser).
   smooth text reveal, and a layout engine built so visible answer text never
   jumps upward when tool rows above fold or settle.
 - **Fleet visibility with Peek:** the sidebar groups sessions across all your
-  projects by status (Inbox/waiting on top, running below, idle folded), and
+  projects by status (Inbox/waiting on top, running below, idle after that), and
   hovering any row floats a **Peek** card where you can read the latest reply
   and send a follow-up without switching sessions.
 - **Side-by-side observability:** live diffs render in **Files** (`⌥⌘1`) as the

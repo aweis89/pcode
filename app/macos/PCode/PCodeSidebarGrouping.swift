@@ -604,11 +604,6 @@ enum PCodeSidebarFolderItem: Identifiable {
         if case .row(let entry, _) = self { return entry }
         return nil
     }
-
-    var rowSection: PCodeSidebarSectionKind? {
-        if case .row(_, let section) = self { return section }
-        return nil
-    }
 }
 
 /// Direction a relocating sidebar row is arriving from, used to give its entrance a subtle
@@ -631,7 +626,7 @@ struct PCodeSidebarRowIdentitySnapshot: Equatable {
 /// Pure, deterministic, zero-delay planner for sidebar row transition identities.
 ///
 /// Rows that stay in relative order (including an `Inbox` row settling into `Idle` at the
-/// same relative row position when headers disappear, or a row shifting only because another
+/// same relative row position, or a row shifting only because another
 /// row jumped past it) keep their SwiftUI identity and glide smoothly. Rows that relocate
 /// across other rows (such as `Inbox` -> `Idle` past `Running` or newer `Idle` sessions,
 /// or starring/unstarring across >= 2 rows within a section) receive a bumped render ID so the
