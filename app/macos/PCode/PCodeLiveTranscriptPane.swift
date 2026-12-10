@@ -1574,6 +1574,23 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             guard let pane = paneFor() else { return [] }
             return MainActor.assumeIsolated { [pane.filesStore.sessionDirectory] }
         }
+        // Backlog task IDs in prose (`Backlog task filed (3552b884)`) open the task's detail sheet.
+        func boardTask(_ id: String) -> (projectPath: String, task: PCodeTask)? {
+            guard let pane = paneFor() else { return nil }
+            return MainActor.assumeIsolated {
+                guard let workspace = PCodeWorkspaceController.existing?.workspace else { return nil }
+                let projectPath = workspace.projectPath(for: pane)
+                return workspace.tasks(for: projectPath).first(where: { $0.id == id }).map { (projectPath, $0) }
+            }
+        }
+        scrollView.transcriptDocumentView.taskLinkExists = { id in boardTask(id) != nil }
+        scrollView.transcriptDocumentView.onOpenTask = { id in
+            guard let found = boardTask(id) else { return }
+            MainActor.assumeIsolated {
+                PCodeWorkspaceController.existing?.workspace.editingTask =
+                    PCodeTaskEditTarget(projectPath: found.projectPath, task: found.task)
+            }
+        }
         scrollView.transcriptDocumentView.onInspectAgent = { callID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {

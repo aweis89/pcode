@@ -32,11 +32,11 @@ enum PCodePathLink {
         url.scheme?.lowercased() == scheme
     }
 
-    /// `text` without path markers, for SwiftUI `Text`, which would draw them as dead links.
+    /// `text` without path or task markers, for SwiftUI `Text`, which would draw them as dead links.
     static func removingMarkers(from text: NSAttributedString) -> NSAttributedString {
         let copy = NSMutableAttributedString(attributedString: text)
         copy.enumerateAttribute(.link, in: NSRange(location: 0, length: copy.length)) { value, range, _ in
-            if let url = value as? URL, isMarker(url) {
+            if let url = value as? URL, isMarker(url) || PCodeTaskLink.isMarker(url) {
                 copy.removeAttribute(.link, range: range)
             }
         }

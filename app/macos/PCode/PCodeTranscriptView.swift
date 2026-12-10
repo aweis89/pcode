@@ -637,7 +637,7 @@ private final class PCodeDisplayLinkProxy: NSObject {
 /// Flipped, virtualized AppKit document view supporting responsive scrolling (`prepareContent(in:)`),
 /// bare TextKit 2 rendering, rich Markdown blocks, model-owned cross-item selection, and
 /// frame-coalesced streaming.
-final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCodePathLinkResolving, PCodeVirtualizedDocumentView {
+final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCodePathLinkResolving, PCodeTaskLinkResolving, PCodeVirtualizedDocumentView {
     static let horizontalPadding: CGFloat = 24
     /// Reference transcript width the dock and composer cards size against. The reading
     /// column itself follows the font (`columnMetrics(forAvailableWidth:typography:)`).
@@ -902,6 +902,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// session's working directory); with none, only absolute and `~/` paths become links.
     var pathLinkBaseDirectoriesProvider: (() -> [String])?
     var pathLinkBaseDirectories: [String] { pathLinkBaseDirectoriesProvider?() ?? [] }
+    /// Whether a task ID written in the transcript names a task on the session's project
+    /// board; with none, task IDs stay plain text.
+    var taskLinkExists: ((_ taskID: String) -> Bool)?
+    func hasTaskLink(id: String) -> Bool { taskLinkExists?(id) ?? false }
+    /// Opens a backlog task's detail sheet for a clicked task ID.
+    var onOpenTask: ((_ taskID: String) -> Void)?
     var onInspectAgent: ((_ callID: String) -> Void)?
     var onInspectCommand: ((_ callID: String, _ command: String) -> Void)?
     /// In the `/btw` drawer, `q` hands focus back to the composer without forwarding `q` (`btw_tail`).
@@ -7335,7 +7341,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     }
 
     private func openLink(_ url: URL) {
-        if url.scheme?.lowercased() == "file" {
+        if let taskID = PCodeTaskLink.taskID(from: url) {
+            onOpenTask?(taskID)
+        } else if url.scheme?.lowercased() == "file" {
             if let onInspectFile,
                let target = PCodeExternalEditor.inspectorFileTarget(for: url),
                PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)

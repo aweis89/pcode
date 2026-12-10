@@ -93,6 +93,51 @@ struct PCodePathLinkTests {
         #expect(stripped.attribute(.link, at: str.range(of: "the link").location, effectiveRange: nil) != nil)
     }
 
+    @Test func taskIDsInProseAreWholeHexWordsOnly() throws {
+        let text = "Backlog task filed (3552b884). Also 0123456789ab, not deadbeef1, a/3552b884, 3552b884.md, x3552b884, 3552B884 or 1234567."
+        let ns = text as NSString
+        let words = PCodeTaskLink.idRanges(in: text).map { ns.substring(with: $0.range) }
+        #expect(words == ["3552b884", "0123456789ab"])
+        let marker = try #require(PCodeTaskLink.markerURL(forText: "3552b884"))
+        #expect(marker.absoluteString == "pcode-task:3552b884")
+        #expect(PCodeTaskLink.taskID(from: marker) == "3552b884")
+        #expect(PCodeTaskLink.taskID(from: URL(string: "pcode-task:nothex!!")!) == nil)
+        #expect(PCodeTaskLink.markerURL(forText: "make") == nil)
+    }
+
+    @MainActor @Test func taskMarkersResolveOnlyAgainstAKnownTask() {
+        final class Resolver: NSView, PCodeTaskLinkResolving {
+            func hasTaskLink(id: String) -> Bool { id == "3552b884" }
+        }
+        let resolver = Resolver()
+        let child = NSView()
+        resolver.addSubview(child)
+        let known = URL(string: "pcode-task:3552b884")!
+        #expect(PCodeTaskLink.resolvedLinkURL(known, in: child) == known)
+        #expect(PCodeTaskLink.resolvedLinkURL(URL(string: "pcode-task:abcdef12")!, in: child) == nil)
+        #expect(PCodeTaskLink.resolvedLinkURL(known, in: NSView()) == nil)
+        let web = URL(string: "https://example.com")!
+        #expect(PCodeTaskLink.resolvedLinkURL(web, in: NSView()) == web)
+    }
+
+    @Test func rendererMarksTaskIDsInCodeAndProse() {
+        let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let md = "Filed (3552b884) and `abcdef12`, see src/app.py."
+        let attr = PCodeTranscriptMarkdown.attributedString(forProse: md, typography: snap, theme: theme)
+        let str = attr.string as NSString
+        func link(_ needle: String) -> URL? {
+            attr.attribute(.link, at: str.range(of: needle).location, effectiveRange: nil) as? URL
+        }
+        #expect(str.contains("Filed (3552b884) and"))
+        #expect(link("3552b884")?.absoluteString == "pcode-task:3552b884")
+        #expect(link("abcdef12")?.absoluteString == "pcode-task:abcdef12")
+        #expect(link("src/app.py")?.absoluteString == "pcode-path:src/app.py")
+        #expect(link("Filed") == nil)
+        let stripped = PCodePathLink.removingMarkers(from: attr)
+        #expect(stripped.attribute(.link, at: str.range(of: "3552b884").location, effectiveRange: nil) == nil)
+    }
+
     @Test func markdownPreviewResolvesNextToTheFileThenTheSessionRoot() {
         #expect(PCodeSourceViewer.markdownPathBases(filePath: "/repo/docs/a.md", sessionDirectory: "/repo")
             == ["/repo/docs", "/repo"])

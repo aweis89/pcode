@@ -792,6 +792,10 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
                 // A path written as text: a link only while it names an existing file.
                 return PCodePathLink.resolvedLinkURL(url, in: self)
             }
+            if PCodeTaskLink.isMarker(url) {
+                // A task ID written as text: a link only while it names a task on the board.
+                return PCodeTaskLink.resolvedLinkURL(url, in: self)
+            }
             return PCodeTranscriptMarkdown.isAllowedLinkURL(url) ? url : nil
         }
         return nil

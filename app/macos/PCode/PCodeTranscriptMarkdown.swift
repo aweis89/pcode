@@ -420,7 +420,7 @@ enum PCodeTranscriptMarkdown {
                     .pcodeInlineCodeFill: pillFill,
                     .paragraphStyle: paragraph,
                 ]
-                if let marker = PCodePathLink.markerURL(forPathText: inner) {
+                if let marker = PCodePathLink.markerURL(forPathText: inner) ?? PCodeTaskLink.markerURL(forText: inner) {
                     codeAttrs[.link] = marker
                 }
                 let codeStart = result.length
@@ -1678,16 +1678,19 @@ private struct ProseAttributedRenderer: MarkupWalker {
         appendTextAutolinkingBareURLs(string)
     }
 
-    /// Appends plain prose with path-shaped words (`src/app.py:42`) marked as path links.
+    /// Appends plain prose with path-shaped words (`src/app.py:42`) and task-ID-shaped words
+    /// (`3552b884`) marked as path and task links. The two never overlap: a path has a `/` or
+    /// `.`, a task ID is bare hex.
     private mutating func appendTextLinkingPaths(_ string: String) {
-        let ranges = PCodePathLink.pathRanges(in: string)
+        let ranges = (PCodePathLink.pathRanges(in: string) + PCodeTaskLink.idRanges(in: string))
+            .sorted { $0.range.location < $1.range.location }
         guard !ranges.isEmpty else {
             appendInlineText(string)
             return
         }
         let ns = string as NSString
         var cursor = 0
-        for (range, url) in ranges {
+        for (range, url) in ranges where range.location >= cursor {
             if range.location > cursor {
                 appendInlineText(ns.substring(with: NSRange(location: cursor, length: range.location - cursor)))
             }
@@ -1837,7 +1840,10 @@ private struct ProseAttributedRenderer: MarkupWalker {
         if let url = activeLinkURL {
             // Accent colour marks links; no permanent underline.
             attrs[.link] = url
-        } else if linkDepth == 0, let marker = PCodePathLink.markerURL(forPathText: inlineCode.code) {
+        } else if linkDepth == 0,
+                  let marker = PCodePathLink.markerURL(forPathText: inlineCode.code)
+                      ?? PCodeTaskLink.markerURL(forText: inlineCode.code)
+        {
             attrs[.link] = marker
         }
         // The pill reaches `inlineCodePillOutset` past the glyphs on each side; open that
