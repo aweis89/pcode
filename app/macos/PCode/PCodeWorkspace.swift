@@ -9554,7 +9554,6 @@ private struct PCodeSidebarView: View {
             sectionPaths: sectionPaths,
             now: now,
             inactiveStyle: inactiveStyle,
-            dividerColor: ghostty.config.splitDividerColor,
             sidebarBackground: sidebarBackground,
             folderMenu: { folderMenu(group) },
             rowMenu: { rowMenu($0) }
@@ -10054,7 +10053,6 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     /// In the Inactive list: a tighter header without the profile chip (its tag group
     /// names the profile once).
     var inactiveStyle = false
-    let dividerColor: Color
     let sidebarBackground: Color
     @ViewBuilder var folderMenu: () -> FolderMenu
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
@@ -10291,8 +10289,10 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             contentHeight: contentHeight
         )
         return ZStack {
+            // Space, not a rule, separates folders at rest; the line shows only on the
+            // resize handle's hover or drag.
             Rectangle()
-                .fill(active ? Color.accentColor.opacity(0.6) : dividerColor.opacity(0.6))
+                .fill(active ? Color.accentColor.opacity(0.6) : Color.clear)
                 .frame(height: active ? 2 : 1)
                 .padding(.horizontal, 4)
 
