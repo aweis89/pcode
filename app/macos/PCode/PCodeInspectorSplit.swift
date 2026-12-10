@@ -791,7 +791,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             inspectorHeader(totalWidth: totalWidth, isOverlay: isOverlay)
 
             Rectangle()
-                .fill(ghostty.config.splitDividerColor.opacity(0.75))
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.08))
                 .frame(height: 1)
 
             inspectorBody(isOverlay: isOverlay)
@@ -841,7 +841,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         }
         .padding(.leading, 8)
         .padding(.trailing, 8)
-        .frame(height: 36)
+        .frame(height: 34)
     }
 
     /// Changed files in the scope being looked at.
@@ -909,34 +909,34 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         } label: {
             HStack(spacing: 5) {
                 Text(tab.title)
-                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 if waitingCount > 0 {
                     Image(systemName: "questionmark.circle.fill")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 10))
                         .foregroundStyle(.orange)
                 } else if running {
                     PCodeInspectorPulseDot(pulsing: true)
                 } else if hasFailure {
                     Circle()
                         .fill(Color.orange.opacity(0.85))
-                        .frame(width: 5.5, height: 5.5)
+                        .frame(width: 5, height: 5)
                 }
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .font(.system(size: 9.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(selected ? .secondary : .tertiary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .foregroundStyle(selected ? .primary : .secondary)
-            .padding(.horizontal, 9)
-            .frame(height: 24)
+            .foregroundStyle(selected ? Color.primary : Color.secondary.opacity(0.85))
+            .padding(.horizontal, 8)
+            .frame(height: 23)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(selected ? (isDark ? 0.11 : 0.075) : 0))
+                    .fill(Color.primary.opacity(selected ? (isDark ? 0.09 : 0.07) : 0))
             )
             .contentShape(Rectangle())
         }

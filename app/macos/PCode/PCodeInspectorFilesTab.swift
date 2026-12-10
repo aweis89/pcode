@@ -24,7 +24,7 @@ struct PCodeInspectorFilesTabView: View {
     let dividerColor: Color
 
     /// The list header and the viewer toolbar share it, so they read as one row.
-    static let toolbarHeight: CGFloat = 32
+    static let toolbarHeight: CGFloat = 30
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -118,6 +118,12 @@ struct PCodeInspectorFilesTabView: View {
         }
     }
 
+    private var workspaceName: String? {
+        let dir = changesStore.sessionDirectory ?? filesStore.sessionDirectory
+        let name = (dir as NSString).lastPathComponent
+        return name.isEmpty || name == "/" ? nil : name
+    }
+
     private var singleEditLabel: String? {
         guard state.fileListFilter == .changed, case .singleEdit(let callID) = state.diffScope else { return nil }
         return changesStore.singleEdit(for: callID)?.basename ?? state.diffScope.displayTitle
@@ -129,7 +135,14 @@ struct PCodeInspectorFilesTabView: View {
         GeometryReader { geometry in
             let width = geometry.size.width
             let collapses = PCodeInspectorFiles.collapsesList(tabWidth: width)
-            let showsColumn = PCodeInspectorFiles.showsListColumn(tabWidth: width, showFileList: state.showFileList)
+            let hasOpenFile = filesStore.activeBuffer != nil
+            let showsColumn = PCodeInspectorFiles.showsListColumn(
+                tabWidth: width,
+                showFileList: state.showFileList,
+                viewerMode: viewerMode,
+                hasOpenFile: hasOpenFile,
+                showFileListInSource: state.showFileListInSource
+            )
             let listWidth = PCodeInspectorFiles.listWidth(tabWidth: width)
             let viewerWidth = showsColumn ? width - listWidth - 1 : width
 
@@ -138,17 +151,24 @@ struct PCodeInspectorFilesTabView: View {
                     if showsColumn {
                         fileList
                             .frame(width: listWidth)
-                            .background(Color.primary.opacity(isDark ? 0.025 : 0.02))
+                            .background(Color.primary.opacity(isDark ? 0.018 : 0.015))
                             .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
                         Rectangle()
-                            .fill(dividerColor.opacity(0.75))
+                            .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
                             .frame(width: 1)
                     }
 
                     VStack(spacing: 0) {
-                        toolbar(collapses: collapses, showsColumn: showsColumn, viewerWidth: viewerWidth)
-                            .frame(height: Self.toolbarHeight)
-                        Divider().opacity(0.6)
+                        toolbar(
+                            collapses: collapses,
+                            showsColumn: showsColumn,
+                            hasOpenFile: hasOpenFile,
+                            viewerWidth: viewerWidth
+                        )
+                        .frame(height: Self.toolbarHeight)
+                        Rectangle()
+                            .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
+                            .frame(height: 1)
                         viewer
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -255,23 +275,43 @@ struct PCodeInspectorFilesTabView: View {
 
     // MARK: - Toolbar
 
-    private func toolbar(collapses: Bool, showsColumn: Bool, viewerWidth: CGFloat) -> some View {
-        HStack(spacing: 6) {
+    private func toolbar(
+        collapses: Bool,
+        showsColumn: Bool,
+        hasOpenFile: Bool,
+        viewerWidth: CGFloat
+    ) -> some View {
+        let isSourceWithFile = viewerMode == .source && hasOpenFile
+        return HStack(spacing: 6) {
             if collapses {
-                listDropdownButton
+                if isSourceWithFile {
+                    PCodeInspectorIconButton(
+                        systemImage: "sidebar.left",
+                        label: state.isFileListDropdownPresented ? "Hide file list" : "Show file list",
+                        isOn: state.isFileListDropdownPresented
+                    ) {
+                        state.isFileListDropdownPresented.toggle()
+                    }
+                } else {
+                    listDropdownButton
+                }
             } else {
                 PCodeInspectorIconButton(
                     systemImage: "sidebar.left",
                     label: showsColumn ? "Hide file list" : "Show file list",
-                    isOn: false
+                    isOn: showsColumn && isSourceWithFile
                 ) {
-                    state.showFileList.toggle()
+                    if isSourceWithFile {
+                        state.showFileListInSource.toggle()
+                    } else {
+                        state.showFileList.toggle()
+                    }
                 }
             }
 
             if let singleEditLabel {
                 singleEditPill(singleEditLabel)
-            } else if !collapses {
+            } else if !collapses || isSourceWithFile {
                 title
             }
 
@@ -284,12 +324,16 @@ struct PCodeInspectorFilesTabView: View {
                     .frame(width: 16, height: 16)
             }
 
-            if viewerMode == .source, let status = filesStore.statusMessage, viewerWidth > 420 {
+            if viewerMode == .source, let status = filesStore.statusMessage, viewerWidth > 440 {
                 Text(status)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .transition(.opacity)
+            }
+
+            if viewerMode == .source, filesStore.openBuffers.count <= 1 {
+                PCodeLSPStatusBadge(lsp: filesStore.lsp, path: filesStore.activeFilePath)
             }
 
             if viewerMode == .source, let buffer = filesStore.activeBuffer, buffer.isMarkdown, buffer.canEdit {
@@ -301,10 +345,10 @@ struct PCodeInspectorFilesTabView: View {
                     _ = filesStore.saveFile(path: buffer.path)
                 } label: {
                     Text("Save")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
-                        .frame(height: 20)
+                        .frame(height: 19)
                         .background(
                             RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.accentColor)
                         )
@@ -312,6 +356,16 @@ struct PCodeInspectorFilesTabView: View {
                 .buttonStyle(.plain)
                 .help("Save file (⌘S)")
                 .transition(.opacity)
+            }
+
+            if viewerMode == .source {
+                PCodeInspectorIconButton(
+                    systemImage: "plus",
+                    label: "Open file",
+                    help: "Open file in workspace (⌘P)"
+                ) {
+                    state.isQuickOpenPresented = true
+                }
             }
 
             // Nothing to flip between before the session's first edit.
@@ -454,24 +508,61 @@ struct PCodeInspectorFilesTabView: View {
     }
 
     private func pathTitle(_ path: String) -> some View {
-        let directory = (path as NSString).deletingLastPathComponent
-        let name = (path as NSString).lastPathComponent
-        return HStack(spacing: 0) {
-            if !directory.isEmpty && directory != "." {
-                Text(directory + "/")
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+        let crumb = PCodeInspectorFiles.pathBreadcrumb(forDisplayPath: path, workspaceName: workspaceName)
+        let icon = PCodeInspectorFiles.fileIcon(forFilename: crumb.filename)
+        return ViewThatFits(in: .horizontal) {
+            breadcrumbRow(directories: crumb.directories, filename: crumb.filename, icon: icon)
+            if crumb.directories.count >= 3,
+               let first = crumb.directories.first,
+               let last = crumb.directories.last
+            {
+                breadcrumbRow(directories: [first, "…", last], filename: crumb.filename, icon: icon)
             }
-            Text(name)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .layoutPriority(1)
+            if let last = crumb.directories.last {
+                breadcrumbRow(directories: [last], filename: crumb.filename, icon: icon)
+            }
+            breadcrumbFilename(crumb.filename, icon: icon)
         }
-        .font(.system(size: 11, weight: .medium))
         .help(path)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(path)
+    }
+
+    private func breadcrumbRow(
+        directories: [String],
+        filename: String,
+        icon: (systemImage: String, tint: Color?)
+    ) -> some View {
+        HStack(spacing: 4) {
+            ForEach(Array(directories.enumerated()), id: \.offset) { _, segment in
+                Text(segment)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.72))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundStyle(.tertiary.opacity(0.75))
+            }
+            breadcrumbFilename(filename, icon: icon)
+        }
+    }
+
+    private func breadcrumbFilename(
+        _ filename: String,
+        icon: (systemImage: String, tint: Color?)
+    ) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon.systemImage)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(icon.tint ?? Color.secondary.opacity(0.8))
+            Text(filename)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .layoutPriority(1)
     }
 
     private func singleEditPill(_ label: String) -> some View {
@@ -565,9 +656,9 @@ struct PCodeInspectorFilesTabView: View {
                 Button("Refresh") { refresh() }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.secondary.opacity(0.78))
                 .frame(width: 24, height: 22)
                 .contentShape(Rectangle())
         }

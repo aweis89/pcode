@@ -31,14 +31,22 @@ struct PCodeSourceViewer: View {
         store.activeBuffer
     }
 
+    /// Whether the horizontal open-file tab strip should render. Hidden when 0 or 1 files
+    /// are open because the compact toolbar breadcrumb already shows the active file.
+    static func showsOpenTabsStrip(openBufferCount: Int) -> Bool {
+        openBufferCount > 1
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            if !store.openBuffers.isEmpty {
+            if Self.showsOpenTabsStrip(openBufferCount: store.openBuffers.count) {
                 HStack(spacing: 0) {
                     openTabsStrip
                     PCodeLSPStatusBadge(lsp: store.lsp, path: store.activeFilePath)
                 }
-                Divider().opacity(0.5)
+                Rectangle()
+                    .fill(Color.primary.opacity(isDark ? 0.07 : 0.08))
+                    .frame(height: 1)
             }
 
             if let buffer = activeBuffer, buffer.isMissingOnDisk || buffer.diskChangedConflict {
@@ -112,7 +120,7 @@ struct PCodeSourceViewer: View {
                 }
                 .padding(.horizontal, 6)
             }
-            .frame(height: 26)
+            .frame(height: 24)
             .onChange(of: store.activeFilePath) { path in
                 guard let path else { return }
                 withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) { proxy.scrollTo(path) }
@@ -336,12 +344,18 @@ struct PCodeSourceViewer: View {
 
     // MARK: - Editor Configuration & Theme
 
+    private var resolvedBackgroundColor: NSColor {
+        let raw = NSColor(surfaceBackground)
+        return raw.usingColorSpace(.sRGB) ?? raw
+    }
+
     private func makeEditorConfiguration(forPath path: String) -> SourceEditorConfiguration {
-        let bgNSColor = NSColor(surfaceBackground)
+        let bgNSColor = resolvedBackgroundColor
+        clipCoordinator.backgroundColor = bgNSColor
         let palette = PCodeSyntaxPalette.make(background: bgNSColor, foreground: foregroundColor)
-        let lineHighlight = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.05 : 0.04)
-        let selectionColor = NSColor.selectedTextBackgroundColor.withAlphaComponent(isDark ? 0.45 : 0.35)
-        let invisiblesColor = foregroundColor.withAlphaComponent(0.28)
+        let lineHighlight = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.035 : 0.03)
+        let selectionColor = NSColor.selectedTextBackgroundColor.withAlphaComponent(isDark ? 0.42 : 0.32)
+        let invisiblesColor = foregroundColor.withAlphaComponent(0.24)
 
         let theme = EditorTheme(
             text: .init(color: palette.plain),
@@ -366,7 +380,7 @@ struct PCodeSourceViewer: View {
             theme: theme,
             useThemeBackground: true,
             font: codeFont,
-            lineHeightMultiple: 1.32,
+            lineHeightMultiple: 1.38,
             wrapLines: store.wrapSourceLines,
             tabWidth: 4,
             bracketPairEmphasis: .flash
@@ -376,7 +390,7 @@ struct PCodeSourceViewer: View {
             showGutter: true,
             showMinimap: state.isExpanded,
             showReformattingGuide: false,
-            showFoldingRibbon: true,
+            showFoldingRibbon: false,
             codeSuggestionTriggerCharacters: store.lsp.completionTriggerCharacters(forPath: path)
         )
 
@@ -467,10 +481,14 @@ private struct PCodeSourceTab: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
+        let icon = PCodeInspectorFiles.fileIcon(forFilename: buffer.basename)
         HStack(spacing: 4) {
+            Image(systemName: icon.systemImage)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(icon.tint ?? Color.secondary.opacity(0.75))
             Text(buffer.basename)
                 .font(.system(size: 11, weight: isSelected ? .medium : .regular))
-                .foregroundStyle(isSelected ? .primary : .secondary)
+                .foregroundStyle(isSelected ? Color.primary.opacity(0.92) : Color.secondary.opacity(0.8))
                 .lineLimit(1)
 
             // The close button takes the unsaved dot's place on hover, as editor tabs do.
@@ -494,12 +512,12 @@ private struct PCodeSourceTab: View {
             }
             .frame(width: 14, height: 14)
         }
-        .padding(.leading, 8)
+        .padding(.leading, 7)
         .padding(.trailing, 4)
-        .frame(height: 20)
+        .frame(height: 19)
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color.primary.opacity(isSelected ? (isDark ? 0.12 : 0.08) : (hovered ? 0.05 : 0)))
+                .fill(Color.primary.opacity(isSelected ? (isDark ? 0.09 : 0.07) : (hovered ? 0.045 : 0)))
         )
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
@@ -1575,10 +1593,31 @@ private final class PCodeSourceEditorJumpCoordinator: TextViewCoordinator {
 /// `scrollView` only exists after `loadView`, which is why this waits for `viewDidAppear`.
 @MainActor
 private final class PCodeSourceEditorClipCoordinator: TextViewCoordinator {
-    func prepareCoordinator(controller: TextViewController) {}
+    var backgroundColor: NSColor? {
+        didSet {
+            if let scrollView = controller?.scrollView, let backgroundColor {
+                scrollView.drawsBackground = true
+                scrollView.backgroundColor = backgroundColor
+            }
+        }
+    }
+    private weak var controller: TextViewController?
+
+    func prepareCoordinator(controller: TextViewController) {
+        self.controller = controller
+    }
 
     func controllerDidAppear(controller: TextViewController) {
+        self.controller = controller
         controller.scrollView?.clipsToBounds = true
+        if let backgroundColor {
+            controller.scrollView?.drawsBackground = true
+            controller.scrollView?.backgroundColor = backgroundColor
+        }
+    }
+
+    func destroy() {
+        controller = nil
     }
 }
 

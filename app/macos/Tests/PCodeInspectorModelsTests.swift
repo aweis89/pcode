@@ -799,4 +799,64 @@ struct PCodeInspectorModelsTests {
         #expect(!uncommitted.lacksBaseBranch)
         #expect(uncommitted.effectiveUncommittedOnly)
     }
+
+    @Test func sourceModeAutoHidesFileListWhenViewingAFile() {
+        typealias Files = PCodeInspectorFiles
+        // Diff mode honors the general showFileList preference.
+        #expect(Files.showsListColumn(
+            tabWidth: 640, showFileList: true, viewerMode: .diff, hasOpenFile: true, showFileListInSource: false
+        ))
+        #expect(!Files.showsListColumn(
+            tabWidth: 640, showFileList: false, viewerMode: .diff, hasOpenFile: true, showFileListInSource: true
+        ))
+
+        // Source mode with an open file auto-hides the permanent list column by default,
+        // and pops it back open when showFileListInSource is toggled on.
+        #expect(!Files.showsListColumn(
+            tabWidth: 640, showFileList: true, viewerMode: .source, hasOpenFile: true, showFileListInSource: false
+        ))
+        #expect(Files.showsListColumn(
+            tabWidth: 640, showFileList: true, viewerMode: .source, hasOpenFile: true, showFileListInSource: true
+        ))
+
+        // Source mode with no file open yet still honors showFileList so the user can pick one.
+        #expect(Files.showsListColumn(
+            tabWidth: 640, showFileList: true, viewerMode: .source, hasOpenFile: false, showFileListInSource: false
+        ))
+
+        // Narrow widths always collapse the column regardless of mode or toggle.
+        #expect(!Files.showsListColumn(
+            tabWidth: 380, showFileList: true, viewerMode: .source, hasOpenFile: true, showFileListInSource: true
+        ))
+    }
+
+    @Test func pathBreadcrumbSplitsWorkspaceAndDirectoriesCleanly() {
+        typealias Files = PCodeInspectorFiles
+        let nested = Files.pathBreadcrumb(
+            forDisplayPath: "app/macos/PCode/PCodeSidebarGrouping.swift",
+            workspaceName: "pcode"
+        )
+        #expect(nested == Files.PathBreadcrumb(
+            directories: ["pcode", "app", "macos", "PCode"],
+            filename: "PCodeSidebarGrouping.swift"
+        ))
+
+        let topLevel = Files.pathBreadcrumb(forDisplayPath: "README.md", workspaceName: "pcode")
+        #expect(topLevel == Files.PathBreadcrumb(directories: ["pcode"], filename: "README.md"))
+
+        let dotRelative = Files.pathBreadcrumb(forDisplayPath: "./src/main.py", workspaceName: "pcode")
+        #expect(dotRelative == Files.PathBreadcrumb(directories: ["pcode", "src"], filename: "main.py"))
+
+        let absolute = Files.pathBreadcrumb(forDisplayPath: "/tmp/scratch/foo.swift", workspaceName: "pcode")
+        #expect(absolute == Files.PathBreadcrumb(directories: ["tmp", "scratch"], filename: "foo.swift"))
+
+        let empty = Files.pathBreadcrumb(forDisplayPath: "", workspaceName: "pcode")
+        #expect(empty == Files.PathBreadcrumb(directories: [], filename: ""))
+    }
+
+    @Test func openTabsStripHidesForSingleOpenFile() {
+        #expect(!PCodeSourceViewer.showsOpenTabsStrip(openBufferCount: 0))
+        #expect(!PCodeSourceViewer.showsOpenTabsStrip(openBufferCount: 1))
+        #expect(PCodeSourceViewer.showsOpenTabsStrip(openBufferCount: 2))
+    }
 }

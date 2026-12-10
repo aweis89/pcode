@@ -84,6 +84,76 @@ enum PCodeInspectorFiles {
         showFileList && !collapsesList(tabWidth: tabWidth)
     }
 
+    /// Whether the list is drawn as a column beside the viewer, auto-collapsing in Source
+    /// mode when a file is open unless the user explicitly popped it open (`showFileListInSource`).
+    static func showsListColumn(
+        tabWidth: CGFloat,
+        showFileList: Bool,
+        viewerMode: PCodeFileViewerMode,
+        hasOpenFile: Bool,
+        showFileListInSource: Bool
+    ) -> Bool {
+        guard !collapsesList(tabWidth: tabWidth) else { return false }
+        if viewerMode == .source && hasOpenFile {
+            return showFileListInSource
+        }
+        return showFileList
+    }
+
+    /// Structured breadcrumb components (`project > dir > file.swift`) for a file's display path.
+    struct PathBreadcrumb: Equatable, Sendable {
+        let directories: [String]
+        let filename: String
+    }
+
+    /// Splits a file's display path into breadcrumb directory segments and filename,
+    /// prefixing the workspace folder name for relative paths (matching Antigravity's
+    /// `project > dir > file.swift` breadcrumb).
+    static func pathBreadcrumb(forDisplayPath path: String, workspaceName: String? = nil) -> PathBreadcrumb {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return PathBreadcrumb(directories: [], filename: "")
+        }
+        let isAbsolute = trimmed.hasPrefix("/") || trimmed.hasPrefix("~")
+        let normalized = trimmed.hasPrefix("./") ? String(trimmed.dropFirst(2)) : trimmed
+        let rawParts = normalized.split(separator: "/").map(String.init).filter { !$0.isEmpty && $0 != "." }
+        guard let filename = rawParts.last else {
+            return PathBreadcrumb(directories: [], filename: trimmed)
+        }
+        var directories = Array(rawParts.dropLast())
+        if !isAbsolute, let workspaceName, !workspaceName.isEmpty, directories.first != workspaceName {
+            directories.insert(workspaceName, at: 0)
+        }
+        return PathBreadcrumb(directories: directories, filename: filename)
+    }
+
+    /// Subtle SF Symbol and accent tint for a filename in breadcrumbs and editor tabs.
+    static func fileIcon(forFilename filename: String) -> (systemImage: String, tint: Color?) {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        switch ext {
+        case "swift":
+            return ("swift", Color.orange.opacity(0.85))
+        case "py", "pyi":
+            return ("chevron.left.forwardslash.chevron.right", Color.blue.opacity(0.80))
+        case "ts", "tsx", "mts", "cts":
+            return ("chevron.left.forwardslash.chevron.right", Color.cyan.opacity(0.80))
+        case "js", "jsx", "mjs", "cjs":
+            return ("chevron.left.forwardslash.chevron.right", Color.yellow.opacity(0.80))
+        case "rs":
+            return ("gearshape", Color.orange.opacity(0.75))
+        case "go":
+            return ("chevron.left.forwardslash.chevron.right", Color.teal.opacity(0.80))
+        case "md", "markdown":
+            return ("doc.richtext", Color.secondary)
+        case "json", "jsonc", "yaml", "yml", "toml":
+            return ("curlybraces", Color.secondary)
+        case "sh", "bash", "zsh":
+            return ("terminal", Color.green.opacity(0.75))
+        default:
+            return ("doc.text", nil)
+        }
+    }
+
     // MARK: Changed list
 
     /// `diffs` as list rows, most recently modified first. A file that appears more than
@@ -288,22 +358,22 @@ struct PCodeInspectorSegments<Value: Hashable>: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text(segment.title)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
                         if let badge = segment.badge {
                             Text(badge)
-                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
                                 .foregroundStyle(selected ? .secondary : .tertiary)
                         }
                     }
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(selected ? .primary : .secondary)
+                    .foregroundStyle(selected ? Color.primary : Color.secondary.opacity(0.85))
                     .opacity(segment.isEnabled ? 1 : 0.4)
-                    .padding(.horizontal, 8)
-                    .frame(height: 20)
+                    .padding(.horizontal, 7.5)
+                    .frame(height: 19)
                     .background(
                         RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .fill(selected ? Color.primary.opacity(isDark ? 0.16 : 0.0) : .clear)
+                            .fill(selected ? Color.primary.opacity(isDark ? 0.13 : 0.0) : .clear)
                             .background(
                                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
                                     .fill(selected && !isDark ? Color.white : .clear)
@@ -322,7 +392,7 @@ struct PCodeInspectorSegments<Value: Hashable>: View {
         .padding(2)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(isDark ? 0.07 : 0.06))
+                .fill(Color.primary.opacity(isDark ? 0.055 : 0.055))
         )
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityElement(children: .contain)
@@ -345,15 +415,15 @@ struct PCodeInspectorIconButton: View {
         let isDark = colorScheme == .dark
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary.opacity(hovered ? 1.0 : 0.78))
                 .frame(width: 24, height: 22)
                 .background(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(
                             isOn
-                                ? Color.accentColor.opacity(isDark ? 0.22 : 0.13)
-                                : Color.primary.opacity(hovered ? (isDark ? 0.09 : 0.06) : 0)
+                                ? Color.accentColor.opacity(isDark ? 0.18 : 0.12)
+                                : Color.primary.opacity(hovered ? (isDark ? 0.08 : 0.06) : 0)
                         )
                 )
                 .contentShape(Rectangle())

@@ -937,6 +937,10 @@ final class PCodeInspectorState: ObservableObject {
             UserDefaults.standard.set(showFileList, forKey: Self.showFileListKey)
         }
     }
+    /// Whether the file list column is shown beside the source editor when a file is open.
+    /// Defaults to `false` so Source mode gets full horizontal breathing room; users can
+    /// pop the file list back open with the sidebar toggle button.
+    @Published var showFileListInSource: Bool = false
     @Published var isFileListDropdownPresented: Bool = false
     @Published var diffScope: PCodeDiffScope = .session
     /// Under `.branch`, list only uncommitted changes (the working tree against `HEAD`).
