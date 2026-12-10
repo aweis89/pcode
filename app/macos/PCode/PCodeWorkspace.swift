@@ -2052,6 +2052,13 @@ struct PCodeProjectGroup: Identifiable {
         recentSessions.filter { !starredSessionIDs.contains($0.id) }
     }
 
+    /// Whether hiding would actually drop the folder from the sidebar: live and starred
+    /// sessions keep a folder listed regardless. Opening or creating a session in a
+    /// hidden folder un-hides it.
+    var canHide: Bool {
+        openRows.isEmpty && hostedSessions.isEmpty && starredRecentSessions.isEmpty
+    }
+
     private func resolvedActivity(for row: PCodeSidebarRow) -> PCodeSessionPane.Activity {
         if let resolved = rowActivities[row.key] { return resolved }
         switch row {
@@ -9599,10 +9606,9 @@ private struct PCodeSidebarView: View {
         Divider()
         Button("Reveal in Finder") { PCodeWorkspace.reveal(group.path) }
         Button("Copy Path") { PCodeWorkspace.copy(group.path) }
-        // Starred sessions keep a folder listed, so removing it would do nothing.
-        if group.openRows.isEmpty && group.hostedSessions.isEmpty && group.starredRecentSessions.isEmpty {
+        if group.canHide {
             Divider()
-            Button("Remove from Sidebar") { workspace.removeFolder(group.path) }
+            Button("Hide Folder") { workspace.removeFolder(group.path) }
         }
     }
 
@@ -10061,6 +10067,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 onNewSession: { workspace.newSession(directory: group.path) },
                 onNewSchedule: { workspace.presentNewSchedule(projectPath: group.path) },
                 onSearch: { workspace.beginSessionSearch(projectPath: group.path) },
+                onHide: group.canHide ? { workspace.removeFolder(group.path) } : nil,
                 folderMenu: folderMenu
             )
             .padding(.horizontal, 4)
@@ -11011,6 +11018,8 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
     let onNewSession: () -> Void
     let onNewSchedule: () -> Void
     let onSearch: () -> Void
+    /// Nil when hiding would do nothing (the folder has live or starred sessions).
+    let onHide: (() -> Void)?
     @ViewBuilder var folderMenu: () -> FolderMenu
     @State private var hovering = false
     /// Kept mounted until both the pointer leaves and any open … menu closes, so
@@ -11131,6 +11140,9 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
             .accessibilityAction(named: Text("Open Conductor for \(group.name)"), onOpenConductor)
             .accessibilityAction(named: Text("New session in \(group.name)"), onNewSession)
             .accessibilityAction(named: Text("New schedule in \(group.name)"), onNewSchedule)
+            .accessibilityActions {
+                if let onHide { Button("Hide \(group.name)", action: onHide) }
+            }
 
             HStack(spacing: 5) {
                 if group.hasRunning || group.hasWaiting || group.hasFailed {
@@ -11179,6 +11191,11 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
                         PCodeConductor.systemImage, size: 10.5,
                         help: "Open Conductor for \(group.name)", action: onOpenConductor)
                     hoverButton("plus", size: 11, help: "New session in \(group.name)", action: onNewSession)
+                    if let onHide {
+                        hoverButton(
+                            "eye.slash", size: 10,
+                            help: "Hide \(group.name) until you open a session in it", action: onHide)
+                    }
                     hoverMenuButton
                 }
                 .background(

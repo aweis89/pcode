@@ -528,6 +528,18 @@ struct PCodeSidebarTests {
         // Shown only for its starred session: no others, so nothing to count.
         #expect(groups[1].recentSessions.map(\.id) == ["a3"])
         #expect(groups[1].remainingRecentCount == 0)
+        // Neither can be hidden further: a live host or a starred session keeps each listed.
+        #expect(groups.map(\.canHide) == [false, false])
+    }
+
+    @Test func folderWithOnlyUnstarredRecentsCanHide() throws {
+        let proj = PCodeWorkspace.normalizePath("/tmp/hideable")
+        let info = try makeInfo("r1", workspace: proj, updated: "2026-11-26T09:00:00+00:00")
+        let group = PCodeProjectGroup(path: proj, openPanes: [], hostedSessions: [], recentSessions: [info])
+        #expect(group.canHide)
+        let starred = PCodeProjectGroup(
+            path: proj, openPanes: [], hostedSessions: [], recentSessions: [info], starredSessionIDs: ["r1"])
+        #expect(!starred.canHide)
     }
 
     @Test func hostedSessionsSurfaceActivityAndUnseenInProjectGroup() throws {
