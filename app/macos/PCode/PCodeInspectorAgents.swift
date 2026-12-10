@@ -2019,7 +2019,8 @@ extension PCodeInspectorActivityView {
             weight: base.weight,
             codeFamilyAvailable: base.codeFamilyAvailable,
             proseFamily: base.proseFamily,
-            codeFamily: base.codeFamily
+            codeFamily: base.codeFamily,
+            proseWidth: base.proseWidth
         )
     }
 

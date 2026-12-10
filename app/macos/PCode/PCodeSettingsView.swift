@@ -85,6 +85,9 @@ struct PCodeSettingsView: View {
 
     @State private var monoFamilies: [String] = []
     @State private var allFamilies: [String] = []
+    /// Prose Width while its slider is dragged. Each change re-lays out every transcript,
+    /// so the drag applies once, on release.
+    @State private var proseWidthDraft: Double?
 
     /// Installed families plus the explicit system-font (SF Pro) choice, since the
     /// default (`nil`) prose family is Avenir.
@@ -211,13 +214,21 @@ struct PCodeSettingsView: View {
                 settingRow("Prose Width") {
                     HStack(spacing: 10) {
                         Slider(
-                            value: $typography.proseWidth,
+                            value: proseWidthBinding,
                             in: PCodeTypography.minProseWidth...PCodeTypography.maxProseWidth,
-                            step: 2
+                            step: 2,
+                            onEditingChanged: { editing in
+                                if editing {
+                                    proseWidthDraft = typography.proseWidth
+                                } else if let draft = proseWidthDraft {
+                                    proseWidthDraft = nil
+                                    typography.proseWidth = draft
+                                }
+                            }
                         )
                         .frame(maxWidth: 180)
 
-                        Text("\(Int(typography.proseWidth.rounded())) ch")
+                        Text("\(Int(proseWidthBinding.wrappedValue.rounded())) ch")
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .frame(width: 42, alignment: .trailing)
@@ -507,6 +518,19 @@ struct PCodeSettingsView: View {
         case .full:
             return "Models can also type, click and choose menu items in this app. For debugging Pcode."
         }
+    }
+
+    /// Writes to the draft mid-drag, and straight through otherwise (keyboard, VoiceOver).
+    private var proseWidthBinding: Binding<Double> {
+        Binding(
+            get: { proseWidthDraft ?? typography.proseWidth },
+            set: { value in
+                if proseWidthDraft != nil {
+                    proseWidthDraft = value
+                } else {
+                    typography.proseWidth = value
+                }
+            })
     }
 
     private var isAtDefaults: Bool {

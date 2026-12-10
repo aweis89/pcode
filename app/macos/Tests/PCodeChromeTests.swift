@@ -46,12 +46,19 @@ struct PCodeChromeTests {
     }
 
     @Test @MainActor func composerCardGrowsWithAWidenedProseColumn() {
-        func snap(_ proseWidth: Double) -> PCodeTypographySnapshot {
+        func snap(_ proseWidth: Double, size: Double = 15, style: PCodeTypography.Style = .sansAndMono)
+            -> PCodeTypographySnapshot
+        {
             PCodeTypographySnapshot(
-                style: .sansAndMono, size: 15, weight: .medium, codeFamilyAvailable: false, proseWidth: proseWidth)
+                style: style, size: size, weight: .medium, codeFamilyAvailable: false, proseWidth: proseWidth)
         }
+        let stock = PCodeNativeSessionPaneContent.maxCardWidth
         // Default and narrower columns keep the stock card; a wider one pulls it along.
-        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(80)) == PCodeNativeSessionPaneContent.maxCardWidth)
+        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(80)) == stock)
+        // A column grown only by font size or Mono style, at the default width, does not.
+        let defaultWidth = PCodeTypography.defaultProseWidth
+        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(defaultWidth, size: 22)) == stock)
+        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(defaultWidth, style: .mono)) == stock)
         let wide = snap(PCodeTypography.maxProseWidth)
         #expect(PCodeNativeSessionPaneContent.cardWidth(for: wide)
             == PCodeTranscriptDocumentView.readingMeasures(for: wide).prose + 28)

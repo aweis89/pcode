@@ -629,8 +629,10 @@ struct PCodeNativeSessionPaneContent: View {
 
     /// `maxCardWidth`, widened to keep the card as wide as a prose column the user widened
     /// past it (Settings > Prose Width), so replies still sit square under the composer.
+    /// Only that setting widens it: a column grown by font size or Mono style keeps the stock card.
     static func cardWidth(for typography: PCodeTypographySnapshot) -> CGFloat {
-        max(maxCardWidth, PCodeTranscriptDocumentView.readingMeasures(for: typography).prose + 28)
+        guard typography.proseWidth > PCodeTypography.defaultProseWidth else { return maxCardWidth }
+        return max(maxCardWidth, PCodeTranscriptDocumentView.readingMeasures(for: typography).prose + 28)
     }
     static let horizontalPadding: CGFloat = 16
     static let cornerRadius: CGFloat = 15
