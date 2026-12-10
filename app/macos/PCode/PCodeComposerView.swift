@@ -458,7 +458,7 @@ final class PCodeComposerEditorView: NSScrollView {
     private var lastAccent: NSColor?
 
     static let horizontalInset: CGFloat = 9
-    static let verticalInset: CGFloat = 10
+    static let verticalInset: CGFloat = 12
 
     init() {
         textView = PCodeComposerTextView(usingTextLayoutManager: true)
@@ -627,12 +627,12 @@ struct PCodeNativeSessionPaneContent: View {
     /// prose column, which sits inside it at its narrower reading measure.
     static let maxCardWidth: CGFloat = PCodeTranscriptDocumentView.maxContentWidth + 28
     static let horizontalPadding: CGFloat = 16
-    private static let cornerRadius: CGFloat = 14
-    private static let toolbarHeight: CGFloat = 34
+    static let cornerRadius: CGFloat = 15
+    private static let toolbarHeight: CGFloat = 38
     /// Gap between the strip and the card in the tray's `VStack`.
     private static let stripCardSpacing: CGFloat = 6
-    /// Room above the strip's pills inside its shelf, so they don't touch its rounded top.
-    private static let stripShelfTopPadding: CGFloat = 3
+    /// Room above the strip's pills so they breathe cleanly above the card.
+    private static let stripShelfTopPadding: CGFloat = 2
 
     private var baseBackgroundNSColor: NSColor {
         surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
@@ -655,37 +655,9 @@ struct PCodeNativeSessionPaneContent: View {
     private var cardSurfaceColor: Color {
         let base = baseBackgroundNSColor
         let lifted = theme.isDark
-            ? base.blended(withFraction: 0.075, of: .white)
+            ? base.blended(withFraction: 0.065, of: .white)
             : base.blended(withFraction: 0.035, of: theme.foreground)
         return Color(nsColor: lifted ?? theme.promptBackground)
-    }
-
-    /// The status strip's shelf: a shade between the pane and the card, so the strip reads as
-    /// part of the composer rather than floating over the transcript's last lines.
-    private var stripShelfColor: Color {
-        let base = baseBackgroundNSColor
-        let lifted = theme.isDark
-            ? base.blended(withFraction: 0.04, of: .white)
-            // Light needs a bigger step for the same perceived contrast; this lands a touch
-            // darker than the card (0.035), so the card reads as sitting on the shelf.
-            : base.blended(withFraction: 0.06, of: theme.foreground)
-        return Color(nsColor: lifted ?? theme.promptBackground)
-    }
-
-    /// Backing behind the status strip, card width, rounded on top. It runs down behind the
-    /// card's top edge (the card draws above it) so the two read as one unit; it has no stroke
-    /// of its own, so the card's border is the only outline. Always laid out, faded when there
-    /// is nothing to show, so the tray never changes height.
-    private func stripShelf(showing: Bool) -> some View {
-        UnevenRoundedRectangle(
-            topLeadingRadius: Self.cornerRadius,
-            topTrailingRadius: Self.cornerRadius,
-            style: .continuous)
-            .fill(stripShelfColor)
-            .frame(height: Self.stripShelfTopPadding + PCodeDock.statusStripHeight
-                + Self.stripCardSpacing + Self.cornerRadius)
-            .opacity(showing ? 1 : 0)
-            .allowsHitTesting(false)
     }
 
     private var draftMode: PCodeComposerDraftMode { session.draftMode }
@@ -700,9 +672,9 @@ struct PCodeNativeSessionPaneContent: View {
             return Color(nsColor: theme.accent).opacity(theme.isDark ? 0.48 : 0.42)
         case .normal:
             if isFocused {
-                return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.24 : 0.22)
+                return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.20 : 0.20)
             }
-            return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.11 : 0.12)
+            return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.10 : 0.11)
         }
     }
 
@@ -867,11 +839,8 @@ struct PCodeNativeSessionPaneContent: View {
                             pane.commandsStore.clearPostTurnFailedJobs()
                             pane.inspectorState.openCommand(callID: targetID)
                         } : nil)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 8)
                         .padding(.top, Self.stripShelfTopPadding)
-                        .background(alignment: .top) {
-                            stripShelf(showing: showsActivityStrip || interactive)
-                        }
                         // The thinking toggle is always there when interactive.
                         .accessibilityHidden(!showsActivityStrip && !interactive)
                         .zIndex(1)
@@ -1099,10 +1068,10 @@ struct PCodeNativeSessionPaneContent: View {
                             .lineLimit(1)
                     }
                     .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary.opacity(0.85))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3.5)
-                    .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                    .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.035)))
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1257,8 +1226,8 @@ struct PCodeNativeSessionPaneContent: View {
             actionButton
                 .layoutPriority(1)
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 7)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
         .frame(height: Self.toolbarHeight)
         .onChange(of: activeEffort) {
             if PCodeSessionMetadataDisplay.normalizedEffort($0) == nil {
@@ -1331,16 +1300,16 @@ struct PCodeNativeSessionPaneContent: View {
                 .font(.system(size: 10.5, weight: .medium))
                 .lineLimit(1)
         }
-        .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary)
+        .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary.opacity(0.82))
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 7)
         .padding(.vertical, 3.5)
         .background(
             Capsule(style: .continuous)
-                .fill(pillTint.opacity(isExplicit ? 0.12 : 0.055)))
+                .fill(pillTint.opacity(isExplicit ? 0.12 : 0.035)))
         .overlay(
             Capsule(style: .continuous)
-                .stroke(pillTint.opacity(isExplicit ? 0.25 : 0.08), lineWidth: 0.5))
+                .stroke(pillTint.opacity(isExplicit ? 0.25 : 0), lineWidth: 0.5))
         .contentShape(Capsule())
 
         if interactive {
@@ -1379,16 +1348,16 @@ struct PCodeNativeSessionPaneContent: View {
                 .font(.system(size: 10.5, weight: .medium))
                 .lineLimit(1)
         }
-        .foregroundStyle(sandbox.enabled ? pillTint.opacity(0.92) : .secondary)
+        .foregroundStyle(sandbox.enabled ? pillTint.opacity(0.92) : .secondary.opacity(0.85))
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(
             Capsule(style: .continuous)
-                .fill(pillTint.opacity(sandbox.enabled ? 0.13 : 0.055)))
+                .fill(pillTint.opacity(sandbox.enabled ? 0.13 : 0.035)))
         .overlay(
             Capsule(style: .continuous)
-                .stroke(pillTint.opacity(sandbox.enabled ? 0.28 : 0.08), lineWidth: 0.5))
+                .stroke(pillTint.opacity(sandbox.enabled ? 0.28 : 0), lineWidth: 0.5))
         .contentShape(Capsule())
 
         if interactive {
@@ -1454,17 +1423,17 @@ struct PCodeNativeSessionPaneContent: View {
             : (status.sendModeOnce ? Color(nsColor: theme.accent) : .primary)
         let pill = Text(labelText)
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(isInterrupt || status.sendModeOnce ? pillTint.opacity(0.92) : .secondary)
+            .foregroundStyle(isInterrupt || status.sendModeOnce ? pillTint.opacity(0.92) : .secondary.opacity(0.78))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 7)
             .padding(.vertical, 3.5)
             .background(
                 Capsule(style: .continuous)
-                    .fill(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.13 : 0.055)))
+                    .fill(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.13 : 0.03)))
             .overlay(
                 Capsule(style: .continuous)
-                    .stroke(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.28 : 0.08), lineWidth: 0.5))
+                    .stroke(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.28 : 0), lineWidth: 0.5))
             .contentShape(Capsule())
 
         if interactive {
@@ -1849,8 +1818,8 @@ struct PCodeStripIdleLabel: View {
                         .foregroundStyle(Self.tint(outcome))
                 }
                 Text(name.isEmpty ? (outcome?.label ?? "") : name)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.78))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -1963,12 +1932,12 @@ private struct PCodeThinkingToggle: View {
                     .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(.secondary.opacity(shown ? 1 : 0.7))
+            .foregroundStyle(.secondary.opacity(shown ? 0.85 : 0.62))
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(hovered ? 0.10 : (shown ? 0.06 : 0.03))))
+                    .fill(Color.primary.opacity(hovered ? 0.08 : 0)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -2002,10 +1971,7 @@ private struct PCodeMCPStripPill: View {
         if let accentTint {
             return accentTint.opacity(hovered ? 0.18 : 0.12)
         }
-        if mcp.tone == .inactive {
-            return Color.primary.opacity(hovered ? 0.09 : 0.045)
-        }
-        return Color.primary.opacity(hovered ? 0.10 : 0.06)
+        return Color.primary.opacity(hovered ? 0.08 : 0)
     }
 
     private var textColor: Color {
@@ -2905,9 +2871,9 @@ struct PCodeClosedSessionComposerTray: View {
     let onToggleThinking: () -> Void
     let onWake: (PCodePeekWakeAction) -> Void
 
-    private static let cornerRadius: CGFloat = 14
-    private static let toolbarHeight: CGFloat = 34
-    private static let editorHeight: CGFloat = 40
+    private static let cornerRadius: CGFloat = PCodeNativeSessionPaneContent.cornerRadius
+    private static let toolbarHeight: CGFloat = 38
+    private static let editorHeight: CGFloat = 44
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
@@ -2922,13 +2888,13 @@ struct PCodeClosedSessionComposerTray: View {
     private var cardSurfaceColor: Color {
         let base = NSColor(ghostty.config.backgroundColor)
         let lifted = theme.isDark
-            ? base.blended(withFraction: 0.075, of: .white)
+            ? base.blended(withFraction: 0.065, of: .white)
             : base.blended(withFraction: 0.035, of: theme.foreground)
         return Color(nsColor: lifted ?? theme.promptBackground)
     }
 
     private var cardBorderColor: Color {
-        ghostty.config.foregroundColor.opacity(theme.isDark ? 0.11 : 0.12)
+        ghostty.config.foregroundColor.opacity(theme.isDark ? 0.10 : 0.11)
     }
 
     var body: some View {
@@ -3003,10 +2969,10 @@ struct PCodeClosedSessionComposerTray: View {
                                 .lineLimit(1)
                         }
                         .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.secondary.opacity(0.85))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3.5)
-                        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.035)))
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -3097,16 +3063,16 @@ struct PCodeClosedSessionComposerTray: View {
                                     .font(.system(size: 10.5, weight: .medium))
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary)
+                            .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary.opacity(0.82))
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3.5)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(pillTint.opacity(isExplicit ? 0.12 : 0.055)))
+                                    .fill(pillTint.opacity(isExplicit ? 0.12 : 0.035)))
                             .overlay(
                                 Capsule(style: .continuous)
-                                    .stroke(pillTint.opacity(isExplicit ? 0.25 : 0.08), lineWidth: 0.5))
+                                    .stroke(pillTint.opacity(isExplicit ? 0.25 : 0), lineWidth: 0.5))
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -3131,16 +3097,16 @@ struct PCodeClosedSessionComposerTray: View {
                                 .font(.system(size: 10.5, weight: .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(enabled ? tint.opacity(0.92) : .secondary)
+                        .foregroundStyle(enabled ? tint.opacity(0.92) : .secondary.opacity(0.85))
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
                         .background(
                             Capsule(style: .continuous)
-                                .fill(tint.opacity(enabled ? 0.13 : 0.055)))
+                                .fill(tint.opacity(enabled ? 0.13 : 0.035)))
                         .overlay(
                             Capsule(style: .continuous)
-                                .stroke(tint.opacity(enabled ? 0.28 : 0.08), lineWidth: 0.5))
+                                .stroke(tint.opacity(enabled ? 0.28 : 0), lineWidth: 0.5))
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -3151,17 +3117,17 @@ struct PCodeClosedSessionComposerTray: View {
                         let tint: Color = isInterrupt ? .orange : .primary
                         Text(seed.sendMode)
                             .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(isInterrupt ? tint.opacity(0.92) : .secondary)
+                            .foregroundStyle(isInterrupt ? tint.opacity(0.92) : .secondary.opacity(0.78))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 3.5)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(tint.opacity(isInterrupt ? 0.13 : 0.055)))
+                                    .fill(tint.opacity(isInterrupt ? 0.13 : 0.03)))
                             .overlay(
                                 Capsule(style: .continuous)
-                                    .stroke(tint.opacity(isInterrupt ? 0.28 : 0.08), lineWidth: 0.5))
+                                    .stroke(tint.opacity(isInterrupt ? 0.28 : 0), lineWidth: 0.5))
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -3174,8 +3140,8 @@ struct PCodeClosedSessionComposerTray: View {
                         .background(Circle().fill(Color.primary.opacity(0.07)))
                         .layoutPriority(1)
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 7)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
                 .frame(height: Self.toolbarHeight)
             }
             .background(

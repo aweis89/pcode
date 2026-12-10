@@ -62,16 +62,85 @@ struct PCodeTitleBarUsageEntry: Identifiable, Equatable {
     var id: String { provider }
 }
 
-/// Clickable titlebar pill showing the active provider (with window labels) plus any
-/// other recently-used providers in compact percentage form. Adapts gracefully when
-/// the window narrows via `ViewThatFits`, and toggles the Plan Usage card below it.
+/// How `PCodeTitleBarUsageButton` renders in the window title bar.
+/// Defaults to `.compact` so the title bar stays calm, while preserving an option to
+/// expand the multi-provider meter inline.
+enum PCodeTitleBarUsageDisplayMode: String, CaseIterable, Equatable {
+    case compact = "compact"
+    case inline = "inline"
+
+    static let storageKey = "pcode.titleBarUsageDisplayMode"
+
+    static func resolve(_ rawValue: String?) -> PCodeTitleBarUsageDisplayMode {
+        guard let rawValue, let mode = PCodeTitleBarUsageDisplayMode(rawValue: rawValue) else {
+            return .compact
+        }
+        return mode
+    }
+}
+
+/// Compact single-pill summary derived from the active/recent provider entries.
+struct PCodeTitleBarCompactSummary: Equatable {
+    let providerShortName: String
+    let valueText: String
+    let pace: PCodeUsagePace
+    let isStale: Bool
+
+    private static func severity(of pace: PCodeUsagePace) -> Int {
+        switch pace {
+        case .onTrack: return 0
+        case .over: return 1
+        case .wellOver: return 2
+        }
+    }
+
+    static func make(entries: [PCodeTitleBarUsageEntry], now: Date) -> PCodeTitleBarCompactSummary? {
+        guard let primary = entries.first(where: \.isActive) ?? entries.first,
+              let firstWindow = primary.windows.first
+        else { return nil }
+
+        // Surface the most urgent window on the active provider (falling back to the first).
+        var chosen = firstWindow
+        var chosenPace = PCodeUsageStyle.pace(for: firstWindow, now: now)
+        for window in primary.windows.dropFirst() {
+            let pace = PCodeUsageStyle.pace(for: window, now: now)
+            if severity(of: pace) > severity(of: chosenPace) {
+                chosen = window
+                chosenPace = pace
+            }
+        }
+        return PCodeTitleBarCompactSummary(
+            providerShortName: primary.shortName,
+            valueText: chosen.titleBarValue(verbose: true),
+            pace: chosenPace,
+            isStale: primary.isStale
+        )
+    }
+
+    var accentColor: Color {
+        switch pace {
+        case .wellOver: return .red.opacity(0.9)
+        case .over: return .orange.opacity(0.9)
+        case .onTrack: return .secondary
+        }
+    }
+}
+
+/// Clickable titlebar pill showing a single compact usage indicator by default (opening
+/// the Plan Usage card on click), with an option to expand the multi-provider meter inline.
 struct PCodeTitleBarUsageButton: View {
     @ObservedObject var usageStore: PCodeUsageStore
     let activeModel: String
     let clock: Date
     @Binding var isPopoverPresented: Bool
 
+    @AppStorage(PCodeTitleBarUsageDisplayMode.storageKey)
+    private var displayModeRaw = PCodeTitleBarUsageDisplayMode.compact.rawValue
     @State private var isHovered = false
+
+    private var displayMode: PCodeTitleBarUsageDisplayMode {
+        PCodeTitleBarUsageDisplayMode.resolve(displayModeRaw)
+    }
 
     private var activeProvider: String? {
         PCodeUsageStore.provider(forModel: activeModel)
@@ -90,6 +159,10 @@ struct PCodeTitleBarUsageButton: View {
         }
     }
 
+    private var compactSummary: PCodeTitleBarCompactSummary? {
+        PCodeTitleBarCompactSummary.make(entries: entries, now: clock)
+    }
+
     var body: some View {
         Button {
             isPopoverPresented.toggle()
@@ -97,11 +170,16 @@ struct PCodeTitleBarUsageButton: View {
             Group {
                 if entries.isEmpty {
                     compactIconLabel
+                } else if displayMode == .compact, let summary = compactSummary {
+                    compactPillLabel(summary)
                 } else {
                     ViewThatFits(in: .horizontal) {
                         multiProviderLabel(entries)
                         if let first = entries.first, entries.count > 1 {
                             singleProviderLabel(first, hiddenCount: entries.count - 1)
+                        }
+                        if let summary = compactSummary {
+                            compactPillLabel(summary)
                         }
                         compactIconLabel
                     }
@@ -114,7 +192,7 @@ struct PCodeTitleBarUsageButton: View {
                     .fill(
                         isPopoverPresented
                             ? Color.accentColor.opacity(isHovered ? 0.18 : 0.14)
-                            : Color.primary.opacity(isHovered ? 0.11 : 0.06)
+                            : Color.primary.opacity(isHovered ? 0.10 : 0.045)
                     )
             )
             .overlay(
@@ -128,8 +206,30 @@ struct PCodeTitleBarUsageButton: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
+        .contextMenu {
+            Button(displayMode == .inline ? "Use Compact Usage Pill" : "Expand Usage Inline in Title Bar") {
+                displayModeRaw = (displayMode == .inline
+                    ? PCodeTitleBarUsageDisplayMode.compact
+                    : PCodeTitleBarUsageDisplayMode.inline).rawValue
+            }
+        }
         .help("Plan usage (⌘⇧U / /usage)")
         .accessibilityLabel("Plan usage")
+    }
+
+    private func compactPillLabel(_ summary: PCodeTitleBarCompactSummary) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "gauge.medium")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(summary.pace == .onTrack ? Color.secondary.opacity(0.8) : summary.accentColor)
+            Text(summary.valueText)
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(summary.accentColor)
+        }
+        .frame(height: 14)
+        .opacity(summary.isStale ? 0.65 : 1.0)
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var compactIconLabel: some View {
@@ -362,7 +462,13 @@ struct PCodeUsagePopoverView: View {
     let dismiss: () -> Void
 
     @State private var clock = Date()
+    @AppStorage(PCodeTitleBarUsageDisplayMode.storageKey)
+    private var titleBarUsageDisplayModeRaw = PCodeTitleBarUsageDisplayMode.compact.rawValue
     private static let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+
+    private var titleBarUsageDisplayMode: PCodeTitleBarUsageDisplayMode {
+        PCodeTitleBarUsageDisplayMode.resolve(titleBarUsageDisplayModeRaw)
+    }
 
     private var isDark: Bool { colorScheme == .dark }
 
@@ -543,6 +649,28 @@ struct PCodeUsagePopoverView: View {
             }
 
             Spacer(minLength: 6)
+
+            Button {
+                titleBarUsageDisplayModeRaw = (titleBarUsageDisplayMode == .inline
+                    ? PCodeTitleBarUsageDisplayMode.compact
+                    : PCodeTitleBarUsageDisplayMode.inline).rawValue
+            } label: {
+                Text(titleBarUsageDisplayMode == .inline ? "Compact bar" : "Expand bar")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary.opacity(0.75))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(0.05))
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(
+                titleBarUsageDisplayMode == .inline
+                    ? "Collapse title bar usage meter into a compact pill"
+                    : "Show multi-provider usage inline in the title bar"
+            )
 
             Text("⌘⇧U")
                 .font(.system(size: 9.5, weight: .regular).monospacedDigit())

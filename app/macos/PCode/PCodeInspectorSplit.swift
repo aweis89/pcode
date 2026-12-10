@@ -560,17 +560,26 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     mainContent()
                         .environment(\.pcodeTranscriptPausePolicy, .coverage(covered: transcriptCovered))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .pcodeInsetPanel(
+                            background: ghostty.config.backgroundColor,
+                            isDark: colorScheme == .dark
+                        )
                         .allowsHitTesting(!isExpanded)
                         .accessibilityHidden(isExpanded)
 
                     if isSplit {
-                        Rectangle()
-                            .fill(
-                                dividerHovered || dragStartFraction != nil
-                                    ? Color.accentColor.opacity(0.6)
-                                    : ghostty.config.splitDividerColor
-                            )
-                            .frame(width: 1)
+                        ZStack {
+                            Color.clear
+                            if dividerHovered || dragStartFraction != nil {
+                                Capsule(style: .continuous)
+                                    .fill(PCodeChromeStyle.activeResizeIndicatorColor())
+                                    .frame(width: 2)
+                                    .padding(.vertical, 12)
+                            }
+                        }
+                        .frame(width: PCodeChromeStyle.panelChannelWidth)
+                        .frame(maxHeight: .infinity)
+                        .allowsHitTesting(false)
 
                         // Reserves the split's space; the panel draws on top of it below.
                         Color.clear
@@ -599,10 +608,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         inspectorPanel(totalWidth: panelWidth, isOverlay: isOverlay)
                             .frame(width: panelWidth)
                             .frame(maxHeight: .infinity)
-                            .background(
-                                Rectangle()
-                                    .fill(inspectorBackground)
-                                    .shadow(color: Color.black.opacity(isOverlay ? 0.28 : 0), radius: 14, x: -4, y: 0)
+                            .pcodeInsetPanel(
+                                background: inspectorBackground,
+                                isDark: colorScheme == .dark,
+                                shadowOpacity: isOverlay ? 0.28 : 0
                             )
                             .transition(
                                 inspectorState.activeTab == .browser
@@ -626,7 +635,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         isOverlay: isOverlay
                     )
                     .frame(width: 11)
-                    .offset(x: -(panelWidth - 5))
+                    .offset(x: -(panelWidth + (isSplit ? PCodeChromeStyle.panelChannelWidth * 0.5 : 0) - 5.5))
                     .zIndex(5)
                 }
 

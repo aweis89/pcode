@@ -8817,17 +8817,24 @@ struct PCodeWorkspaceView: View {
                         ? PCodeSidebarLayout.searchWidth(sidebarWidth, totalWidth: totalWidth)
                         : sidebarWidth
                     let sidebarVisible = !workspace.sidebarAutoHide || workspace.sidebarRevealed
-                    let detailLeadingInset: CGFloat = sidebarVisible ? sidebarWidth + 1 : 0
+                    let detailLeadingInset: CGFloat = sidebarVisible
+                        ? sidebarWidth
+                        : PCodeChromeStyle.panelOuterInset
+                    let frameBackground = PCodeChromeStyle.frameBackground(
+                        for: NSColor(ghostty.config.backgroundColor)
+                    )
                     ZStack(alignment: .leading) {
                         // Snap detailPane straight to its target width/position so transcript
                         // reflow and terminal resize happen once instead of jumping through
                         // intermediate widths while the sidebar animates.
                         detailPane
                             .padding(.leading, detailLeadingInset)
+                            .padding(.trailing, PCodeChromeStyle.panelOuterInset)
+                            .padding(.bottom, PCodeChromeStyle.panelOuterInset)
 
                         ZStack(alignment: .leading) {
                             if sidebarVisible {
-                                HStack(spacing: 0) {
+                                ZStack(alignment: .trailing) {
                                     PCodeSidebarHost(
                                         workspace: workspace,
                                         ghostty: ghostty,
@@ -8836,20 +8843,20 @@ struct PCodeWorkspaceView: View {
                                     )
                                     .frame(width: panelWidth)
 
-                                    Rectangle()
-                                        .fill(
-                                            sidebarHandleHovered || sidebarDragStart != nil
-                                                ? Color.accentColor.opacity(0.6)
-                                                : ghostty.config.splitDividerColor
-                                        )
-                                        .frame(width: 1)
+                                    if sidebarHandleHovered || sidebarDragStart != nil {
+                                        Capsule(style: .continuous)
+                                            .fill(PCodeChromeStyle.activeResizeIndicatorColor())
+                                            .frame(width: 2)
+                                            .padding(.vertical, 12)
+                                            .allowsHitTesting(false)
+                                    }
                                 }
-                                .frame(width: panelWidth + 1, height: geometry.size.height)
+                                .frame(width: panelWidth, height: geometry.size.height)
                                 .transition(reduceMotion ? .opacity : .move(edge: .leading))
                             }
                         }
                         .frame(
-                            width: panelWidth + 1,
+                            width: panelWidth,
                             height: geometry.size.height,
                             alignment: .leading
                         )
@@ -8899,7 +8906,7 @@ struct PCodeWorkspaceView: View {
                             .zIndex(5)
                         }
                     }
-                    .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
+                    .background(frameBackground, ignoresSafeAreaEdges: [])
                 }
 
                 let showingDirectoryOverlay = workspace.showingDirectoryPicker && workspace.selectedPane != nil
@@ -9079,18 +9086,28 @@ struct PCodeWorkspaceView: View {
                 isOverlay: conductorUseOverlay
             )
 
+            let panelIsDark = !NSColor(ghostty.config.backgroundColor).isLightColor
+
             ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     ZStack {
                         if workspace.showingBoard {
                             PCodeBoardView(workspace: workspace)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .pcodeInsetPanel(
+                                    background: ghostty.config.backgroundColor,
+                                    isDark: panelIsDark
+                                )
                         } else if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
                             PCodeGlobalBrowserView(
                                 workspace: workspace,
                                 store: workspace.globalBrowserStore
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .pcodeInsetPanel(
+                                background: ghostty.config.backgroundColor,
+                                isDark: panelIsDark
+                            )
                         } else if let pane = workspace.selectedPane {
                             // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
                             // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
@@ -9133,6 +9150,10 @@ struct PCodeWorkspaceView: View {
                         } else {
                             PCodeProjectLauncher(workspace: workspace, mode: .inline)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .pcodeInsetPanel(
+                                    background: ghostty.config.backgroundColor,
+                                    isDark: panelIsDark
+                                )
                         }
 
                         PCodePeekOverlay(
@@ -12908,7 +12929,7 @@ private struct PCodeWindowTitleBar: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ghostty.config.backgroundColor
+            PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
                 .allowsHitTesting(false)
 
             Group {
@@ -12964,7 +12985,7 @@ private struct PCodeWindowTitleBar: View {
                     workspace.toggleGlobalBrowser()
                 }
                 Rectangle()
-                    .fill(Color.secondary.opacity(0.35))
+                    .fill(Color.secondary.opacity(0.22))
                     .frame(width: 1, height: 14)
                     .padding(.horizontal, (Self.dividerWidth - 1) / 2)
                     .accessibilityHidden(true)
@@ -12980,11 +13001,6 @@ private struct PCodeWindowTitleBar: View {
             }
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
             .frame(maxHeight: .infinity)
-
-            Rectangle()
-                .fill(ghostty.config.splitDividerColor.opacity(0.65))
-                .frame(height: 1)
-                .allowsHitTesting(false)
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
@@ -13442,32 +13458,24 @@ private struct PCodeActiveSessionTitleContent: View {
     private var showTitlebarContext: Bool { !usesNativeComposer && hasContext }
 
     private var projectPill: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "folder.fill")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary.opacity(0.8))
+        HStack(spacing: 4.5) {
             Text(projectName)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary.opacity(0.85))
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let worktreeName, !worktreeName.isEmpty {
                 Text("/")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.tertiary)
                 Text(worktreeName)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.secondary.opacity(0.85))
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.72))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 2.5)
-        .background(
-            Capsule(style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-        )
+        .padding(.horizontal, 4)
         .allowsHitTesting(false)
     }
 
@@ -13484,8 +13492,8 @@ private struct PCodeActiveSessionTitleContent: View {
             }
 
             Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.primary)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.92))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }

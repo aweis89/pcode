@@ -1,0 +1,89 @@
+import AppKit
+import Foundation
+import SwiftUI
+import Testing
+@testable import Ghostty
+
+struct PCodeChromeTests {
+    private func makeWindow(key: String, label: String, usedPercent: Int) -> PCodeUsageWindow {
+        PCodeUsageWindow(
+            key: key,
+            label: label,
+            usedPercent: usedPercent,
+            resetAt: nil,
+            usedAmount: nil,
+            limitAmount: nil,
+            currency: nil,
+            apiEquivalentUSD: nil,
+            apiEquivalentPartial: nil
+        )
+    }
+
+    @Test func outerFrameLiftsDarkAndDarkensLightBackgrounds() throws {
+        let darkBase = NSColor(srgbRed: 0.05, green: 0.06, blue: 0.08, alpha: 1)
+        let darkFrame = try #require(
+            PCodeChromeStyle.frameNSColor(for: darkBase).usingColorSpace(.sRGB)
+        )
+        #expect(darkFrame.redComponent > darkBase.redComponent)
+        #expect(darkFrame.greenComponent > darkBase.greenComponent)
+        #expect(darkFrame.blueComponent > darkBase.blueComponent)
+
+        let lightBase = NSColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 1)
+        let lightFrame = try #require(
+            PCodeChromeStyle.frameNSColor(for: lightBase).usingColorSpace(.sRGB)
+        )
+        #expect(lightFrame.redComponent < lightBase.redComponent)
+        #expect(lightFrame.greenComponent < lightBase.greenComponent)
+        #expect(lightFrame.blueComponent < lightBase.blueComponent)
+    }
+
+    @Test func panelGeometryTokensStayWithinAntigravityBounds() {
+        #expect(PCodeChromeStyle.panelCornerRadius >= 10 && PCodeChromeStyle.panelCornerRadius <= 12)
+        #expect(PCodeChromeStyle.panelChannelWidth >= 6 && PCodeChromeStyle.panelChannelWidth <= 12)
+        #expect(PCodeChromeStyle.panelOuterInset >= 6 && PCodeChromeStyle.panelOuterInset <= 12)
+        #expect(PCodeNativeSessionPaneContent.cornerRadius >= 14 && PCodeNativeSessionPaneContent.cornerRadius <= 16)
+        #expect(PCodeNativeSessionPaneContent.maxCardWidth == PCodeTranscriptDocumentView.maxContentWidth + 28)
+    }
+
+    @Test func titleBarUsageDisplayModeDefaultsToCompact() {
+        #expect(PCodeTitleBarUsageDisplayMode.resolve(nil) == .compact)
+        #expect(PCodeTitleBarUsageDisplayMode.resolve("unknown") == .compact)
+        #expect(PCodeTitleBarUsageDisplayMode.resolve("compact") == .compact)
+        #expect(PCodeTitleBarUsageDisplayMode.resolve("inline") == .inline)
+    }
+
+    @Test func compactUsageSummaryPrefersActiveProviderAndHighestSeverityWindow() throws {
+        let now = Date()
+        let inactive = PCodeTitleBarUsageEntry(
+            provider: "openai-codex",
+            shortName: "Codex",
+            windows: [makeWindow(key: "w1", label: "5h", usedPercent: 12)],
+            isActive: false,
+            isStale: false
+        )
+        let active = PCodeTitleBarUsageEntry(
+            provider: "claude",
+            shortName: "Claude",
+            windows: [
+                makeWindow(key: "five_hour", label: "5h", usedPercent: 34),
+                makeWindow(key: "seven_day", label: "7d", usedPercent: 92),
+            ],
+            isActive: true,
+            isStale: true
+        )
+
+        let summary = try #require(PCodeTitleBarCompactSummary.make(entries: [inactive, active], now: now))
+        #expect(summary.providerShortName == "Claude")
+        #expect(summary.valueText == "92%")
+        #expect(summary.pace == .wellOver)
+        #expect(summary.isStale == true)
+
+        let fallback = try #require(PCodeTitleBarCompactSummary.make(entries: [inactive], now: now))
+        #expect(fallback.providerShortName == "Codex")
+        #expect(fallback.valueText == "12%")
+        #expect(fallback.pace == .onTrack)
+        #expect(fallback.isStale == false)
+
+        #expect(PCodeTitleBarCompactSummary.make(entries: [], now: now) == nil)
+    }
+}
