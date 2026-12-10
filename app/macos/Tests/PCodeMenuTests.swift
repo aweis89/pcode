@@ -336,7 +336,7 @@ struct PCodeMenuTests {
         }
         #expect(titles.contains("Services"))
 
-        // Unread navigation + Mark as Unread (⌥⌘U) in Window, and Group Sessions by Status in View.
+        // Unread navigation + Mark as Unread (⌥⌘U) in Window, and Sort Sessions by Status in View.
         let toggleUnread = try #require(Self.item(withAction: "toggleUnread:", in: menu))
         #expect(toggleUnread.title == PCodeUnreadMenu.markUnreadTitle)
         #expect(toggleUnread.keyEquivalent == "u")

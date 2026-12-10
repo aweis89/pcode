@@ -339,12 +339,17 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
            let mode = PCodeSidebarSortMode(rawValue: rawSort) {
             workspace.setSidebarSortMode(mode)
         }
+        if let rawGroup = args["group_mode"] as? String,
+           let mode = PCodeSidebarGroupMode(rawValue: rawGroup) {
+            workspace.setSidebarGroupMode(mode)
+        }
         finish([
             "width": Double(workspace.sidebarWidth),
             "effective_width": Double(workspace.effectiveSidebarWidth(in: totalWidth)),
             "auto_hide": workspace.sidebarAutoHide,
             "revealed": workspace.sidebarRevealed,
             "sort_mode": workspace.sidebarSortMode.rawValue,
+            "group_mode": workspace.sidebarGroupMode.rawValue,
         ])
     }
 }
