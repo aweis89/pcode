@@ -97,6 +97,23 @@ struct PCodeTypographyTests {
         }
     }
 
+    @Test func proseWidthPersistsClampsAndResets() {
+        withFreshDefaults { defaults in
+            let typo = PCodeTypography(defaults: defaults, codeFamilyAvailable: true)
+            #expect(typo.proseWidth == PCodeTypography.defaultProseWidth)
+            typo.proseWidth = 150
+            #expect(PCodeTypography(defaults: defaults, codeFamilyAvailable: true).proseWidth == 150)
+            #expect(typo.snapshot.proseWidth == 150)
+            typo.proseWidth = 5
+            #expect(typo.proseWidth == PCodeTypography.minProseWidth)
+            typo.proseWidth = .nan
+            #expect(typo.proseWidth == PCodeTypography.defaultProseWidth)
+            typo.proseWidth = 900
+            typo.reset()
+            #expect(typo.proseWidth == PCodeTypography.defaultProseWidth)
+        }
+    }
+
     @Test func emphasisWeightStepsUpFromBaseWeight() {
         #expect(PCodeTypography.Weight.regular.emphasisWeight == .semibold)
         #expect(PCodeTypography.Weight.medium.emphasisWeight == .bold)

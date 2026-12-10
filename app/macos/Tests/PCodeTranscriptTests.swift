@@ -3387,6 +3387,12 @@ struct PCodeTranscriptTests {
         let mono14 = measures(.mono, 14)
         #expect(mono14.prose > sans14.prose)
         #expect(mono14.wide >= mono14.prose)
+
+        // The prose-width setting scales the measure linearly; wide never drops below it.
+        let wider = PCodeTranscriptDocumentView.readingMeasures(for: PCodeTypographySnapshot(
+            style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false, proseWidth: 171))
+        #expect(abs(wider.prose - sans14.prose * 1.5) <= 2)
+        #expect(wider.wide >= wider.prose)
     }
 
     @Test @MainActor func calmDarkThemeSoftensForegroundAndTintsInlineCodePills() {
@@ -3418,7 +3424,7 @@ struct PCodeTranscriptTests {
 
         // Wide reading column fills ~780-820pt in single pane and clamps cleanly to 24pt padding when narrow.
         #expect(PCodeTranscriptDocumentView.maxContentWidth == 820)
-        #expect(PCodeTranscriptDocumentView.proseCharactersPerLine == 114)
+        #expect(snap.proseWidth == 114)
         let wideCol = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: 1400, typography: snap)
         #expect(wideCol.proseWidth >= 760 && wideCol.proseWidth <= 840)
         let narrowCol = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: 500, typography: snap)

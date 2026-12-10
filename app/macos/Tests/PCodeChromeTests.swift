@@ -45,6 +45,18 @@ struct PCodeChromeTests {
         #expect(PCodeNativeSessionPaneContent.maxCardWidth == PCodeTranscriptDocumentView.maxContentWidth + 28)
     }
 
+    @Test @MainActor func composerCardGrowsWithAWidenedProseColumn() {
+        func snap(_ proseWidth: Double) -> PCodeTypographySnapshot {
+            PCodeTypographySnapshot(
+                style: .sansAndMono, size: 15, weight: .medium, codeFamilyAvailable: false, proseWidth: proseWidth)
+        }
+        // Default and narrower columns keep the stock card; a wider one pulls it along.
+        #expect(PCodeNativeSessionPaneContent.cardWidth(for: snap(80)) == PCodeNativeSessionPaneContent.maxCardWidth)
+        let wide = snap(PCodeTypography.maxProseWidth)
+        #expect(PCodeNativeSessionPaneContent.cardWidth(for: wide)
+            == PCodeTranscriptDocumentView.readingMeasures(for: wide).prose + 28)
+    }
+
     @Test func titleBarUsageDisplayModeDefaultsToCompact() {
         #expect(PCodeTitleBarUsageDisplayMode.resolve(nil) == .compact)
         #expect(PCodeTitleBarUsageDisplayMode.resolve("unknown") == .compact)

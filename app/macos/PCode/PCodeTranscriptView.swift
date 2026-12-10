@@ -642,9 +642,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Reference transcript width the dock and composer cards size against. The reading
     /// column itself follows the font (`columnMetrics(forAvailableWidth:typography:)`).
     static let maxContentWidth: CGFloat = 820
-    /// Prose measure, in average characters of real text (spaces included).
-    /// Sized so default 15pt Avenir prose fills ~780-820pt in a single pane.
-    static let proseCharactersPerLine: CGFloat = 114
     /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
     static let wideCodeColumns: CGFloat = 106
     /// A code card's width beyond its text: insets on both sides plus the line slack.
@@ -681,7 +678,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private static var measureCache: (typography: PCodeTypographySnapshot, prose: CGFloat, wide: CGFloat)?
 
     /// Unclamped prose and wide measures for `typography`: average advance of real text in
-    /// the prose font times `proseCharactersPerLine`, and `wideCodeColumns` of the code-block
+    /// the prose font times `typography.proseWidth` (characters, spaces included), and `wideCodeColumns` of the code-block
     /// font plus card padding (never narrower than prose).
     static func readingMeasures(for typography: PCodeTypographySnapshot) -> (prose: CGFloat, wide: CGFloat) {
         if let cached = measureCache, cached.typography == typography {
@@ -691,7 +688,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let width = (measureSample as NSString).size(withAttributes: [.font: font]).width
             return width / CGFloat(measureSample.count)
         }
-        let prose = ceil(averageAdvance(typography.proseNSFont()) * proseCharactersPerLine)
+        let prose = ceil(averageAdvance(typography.proseNSFont()) * CGFloat(typography.proseWidth))
         let codeFont = typography.codeNSFont(scale: typography.codeBlockScale)
         let wide = max(prose, ceil(averageAdvance(codeFont) * wideCodeColumns + wideCardChrome))
         measureCache = (typography, prose, wide)

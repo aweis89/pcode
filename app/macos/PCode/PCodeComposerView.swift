@@ -626,6 +626,12 @@ struct PCodeNativeSessionPaneContent: View {
     /// A `700pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
     static let maxCardWidth: CGFloat = PCodeTranscriptDocumentView.maxContentWidth + 28
+
+    /// `maxCardWidth`, widened to keep the card as wide as a prose column the user widened
+    /// past it (Settings > Prose Width), so replies still sit square under the composer.
+    static func cardWidth(for typography: PCodeTypographySnapshot) -> CGFloat {
+        max(maxCardWidth, PCodeTranscriptDocumentView.readingMeasures(for: typography).prose + 28)
+    }
     static let horizontalPadding: CGFloat = 16
     static let cornerRadius: CGFloat = 15
     private static let toolbarHeight: CGFloat = 38
@@ -746,7 +752,7 @@ struct PCodeNativeSessionPaneContent: View {
     var body: some View {
         GeometryReader { geometry in
             let maxEditor = max(40, geometry.size.height * 0.36)
-            let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.maxCardWidth)
+            let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.cardWidth(for: typography.snapshot))
             let planCardWidth = PCodePlanCardLayout.cardWidth(
                 paneWidth: geometry.size.width, typography: typography.snapshot)
             let showsPlanCard = interactive && session.planCardPinned && !session.state.plan.isEmpty
@@ -2870,6 +2876,7 @@ struct PCodeClosedSessionComposerTray: View {
     let showsThinking: Bool
     let onToggleThinking: () -> Void
     let onWake: (PCodePeekWakeAction) -> Void
+    @ObservedObject private var typography = PCodeTypography.shared
 
     private static let cornerRadius: CGFloat = PCodeNativeSessionPaneContent.cornerRadius
     private static let toolbarHeight: CGFloat = 38
@@ -3159,7 +3166,8 @@ struct PCodeClosedSessionComposerTray: View {
             .contentShape(shape)
         }
         .padding(.horizontal, PCodeNativeSessionPaneContent.horizontalPadding)
-        .frame(maxWidth: PCodeNativeSessionPaneContent.maxCardWidth + 2 * PCodeNativeSessionPaneContent.horizontalPadding)
+        .frame(maxWidth: PCodeNativeSessionPaneContent.cardWidth(for: typography.snapshot)
+            + 2 * PCodeNativeSessionPaneContent.horizontalPadding)
         .padding(.top, 6)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)

@@ -13,6 +13,8 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
     let proseFamily: String?
     /// Optional custom system font family for code/mono (`nil` = bundled JetBrains Mono).
     let codeFamily: String?
+    /// Transcript prose measure, in average characters of the prose font per line.
+    let proseWidth: Double
 
     init(
         style: PCodeTypography.Style,
@@ -20,7 +22,8 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
         weight: PCodeTypography.Weight,
         codeFamilyAvailable: Bool,
         proseFamily: String? = nil,
-        codeFamily: String? = nil
+        codeFamily: String? = nil,
+        proseWidth: Double = PCodeTypography.defaultProseWidth
     ) {
         self.style = style
         self.size = size
@@ -28,6 +31,7 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
         self.codeFamilyAvailable = codeFamilyAvailable
         self.proseFamily = Self.normalizedFamily(proseFamily)
         self.codeFamily = Self.normalizedFamily(codeFamily)
+        self.proseWidth = PCodeTypography.clampProseWidth(proseWidth)
     }
 
     static func normalizedFamily(_ value: String?) -> String? {
@@ -296,6 +300,11 @@ final class PCodeTypography: ObservableObject {
     static let defaultSize: Double = 15
     static let minSize: Double = 11
     static let maxSize: Double = 22
+    /// Transcript prose measure in average characters per line. The default fills
+    /// ~780-820pt at 15pt Avenir in a single pane.
+    static let defaultProseWidth: Double = 114
+    static let minProseWidth: Double = 60
+    static let maxProseWidth: Double = 200
 
     enum Style: String, CaseIterable, Identifiable, Sendable {
         /// Proportional sans (Avenir by default) for prose/UI, JetBrains Mono for code and tool calls.
@@ -375,6 +384,7 @@ final class PCodeTypography: ObservableObject {
         static let weight = "PCodeTypographyWeight"
         static let proseFamily = "PCodeTypographyProseFamily"
         static let codeFamily = "PCodeTypographyCodeFamily"
+        static let proseWidth = "PCodeTypographyProseWidth"
         static let lightTheme = "PCodeThemeLight"
         static let darkTheme = "PCodeThemeDark"
     }
@@ -442,6 +452,19 @@ final class PCodeTypography: ObservableObject {
         }
     }
 
+    /// Transcript prose measure in average characters per line (see `defaultProseWidth`).
+    @Published var proseWidth: Double {
+        didSet {
+            let clamped = Self.clampProseWidth(proseWidth)
+            if clamped != proseWidth {
+                proseWidth = clamped
+                return
+            }
+            guard proseWidth != oldValue else { return }
+            defaults.set(proseWidth, forKey: Keys.proseWidth)
+        }
+    }
+
     /// Pcode-only Ghostty theme for light appearance (`nil` = the user's Ghostty config).
     @Published var lightTheme: String? {
         didSet {
@@ -500,14 +523,15 @@ final class PCodeTypography: ObservableObject {
             weight: weight,
             codeFamilyAvailable: codeFamilyAvailable,
             proseFamily: proseFamily,
-            codeFamily: codeFamily)
+            codeFamily: codeFamily,
+            proseWidth: proseWidth)
     }
 
     /// Post-mutation, coalesced snapshot publisher (so `reset()` emits once, not 5x before mutation).
     var snapshotPublisher: AnyPublisher<PCodeTypographySnapshot, Never> {
         let available = codeFamilyAvailable
         let base = Publishers.CombineLatest3($style, $size, $weight)
-        let families = Publishers.CombineLatest($proseFamily, $codeFamily)
+        let families = Publishers.CombineLatest3($proseFamily, $codeFamily, $proseWidth)
         return Publishers.CombineLatest(base, families)
             .map { base, families in
                 PCodeTypographySnapshot(
@@ -516,7 +540,8 @@ final class PCodeTypography: ObservableObject {
                     weight: base.2,
                     codeFamilyAvailable: available,
                     proseFamily: families.0,
-                    codeFamily: families.1)
+                    codeFamily: families.1,
+                    proseWidth: families.2)
             }
             .removeDuplicates()
             .dropFirst()
@@ -548,6 +573,9 @@ final class PCodeTypography: ObservableObject {
             defaults.string(forKey: Keys.proseFamily))
         self.codeFamily = PCodeTypographySnapshot.normalizedFamily(
             defaults.string(forKey: Keys.codeFamily))
+        let storedProseWidth = defaults.double(forKey: Keys.proseWidth)
+        self.proseWidth = storedProseWidth > 0
+            ? Self.clampProseWidth(storedProseWidth) : Self.defaultProseWidth
         self.lightTheme = PCodeTheme.normalized(defaults.string(forKey: Keys.lightTheme))
         self.darkTheme = PCodeTheme.normalized(defaults.string(forKey: Keys.darkTheme))
     }
@@ -557,6 +585,11 @@ final class PCodeTypography: ObservableObject {
             return value.isNaN ? defaultSize : (value > 0 ? maxSize : minSize)
         }
         return min(max(value.rounded(), minSize), maxSize)
+    }
+
+    static func clampProseWidth(_ value: Double) -> Double {
+        guard value.isFinite else { return defaultProseWidth }
+        return min(max(value.rounded(), minProseWidth), maxProseWidth)
     }
 
     func increaseSize() {
@@ -577,6 +610,7 @@ final class PCodeTypography: ObservableObject {
         weight = .medium
         proseFamily = nil
         codeFamily = nil
+        proseWidth = Self.defaultProseWidth
         lightTheme = nil
         darkTheme = nil
     }

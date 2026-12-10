@@ -208,6 +208,26 @@ struct PCodeSettingsView: View {
                     }
                 }
 
+                settingRow("Prose Width") {
+                    HStack(spacing: 10) {
+                        Slider(
+                            value: $typography.proseWidth,
+                            in: PCodeTypography.minProseWidth...PCodeTypography.maxProseWidth,
+                            step: 2
+                        )
+                        .frame(maxWidth: 180)
+
+                        Text("\(Int(typography.proseWidth.rounded())) ch")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 42, alignment: .trailing)
+
+                        Text("characters per line")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
                 Divider()
                     .padding(.vertical, 2)
 
@@ -495,6 +515,7 @@ struct PCodeSettingsView: View {
             && typography.weight == .medium
             && typography.proseFamily == nil
             && typography.codeFamily == nil
+            && typography.proseWidth == PCodeTypography.defaultProseWidth
             && typography.lightTheme == nil
             && typography.darkTheme == nil
     }
