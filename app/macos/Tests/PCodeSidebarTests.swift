@@ -528,18 +528,54 @@ struct PCodeSidebarTests {
         // Shown only for its starred session: no others, so nothing to count.
         #expect(groups[1].recentSessions.map(\.id) == ["a3"])
         #expect(groups[1].remainingRecentCount == 0)
-        // Neither can be hidden further: a live host or a starred session keeps each listed.
-        #expect(groups.map(\.canHide) == [false, false])
+        // The live host blocks hiding (and says why); the starred-only one is hidden already.
+        #expect(groups.map(\.hideState) == [.blocked(liveCount: 1), .hidden])
+        #expect(groups[0].hideState.menuTitle == "Hide Folder (1 live session)")
     }
 
-    @Test func folderWithOnlyUnstarredRecentsCanHide() throws {
+    @Test func hideStateIgnoresDormantAndStarredButNotLiveSessions() throws {
         let proj = PCodeWorkspace.normalizePath("/tmp/hideable")
         let info = try makeInfo("r1", workspace: proj, updated: "2026-11-26T09:00:00+00:00")
-        let group = PCodeProjectGroup(path: proj, openPanes: [], hostedSessions: [], recentSessions: [info])
-        #expect(group.canHide)
+        let recents = PCodeProjectGroup(path: proj, openPanes: [], hostedSessions: [], recentSessions: [info])
+        #expect(recents.hideState == .available)
+        // Hiding trims a starred folder to its starred sessions.
         let starred = PCodeProjectGroup(
             path: proj, openPanes: [], hostedSessions: [], recentSessions: [info], starredSessionIDs: ["r1"])
-        #expect(!starred.canHide)
+        #expect(starred.hideState == .available)
+        // Hiding closes dormant rows first, so they don't block it, even once hidden.
+        let dormant = PCodeProjectGroup(
+            path: proj, openPanes: [], dormantSessions: [info], recentSessions: [], isHidden: true)
+        #expect(dormant.hideState == .available)
+        let host = PCodeHostStatus(
+            hostID: "h", pid: 1, sessionID: "r1", state: "idle", title: "", outcome: "", turns: 1, unseen: false, updated: 1)
+        let live = PCodeProjectGroup(
+            path: proj, openPanes: [], hostedSessions: [PCodeHostedSession(info: info, host: host)], recentSessions: [])
+        #expect(live.hideState == .blocked(liveCount: 1))
+        #expect(PCodeFolderHideState.blocked(liveCount: 2).menuTitle == "Hide Folder (2 live sessions)")
+    }
+
+    @Test func openSessionsExpireWhenUntouched() throws {
+        let proj = PCodeWorkspace.normalizePath("/tmp/expiry")
+        let now = try #require(PCodeWorkspace.parseISO8601("2026-12-10T12:00:00+00:00"))
+        let day: TimeInterval = 86_400
+        func info(_ id: String, daysAgo: Double, status: String = "complete") throws -> PCodeSessionInfo {
+            let updated = ISO8601DateFormatter().string(from: now.addingTimeInterval(-daysAgo * day))
+            let json = """
+            {"id":"\(id)","workspace":"\(proj)","updated":"\(updated)","title":"\(id)","turns":1,"status":"\(status)"}
+            """
+            return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        }
+        func expired(_ infos: [PCodeSessionInfo], touched: [String: Date] = [:], unseen: Set<String> = []) -> Set<String> {
+            PCodeWorkspace.expiredOpenIDs(infos, touched: touched, unseen: unseen, now: now)
+        }
+        // Idle: kept at 2 days, closed at 4; with no touch, the session's own `updated` counts.
+        #expect(expired([try info("fresh", daysAgo: 2), try info("stale", daysAgo: 4)]) == ["stale"])
+        // A recent touch outweighs an old `updated`.
+        #expect(expired([try info("seen", daysAgo: 30)], touched: ["seen": now.addingTimeInterval(-day)]).isEmpty)
+        // Unread or left running: kept for two weeks, then closed too.
+        #expect(expired([try info("unread", daysAgo: 4)], unseen: ["unread"]).isEmpty)
+        #expect(expired([try info("running", daysAgo: 4, status: "running")]).isEmpty)
+        #expect(expired([try info("unread", daysAgo: 15)], unseen: ["unread"]) == ["unread"])
     }
 
     @Test func hostedSessionsSurfaceActivityAndUnseenInProjectGroup() throws {

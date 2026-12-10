@@ -1955,6 +1955,22 @@ enum PCodeOpenRow: Identifiable {
     }
 }
 
+/// What a folder's "Hide Folder" item does (`PCodeProjectGroup.hideState`).
+enum PCodeFolderHideState: Equatable {
+    /// Hiding drops the folder now (or trims it to its starred sessions).
+    case available
+    /// Live panes or running hosts would keep it listed: the item shows, disabled.
+    case blocked(liveCount: Int)
+    /// Already hidden, listed only for starred sessions: nothing left to hide.
+    case hidden
+
+    /// The menu title, which carries the reason when hiding is blocked.
+    var menuTitle: String {
+        guard case .blocked(let count) = self else { return "Hide Folder" }
+        return "Hide Folder (\(count) live session\(count == 1 ? "" : "s"))"
+    }
+}
+
 /// One folder group in the sidebar: starred sessions float to the top, followed by open panes, detached hosts, and recent saved sessions.
 struct PCodeProjectGroup: Identifiable {
     let path: String
@@ -1972,6 +1988,8 @@ struct PCodeProjectGroup: Identifiable {
     /// Resolved sidebar activity per row key (`PCodeSidebarRow.key`), combining live
     /// state, disk state, and error acknowledgments.
     let rowActivities: [String: PCodeSessionPane.Activity]
+    /// The user hid the folder; it is listed only for what keeps it (`buildProjectGroups`).
+    let isHidden: Bool
 
     init(
         path: String,
@@ -1983,7 +2001,8 @@ struct PCodeProjectGroup: Identifiable {
         remainingRecentCount: Int = 0,
         starredSessionIDs: Set<String> = [],
         draftPaneIDs: Set<UUID>? = nil,
-        rowActivities: [String: PCodeSessionPane.Activity] = [:]
+        rowActivities: [String: PCodeSessionPane.Activity] = [:],
+        isHidden: Bool = false
     ) {
         self.path = path
         self.openPanes = openPanes
@@ -1995,6 +2014,7 @@ struct PCodeProjectGroup: Identifiable {
         self.starredSessionIDs = starredSessionIDs
         self.draftPaneIDs = draftPaneIDs ?? Set(openPanes.filter(\.isBlank).map(\.id))
         self.rowActivities = rowActivities
+        self.isHidden = isHidden
     }
 
     /// Every recent saved session in the folder, shown or not.
@@ -2052,11 +2072,14 @@ struct PCodeProjectGroup: Identifiable {
         recentSessions.filter { !starredSessionIDs.contains($0.id) }
     }
 
-    /// Whether hiding would actually drop the folder from the sidebar: live and starred
-    /// sessions keep a folder listed regardless. Opening or creating a session in a
-    /// hidden folder un-hides it.
-    var canHide: Bool {
-        openRows.isEmpty && hostedSessions.isEmpty && starredRecentSessions.isEmpty
+    /// What "Hide Folder" can do. Live panes and running hosts keep a folder listed, so
+    /// they block it (and say so). Dormant rows don't: hiding closes them
+    /// (`removeFolder`). Starred sessions don't either: a hidden folder still lists
+    /// those, and only those. Opening or creating a session in a hidden folder un-hides it.
+    var hideState: PCodeFolderHideState {
+        let live = openPanes.count + hostedSessions.count
+        if live > 0 { return .blocked(liveCount: live) }
+        return isHidden && dormantSessions.isEmpty ? .hidden : .available
     }
 
     private func resolvedActivity(for row: PCodeSidebarRow) -> PCodeSessionPane.Activity {
@@ -2170,6 +2193,14 @@ final class PCodeWorkspace: ObservableObject {
             syncDetachedHostStatuses()
             publishHistory()
         }
+    }
+    /// When the user last had each open session on screen: selected, or shown until it
+    /// hibernated. With the session's own `updated`, it decides when a dormant row
+    /// expires (`expiredOpenIDs`).
+    private var openTouched: [String: Date] =
+        (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.openTouchedKey) as? [String: Date]) ?? [:]
+    {
+        didSet { UserDefaults.standard.set(openTouched, forKey: Self.openTouchedKey) }
     }
     /// Sessions open here, live or dormant.
     var openSessionIDs: Set<String> {
@@ -2329,6 +2360,9 @@ final class PCodeWorkspace: ObservableObject {
     private var ghosttyOverrideSubscription: AnyCancellable?
     private var lastTypographySize: Double = PCodeTypography.shared.size
     private static let openKey = "PCodeWorkspaceOpenSessions"
+    private static let openTouchedKey = "PCodeWorkspaceOpenTouched"
+    /// A one-time copy of the open list from before open sessions expired (`sweepExpiredOpen`).
+    private static let openBackupKey = "PCodeWorkspaceOpenSessions.backupPreExpiry"
     private static let selectedKey = "PCodeWorkspaceSelectedSession"
     private static let unseenKey = "PCodeWorkspaceUnseenSessions"
     private static let lastSeenKey = "PCodeWorkspaceLastSeenPositions"
@@ -2605,6 +2639,13 @@ final class PCodeWorkspace: ObservableObject {
             self.scheduleSidebarHideIfPointerOutside()
         })
         observers.append(center.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            // Rows only leave while the user isn't looking.
+            guard let self, self.hasRestored, !self.restoring, !self.restarting else { return }
+            self.sweepExpiredOpen()
+        })
+        observers.append(center.addObserver(
             forName: NSWindow.didEndSheetNotification, object: nil, queue: .main
         ) { [weak self] note in
             guard let self, let sheetWindow = note.object as? NSWindow,
@@ -2850,6 +2891,7 @@ final class PCodeWorkspace: ObservableObject {
                 return
             }
             if let hostPID { self.releasing[sessionID] = hostPID }
+            self.noteShown(pane)
             // Listed as dormant first, so the session is never briefly a detached host.
             self.dormant.append(info)
             self.peek.clearHover(paneID: pane.id)
@@ -4070,6 +4112,9 @@ final class PCodeWorkspace: ObservableObject {
         hasRestored = true
         PCodeStartupTrace.mark("restore start")
         let saved = UserDefaults.standard.stringArray(forKey: Self.openKey) ?? []
+        if UserDefaults.standard.object(forKey: Self.openBackupKey) == nil {
+            UserDefaults.standard.set(saved, forKey: Self.openBackupKey)
+        }
         let marked = Self.restartMarker()
         let selectedID = UserDefaults.standard.string(forKey: Self.selectedKey)
         // Two things run at once: the history load (which fills the sidebar
@@ -4211,6 +4256,8 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         if !asleep.isEmpty { dormant += asleep }
+        // Before any row shows: the stale ones go straight to recents.
+        sweepExpiredOpen()
         if openedMeanwhile {
             return
         } else if !panes.isEmpty {
@@ -5189,7 +5236,8 @@ final class PCodeWorkspace: ObservableObject {
                 remainingRecentCount: showsUnstarred ? remainingRecentCounts[path] ?? 0 : 0,
                 starredSessionIDs: starredSessionIDs,
                 draftPaneIDs: Set(sortedOpen.filter(isBlankPane).map(\.id)),
-                rowActivities: rowActivities)
+                rowActivities: rowActivities,
+                isHidden: hiddenFolders.contains(path))
         }
     }
 
@@ -5539,9 +5587,14 @@ final class PCodeWorkspace: ObservableObject {
         return true
     }
 
+    /// Hide a folder from the sidebar. Its dormant rows close first (they drop to
+    /// recents, which a hidden folder doesn't list), so nothing idle keeps it showing.
     func removeFolder(_ path: String) {
         peek.clearHoverAndUnpinned()
         let normalized = Self.normalizePath(path)
+        closeDormant(ids: Set(dormant.filter {
+            (historyByID[$0.id] ?? $0).normalizedProjectPath == normalized
+        }.map(\.id)))
         withDeferredFolderOrderSync {
             pinnedFolders.removeAll { $0 == normalized }
             hiddenFolders.insert(normalized)
@@ -6789,13 +6842,67 @@ final class PCodeWorkspace: ObservableObject {
     /// How long `wake` waits for a releasing host; a released host closes in a second or two.
     private static let releaseWait: TimeInterval = 10
 
+    // MARK: Open-session expiry
+
+    /// "Open" is the working set, not everything ever opened: a dormant session left
+    /// untouched this long closes to recents (`sweepExpiredOpen`).
+    static let openIdleExpiry: TimeInterval = 3 * 86_400
+    /// The same for one that still wants attention: an unread response, or left running.
+    static let openAttentionExpiry: TimeInterval = 14 * 86_400
+
+    /// Which of `candidates` (dormant sessions) have expired: none of the user's
+    /// touches (`touched`) nor the session's own activity (`updated`) is recent enough.
+    static func expiredOpenIDs(
+        _ candidates: [PCodeSessionInfo], touched: [String: Date], unseen: Set<String>, now: Date
+    ) -> Set<String> {
+        Set(candidates.filter { info in
+            let last = max(touched[info.id] ?? .distantPast, info.updatedDate ?? .distantPast)
+            let wantsAttention = unseen.contains(info.id) || info.status == "running"
+            return now.timeIntervalSince(last) > (wantsAttention ? openAttentionExpiry : openIdleExpiry)
+        }.map(\.id))
+    }
+
+    /// Record that the user has `pane`'s session on screen (or had it, until `lastShownAt`).
+    private func noteShown(_ pane: PCodeSessionPane?) {
+        guard let pane, let id = pane.sessionID else { return }
+        if (openTouched[id] ?? .distantPast) < pane.lastShownAt { openTouched[id] = pane.lastShownAt }
+    }
+
+    /// Close expired dormant sessions to recents. Runs at launch (before the rows
+    /// show) and when the app goes to the background, never while the user watches
+    /// the sidebar, so no row vanishes under them.
+    func sweepExpiredOpen(now: Date = Date()) {
+        let peeked = peek.target?.sessionID
+        let candidates = dormant.filter { $0.id != peeked && releasing[$0.id] == nil && !waking.contains($0.id) }
+        let expired = Self.expiredOpenIDs(
+            candidates.map { historyByID[$0.id] ?? $0 }, touched: openTouched, unseen: unseenIDs, now: now)
+        if !expired.isEmpty {
+            NSLog("pcode: closed %d expired open session(s) to recents", expired.count)
+            closeDormant(ids: expired)
+        }
+        let open = openSessionIDs
+        if openTouched.keys.contains(where: { !open.contains($0) }) {
+            openTouched = openTouched.filter { open.contains($0.key) }
+        }
+    }
+
     /// Close a dormant session: it drops back to the recent list. Its host, if
     /// one is still letting go after hibernating, is stopped as `close` would.
     func closeDormant(_ sessionID: String) {
-        guard dormant.contains(where: { $0.id == sessionID }) else { return }
-        dormant.removeAll { $0.id == sessionID }
-        peek.clearHover(sessionID: sessionID)
-        Self.stopHost(hostID: nil, sessionID: sessionID)
+        closeDormant(ids: [sessionID])
+    }
+
+    /// Close several dormant sessions at once, saving and reloading once.
+    private func closeDormant(ids: Set<String>) {
+        let closing = ids.filter { id in dormant.contains { $0.id == id } }
+        guard !closing.isEmpty else { return }
+        dormant.removeAll { closing.contains($0.id) }
+        for id in closing { peek.clearHover(sessionID: id) }
+        openTouched = openTouched.filter { !closing.contains($0.key) }
+        // As `stopHost` does per session, in one pass over the host records.
+        for entry in PCodeSessionInfo.liveHostEntries() where closing.contains(entry.sessionID) {
+            kill(entry.pid, SIGTERM)
+        }
         saveOpen()
         reloadHistory()
     }
@@ -7979,6 +8086,8 @@ final class PCodeWorkspace: ObservableObject {
         let now = Date()
         previous?.lastShownAt = now
         pane.lastShownAt = now
+        noteShown(previous)
+        noteShown(pane)
         if let sessionID = pane.sessionID {
             revealFork(sessionID: sessionID)
         } else if let parent = pane.forkedFrom {
@@ -9641,9 +9750,11 @@ private struct PCodeSidebarView: View {
         Divider()
         Button("Reveal in Finder") { PCodeWorkspace.reveal(group.path) }
         Button("Copy Path") { PCodeWorkspace.copy(group.path) }
-        if group.canHide {
+        let hide = group.hideState
+        if hide != .hidden {
             Divider()
-            Button("Hide Folder") { workspace.removeFolder(group.path) }
+            Button(hide.menuTitle) { workspace.removeFolder(group.path) }
+                .disabled(hide != .available)
         }
     }
 
@@ -10102,7 +10213,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 onNewSession: { workspace.newSession(directory: group.path) },
                 onNewSchedule: { workspace.presentNewSchedule(projectPath: group.path) },
                 onSearch: { workspace.beginSessionSearch(projectPath: group.path) },
-                onHide: group.canHide ? { workspace.removeFolder(group.path) } : nil,
+                onHide: group.hideState == .available ? { workspace.removeFolder(group.path) } : nil,
                 folderMenu: folderMenu
             )
             .padding(.horizontal, 4)
