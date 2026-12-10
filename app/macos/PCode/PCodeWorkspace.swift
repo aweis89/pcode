@@ -9297,7 +9297,7 @@ private struct PCodeSidebarView: View {
         // Compute once so ViewThatFits doesn't recount unread sessions twice.
         let unreadCount = workspace.unreadCount
         return VStack(spacing: 8) {
-            PCodeSidebarNewConversationButton {
+            PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
                 workspace.newSession()
             }
             ViewThatFits(in: .horizontal) {

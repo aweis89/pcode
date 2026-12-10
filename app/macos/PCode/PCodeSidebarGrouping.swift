@@ -1194,7 +1194,10 @@ enum PCodeSidebarMotion {
 // MARK: - Sidebar UI pieces
 
 /// Full-width `+ New Conversation` button pinned at the top of the sidebar.
+/// `project` names where ⌘N will start the session, so the target is never a guess;
+/// nil means no session is selected and the button opens the project picker instead.
 struct PCodeSidebarNewConversationButton: View {
+    var project: String? = nil
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
@@ -1208,7 +1211,23 @@ struct PCodeSidebarNewConversationButton: View {
                 Text("New Conversation")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(Color.primary.opacity(0.9))
-                Spacer(minLength: 0)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
+                if let project {
+                    Text(project)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if hovering {
+                    Text("⌘N")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity)
@@ -1234,8 +1253,8 @@ struct PCodeSidebarNewConversationButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("New conversation in current project (⌘N)")
-        .accessibilityLabel("New Conversation")
+        .help(project.map { "New conversation in \($0) (⌘N)" } ?? "Choose a project for a new conversation (⌘N)")
+        .accessibilityLabel(project.map { "New Conversation in \($0)" } ?? "New Conversation")
     }
 }
 
