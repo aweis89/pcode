@@ -416,7 +416,7 @@ enum PCodeTranscriptMarkdown {
                 }
                 var codeAttrs: [NSAttributedString.Key: Any] = [
                     .font: codeFont,
-                    .foregroundColor: theme.foreground,
+                    .foregroundColor: theme.inlineCodeForeground,
                     .pcodeInlineCodeFill: pillFill,
                     .paragraphStyle: paragraph,
                 ]
@@ -1821,9 +1821,14 @@ private struct ProseAttributedRenderer: MarkupWalker {
             scale: currentScale * typography.inlineCodeScale,
             weight: effectiveWeight,
             italic: italicDepth > 0))
+        let inlineCodeForeground: NSColor = {
+            if activeLinkURL != nil { return theme.linkColor }
+            if blockquoteDepth > 0 { return theme.secondaryForeground }
+            return theme.inlineCodeForeground
+        }()
         var attrs: [NSAttributedString.Key: Any] = [
             .font: codeFont,
-            .foregroundColor: effectiveForeground,
+            .foregroundColor: inlineCodeForeground,
             .pcodeInlineCodeFill: inlineCodeFillOverride ?? theme.inlineCodeFill,
         ]
         if strikethroughDepth > 0 {

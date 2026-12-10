@@ -17,7 +17,7 @@ struct PCodeTranscriptTests {
 
     @Test func typographySnapshotLineHeightScalesCleanly() {
         let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
-        #expect(snap.lineHeight() == 20)
+        #expect(snap.lineHeight() == 21)
         #expect(snap.proseNSFont().pointSize == 14)
         #expect(abs(snap.codeNSFont(scale: 0.92).pointSize - (14 * 0.92)) < 0.01)
     }
@@ -1238,7 +1238,7 @@ struct PCodeTranscriptTests {
             rows: [(0..<3).map { _ in cell(sentence) }])
         let rootItem = PCodeTranscriptItem(id: "depth-tbl", payload: .table(table), spacingAfter: 10)
         #expect(doc.naturalWidth(for: rootItem) == 0)
-        let nestedItem = rootItem.withDepth(12)
+        let nestedItem = rootItem.withDepth(30)
         #expect(nestedItem.revision == rootItem.revision)
         #expect(doc.naturalWidth(for: nestedItem) > 0)
     }
@@ -3283,16 +3283,16 @@ struct PCodeTranscriptTests {
         #expect(reloaded.groupTools == false)
     }
 
-    @Test func promptStyleDefaultsToBandAndPersists() {
+    @Test func promptStyleDefaultsToRightPillAndPersists() {
         let scratch = PCodeScratchDefaults("prefs")
         defer { scratch.remove() }
         let defaults = scratch.defaults
 
-        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
+        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .rightPill)
         PCodeTranscriptPreferences(defaults: defaults).promptStyle = .leftWash
         #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .leftWash)
         defaults.set("bogus", forKey: "PCodeTranscriptPromptStyle")
-        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
+        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .rightPill)
     }
 
     @Test @MainActor func promptStylesFrameTheRowDifferently() {
@@ -3380,13 +3380,50 @@ struct PCodeTranscriptTests {
         let sans12 = measures(.sansAndMono, 12), sans14 = measures(.sansAndMono, 14), sans18 = measures(.sansAndMono, 18)
         #expect(sans12.prose < sans14.prose && sans14.prose < sans18.prose)
         #expect(sans12.wide < sans14.wide && sans14.wide < sans18.wide)
-        // ~84 average characters of SF at 14pt is roughly 480–600pt, well under the old 800pt cap.
-        #expect(sans14.prose > 480 && sans14.prose < 600)
+        // ~114 average characters of Avenir at 14pt is roughly 680–820pt, under wide.
+        #expect(sans14.prose > 680 && sans14.prose < 820)
         #expect(sans14.wide > sans14.prose)
         // Mono glyphs are wider, so the same character count needs a wider column.
         let mono14 = measures(.mono, 14)
         #expect(mono14.prose > sans14.prose)
         #expect(mono14.wide >= mono14.prose)
+    }
+
+    @Test @MainActor func calmDarkThemeSoftensForegroundAndTintsInlineCodePills() {
+        let dark = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let light = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+
+        // Dark-mode primary body text is softened off-white, not harsh pure white.
+        let darkFg = dark.foreground.usingColorSpace(.sRGB)!
+        #expect(darkFg.redComponent < 0.96 && darkFg.redComponent > 0.80)
+        #expect(darkFg.greenComponent < 0.96 && darkFg.greenComponent > 0.80)
+        #expect(darkFg.blueComponent < 0.96 && darkFg.blueComponent > 0.80)
+
+        // Light-mode primary body text stays crisp.
+        let lightFg = light.foreground.usingColorSpace(.sRGB)!
+        #expect(lightFg.redComponent < 0.05)
+
+        // Inline code pill in dark mode has a cool slate tint (blue > red).
+        let pillFill = dark.inlineCodeFill.usingColorSpace(.sRGB)!
+        #expect(pillFill.alphaComponent >= 0.12)
+        #expect(pillFill.blueComponent > pillFill.redComponent)
+
+        let inlineFg = dark.inlineCodeForeground.usingColorSpace(.sRGB)!
+        #expect(inlineFg.blueComponent >= inlineFg.redComponent)
+
+        // Typography uses airier line height and smaller inline code scale in sans+mono.
+        #expect(PCodeTypographySnapshot.bodyLineHeightRatio >= 1.45 && PCodeTypographySnapshot.bodyLineHeightRatio <= 1.55)
+        let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 15, weight: .medium, codeFamilyAvailable: false)
+        #expect(snap.inlineCodeScale <= 0.88)
+
+        // Wide reading column fills ~780-820pt in single pane and clamps cleanly to 24pt padding when narrow.
+        #expect(PCodeTranscriptDocumentView.maxContentWidth == 820)
+        #expect(PCodeTranscriptDocumentView.proseCharactersPerLine == 114)
+        let wideCol = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: 1400, typography: snap)
+        #expect(wideCol.proseWidth >= 760 && wideCol.proseWidth <= 840)
+        let narrowCol = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: 500, typography: snap)
+        #expect(narrowCol.originX == PCodeTranscriptDocumentView.horizontalPadding)
+        #expect(narrowCol.proseWidth == 500 - PCodeTranscriptDocumentView.horizontalPadding * 2)
     }
 
     @Test @MainActor func proseAndCodeRowsShareLeftEdgeAndRelayoutOnFontAndResize() {

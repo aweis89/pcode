@@ -788,9 +788,9 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         let indentPadding = Self.horizontalIndentPadding(in: attributedText)
         switch style {
         case .rightPill:
-            let padX: CGFloat = min(15, floor(width * 0.25))
+            let padX: CGFloat = min(16, floor(width * 0.25))
             let padY: CGFloat = 10
-            let maxPillWidth = min(width, max(200, floor(width * 0.72)))
+            let maxPillWidth = min(width, max(200, floor(width * 0.75)))
             let maxTextWidth = max(1, maxPillWidth - padX * 2)
             let naturalWidth = ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
@@ -1169,11 +1169,15 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             case .rightPill:
                 let fill: NSColor = lastIsSide
                     ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.14 : 0.09)
-                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.085 : 0.058)
+                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.055)
+                let border: NSColor = lastIsSide
+                    ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.22 : 0.16)
+                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.065 : 0.08)
                 surfaceLayer.backgroundColor = fill.cgColor
-                surfaceLayer.cornerRadius = 14
-                surfaceLayer.borderWidth = 0
-                surfaceLayer.borderColor = nil
+                surfaceLayer.cornerRadius = 16
+                surfaceLayer.cornerCurve = .continuous
+                surfaceLayer.borderWidth = 1
+                surfaceLayer.borderColor = border.cgColor
             case .leftWash:
                 let fill: NSColor = lastIsSide
                     ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.14 : 0.09)
@@ -5448,6 +5452,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
             promptBackground: theme.promptBackground,
             codeBackground: theme.codeBackground,
             inlineCodeFill: theme.inlineCodeFill,
+            inlineCodeForeground: theme.secondaryForeground,
             toolBackground: theme.toolBackground,
             toolFailureForeground: theme.toolFailureForeground)
     }

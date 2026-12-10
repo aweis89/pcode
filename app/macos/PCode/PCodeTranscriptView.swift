@@ -14,6 +14,7 @@ struct PCodeTranscriptTheme: Equatable {
     let promptBackground: NSColor
     let codeBackground: NSColor
     let inlineCodeFill: NSColor
+    let inlineCodeForeground: NSColor
     let toolBackground: NSColor
     /// Desaturated, secondary-weight tint for failed tool calls so retried tool errors
     /// stay legible on inspection without pulling attention away from prose.
@@ -21,13 +22,25 @@ struct PCodeTranscriptTheme: Equatable {
 
     static func make(background: NSColor, foreground: NSColor) -> PCodeTranscriptTheme {
         let isLight = background.isLightColor
+        // Soften dark-mode body text slightly toward the canvas so prose reads as calm
+        // off-white rather than harsh pure white; keep light-mode contrast crisp.
+        let primaryForeground: NSColor = isLight
+            ? foreground
+            : (foreground.blended(withFraction: 0.12, of: background) ?? foreground.withAlphaComponent(0.90))
         let promptBg = background.blended(
             withFraction: isLight ? 0.06 : 0.11,
             of: isLight ? .black : .white) ?? .controlBackgroundColor
         let codeBg = background.blended(
             withFraction: isLight ? 0.06 : 0.28,
             of: .black) ?? .textBackgroundColor
-        let inlineFill = isLight ? NSColor.black.withAlphaComponent(0.06) : NSColor.white.withAlphaComponent(0.065)
+        let inlineFill = isLight
+            ? NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 0.085)
+            : NSColor(srgbRed: 0.48, green: 0.60, blue: 0.84, alpha: 0.15)
+        let inlineFg: NSColor = isLight
+            ? primaryForeground
+            : (primaryForeground.blended(
+                withFraction: 0.20,
+                of: NSColor(srgbRed: 0.72, green: 0.83, blue: 1.0, alpha: 1.0)) ?? primaryForeground)
         let toolBg = isLight ? NSColor.black.withAlphaComponent(0.04) : NSColor.white.withAlphaComponent(0.05)
         let linkColor: NSColor
         if isLight {
@@ -65,13 +78,14 @@ struct PCodeTranscriptTheme: Equatable {
         return PCodeTranscriptTheme(
             isDark: !isLight,
             background: background,
-            foreground: foreground,
-            secondaryForeground: foreground.withAlphaComponent(0.68),
+            foreground: primaryForeground,
+            secondaryForeground: primaryForeground.withAlphaComponent(0.68),
             accent: .controlAccentColor,
             linkColor: linkColor,
             promptBackground: promptBg,
             codeBackground: codeBg,
             inlineCodeFill: inlineFill,
+            inlineCodeForeground: inlineFg,
             toolBackground: toolBg,
             toolFailureForeground: toolFailureForeground)
     }
@@ -627,11 +641,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     static let horizontalPadding: CGFloat = 24
     /// Reference transcript width the dock and composer cards size against. The reading
     /// column itself follows the font (`columnMetrics(forAvailableWidth:typography:)`).
-    static let maxContentWidth: CGFloat = 700
+    static let maxContentWidth: CGFloat = 820
     /// Prose measure, in average characters of real text (spaces included).
-    static let proseCharactersPerLine: CGFloat = 84
+    /// Sized so default 15pt Avenir prose fills ~780-820pt in a single pane.
+    static let proseCharactersPerLine: CGFloat = 114
     /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
-    static let wideCodeColumns: CGFloat = 100
+    static let wideCodeColumns: CGFloat = 106
     /// A code card's width beyond its text: insets on both sides plus the line slack.
     static let wideCardChrome: CGFloat = PCodeCodeBlockView.textInsetX * 2 + PCodeCodeBlockView.lineSlack
     /// English-like sample for average advance (letter frequency and spaces of real prose).
@@ -7544,12 +7559,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
             }
             let baseWeight = promptStyle.bodyWeight(base: typography.weight)
-            // Slightly stronger pill fill on tinted prompt bands/washes so inline code stays crisp.
+            // Slightly stronger slate pill fill on tinted prompt bubbles/bands so inline code stays crisp.
             let codePillFill: NSColor = promptStyle == .bar
                 ? theme.inlineCodeFill
                 : (theme.isDark
-                    ? NSColor.white.withAlphaComponent(0.085)
-                    : NSColor.black.withAlphaComponent(0.075))
+                    ? NSColor(srgbRed: 0.50, green: 0.62, blue: 0.86, alpha: 0.18)
+                    : NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 0.10))
             if usesMarkdown {
                 out.append(PCodeTranscriptMarkdown.attributedString(
                     forPromptMarkdown: trimmedText,

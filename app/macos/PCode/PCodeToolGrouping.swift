@@ -225,7 +225,7 @@ enum PCodePromptStyle: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     /// Used until the user picks a style from the transcript menu.
-    static let defaultStyle: PCodePromptStyle = .band
+    static let defaultStyle: PCodePromptStyle = .rightPill
 
     var title: String {
         switch self {
@@ -268,11 +268,11 @@ enum PCodePromptStyle: String, CaseIterable, Identifiable {
     }
 
     /// Cycling order for bare `/prompt-style`.
-    static let cycleOrder: [PCodePromptStyle] = [.band, .leftWash, .rightPill, .bar]
+    static let cycleOrder: [PCodePromptStyle] = [.rightPill, .leftWash, .band, .bar]
 
     var next: PCodePromptStyle {
         let order = Self.cycleOrder
-        guard let idx = order.firstIndex(of: self) else { return .band }
+        guard let idx = order.firstIndex(of: self) else { return .rightPill }
         return order[(idx + 1) % order.count]
     }
 }

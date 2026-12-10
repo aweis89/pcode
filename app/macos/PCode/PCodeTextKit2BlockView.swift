@@ -25,10 +25,10 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
     /// indents and spacing must leave this much room).
     static let codeBlockFillPadding = CGSize(width: 10, height: 6)
     /// Vertical padding around an inline-code run's glyph box.
-    static let inlineCodePillPadding: CGFloat = 2
-    static let inlineCodePillCornerRadius: CGFloat = 3.5
+    static let inlineCodePillPadding: CGFloat = 2.5
+    static let inlineCodePillCornerRadius: CGFloat = 4.5
     /// How far an inline-code pill extends past its glyphs on each side.
-    static let inlineCodePillOutset: CGFloat = 3
+    static let inlineCodePillOutset: CGFloat = 4
 
     /// Ink extent (above / below the baseline, as positive distances) of a representative
     /// string for `font`, cached per font. `ascender`/`descender` overstate the visible

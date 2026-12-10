@@ -50,7 +50,7 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
     }
 
     var inlineCodeScale: CGFloat {
-        style == .sansAndMono ? 0.92 : 1.0
+        style == .sansAndMono ? 0.86 : 1.0
     }
 
     var codeBlockScale: CGFloat {
@@ -68,7 +68,7 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
     }
 
     /// Line-height ratio for body prose and code.
-    static let bodyLineHeightRatio: CGFloat = 1.42
+    static let bodyLineHeightRatio: CGFloat = 1.50
     /// Tighter ratio for headings so wrapped H1/H2 lines don't read as double-spaced.
     static let headingLineHeightRatio: CGFloat = 1.22
 
@@ -628,7 +628,7 @@ final class PCodeTypography: ObservableObject {
 
     /// Inline code scale: slightly smaller beside proportional sans, full size in all-mono.
     var inlineCodeScale: CGFloat {
-        style == .sansAndMono ? 0.92 : 1.0
+        style == .sansAndMono ? 0.86 : 1.0
     }
 
     /// Code block scale: slightly tighter than body prose so long lines fit cleanly.

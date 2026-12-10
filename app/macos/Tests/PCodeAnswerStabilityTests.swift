@@ -230,7 +230,7 @@ extension PCodeTranscriptTests {
         clip.scroll(to: CGPoint(x: 0, y: doc.layoutEngine.totalHeight / 2))
         scrollView.reflectScrolledClipView(clip)
         let range = doc.layoutEngine.visibleRange(in: doc.visibleRect)
-        let trackedID = doc.items[range.lowerBound + 1].id
+        let trackedID = doc.items[range.lowerBound].id
         let before = try #require(Self.screenY(trackedID, doc, scrollView))
 
         // Several frames of a panel animation.
