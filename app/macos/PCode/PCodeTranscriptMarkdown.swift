@@ -1679,8 +1679,8 @@ private struct ProseAttributedRenderer: MarkupWalker {
     }
 
     /// Appends plain prose with path-shaped words (`src/app.py:42`) and task-ID-shaped words
-    /// (`3552b884`) marked as path and task links. The two never overlap: a path has a `/` or
-    /// `.`, a task ID is bare hex.
+    /// (`3552b884`) marked as path and task links. Overlapping ranges are skipped, so the one
+    /// that starts first wins.
     private mutating func appendTextLinkingPaths(_ string: String) {
         let ranges = (PCodePathLink.pathRanges(in: string) + PCodeTaskLink.idRanges(in: string))
             .sorted { $0.range.location < $1.range.location }
