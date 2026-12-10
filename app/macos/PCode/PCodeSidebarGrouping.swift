@@ -31,28 +31,6 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     case needsYou
     case running
     case inactive
-
-    /// Dim label rendered above the section when status headers are shown (nil for drafts).
-    var title: String? {
-        switch self {
-        case .drafts: return nil
-        case .pinned: return "Pinned"
-        case .needsYou: return "Inbox"
-        case .running: return "Running"
-        case .inactive: return "Idle"
-        }
-    }
-
-    /// Whether the section header shows a live item count alongside its title.
-    var showsCount: Bool {
-        switch self {
-        case .needsYou, .running: return true
-        case .drafts, .pinned, .inactive: return false
-        }
-    }
-
-    /// Whether clicking the section's header hides its rows (only Idle does; see `headerState`).
-    var isCollapsible: Bool { self == .inactive }
 }
 
 /// Whether any `NSMenu` is open. A sidebar row mounts its hover controls (and their
@@ -218,14 +196,12 @@ enum PCodeSidebarGrouping {
     }
 
     /// Family-grouped status section where forked parents and descendants always travel together
-    /// to their highest-priority section while preserving accurate active counts and member tiers.
+    /// to their highest-priority section while preserving member tiers.
     struct FamilySection<ID: Hashable>: Equatable {
         let kind: PCodeSidebarSectionKind
         /// Member IDs grouped contiguously by family (families sorted by queue/recency priority,
         /// and members within each family ordered by individual urgency).
         let ids: [ID]
-        /// Count of members whose own status matches `kind` (for section header badges).
-        let activeCount: Int
         /// Members whose own status is `.needsYou` or `.running` (kept expanded in active sections).
         let activeIDs: Set<ID>
         /// Per-member urgency tier (`0` waiting, `1` failed/unread/sticky, `2` running, `3` starred, `4` idle).
@@ -494,7 +470,6 @@ enum PCodeSidebarGrouping {
 
         func makeSection(kind: PCodeSidebarSectionKind, groups: [[Int]]) -> FamilySection<ID> {
             var ids: [ID] = []
-            var activeCount = 0
             var activeIDs: Set<ID> = []
             var memberTiers: [ID: Int] = [:]
             for members in groups {
@@ -502,7 +477,6 @@ enum PCodeSidebarGrouping {
                     let id = candidates[idx].id
                     let info = classified[idx]
                     ids.append(id)
-                    if info.section == kind { activeCount += 1 }
                     if info.section == .needsYou || info.section == .running {
                         activeIDs.insert(id)
                     }
@@ -512,7 +486,6 @@ enum PCodeSidebarGrouping {
             return FamilySection(
                 kind: kind,
                 ids: ids,
-                activeCount: activeCount,
                 activeIDs: activeIDs,
                 memberTiers: memberTiers
             )
@@ -540,51 +513,6 @@ enum PCodeSidebarGrouping {
         familySections(candidates, sticky: sticky).map { Section(kind: $0.kind, ids: $0.ids) }
     }
 
-    /// Quiet folders (no `Inbox` and no `Running` rows) show no section headers so
-    /// they look identical to classic mode.
-    static func shouldShowSectionHeaders<ID>(for sections: [Section<ID>]) -> Bool {
-        sections.contains { $0.kind == .needsYou || $0.kind == .running }
-    }
-
-    static func shouldShowSectionHeaders<ID>(for sections: [FamilySection<ID>]) -> Bool {
-        sections.contains { $0.kind == .needsYou || $0.kind == .running }
-    }
-
-    /// How one status section's header renders, given the folder's collapsed sections.
-    struct HeaderState: Equatable {
-        let showsHeader: Bool
-        let isCollapsed: Bool
-        /// Badge count: the section's active members, or every hidden row once collapsed.
-        let count: Int
-    }
-
-    /// Idle has a header: a thin divider under the active rows, whose status marks
-    /// (spinner, waiting and unread dots) already say which is which, so Inbox and
-    /// Running need no label, unless one sits right under Pinned (`followsPinned`),
-    /// where its header is the line that ends the pinned rows. Pinned itself is the top
-    /// of the folder and needs none. Idle is the only section that collapses; collapse
-    /// state saved for another section is ignored, so those rows can't be stranded out
-    /// of sight. A collapsed Idle keeps its header even in a quiet folder (which
-    /// otherwise shows none), so its hidden rows have a way back.
-    static func headerState(
-        kind: PCodeSidebarSectionKind,
-        showHeaders: Bool,
-        collapsedKinds: Set<PCodeSidebarSectionKind>,
-        activeCount: Int,
-        rowCount: Int,
-        followsPinned: Bool = false
-    ) -> HeaderState {
-        guard kind.isCollapsible else {
-            let divides = followsPinned && (kind == .needsYou || kind == .running)
-            return HeaderState(showsHeader: showHeaders && divides, isCollapsed: false, count: activeCount)
-        }
-        let isCollapsed = collapsedKinds.contains(kind)
-        return HeaderState(
-            showsHeader: showHeaders || isCollapsed,
-            isCollapsed: isCollapsed,
-            count: isCollapsed ? rowCount : activeCount
-        )
-    }
 }
 
 /// Tracks when each sidebar row entered `.running` or `.waiting` so the conveyor-belt
@@ -649,15 +577,15 @@ struct PCodeSidebarActivityTracker: Equatable {
     }
 }
 
-/// One visual item inside a folder's `ForEach`.
+/// One visual item inside a folder's `ForEach`. Sections carry no header rows: status
+/// marks (pin, spinner, waiting and unread dots) already say which section a row is in,
+/// and a label would wrongly suggest a pinned row can't also need you.
 enum PCodeSidebarFolderItem: Identifiable {
-    case header(section: PCodeSidebarSectionKind, count: Int, isFirst: Bool, isCollapsed: Bool = false)
     case row(PCodeSidebarForkTree.Entry, section: PCodeSidebarSectionKind? = nil)
     case quietForksToggle(PCodeSidebarForkTree.QuietToggle, section: PCodeSidebarSectionKind)
 
     var id: String {
         switch self {
-        case .header(let section, _, _, _): return "section-\(section.rawValue)"
         case .row(let entry, _): return entry.id
         case .quietForksToggle(let toggle, _): return "quiet-forks-\(toggle.parentSessionID)"
         }
@@ -667,7 +595,6 @@ enum PCodeSidebarFolderItem: Identifiable {
     /// clicking an inactive session in place snaps selection immediately without re-animating.
     var orderKey: String {
         switch self {
-        case .header(let section, _, _, _): return "section-\(section.rawValue)"
         case .row(let entry, _): return entry.row.key
         case .quietForksToggle(let toggle, _): return "quiet-forks-\(toggle.parentSessionID)"
         }
@@ -964,8 +891,6 @@ final class PCodeSidebarFolderTransitionState: ObservableObject {
 
         for (index, item) in items.enumerated() {
             switch item {
-            case .header:
-                continue
             case .row(let entry, let section):
                 let key: String
                 if seenKeys.insert(entry.row.key).inserted {
@@ -1002,23 +927,18 @@ final class PCodeSidebarFolderTransitionState: ObservableObject {
 
         let resolved = planner.resolve(snapshots, reduceMotion: reduceMotion)
         return items.enumerated().map { index, item in
-            switch item {
-            case .header:
-                return RenderItem(id: item.id, item: item, arrivalDirection: .neutral)
-            case .row, .quietForksToggle:
-                let key = stableKeyByItemIndex[index] ?? item.id
-                let plan = resolved[key]
-                return RenderItem(
-                    id: plan?.renderID ?? key,
-                    item: item,
-                    arrivalDirection: plan?.arrivalDirection ?? .neutral
-                )
-            }
+            let key = stableKeyByItemIndex[index] ?? item.id
+            let plan = resolved[key]
+            return RenderItem(
+                id: plan?.renderID ?? key,
+                item: item,
+                arrivalDirection: plan?.arrivalDirection ?? .neutral
+            )
         }
     }
 }
 
-/// Transaction-aware fade/offset/scale transition for sidebar headers and relocating rows.
+/// Transaction-aware fade/offset/scale transition for relocating sidebar rows.
 ///
 /// Unlike `AnyTransition.animation(_:)`, which forces an animation even during non-animated
 /// mounts/unmounts (expanding a collapsed folder, toggling the Unread filter, starting a
@@ -1076,20 +996,6 @@ enum PCodeSidebarMotion {
     /// reorder since it usually travels across the whole folder.
     static var taskLaunchAnimation: Animation {
         .smooth(duration: PCodeMotion.scaled(0.38), extraBounce: 0)
-    }
-
-    /// Section headers clear out faster than surviving rows glide into their slot so ghost
-    /// labels never overlap rising titles, and appear once the opened gap is clear.
-    static func headerTransition(reduceMotion: Bool) -> AnyTransition {
-        guard !reduceMotion else { return .identity }
-        return AnyTransition(PCodeSidebarTransactionTransition(
-            enterOffsetY: -3,
-            exitOffsetY: 0,
-            enterScale: 1,
-            exitScale: 1,
-            enterAnimation: .easeOut(duration: PCodeMotion.scaled(0.11)).delay(PCodeMotion.scaled(0.035)),
-            exitAnimation: .easeOut(duration: PCodeMotion.scaled(0.055))
-        ))
     }
 
     /// Relocating rows tuck cleanly out of their old section before surviving rows reach the
@@ -1181,83 +1087,6 @@ struct PCodeSidebarSortControl: View {
         .help("Sidebar order: \(mode.title) — \(mode.shortHelp)")
         .accessibilityLabel("Sidebar sort order")
         .accessibilityValue(mode.title)
-    }
-}
-
-/// Subtle dim divider and label inside an active folder: the thin Idle line under the
-/// active rows, or collapsed Idle's way back (see `headerState`).
-/// Clicking it collapses or expands the section's rows; the chevron only shows while
-/// collapsed or hovered, so the expanded divider stays a quiet line.
-struct PCodeSidebarStatusSectionHeader: View {
-    let section: PCodeSidebarSectionKind
-    let count: Int
-    let isFirst: Bool
-    var isCollapsed: Bool = false
-    var onToggle: () -> Void = {}
-    @State private var hovering = false
-
-    var body: some View {
-        if let title = section.title {
-            if section.isCollapsible {
-                Button(action: onToggle) {
-                    label(title)
-                }
-                .buttonStyle(.plain)
-                .help(isCollapsed ? "Show \(title)" : "Hide \(title)")
-                .accessibilityLabel(showsCount ? "\(title), \(count)" : title)
-                .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
-                .accessibilityAddTraits(.isHeader)
-            } else {
-                label(title)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(showsCount ? "\(title), \(count)" : title)
-                    .accessibilityAddTraits(.isHeader)
-            }
-        }
-    }
-
-    private var showsCount: Bool {
-        (section.showsCount || isCollapsed) && count > 0
-    }
-
-    private func label(_ title: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                .font(.system(size: 7, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .frame(width: 8)
-                .opacity(section.isCollapsible && (isCollapsed || hovering) ? 1 : 0)
-            Text(title.uppercased())
-                .font(.system(size: 8.5, weight: .medium))
-                .kerning(0.45)
-                .foregroundStyle(labelColor)
-                .lineLimit(1)
-                .fixedSize()
-            if showsCount {
-                Text("\(count)")
-                    .font(.system(size: 9, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.tertiary)
-                    .contentTransition(.numericText())
-                    .fixedSize()
-            }
-            Rectangle()
-                .fill(Color.primary.opacity(0.08))
-                .frame(height: 0.5)
-        }
-        .padding(.leading, PCodeSidebarLayout.rowPadding)
-        .padding(.trailing, 6)
-        .padding(.top, isFirst ? 2 : 5)
-        .padding(.bottom, 1)
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-    }
-
-    private var labelColor: Color {
-        switch section {
-        case .needsYou: return Color.accentColor.opacity(0.85)
-        case .running: return Color.secondary.opacity(0.85)
-        case .pinned, .inactive, .drafts: return Color.secondary.opacity(0.5)
-        }
     }
 }
 

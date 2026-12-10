@@ -2,10 +2,10 @@
 
 Pcode.app tracks sessions across every repository in one sidebar, grouped by what needs you next. Each session runs in its own background process, so turns keep going while you switch repos or quit the app.
 
-![Sidebar showing acme-api, acme-web, and acme-infra projects with Unread filter, running spinner, unread dots, pinned session, IDLE divider, Backlog, and Archived footer](../assets/screenshots/app/sidebar-overview-light.png#only-light){ .shot-compact }
-![Sidebar showing acme-api, acme-web, and acme-infra projects with Unread filter, running spinner, unread dots, pinned session, IDLE divider, Backlog, and Archived footer](../assets/screenshots/app/sidebar-overview-dark.png#only-dark){ .shot-compact }
+![Sidebar showing acme-api, acme-web, and acme-infra projects with Unread filter, running spinner, unread dots, pinned session, Backlog, and Archived footer](../assets/screenshots/app/sidebar-overview-light.png#only-light){ .shot-compact }
+![Sidebar showing acme-api, acme-web, and acme-infra projects with Unread filter, running spinner, unread dots, pinned session, Backlog, and Archived footer](../assets/screenshots/app/sidebar-overview-dark.png#only-dark){ .shot-compact }
 
-*The sidebar across three projects: Unread filter at the top, running and unread sessions above the IDLE divider, a pinned session, Backlog count, and Archived footer.*
+*The sidebar across three projects: Unread filter at the top, running and unread sessions above idle ones, a pinned session, Backlog count, and Archived footer.*
 
 ## Status-grouped sidebar: Inbox, Running, Idle
 
@@ -13,7 +13,9 @@ When you have several agents working across different repos, the sidebar sorts e
 
 1. **Inbox**: sessions flagged with a question or blocker, paused on an approval, failed or interrupted, or holding an unread reply. Waiting sessions come first (longest-waiting on top), followed by failed and unread ones.
 2. **Running**: sessions with an active turn, longest-running first.
-3. **Idle**: everything else, separated by a collapsible **IDLE** divider, most recent first.
+3. **Idle**: everything else, most recent first.
+
+The sections have no labels: each row's mark (pin, spinner, waiting or unread dot) already says where it stands, and a pinned session can need you just like one in Inbox.
 
 The session you have open stays put in Inbox while you read it so the list never jumps under your pointer. Sending a prompt clears any Inbox state; for failed turns, you can also clear or restore the error from the row menu. Forks stay grouped with their parent: if any fork needs you, the whole family moves into Inbox.
 

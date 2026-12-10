@@ -4540,8 +4540,6 @@ final class PCodeWorkspace: ObservableObject {
     /// Parent session IDs whose quiet/idle forks have been explicitly expanded while the
     /// family is in an active status section (`Inbox` / `Running`).
     @Published var expandedActiveForkParents: Set<String> = []
-    /// Per folder path, the status sections (`Inbox` / `Running` / `Idle`) the user collapsed.
-    @Published var collapsedStatusSections: [String: Set<PCodeSidebarSectionKind>] = [:]
     /// Per folder, how many recent sessions to show once the user clicked
     /// "Show more…" (`initialRecentLimit` otherwise); collapsing resets it.
     @Published private(set) var recentLimits: [String: Int] = [:] {
@@ -7383,37 +7381,6 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Toggle whether `section`'s rows are hidden in the folder at `projectPath`.
-    func toggleStatusSectionCollapsed(_ section: PCodeSidebarSectionKind, projectPath: String) {
-        guard section.isCollapsible else { return }
-        peek.clearHoverAndUnpinned()
-        var kinds = collapsedStatusSections[projectPath] ?? []
-        if kinds.remove(section) == nil {
-            kinds.insert(section)
-        }
-        collapsedStatusSections[projectPath] = kinds.isEmpty ? nil : kinds
-    }
-
-    /// Expand the collapsed status sections holding `rowKey`, so selecting a session from
-    /// the keyboard, search or a notification shows it. A selected row that later drifts
-    /// into a collapsed section stays hidden, like one whose own section was collapsed.
-    private func revealStatusSection(containingRowKey rowKey: String) {
-        guard sidebarSortMode == .byStatus, !collapsedStatusSections.isEmpty else { return }
-        for group in projectGroups {
-            guard let kinds = collapsedStatusSections[group.path] else { continue }
-            let rows = group.visualRows
-            let holding = statusFamilySections(for: group, rows: rows)
-                .filter { section in
-                    kinds.contains(section.kind)
-                        && section.ids.contains { rows[$0].key == rowKey }
-                }
-                .map(\.kind)
-            guard !holding.isEmpty else { continue }
-            let remaining = kinds.subtracting(holding)
-            collapsedStatusSections[group.path] = remaining.isEmpty ? nil : remaining
-        }
-    }
-
     /// Expand `sessionID` and its fork ancestors inside active status sections (used when
     /// creating an idle background fork under a parent in `Inbox` / `Running`).
     private func revealActiveFork(sessionID: String) {
@@ -7600,16 +7567,12 @@ final class PCodeWorkspace: ObservableObject {
         }
 
         let sections = statusFamilySections(for: group, rows: rows)
-        let showHeaders = PCodeSidebarGrouping.shouldShowSectionHeaders(for: sections)
         let selectedKey = selectedRowKey
         let allowQuietFold = collapsedParents == nil
-        // An explicit `collapsedParents` asks for every row (keyboard order), so it also
-        // looks through collapsed sections.
-        let collapsedKinds = collapsedParents == nil ? collapsedStatusSections[group.path] ?? [] : []
         var result: [PCodeSidebarFolderItem] = []
-        result.reserveCapacity(rows.count + sections.count)
+        result.reserveCapacity(rows.count)
 
-        for (sectionIndex, section) in sections.enumerated() {
+        for section in sections {
             let isActiveSection = section.kind == .needsYou || section.kind == .running
             var visibleActiveIDs = section.activeIDs
             if let selectedKey {
@@ -7626,25 +7589,7 @@ final class PCodeWorkspace: ObservableObject {
             ) { idx, _ in
                 section.memberTiers[idx] ?? 4
             }
-            let header = PCodeSidebarGrouping.headerState(
-                kind: section.kind,
-                showHeaders: showHeaders,
-                collapsedKinds: collapsedKinds,
-                activeCount: section.activeCount,
-                rowCount: section.ids.count,
-                followsPinned: sectionIndex > 0 && sections[sectionIndex - 1].kind == .pinned
-            )
-            if header.showsHeader {
-                result.append(.header(
-                    section: section.kind,
-                    count: header.count,
-                    isFirst: result.isEmpty,
-                    isCollapsed: header.isCollapsed
-                ))
-            }
-            if !header.isCollapsed {
-                result.append(contentsOf: sectionItems)
-            }
+            result.append(contentsOf: sectionItems)
         }
         return result
     }
@@ -7944,8 +7889,6 @@ final class PCodeWorkspace: ObservableObject {
            let composer = pane.composer, composer.btwDrawer.isOpen {
             composer.closeBtw()
         }
-        revealStatusSection(
-            containingRowKey: PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id))
         saveSelected()
         // A new session left untouched goes away rather than lingering in the sidebar.
         // Selection has already moved, so `close` leaves it alone; and a pane `close`
@@ -10304,11 +10247,6 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
         let selected = workspace.selected
-        // "Show more…" pages the Idle rows, so it hides along with them.
-        let idleCollapsed = renderItems.contains {
-            if case .header(.inactive, _, _, true) = $0.item { return true }
-            return false
-        }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
                 let prevEndsFamily: Bool = {
@@ -10316,7 +10254,6 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                     switch renderItems[index - 1].item {
                     case .row(let prevEntry, _): return prevEntry.endsFamily
                     case .quietForksToggle(let prevToggle, _): return prevToggle.endsFamily
-                    case .header: return false
                     }
                 }()
                 let topSpacing: CGFloat = {
@@ -10326,24 +10263,11 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         return 0
                     case .quietForksToggle:
                         return 0
-                    case .header, .row:
+                    case .row:
                         return prevEndsFamily ? PCodeSidebarForkTree.familyBottomSpacing : 2
                     }
                 }()
                 switch renderItem.item {
-                case .header(let section, let count, let isFirst, let isCollapsed):
-                    PCodeSidebarStatusSectionHeader(
-                        section: section,
-                        count: count,
-                        isFirst: isFirst,
-                        isCollapsed: isCollapsed,
-                        onToggle: {
-                            workspace.toggleStatusSectionCollapsed(section, projectPath: group.path)
-                        }
-                    )
-                    .padding(.top, topSpacing)
-                    .transition(PCodeSidebarMotion.headerTransition(reduceMotion: reduceMotion))
-                    .zIndex(-1)
                 case .row(let entry, let section):
                     let toggleAction: (() -> Void)? = {
                         guard let sid = entry.row.sessionID else { return nil }
@@ -10401,7 +10325,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 }
             }
 
-            if group.remainingRecentCount > 0, !idleCollapsed {
+            if group.remainingRecentCount > 0 {
                 let remaining = group.remainingRecentCount
                 let next = min(remaining, PCodeWorkspace.recentPageSize)
                 Button {

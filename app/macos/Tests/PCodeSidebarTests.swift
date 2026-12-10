@@ -1179,7 +1179,6 @@ struct PCodeSidebarTests {
             .init(kind: .running, ids: ["run-early", "run-late"]),
             .init(kind: .inactive, ids: ["new-idle", "old-idle"]),
         ])
-        #expect(PCodeSidebarGrouping.shouldShowSectionHeaders(for: sections))
     }
 
     @Test func statusGroupingKeepsSelectedStickyRowUntilDeselectedOrRunning() {
@@ -1268,7 +1267,7 @@ struct PCodeSidebarTests {
         ) == nil)
     }
 
-    @Test func statusGroupingHidesSectionHeadersForQuietFolders() {
+    @Test func statusGroupingSectionsQuietFolders() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
         let quiet = PCodeSidebarGrouping.sections([
@@ -1281,73 +1280,6 @@ struct PCodeSidebarTests {
             .init(kind: .pinned, ids: ["star"]),
             .init(kind: .inactive, ids: ["recent"]),
         ])
-        #expect(!PCodeSidebarGrouping.shouldShowSectionHeaders(for: quiet))
-
-        let runningOnly = PCodeSidebarGrouping.sections([
-            makeGroupCandidate("run", activity: .running, runningSince: t1),
-            makeGroupCandidate("recent", recencyDate: t2),
-        ])
-        #expect(PCodeSidebarGrouping.shouldShowSectionHeaders(for: runningOnly))
-    }
-
-    @Test func collapsedStatusSectionKeepsItsHeaderAndCountsHiddenRows() {
-        func state(
-            _ kind: PCodeSidebarSectionKind,
-            showHeaders: Bool,
-            collapsed: Set<PCodeSidebarSectionKind>
-        ) -> PCodeSidebarGrouping.HeaderState {
-            PCodeSidebarGrouping.headerState(
-                kind: kind, showHeaders: showHeaders, collapsedKinds: collapsed,
-                activeCount: 1, rowCount: 3)
-        }
-        // Inbox and Running rows speak through their status marks: no header, and no
-        // collapse, so state saved from when they had headers can't strand their rows.
-        #expect(state(.running, showHeaders: true, collapsed: [])
-            == .init(showsHeader: false, isCollapsed: false, count: 1))
-        #expect(state(.needsYou, showHeaders: true, collapsed: [])
-            == .init(showsHeader: false, isCollapsed: false, count: 1))
-        #expect(state(.running, showHeaders: true, collapsed: [.running])
-            == .init(showsHeader: false, isCollapsed: false, count: 1))
-        #expect(state(.needsYou, showHeaders: false, collapsed: [.needsYou])
-            == .init(showsHeader: false, isCollapsed: false, count: 1))
-        // Idle is the one divider, under a folder's active rows.
-        #expect(state(.inactive, showHeaders: true, collapsed: [])
-            == .init(showsHeader: true, isCollapsed: false, count: 1))
-        #expect(state(.inactive, showHeaders: true, collapsed: [.inactive])
-            == .init(showsHeader: true, isCollapsed: true, count: 3))
-        // A quiet folder shows no headers, except for a section whose rows are hidden.
-        #expect(state(.inactive, showHeaders: false, collapsed: [])
-            == .init(showsHeader: false, isCollapsed: false, count: 1))
-        #expect(state(.inactive, showHeaders: false, collapsed: [.inactive])
-            == .init(showsHeader: true, isCollapsed: true, count: 3))
-        // Drafts have no header, so they can never be collapsed out of reach.
-        #expect(state(.drafts, showHeaders: true, collapsed: [.drafts])
-            == .init(showsHeader: false, isCollapsed: false, count: 1))
-        // Pinned tops the folder with no header and never collapses.
-        #expect(state(.pinned, showHeaders: true, collapsed: [.pinned])
-            == .init(showsHeader: false, isCollapsed: false, count: 1))
-    }
-
-    @Test func activeSectionUnderPinnedGetsDividerHeader() {
-        func state(
-            _ kind: PCodeSidebarSectionKind, showHeaders: Bool, followsPinned: Bool
-        ) -> PCodeSidebarGrouping.HeaderState {
-            PCodeSidebarGrouping.headerState(
-                kind: kind, showHeaders: showHeaders, collapsedKinds: [kind],
-                activeCount: 2, rowCount: 3, followsPinned: followsPinned)
-        }
-        // Right under Pinned, Inbox/Running show a (non-collapsing) header to end the pinned rows.
-        #expect(state(.needsYou, showHeaders: true, followsPinned: true)
-            == .init(showsHeader: true, isCollapsed: false, count: 2))
-        #expect(state(.running, showHeaders: true, followsPinned: true)
-            == .init(showsHeader: true, isCollapsed: false, count: 2))
-        #expect(state(.needsYou, showHeaders: true, followsPinned: false).showsHeader == false)
-        // Idle under Pinned in a quiet folder still shows no header unless collapsed.
-        #expect(PCodeSidebarGrouping.headerState(
-            kind: .inactive, showHeaders: false, collapsedKinds: [],
-            activeCount: 0, rowCount: 3, followsPinned: true).showsHeader == false)
-        #expect(!PCodeSidebarSectionKind.needsYou.isCollapsible)
-        #expect(PCodeSidebarSectionKind.inactive.isCollapsible)
     }
 
     @Test func pinnedRowsHoldTheirPlaceAsTurnsStartAndFinish() {
@@ -1623,10 +1555,8 @@ struct PCodeSidebarTests {
         let t4 = Date(timeIntervalSince1970: 400)
 
         // Family A: idle parent `pA` with a waiting child `cA-wait`, a running child `cA-run`,
-        // and an idle child `cA-idle`. Whole family moves to Inbox; activeCount counts ONLY
-        // `cA-wait` (1), not the idle parent or running/idle siblings.
-        // Family B: running parent `pB` with an idle child `cB-idle`. Whole family moves to Running;
-        // activeCount counts ONLY `pB` (1).
+        // and an idle child `cA-idle`. Whole family moves to Inbox.
+        // Family B: running parent `pB` with an idle child `cB-idle`. Whole family moves to Running.
         // Family C: unstarred idle parent `pC` (old t1) with a starred idle child `cC-star` (t4).
         // Whole family goes to Pinned because a member is starred, leaving `plain` alone in Idle.
         let candidates = [
@@ -1647,9 +1577,7 @@ struct PCodeSidebarTests {
         #expect(sections[3].ids == ["plain"])
 
         // Inbox: Family A (waiting at t1) comes before solo-wait (waiting at t2).
-        // Active count is 2 (cA-wait + solo-wait), NOT 5.
         let needs = sections[1]
-        #expect(needs.activeCount == 2)
         #expect(needs.activeIDs == ["cA-wait", "cA-run", "solo-wait"])
 
         // Laying out Inbox with quiet folding keeps pA -> cA-wait, cA-run visible and tucks cA-idle!
@@ -1684,9 +1612,8 @@ struct PCodeSidebarTests {
             Issue.record("Unexpected layout nodes in Inbox: \(needsNodes)")
         }
 
-        // Running: Family B (pB + cB-idle), activeCount = 1; folding tucks cB-idle behind pB's pill.
+        // Running: Family B (pB + cB-idle); folding tucks cB-idle behind pB's pill.
         let running = sections[2]
-        #expect(running.activeCount == 1)
         #expect(running.activeIDs == ["pB"])
         let runningNodes = PCodeSidebarForkTree.layoutNodes(
             items: running.ids.map { id in
@@ -1747,7 +1674,6 @@ struct PCodeSidebarTests {
         let pinned = PCodeSidebarGrouping.familySections(candidates, sticky: sticky)
         #expect(pinned.map(\.kind) == [.needsYou])
         #expect(Set(pinned[0].ids) == ["other-unread", "parent", "child"])
-        #expect(pinned[0].activeCount == 2)
 
         // Clearing sticky moves both `parent` and `child` down to Idle together.
         let released = PCodeSidebarGrouping.familySections(candidates, sticky: nil)
@@ -2080,17 +2006,13 @@ struct PCodeSidebarTests {
             ancestorHasMoreSiblings: []
         )
         let mixed = folderState.resolve([
-            .header(section: .needsYou, count: 1, isFirst: true),
             .row(e1a, section: .needsYou),
             .quietForksToggle(toggle, section: .needsYou),
-            .header(section: .inactive, count: 2, isFirst: false),
             .row(e1b, section: .inactive),
             .row(e2, section: .inactive),
         ])
         #expect(Set(mixed.map(\.id)).count == mixed.count)
-        #expect(mixed[0].id == "section-needsYou")
-        #expect(mixed[2].id == "quiet-forks-dup-1#0")
-        #expect(mixed[3].id == "section-inactive")
+        #expect(mixed[1].id == "quiet-forks-dup-1#0")
 
         // When a family with an inline quiet toggle moves across a stationary row (Running -> Inbox),
         // the toggle relocates cohesively (bumped generation + fromBelow) alongside its parent row.
@@ -2100,24 +2022,21 @@ struct PCodeSidebarTests {
             totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
         )
         let beforeMove = familyTransition.resolve([
-            .header(section: .needsYou, count: 1, isFirst: true),
             .row(stationary, section: .needsYou),
-            .header(section: .running, count: 1, isFirst: false),
             .row(e1a, section: .running),
             .quietForksToggle(toggle, section: .running),
         ])
         let afterMove = familyTransition.resolve([
-            .header(section: .needsYou, count: 2, isFirst: true),
             .row(e1a, section: .needsYou),
             .quietForksToggle(toggle, section: .needsYou),
             .row(stationary, section: .needsYou),
         ])
-        #expect(beforeMove[4].id == "quiet-forks-dup-1#0")
-        #expect(afterMove[1].id == "s:dup-1#1")
+        #expect(beforeMove[2].id == "quiet-forks-dup-1#0")
+        #expect(afterMove[0].id == "s:dup-1#1")
+        #expect(afterMove[0].arrivalDirection == .fromBelow)
+        #expect(afterMove[1].id == "quiet-forks-dup-1#1")
         #expect(afterMove[1].arrivalDirection == .fromBelow)
-        #expect(afterMove[2].id == "quiet-forks-dup-1#1")
-        #expect(afterMove[2].arrivalDirection == .fromBelow)
-        #expect(afterMove[3].id == "s:other-2#0")
+        #expect(afterMove[2].id == "s:other-2#0")
     }
 }
 
