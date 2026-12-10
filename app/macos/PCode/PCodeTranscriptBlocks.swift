@@ -4413,9 +4413,17 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         tapButton.frame = layout.hugRect
         tapButton.toolTip = nil
-        tapButton.setAccessibilityLabel(payload.isExpanded
-            ? "Collapse tool group"
-            : "Expand \(payload.totalCount) tool calls: \(payload.fullSummaryText)")
+        let expandLabel: String
+        if payload.isWorkGroup {
+            expandLabel = payload.isExpanded
+                ? "Collapse work summary"
+                : "Expand work summary: \(payload.fullSummaryText)"
+        } else {
+            expandLabel = payload.isExpanded
+                ? "Collapse tool group"
+                : "Expand \(payload.totalCount) tool calls: \(payload.fullSummaryText)"
+        }
+        tapButton.setAccessibilityLabel(expandLabel)
 
         applyLayerColors(animated: false)
         return totalHeight

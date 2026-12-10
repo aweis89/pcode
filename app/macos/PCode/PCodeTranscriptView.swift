@@ -2629,14 +2629,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
     }
 
-    /// True when `rawItems[rawIndex]` belongs to a groupable run whose owning group is currently
-    /// expanded, so settling keeps the row visible in place at `depth + 1` instead of folding.
-    private func isRawItemInExpandedGroup(rawIndex: Int?, includeParentWorkGroup: Bool = false) -> Bool {
+    /// Which currently expanded group (`tool-group-...` or `work-group-...`), if any, keeps
+    /// `rawItems[rawIndex]` visibly mounted at `depth > 0` when settled, so live settling
+    /// keeps the row in place instead of holding/folding.
+    private func owningExpandedGroupIDForLiveSettle(rawIndex: Int?) -> String? {
         guard let idx = rawIndex, rawItems.indices.contains(idx), !expandedGroupIDs.isEmpty else {
-            return false
+            return nil
         }
         let item = rawItems[idx]
-        guard PCodeToolGrouper.isGroupable(item) else { return false }
+        guard PCodeToolGrouper.isGroupable(item) else { return nil }
         let runDepth = item.depth
         // Match `PCodeToolGrouper.canGroup(at:)`: a parent heading nested children never joins a group.
         var next = idx + 1
@@ -2646,7 +2647,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 next += 1
                 continue
             }
-            if candidate.depth > runDepth { return false }
+            if candidate.depth > runDepth { return nil }
             break
         }
         var firstID = item.id
@@ -2661,10 +2662,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             firstID = candidate.id
             scan -= 1
         }
-        if expandedGroupIDs.contains("tool-group-\(firstID)") {
-            return true
+        let innerGroupID = "tool-group-\(firstID)"
+        if expandedGroupIDs.contains(innerGroupID) {
+            let hiddenInCollapsedWorkGroup = demoteNotes && runDepth == 0
+                && itemIndexByID[innerGroupID] == nil
+                && (groupIDByRawItemID[firstID]?.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) == true)
+            if !hiddenInCollapsedWorkGroup {
+                return innerGroupID
+            }
         }
-        guard demoteNotes, runDepth == 0, includeParentWorkGroup || firstID == item.id else { return false }
+        guard demoteNotes, runDepth == 0, firstID == item.id else { return nil }
         func owningExpandedWorkGroupID(forRawID rawID: String) -> String? {
             if let owner = groupIDByRawItemID[rawID],
                owner.hasPrefix(PCodeToolGrouper.workGroupIDPrefix),
@@ -2689,13 +2696,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             }
             return nil
         }
-        if owningExpandedWorkGroupID(forRawID: firstID) != nil {
-            return true
+        if let owner = owningExpandedWorkGroupID(forRawID: firstID) {
+            return owner
         }
         if scan >= 0, rawItems[scan].depth == runDepth {
-            return owningExpandedWorkGroupID(forRawID: rawItems[scan].id) != nil
+            return owningExpandedWorkGroupID(forRawID: rawItems[scan].id)
         }
-        return false
+        return nil
+    }
+
+    /// True when `rawItems[rawIndex]` belongs to a groupable run whose owning group is currently
+    /// expanded, so settling keeps the row visible in place at `depth + 1` instead of folding.
+    private func isRawItemInExpandedGroup(rawIndex: Int?) -> Bool {
+        owningExpandedGroupIDForLiveSettle(rawIndex: rawIndex) != nil
     }
 
     private func projectRawItems() -> PCodeToolGrouper.Projection {
@@ -2765,16 +2778,53 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             animateShift: true)
     }
 
-    /// Whether the row drawing `rawItemID` is on screen with answer text visible below it.
+    /// Whether the row drawing `rawItemID` (or any settled work-stretch neighbor below it that
+    /// would fold with it) is on screen with answer text visible below it.
     private func foldWouldMoveVisibleAnswer(_ rawItemID: String) -> Bool {
         guard let scrollView = enclosingScrollView,
               let idx = itemIndexByID[rawItemID],
               layoutEngine.entries.indices.contains(idx)
         else { return false }
         let viewport = scrollView.contentView.bounds
-        let entry = layoutEngine.entries[idx]
-        guard entry.yOffset + entry.height > viewport.minY + 0.5 else { return false }
-        return answerTextVisible(below: idx, viewportTop: viewport.minY, viewportHeight: viewport.height)
+        func rowAboveVisibleAnswer(at rowIdx: Int) -> Bool {
+            guard layoutEngine.entries.indices.contains(rowIdx) else { return false }
+            let entry = layoutEngine.entries[rowIdx]
+            guard entry.yOffset + entry.height > viewport.minY + 0.5 else { return false }
+            return answerTextVisible(below: rowIdx, viewportTop: viewport.minY, viewportHeight: viewport.height)
+        }
+        if rowAboveVisibleAnswer(at: idx) { return true }
+        guard demoteNotes, items.indices.contains(idx), items[idx].depth == 0 else { return false }
+        var next = idx + 1
+        while next < items.count {
+            let neighbor = items[next]
+            guard neighbor.depth == 0 else { break }
+            switch neighbor.payload {
+            case .narration:
+                if rowAboveVisibleAnswer(at: next) { return true }
+                next += 1
+            case .toolGroup(let group) where !group.isNestedGroup && group.runningCount == 0:
+                if rowAboveVisibleAnswer(at: next) { return true }
+                next += 1
+                while next < items.count && items[next].depth > 0 {
+                    if rowAboveVisibleAnswer(at: next) { return true }
+                    next += 1
+                }
+            case .tool, .diff:
+                let isNestedParent = (next + 1 < items.count) && items[next + 1].depth > neighbor.depth
+                let canJoin = PCodeToolGrouper.isGroupable(neighbor)
+                    && !PCodeToolGrouper.isActive(neighbor)
+                    && !heldOpenIDs.contains(neighbor.id)
+                    && !isNestedParent
+                guard canJoin else { return false }
+                if rowAboveVisibleAnswer(at: next) { return true }
+                next += 1
+            default:
+                guard narrationIDByRawItemID[neighbor.id] != nil else { return false }
+                if rowAboveVisibleAnswer(at: next) { return true }
+                next += 1
+            }
+        }
+        return false
     }
 
     private func isInUse(rawItem: PCodeTranscriptItem) -> Bool {
@@ -2883,47 +2933,39 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard !isReloadingHistory else { return }
         defer {
             // A peek whose row changed shape (expanded, regrouped, gone) is stale.
-            // A peek whose row changed shape (expanded, regrouped, gone) is stale.
             validateRowPeek()
         }
         // First projection to discover target group ID for any absorb pulse.
         var projection = projectRawItems()
 
         // If a brand-new collapsed work group forms while the reader already has one of its
-        // notes, inner tool groups, or lone tools expanded, auto-open the work group instead
-        // of shutting what they were reading. Once the work group already existed, explicit
-        // collapses keep it collapsed.
+        // notes, inner tool groups, or visible level-1 tools expanded, auto-open the work group
+        // instead of shutting what they were reading. Once the work group already existed,
+        // explicit collapses keep it collapsed.
         if groupTools && demoteNotes && !items.isEmpty {
-            let existingIDs = Set(items.map(\.id))
-            var expandedRawIDs: Set<String>?
-            func hasExpandedRawEntry(_ payload: PCodeToolGroupPayload) -> Bool {
-                if expandedRawIDs == nil {
-                    var ids: Set<String> = []
-                    for raw in rawItems {
-                        switch raw.payload {
-                        case .tool(_, true), .diff(_, true): ids.insert(raw.id)
-                        default: break
-                        }
-                    }
-                    expandedRawIDs = ids
+            func isRawItemExpanded(_ rawID: String) -> Bool {
+                guard let rawIdx = rawItemIndexByID[rawID], rawItems.indices.contains(rawIdx) else {
+                    return false
                 }
-                guard let ids = expandedRawIDs, !ids.isEmpty else { return false }
-                return payload.entries.contains { ids.contains($0.id) }
+                switch rawItems[rawIdx].payload {
+                case .tool(_, true), .diff(_, true): return true
+                default: return false
+                }
             }
             var autoOpened = false
             for projectedItem in projection.items {
                 guard case .toolGroup(let payload) = projectedItem.payload,
                       payload.isWorkGroup,
                       !payload.isExpanded,
-                      !existingIDs.contains(projectedItem.id)
+                      itemIndexByID[projectedItem.id] == nil
                 else { continue }
                 let hasExpandedChild = payload.workSteps.contains { step in
                     switch step {
-                    case .note(let id, _): return expandedNoteIDs.contains(id)
+                    case .note(let id, _, _): return expandedNoteIDs.contains(id)
                     case .toolGroup(let id, _, _, _, _): return expandedGroupIDs.contains(id)
-                    case .entry: return false
+                    case .entry(let entry): return isRawItemExpanded(entry.id)
                     }
-                } || hasExpandedRawEntry(payload)
+                }
                 if hasExpandedChild {
                     expandedGroupIDs.insert(projectedItem.id)
                     autoOpened = true
@@ -3017,6 +3059,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let viewportTop = scrollView.contentView.bounds.origin.y
             let vis = layoutEngine.visibleRange(in: CGRect(x: 0, y: viewportTop, width: 1, height: max(1, scrollView.contentView.bounds.height)))
             let survivingIDs = Set(newItems.map(\.id))
+            var cachedRawByOldNarration: [String: String]?
+            func firstSurvivingRaw(forNoteID noteID: String) -> String? {
+                if cachedRawByOldNarration == nil {
+                    var built: [String: String] = [:]
+                    for raw in rawItems {
+                        if let mapped = oldNarrationMap[raw.id],
+                           built[mapped] == nil,
+                           survivingIDs.contains(raw.id)
+                        {
+                            built[mapped] = raw.id
+                        }
+                    }
+                    cachedRawByOldNarration = built
+                }
+                return cachedRawByOldNarration?[noteID]
+            }
             func survivingAnchorID(for oldItem: PCodeTranscriptItem) -> String? {
                 if survivingIDs.contains(oldItem.id) { return oldItem.id }
                 if let groupedID = groupIDByRawItemID[oldItem.id], survivingIDs.contains(groupedID) {
@@ -3026,16 +3084,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     return noteID
                 }
                 if case .toolGroup(let group) = oldItem.payload {
-                    for childID in group.directChildIDs {
-                        if survivingIDs.contains(childID) { return childID }
-                        if let mappedGroupID = groupIDByRawItemID[childID], survivingIDs.contains(mappedGroupID) {
-                            return mappedGroupID
-                        }
-                    }
                     if group.isWorkGroup {
-                        for childID in group.directChildIDs {
-                            if let firstRaw = rawItems.first(where: { oldNarrationMap[$0.id] == childID && survivingIDs.contains($0.id) }) {
-                                return firstRaw.id
+                        for step in group.workSteps {
+                            let childID = step.id
+                            if survivingIDs.contains(childID) { return childID }
+                            if let mappedGroupID = groupIDByRawItemID[childID], survivingIDs.contains(mappedGroupID) {
+                                return mappedGroupID
+                            }
+                            if case .note(let noteID, _, _) = step,
+                               let rawAnchor = firstSurvivingRaw(forNoteID: noteID)
+                            {
+                                return rawAnchor
                             }
                         }
                     }
@@ -3049,9 +3108,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     }
                 }
                 if case .narration = oldItem.payload {
-                    if let firstRaw = rawItems.first(where: { oldNarrationMap[$0.id] == oldItem.id && survivingIDs.contains($0.id) }) {
-                        return firstRaw.id
-                    }
+                    return firstSurvivingRaw(forNoteID: oldItem.id)
                 }
                 return nil
             }
@@ -3141,12 +3198,29 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
             }
         } else {
+            var oldProjectedByID: [String: PCodeTranscriptItem] = [:]
+            for idx in oldMid {
+                let old = oldItems[idx]
+                if old.kind == .toolGroup || old.kind == .narration {
+                    oldProjectedByID[old.id] = old
+                }
+            }
             for idx in oldMid.reversed() {
                 layoutEngine.remove(at: idx)
             }
             items.replaceSubrange(oldMid, with: newItems[newMid])
             for idx in newMid {
-                let it = items[idx]
+                var it = items[idx]
+                if let old = oldProjectedByID[it.id], !Self.displayItemsMatch(old, it) {
+                    it = PCodeTranscriptItem(
+                        id: it.id,
+                        payload: it.payload,
+                        spacingAfter: it.spacingAfter,
+                        revision: max(it.revision, old.revision &+ 1),
+                        depth: it.depth,
+                        turnID: it.turnID)
+                    items[idx] = it
+                }
                 layoutEngine.insert(
                     at: idx,
                     id: it.id,
@@ -3236,7 +3310,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                case .toolGroup(let payload) = items[groupIdx].payload,
                payload.isExpanded
             {
-                animateExpandedGroupChildren(payload.directChildIDs)
+                let parentDepth = items[groupIdx].depth
+                var childIDs: [String] = []
+                var scan = groupIdx + 1
+                while scan < items.count && items[scan].depth > parentDepth && childIDs.count < 12 {
+                    if !PCodeToolGrouper.isActive(items[scan]) {
+                        childIDs.append(items[scan].id)
+                    }
+                    scan += 1
+                }
+                animateExpandedGroupChildren(childIDs)
             }
         }
     }
@@ -5927,13 +6010,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             clearActiveFoldGhostLayers()
             unpinFromBottom()
             expandedGroupIDs.insert(id)
-            let includeWorkGroup = id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix)
-            // Any held-open settled rows in this run immediately join the expanded group,
-            // so they no longer wait to fold.
+            // Any held-open settled rows that will join this expanded group visibly at
+            // `depth > 0` no longer wait to fold; items that would vanish into a collapsed
+            // inner group (or belong to another group) keep their hold.
             for rawItemID in Array(heldOpenIDs)
-                where isRawItemInExpandedGroup(
-                    rawIndex: rawItemIndexByID[rawItemID],
-                    includeParentWorkGroup: includeWorkGroup)
+                where owningExpandedGroupIDForLiveSettle(rawIndex: rawItemIndexByID[rawItemID]) == id
             {
                 removeHeldOpen(rawItemID)
             }
@@ -5942,7 +6023,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             let parentDepth = items[index].depth
             var scan = index + 1
             while scan < items.count && items[scan].depth > parentDepth {
-                childIDs.append(items[scan].id)
+                let child = items[scan]
+                if !PCodeToolGrouper.isActive(child) && !heldOpenIDs.contains(child.id) {
+                    childIDs.append(child.id)
+                }
                 scan += 1
             }
             collapseSnapshot = captureCollapseSnapshot(forGroupID: id, childIDs: childIDs)

@@ -102,7 +102,7 @@ Known minor remaining cases to keep in mind:
 
 ### Other invariants not to break
 
-- **Copy:** Selecting a collapsed `.narration` row copies the full message as rendered plain text (no Markdown code fences); Copy as Markdown copies `payload.markdown`.
+- **Copy:** Selecting a collapsed `.narration` row copies the full message as rendered plain text (no Markdown code fences); Copy as Markdown copies `payload.markdown`. Selecting a collapsed work-group row copies its summary line (matching pure collapsed `.toolGroup` rows).
 - **Find highlights:** `PCodeTextKit2BlockView` clips match rects to its bounds so hits on clamped lines never paint a sliver outside the 2-line clip.
 - **Unread "New" divider:** Resolves raw row IDs through `narrationIDByRawItemID` and `groupIDByRawItemID` (which maps nested sub-agent calls to their parent sub-agent ID) so the divider stays anchored.
 - **Scroll anchoring on toggle:** `syncProjectedItems` maps between raw row IDs and collapsed narration IDs (`narrationIDByRawItemID` and `oldNarrationMap`) so toggling `demoteNotes` or expanding/collapsing a note keeps the viewport anchored.

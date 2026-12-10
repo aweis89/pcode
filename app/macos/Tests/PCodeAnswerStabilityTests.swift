@@ -671,4 +671,58 @@ extension PCodeTranscriptTests {
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .prose])
         #expect(abs(try #require(Self.screenY(answerID, doc, scrollView)) - answerY) < 0.5)
     }
+
+    @Test @MainActor func offscreenHeldOpenToolNeverFoldsWithVisibleNarrationAboveAnswer() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 340)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.15
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        for n in 0..<8 {
+            reducer.apply(.turnStarted(prompt: "Old \(n)", isSide: false, runID: "old-\(n)"), reveal: false)
+            reducer.apply(.message(markdown: "Old answer \(n)."), reveal: false)
+            reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
+
+        reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "t1.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "t1.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: "one\ntwo\nthree\nfour\nfive", isBackgroundJob: false), reveal: true)
+        // Reader expands `call-t1` so `commitSettledBlocks` cannot fold it when the answer starts.
+        doc.toggleExpansionForAccessibility(id: "call-t1")
+
+        reducer.apply(.message(markdown: "Looking at the sub-agent next."), reveal: false)
+        reducer.apply(.toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", purpose: "check"), reveal: false)
+        doc.beginStreamingMessage(id: "ans-1")
+        doc.appendStreamingDelta("Here is the answer.\n\n", reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        // Scroll so `call-t1` sits off-screen above the viewport while `narration` and the answer sit in view.
+        let narrationIdx = try #require(doc.items.firstIndex { $0.kind == .narration })
+        let narrationY = doc.layoutEngine.entries[narrationIdx].yOffset
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: narrationY - 6))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.prepareContent(in: doc.visibleRect)
+
+        // Reader collapses `call-t1` off-screen; releasing the hold later must not fold the visible
+        // `.narration` row below it into a 1-line work group and pull the visible answer upward.
+        doc.toggleExpansionForAccessibility(id: "call-t1")
+        doc.layoutSubtreeIfNeeded()
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerY = try #require(Self.screenY(answerID, doc, scrollView))
+
+        try await Task.sleep(nanoseconds: 450_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.indexOfItem(id: "call-t1") != nil)
+        #expect(try #require(Self.screenY(answerID, doc, scrollView)) >= answerY - 0.5)
+    }
 }

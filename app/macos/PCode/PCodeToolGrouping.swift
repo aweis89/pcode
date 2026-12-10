@@ -340,13 +340,13 @@ struct PCodeToolGroupPayload: Equatable {
     /// One chronological step inside a collapsed work stretch (`isWorkGroup == true`),
     /// preserving the narrative timeline for level-1 expansion and Hover Peek.
     enum WorkStep: Equatable {
-        case note(id: String, excerpt: String)
+        case note(id: String, excerpt: String, referenceDefinitions: String = "")
         case toolGroup(id: String, summary: String, elapsed: String?, failedCount: Int, succeededCount: Int)
         case entry(PCodeToolGroupEntry)
 
         var id: String {
             switch self {
-            case .note(let id, _): return id
+            case .note(let id, _, _): return id
             case .toolGroup(let id, _, _, _, _): return id
             case .entry(let entry): return entry.id
             }
@@ -402,11 +402,6 @@ struct PCodeToolGroupPayload: Equatable {
     }
 
     var isWorkGroup: Bool { noteCount > 0 }
-
-    /// Direct child row IDs mounted at `depth + 1` when this group is expanded.
-    var directChildIDs: [String] {
-        isWorkGroup ? workSteps.map(\.id) : entries.map(\.id)
-    }
 
     var isNestedGroup: Bool { windowRows != nil }
 
@@ -989,6 +984,7 @@ enum PCodeToolGrouper {
     private struct WorkUnit {
         let isNote: Bool
         let isExpandedToolGroup: Bool
+        let endIndex: Int
         let step: PCodeToolGroupPayload.WorkStep
         let items: [PCodeTranscriptItem]
         let entries: [PCodeToolGroupEntry]
@@ -1015,7 +1011,8 @@ enum PCodeToolGrouper {
                 WorkUnit(
                     isNote: true,
                     isExpandedToolGroup: false,
-                    step: .note(id: noteID, excerpt: note.excerpt),
+                    endIndex: end,
+                    step: .note(id: noteID, excerpt: note.excerpt, referenceDefinitions: note.referenceDefinitions),
                     items: Array(items[index..<end]),
                     entries: [],
                     trailingActive: []),
@@ -1030,7 +1027,7 @@ enum PCodeToolGrouper {
             if group.isExpanded {
                 while end < items.count && items[end].depth > item.depth {
                     let child = items[end]
-                    if !activeChildren.isEmpty || isActive(child) || heldOpenIDs.contains(child.id) {
+                    if !activeChildren.isEmpty || isActive(child) {
                         activeChildren.append(child)
                     } else {
                         settledChildren.append(child)
@@ -1048,6 +1045,7 @@ enum PCodeToolGrouper {
                 WorkUnit(
                     isNote: false,
                     isExpandedToolGroup: group.isExpanded,
+                    endIndex: end,
                     step: step,
                     items: [item] + settledChildren,
                     entries: group.entries,
@@ -1064,6 +1062,7 @@ enum PCodeToolGrouper {
                 WorkUnit(
                     isNote: false,
                     isExpandedToolGroup: false,
+                    endIndex: index + 1,
                     step: .entry(entry),
                     items: [item],
                     entries: [entry],
@@ -1080,6 +1079,7 @@ enum PCodeToolGrouper {
                 WorkUnit(
                     isNote: false,
                     isExpandedToolGroup: false,
+                    endIndex: index + 1,
                     step: .entry(entry),
                     items: [item],
                     entries: [entry],
@@ -1091,6 +1091,55 @@ enum PCodeToolGrouper {
         default:
             return nil
         }
+    }
+
+    /// Split an expanded inner `.toolGroup` unit at its first `heldOpenIDs` child when the
+    /// outer work group is collapsed, keeping only earlier settled children inside the work
+    /// group and leaving held-open / following siblings visible outside at `depth = 0`.
+    private static func splitExpandedInnerUnitAtHeldOpen(
+        _ unit: WorkUnit,
+        heldOpenIDs: Set<String>
+    ) -> (keptUnit: WorkUnit?, extracted: [PCodeTranscriptItem])? {
+        guard unit.isExpandedToolGroup, !heldOpenIDs.isEmpty else { return nil }
+        let settledChildren = Array(unit.items.dropFirst())
+        guard let firstHeldIdx = settledChildren.firstIndex(where: { heldOpenIDs.contains($0.id) }) else {
+            return nil
+        }
+        let keptChildren = Array(settledChildren[..<firstHeldIdx])
+        let extracted = Array(settledChildren[firstHeldIdx...]) + unit.trailingActive
+        let keptIDs = Set(keptChildren.map(\.id))
+        let keptEntries = unit.entries.filter { keptIDs.contains($0.id) }
+        let keptUnit: WorkUnit?
+        if keptEntries.count >= 2 {
+            let rebuilt = PCodeToolGroupPayload(entries: keptEntries, isExpanded: false)
+            let step = PCodeToolGroupPayload.WorkStep.toolGroup(
+                id: unit.step.id,
+                summary: rebuilt.plainSummaryText,
+                elapsed: rebuilt.formattedTotalElapsed,
+                failedCount: rebuilt.failedCount,
+                succeededCount: rebuilt.succeededCount)
+            keptUnit = WorkUnit(
+                isNote: false,
+                isExpandedToolGroup: false,
+                endIndex: unit.endIndex,
+                step: step,
+                items: [],
+                entries: keptEntries,
+                trailingActive: [])
+        } else if keptEntries.count == 1 {
+            let entry = keptEntries[0]
+            keptUnit = WorkUnit(
+                isNote: false,
+                isExpandedToolGroup: false,
+                endIndex: unit.endIndex,
+                step: .entry(entry),
+                items: [],
+                entries: keptEntries,
+                trailingActive: [])
+        } else {
+            keptUnit = nil
+        }
+        return (keptUnit, extracted)
     }
 
     /// Fold contiguous settled top-level runs mixing demoted notes and settled tools/groups
@@ -1135,9 +1184,9 @@ enum PCodeToolGrouper {
                 continue
             }
 
-            let noteCount = units.reduce(0) { $0 + ($1.isNote ? 1 : 0) }
-            let entries = units.flatMap(\.entries)
-            guard noteCount > 0, !entries.isEmpty else {
+            let initialNoteCount = units.reduce(0) { $0 + ($1.isNote ? 1 : 0) }
+            let initialEntries = units.flatMap(\.entries)
+            guard initialNoteCount > 0, !initialEntries.isEmpty else {
                 out.append(contentsOf: items[stretchStart..<i])
                 continue
             }
@@ -1151,9 +1200,38 @@ enum PCodeToolGrouper {
             }
             let workGroupID = "\(workGroupIDPrefix)\(anchorID)"
             let isExpanded = expandedGroupIDs.contains(workGroupID)
-            let trailingActive = units.last?.trailingActive ?? []
-            let lastSettledItem = units.last!.items.last!
-            let trailingSpacing = lastSettledItem.spacingAfter
+
+            var extractedHeldTrailing: [PCodeTranscriptItem] = []
+            if !isExpanded, !heldOpenIDs.isEmpty {
+                for (splitIdx, unit) in units.enumerated() {
+                    if let split = splitExpandedInnerUnitAtHeldOpen(unit, heldOpenIDs: heldOpenIDs) {
+                        var prefixUnits = Array(units[..<splitIdx])
+                        if let keptUnit = split.keptUnit {
+                            prefixUnits.append(keptUnit)
+                        }
+                        let prefixNotes = prefixUnits.reduce(0) { $0 + ($1.isNote ? 1 : 0) }
+                        let prefixEntries = prefixUnits.flatMap(\.entries)
+                        i = unit.endIndex
+                        guard prefixNotes > 0, !prefixEntries.isEmpty else {
+                            out.append(contentsOf: items[stretchStart..<i])
+                            prefixUnits.removeAll()
+                            break
+                        }
+                        units = prefixUnits
+                        extractedHeldTrailing = split.extracted
+                        break
+                    }
+                }
+                if units.isEmpty { continue }
+            }
+
+            let noteCount = units.reduce(0) { $0 + ($1.isNote ? 1 : 0) }
+            let entries = units.flatMap(\.entries)
+            let trailingActive = extractedHeldTrailing.isEmpty ? (units.last?.trailingActive ?? []) : extractedHeldTrailing
+            let lastSettledItem = units.last?.items.last
+            let trailingSpacing: CGFloat = (!isExpanded && units.last?.isNote == true)
+                ? PCodeNarration.collapsedSpacingAfter
+                : (lastSettledItem?.spacingAfter ?? 6)
             let nextIsToolLike: Bool = {
                 guard !trailingActive.isEmpty || (i < items.count && items[i].depth == 0) else { return false }
                 if !trailingActive.isEmpty { return true }
@@ -1189,6 +1267,7 @@ enum PCodeToolGrouper {
                     }
                 }
                 for child in trailingActive {
+                    newGroupMap.removeValue(forKey: child.id)
                     out.append(child.withDepth(max(0, child.depth - 1)))
                 }
             } else {
@@ -1199,7 +1278,7 @@ enum PCodeToolGrouper {
                         let isLastItemInUnit = (itemIdx == unit.items.count - 1)
                         if isLastUnit && isLastItemInUnit {
                             out.append(shifted.withSpacingAfter(trailingSpacing))
-                        } else if unit.isExpandedToolGroup && isLastItemInUnit {
+                        } else if unit.isExpandedToolGroup && isLastItemInUnit && unit.trailingActive.isEmpty {
                             out.append(shifted.withSpacingAfter(max(shifted.spacingAfter, 6)))
                         } else {
                             out.append(shifted)
