@@ -323,7 +323,8 @@ struct PCodeToolGroupEntry: Equatable {
     }
 }
 
-/// Aggregated payload for one collapsed/expanded run of consecutive settled tools & edits.
+/// Aggregated payload for one collapsed/expanded run of consecutive settled tools & edits,
+/// or a collapsed settled work stretch combining demoted narration notes and tool runs.
 struct PCodeToolGroupPayload: Equatable {
     struct CategoryCount: Equatable {
         let key: String
@@ -333,6 +334,22 @@ struct PCodeToolGroupPayload: Equatable {
 
         var label: String {
             count == 1 ? singular : plural
+        }
+    }
+
+    /// One chronological step inside a collapsed work stretch (`isWorkGroup == true`),
+    /// preserving the narrative timeline for level-1 expansion and Hover Peek.
+    enum WorkStep: Equatable {
+        case note(id: String, excerpt: String, referenceDefinitions: String = "")
+        case toolGroup(id: String, summary: String, elapsed: String?, failedCount: Int, succeededCount: Int)
+        case entry(PCodeToolGroupEntry)
+
+        var id: String {
+            switch self {
+            case .note(let id, _, _): return id
+            case .toolGroup(let id, _, _, _, _): return id
+            case .entry(let entry): return entry.id
+            }
         }
     }
 
@@ -350,19 +367,27 @@ struct PCodeToolGroupPayload: Equatable {
     /// the document while that entry's line has not been up long enough to read
     /// (`PCodeTranscriptDocumentView.minimumRunningLookSeconds`).
     let pinnedWindowEntryID: String?
+    /// Number of demoted narration notes folded into this work group (`0` for a pure tool group).
+    let noteCount: Int
+    /// Chronological work steps when `isWorkGroup` is true; empty for pure tool groups.
+    let workSteps: [WorkStep]
 
     init(
         entries: [PCodeToolGroupEntry],
         isExpanded: Bool,
         absorbPulse: UInt64 = 0,
         windowRows: Int? = nil,
-        pinnedWindowEntryID: String? = nil
+        pinnedWindowEntryID: String? = nil,
+        noteCount: Int = 0,
+        workSteps: [WorkStep] = []
     ) {
         self.entries = entries
         self.isExpanded = isExpanded
         self.absorbPulse = absorbPulse
         self.windowRows = windowRows
         self.pinnedWindowEntryID = pinnedWindowEntryID
+        self.noteCount = noteCount
+        self.workSteps = workSteps
     }
 
     func pinningWindowEntry(_ id: String?) -> PCodeToolGroupPayload {
@@ -371,8 +396,12 @@ struct PCodeToolGroupPayload: Equatable {
             isExpanded: isExpanded,
             absorbPulse: absorbPulse,
             windowRows: windowRows,
-            pinnedWindowEntryID: id)
+            pinnedWindowEntryID: id,
+            noteCount: noteCount,
+            workSteps: workSteps)
     }
+
+    var isWorkGroup: Bool { noteCount > 0 }
 
     var isNestedGroup: Bool { windowRows != nil }
 
@@ -462,11 +491,20 @@ struct PCodeToolGroupPayload: Equatable {
         let role: Role
     }
 
+    /// Categories ordered with file-modifying kinds (`edit`, `write`) first, preserving
+    /// count-descending and first-seen tie order within each partition.
+    private var prioritizedCategoryCounts: [CategoryCount] {
+        let counts = categoryCounts
+        let isMutation: (CategoryCount) -> Bool = { $0.key == "edit" || $0.key == "write" }
+        return counts.filter(isMutation) + counts.filter { !isMutation($0) }
+    }
+
     /// The summary's pieces, joined with ` · `: a group of one kind is just `10 shells`;
     /// otherwise the total, then the biggest kinds (`36 tools · 22 shells · 5 edits`).
-    /// Capped, at most `summaryKindLimit` kinds show and the rest fold into `+N more`.
+    /// Work groups prioritize file edits/writes, omit `+N more` when capped, and include
+    /// the folded note count (`46 tools · 7 edits · 18 shells · 7 notes`).
     func summaryParts(capped: Bool) -> [SummaryPart] {
-        let categories = categoryCounts
+        let categories = isWorkGroup ? prioritizedCategoryCounts : categoryCounts
         var parts: [SummaryPart] = []
         func label(_ cat: CategoryCount) -> String { "\(cat.count) \(cat.label)" }
         if categories.count == 1 {
@@ -483,9 +521,12 @@ struct PCodeToolGroupPayload: Equatable {
             for cat in categories.prefix(limit) {
                 parts.append(SummaryPart(text: label(cat), role: .category))
             }
-            if categories.count > limit {
+            if !isWorkGroup, categories.count > limit {
                 parts.append(SummaryPart(text: "+\(categories.count - limit) more", role: .more))
             }
+        }
+        if isWorkGroup {
+            parts.append(SummaryPart(text: noteCount == 1 ? "1 note" : "\(noteCount) notes", role: .category))
         }
         if failedCount > 0 {
             parts.append(SummaryPart(text: "\(failedCount) failed", role: .failed))
@@ -514,6 +555,9 @@ enum PCodeToolGrouper {
         /// Maps each row of a demoted message to the `.narration` row standing in for it.
         var narrationIDByRawItemID: [String: String] = [:]
     }
+
+    /// Prefix for outer work-block `.toolGroup` rows combining notes and settled tool runs.
+    static let workGroupIDPrefix = "work-group-"
 
     /// Active live rows a collapsed nested-call group shows while its parent is running.
     /// Collapses to 0 once the parent and nested calls settle so scrollback stays compact.
@@ -924,7 +968,330 @@ enum PCodeToolGrouper {
             }
         }
 
+        if demoteNotes {
+            let folded = foldWorkBlocks(
+                items: out,
+                expandedGroupIDs: expandedGroupIDs,
+                absorbPulses: absorbPulses,
+                heldOpenIDs: heldOpenIDs,
+                narrationMap: narrationMap,
+                groupMap: groupMap)
+            return Projection(items: folded.items, groupIDByRawItemID: folded.groupMap, narrationIDByRawItemID: narrationMap)
+        }
         return Projection(items: out, groupIDByRawItemID: groupMap, narrationIDByRawItemID: narrationMap)
+    }
+
+    private struct WorkUnit {
+        let isNote: Bool
+        let isExpandedToolGroup: Bool
+        let endIndex: Int
+        let step: PCodeToolGroupPayload.WorkStep
+        let items: [PCodeTranscriptItem]
+        let entries: [PCodeToolGroupEntry]
+        let trailingActive: [PCodeTranscriptItem]
+    }
+
+    private static func parseWorkUnit(
+        at index: Int,
+        in items: [PCodeTranscriptItem],
+        heldOpenIDs: Set<String>,
+        narrationMap: [String: String]
+    ) -> (unit: WorkUnit, nextIndex: Int, stopStretch: Bool)? {
+        let item = items[index]
+        guard item.depth == 0 else { return nil }
+
+        switch item.payload {
+        case .narration(let note):
+            let noteID = item.id
+            var end = index + 1
+            while end < items.count && narrationMap[items[end].id] == noteID {
+                end += 1
+            }
+            return (
+                WorkUnit(
+                    isNote: true,
+                    isExpandedToolGroup: false,
+                    endIndex: end,
+                    step: .note(id: noteID, excerpt: note.excerpt, referenceDefinitions: note.referenceDefinitions),
+                    items: Array(items[index..<end]),
+                    entries: [],
+                    trailingActive: []),
+                end,
+                false
+            )
+
+        case .toolGroup(let group) where !group.isNestedGroup && group.runningCount == 0:
+            var end = index + 1
+            var settledChildren: [PCodeTranscriptItem] = []
+            var activeChildren: [PCodeTranscriptItem] = []
+            if group.isExpanded {
+                while end < items.count && items[end].depth > item.depth {
+                    let child = items[end]
+                    if !activeChildren.isEmpty || isActive(child) {
+                        activeChildren.append(child)
+                    } else {
+                        settledChildren.append(child)
+                    }
+                    end += 1
+                }
+            }
+            let step = PCodeToolGroupPayload.WorkStep.toolGroup(
+                id: item.id,
+                summary: group.plainSummaryText,
+                elapsed: group.formattedTotalElapsed,
+                failedCount: group.failedCount,
+                succeededCount: group.succeededCount)
+            return (
+                WorkUnit(
+                    isNote: false,
+                    isExpandedToolGroup: group.isExpanded,
+                    endIndex: end,
+                    step: step,
+                    items: [item] + settledChildren,
+                    entries: group.entries,
+                    trailingActive: activeChildren),
+                end,
+                !activeChildren.isEmpty
+            )
+
+        case .tool(let call, _) where isGroupable(item) && !isActive(item) && !heldOpenIDs.contains(item.id):
+            let hasNested = (index + 1 < items.count) && items[index + 1].depth > item.depth
+            guard !hasNested else { return nil }
+            let entry = PCodeToolGroupEntry(id: item.id, content: .tool(call), depth: item.depth)
+            return (
+                WorkUnit(
+                    isNote: false,
+                    isExpandedToolGroup: false,
+                    endIndex: index + 1,
+                    step: .entry(entry),
+                    items: [item],
+                    entries: [entry],
+                    trailingActive: []),
+                index + 1,
+                false
+            )
+
+        case .diff(let diff, _) where !isActive(item) && !heldOpenIDs.contains(item.id):
+            let hasNested = (index + 1 < items.count) && items[index + 1].depth > item.depth
+            guard !hasNested else { return nil }
+            let entry = PCodeToolGroupEntry(id: item.id, content: .diff(diff), depth: item.depth)
+            return (
+                WorkUnit(
+                    isNote: false,
+                    isExpandedToolGroup: false,
+                    endIndex: index + 1,
+                    step: .entry(entry),
+                    items: [item],
+                    entries: [entry],
+                    trailingActive: []),
+                index + 1,
+                false
+            )
+
+        default:
+            return nil
+        }
+    }
+
+    /// Split an expanded inner `.toolGroup` unit at its first `heldOpenIDs` child when the
+    /// outer work group is collapsed, keeping only earlier settled children inside the work
+    /// group and leaving held-open / following siblings visible outside at `depth = 0`.
+    private static func splitExpandedInnerUnitAtHeldOpen(
+        _ unit: WorkUnit,
+        heldOpenIDs: Set<String>
+    ) -> (keptUnit: WorkUnit?, extracted: [PCodeTranscriptItem])? {
+        guard unit.isExpandedToolGroup, !heldOpenIDs.isEmpty else { return nil }
+        let settledChildren = Array(unit.items.dropFirst())
+        guard let firstHeldIdx = settledChildren.firstIndex(where: { heldOpenIDs.contains($0.id) }) else {
+            return nil
+        }
+        let keptChildren = Array(settledChildren[..<firstHeldIdx])
+        let extracted = Array(settledChildren[firstHeldIdx...]) + unit.trailingActive
+        let keptIDs = Set(keptChildren.map(\.id))
+        let keptEntries = unit.entries.filter { keptIDs.contains($0.id) }
+        let keptUnit: WorkUnit?
+        if keptEntries.count >= 2 {
+            let rebuilt = PCodeToolGroupPayload(entries: keptEntries, isExpanded: false)
+            let step = PCodeToolGroupPayload.WorkStep.toolGroup(
+                id: unit.step.id,
+                summary: rebuilt.plainSummaryText,
+                elapsed: rebuilt.formattedTotalElapsed,
+                failedCount: rebuilt.failedCount,
+                succeededCount: rebuilt.succeededCount)
+            keptUnit = WorkUnit(
+                isNote: false,
+                isExpandedToolGroup: false,
+                endIndex: unit.endIndex,
+                step: step,
+                items: [],
+                entries: keptEntries,
+                trailingActive: [])
+        } else if keptEntries.count == 1 {
+            let entry = keptEntries[0]
+            keptUnit = WorkUnit(
+                isNote: false,
+                isExpandedToolGroup: false,
+                endIndex: unit.endIndex,
+                step: .entry(entry),
+                items: [],
+                entries: keptEntries,
+                trailingActive: [])
+        } else {
+            keptUnit = nil
+        }
+        return (keptUnit, extracted)
+    }
+
+    /// Fold contiguous settled top-level runs mixing demoted notes and settled tools/groups
+    /// into one expandable work-group row (`work-group-<anchor>`), keeping pure tool runs
+    /// and active/sub-agent/background rows untouched.
+    private static func foldWorkBlocks(
+        items: [PCodeTranscriptItem],
+        expandedGroupIDs: Set<String>,
+        absorbPulses: [String: UInt64],
+        heldOpenIDs: Set<String>,
+        narrationMap: [String: String],
+        groupMap: [String: String]
+    ) -> (items: [PCodeTranscriptItem], groupMap: [String: String]) {
+        guard !narrationMap.isEmpty, items.count > 1 else {
+            return (items, groupMap)
+        }
+
+        var rawIDsByNarrationID: [String: [String]] = [:]
+        for (rawID, noteID) in narrationMap {
+            rawIDsByNarrationID[noteID, default: []].append(rawID)
+        }
+
+        var out: [PCodeTranscriptItem] = []
+        out.reserveCapacity(items.count)
+        var newGroupMap = groupMap
+
+        var i = 0
+        while i < items.count {
+            let stretchStart = i
+            var units: [WorkUnit] = []
+            while i < items.count,
+                  let parsed = parseWorkUnit(at: i, in: items, heldOpenIDs: heldOpenIDs, narrationMap: narrationMap)
+            {
+                units.append(parsed.unit)
+                i = parsed.nextIndex
+                if parsed.stopStretch { break }
+            }
+
+            guard !units.isEmpty else {
+                out.append(items[i])
+                i += 1
+                continue
+            }
+
+            let initialNoteCount = units.reduce(0) { $0 + ($1.isNote ? 1 : 0) }
+            let initialEntries = units.flatMap(\.entries)
+            guard initialNoteCount > 0, !initialEntries.isEmpty else {
+                out.append(contentsOf: items[stretchStart..<i])
+                continue
+            }
+
+            let firstItem = units[0].items[0]
+            let anchorID: String
+            if case .toolGroup(let inner) = firstItem.payload {
+                anchorID = inner.entries.first?.id ?? firstItem.id
+            } else {
+                anchorID = firstItem.id
+            }
+            let workGroupID = "\(workGroupIDPrefix)\(anchorID)"
+            let isExpanded = expandedGroupIDs.contains(workGroupID)
+
+            var extractedHeldTrailing: [PCodeTranscriptItem] = []
+            if !isExpanded, !heldOpenIDs.isEmpty {
+                for (splitIdx, unit) in units.enumerated() {
+                    if let split = splitExpandedInnerUnitAtHeldOpen(unit, heldOpenIDs: heldOpenIDs) {
+                        var prefixUnits = Array(units[..<splitIdx])
+                        if let keptUnit = split.keptUnit {
+                            prefixUnits.append(keptUnit)
+                        }
+                        let prefixNotes = prefixUnits.reduce(0) { $0 + ($1.isNote ? 1 : 0) }
+                        let prefixEntries = prefixUnits.flatMap(\.entries)
+                        i = unit.endIndex
+                        guard prefixNotes > 0, !prefixEntries.isEmpty else {
+                            out.append(contentsOf: items[stretchStart..<i])
+                            prefixUnits.removeAll()
+                            break
+                        }
+                        units = prefixUnits
+                        extractedHeldTrailing = split.extracted
+                        break
+                    }
+                }
+                if units.isEmpty { continue }
+            }
+
+            let noteCount = units.reduce(0) { $0 + ($1.isNote ? 1 : 0) }
+            let entries = units.flatMap(\.entries)
+            let trailingActive = extractedHeldTrailing.isEmpty ? (units.last?.trailingActive ?? []) : extractedHeldTrailing
+            let lastSettledItem = units.last?.items.last
+            let trailingSpacing: CGFloat = (!isExpanded && units.last?.isNote == true)
+                ? PCodeNarration.collapsedSpacingAfter
+                : (lastSettledItem?.spacingAfter ?? 6)
+            let nextIsToolLike: Bool = {
+                guard !trailingActive.isEmpty || (i < items.count && items[i].depth == 0) else { return false }
+                if !trailingActive.isEmpty { return true }
+                switch items[i].kind {
+                case .tool, .diff: return true
+                default: return false
+                }
+            }()
+            let headerSpacing: CGFloat = isExpanded ? 4 : (nextIsToolLike ? 5 : trailingSpacing)
+
+            let payload = PCodeToolGroupPayload(
+                entries: entries,
+                isExpanded: isExpanded,
+                absorbPulse: absorbPulses[workGroupID] ?? 0,
+                noteCount: noteCount,
+                workSteps: units.map(\.step))
+            out.append(PCodeTranscriptItem(
+                id: workGroupID,
+                payload: .toolGroup(payload),
+                spacingAfter: headerSpacing,
+                revision: 0,
+                depth: 0))
+
+            if !isExpanded {
+                for entry in entries {
+                    newGroupMap[entry.id] = workGroupID
+                }
+                for unit in units where unit.isNote {
+                    let noteID = unit.step.id
+                    newGroupMap[noteID] = workGroupID
+                    for rawID in rawIDsByNarrationID[noteID] ?? [] {
+                        newGroupMap[rawID] = workGroupID
+                    }
+                }
+                for child in trailingActive {
+                    newGroupMap.removeValue(forKey: child.id)
+                    out.append(child.withDepth(max(0, child.depth - 1)))
+                }
+            } else {
+                for (unitIdx, unit) in units.enumerated() {
+                    let isLastUnit = (unitIdx == units.count - 1) && trailingActive.isEmpty
+                    for (itemIdx, unitItem) in unit.items.enumerated() {
+                        let shifted = unitItem.withDepth(unitItem.depth + 1)
+                        let isLastItemInUnit = (itemIdx == unit.items.count - 1)
+                        if isLastUnit && isLastItemInUnit {
+                            out.append(shifted.withSpacingAfter(trailingSpacing))
+                        } else if unit.isExpandedToolGroup && isLastItemInUnit && unit.trailingActive.isEmpty {
+                            out.append(shifted.withSpacingAfter(max(shifted.spacingAfter, 6)))
+                        } else {
+                            out.append(shifted)
+                        }
+                    }
+                }
+                for child in trailingActive {
+                    out.append(child.withDepth(child.depth + 1))
+                }
+            }
+        }
+
+        return (out, newGroupMap)
     }
 
     /// Emit one nested group for a parent's `children`, showing 1 live preview line while

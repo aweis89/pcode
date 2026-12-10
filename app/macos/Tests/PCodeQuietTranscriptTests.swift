@@ -46,13 +46,15 @@ extension PCodeTranscriptTests {
         groupTools: Bool = true,
         demoteNotes: Bool = true,
         expandedGroupIDs: Set<String> = [],
-        expandedNoteIDs: Set<String> = []
+        expandedNoteIDs: Set<String> = [],
+        heldOpenIDs: Set<String> = []
     ) -> PCodeToolGrouper.Projection {
         PCodeToolGrouper.project(
             rawItems: raw,
             groupTools: groupTools,
             expandedGroupIDs: expandedGroupIDs,
             absorbPulses: [:],
+            heldOpenIDs: heldOpenIDs,
             demoteNotes: demoteNotes,
             expandedNoteIDs: expandedNoteIDs)
     }
@@ -85,9 +87,25 @@ extension PCodeTranscriptTests {
         #expect(projected.items[3].kind == .prose)
         #expect(projected.items[5].kind == .prose)
 
-        // With tool grouping on, the note still separates runs instead of joining a pill.
+        // With tool grouping on too, the demoted note and settled tool fold into one work group.
         let grouped = Self.project(raw)
-        #expect(grouped.items.map(\.kind) == [.prompt, .narration, .tool, .prose, .prompt, .prose])
+        #expect(grouped.items.map(\.kind) == [.prompt, .toolGroup, .prose, .prompt, .prose])
+        #expect(grouped.items[1].id == "work-group-narration-turn-1-md-a")
+        if case .toolGroup(let work) = grouped.items[1].payload {
+            #expect(work.isWorkGroup)
+            #expect(work.noteCount == 1)
+            #expect(work.plainSummaryText == "1 read · 1 note")
+        } else {
+            Issue.record("Expected work-group payload")
+        }
+
+        // Expanding the work group mounts the demoted note and settled tool at depth 1.
+        let groupedExpanded = Self.project(raw, expandedGroupIDs: ["work-group-narration-turn-1-md-a"])
+        #expect(groupedExpanded.items.map(\.kind) == [
+            .prompt, .toolGroup, .narration, .tool, .prose, .prompt, .prose,
+        ])
+        #expect(groupedExpanded.items[2].depth == 1)
+        #expect(groupedExpanded.items[3].depth == 1)
     }
 
     @Test func multiRowNoteCollapsesToOneRowAndExpandsBackInOrder() {
@@ -106,7 +124,7 @@ extension PCodeTranscriptTests {
         ]
         let raw = [Self.prompt("1")] + rows + [Self.tool("t1"), Self.prose("turn-1-md-b-0", "Done.")]
 
-        let collapsed = Self.project(raw)
+        let collapsed = Self.project(raw, groupTools: false)
         #expect(collapsed.items.map(\.kind) == [.prompt, .narration, .tool, .prose])
         let note = Self.narration(collapsed.items[1])
         #expect(note?.excerpt == "Plan:")
@@ -114,17 +132,33 @@ extension PCodeTranscriptTests {
         #expect(note?.hasMore == true)
         #expect(Set(collapsed.narrationIDByRawItemID.keys) == Set(rows.map(\.id)))
 
-        let expanded = Self.project(raw, expandedNoteIDs: ["narration-turn-1-md-a"])
+        let expanded = Self.project(raw, groupTools: false, expandedNoteIDs: ["narration-turn-1-md-a"])
         #expect(expanded.items.map(\.id) == [
             "turn-1-prompt", "narration-turn-1-md-a", "turn-1-md-a-0", "turn-1-md-a-1", "turn-1-md-a-2", "call-t1", "turn-1-md-b-0",
         ])
         #expect(Self.narration(expanded.items[1])?.isExpanded == true)
         #expect(expanded.items[2...4].map(\.kind) == [.prose, .codeBlock, .table])
 
+        // With tool grouping on, level-1 expands to the note + tool and level-2 note expansion
+        // keeps the expanded rows inside the same work group without splitting it.
+        let grouped = Self.project(raw)
+        #expect(grouped.items.map(\.kind) == [.prompt, .toolGroup, .prose])
+        let level1 = Self.project(raw, expandedGroupIDs: ["work-group-narration-turn-1-md-a"])
+        #expect(level1.items.map(\.kind) == [.prompt, .toolGroup, .narration, .tool, .prose])
+        let level2 = Self.project(
+            raw,
+            expandedGroupIDs: ["work-group-narration-turn-1-md-a"],
+            expandedNoteIDs: ["narration-turn-1-md-a"])
+        #expect(level2.items.map(\.id) == [
+            "turn-1-prompt", "work-group-narration-turn-1-md-a", "narration-turn-1-md-a",
+            "turn-1-md-a-0", "turn-1-md-a-1", "turn-1-md-a-2", "call-t1", "turn-1-md-b-0",
+        ])
+        #expect(level2.items[2...6].allSatisfy { $0.depth == 1 })
+
         // A message opening with code or a table shows a one-line stand-in.
-        let codeFirst = Self.project([Self.prompt("2"), rows[1], Self.tool("t2"), Self.prose("turn-2-md-z-0", "ok")])
+        let codeFirst = Self.project([Self.prompt("2"), rows[1], Self.tool("t2"), Self.prose("turn-2-md-z-0", "ok")], groupTools: false)
         #expect(Self.narration(codeFirst.items[1])?.excerpt == "swift: `let x = 1`")
-        let tableFirst = Self.project([Self.prompt("3"), rows[2], Self.tool("t3"), Self.prose("turn-3-md-z-0", "ok")])
+        let tableFirst = Self.project([Self.prompt("3"), rows[2], Self.tool("t3"), Self.prose("turn-3-md-z-0", "ok")], groupTools: false)
         #expect(Self.narration(tableFirst.items[1])?.excerpt == "a · b")
     }
 
@@ -946,5 +980,473 @@ extension PCodeTranscriptTests {
         let kinds = doc.items.filter { $0.kind == .prose || $0.kind == .narration }.map(\.kind)
         #expect(kinds == [.narration, .prose])
         #expect(doc.items.contains { $0.plainText == "It leaves three reasons." && $0.kind == .prose })
+    }
+
+    @Test @MainActor func workStretchCollapsesInterleavedNotesAndToolsWithTwoLevelExpand() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 520)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Clean up sidebar", isSide: false, runID: "r1"), reveal: false)
+        // Step 1: 4 reads + 2 searches
+        for i in 1...4 {
+            reducer.apply(.toolSummary(callID: "r\(i)", parentCallID: "", name: "read_file", detail: "f\(i).swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        }
+        for i in 1...2 {
+            reducer.apply(.toolSummary(callID: "s\(i)", parentCallID: "", name: "search_files", detail: "q\(i)", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        }
+        reducer.apply(.message(markdown: "Now the grouping file edits."), reveal: false)
+        // Step 2: 1 lone edit
+        reducer.apply(.toolSummary(callID: "e1", parentCallID: "", name: "edit_file", detail: "PCodeSidebarGrouping.swift", command: "", failed: false, elapsedSeconds: 0.02, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.message(markdown: "Now the tests."), reveal: false)
+        // Step 3: 3 shells
+        for i in 1...3 {
+            reducer.apply(.toolSummary(callID: "sh\(i)", parentCallID: "", name: "shell", detail: "swift test \(i)", command: "swift test \(i)", failed: false, elapsedSeconds: 0.5, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        }
+        // Trailing active rows stay visible below the single work row.
+        reducer.apply(.toolStarted(callID: "bg1", parentCallID: "", name: "shell", detail: "pushing master · git push", command: "git push", purpose: "pushing master"), reveal: false)
+        reducer.apply(.toolSummary(
+            callID: "bg1", parentCallID: "", name: "shell", detail: "pushing master · git push → j25 · still running",
+            command: "git push", failed: false, elapsedSeconds: 0.01, error: "", result: "[j25 · running · pid 10 · 1ms]", isBackgroundJob: true), reveal: false)
+        reducer.apply(.toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", purpose: "reviewing"), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .tool])
+        #expect(doc.items[1].id == "work-group-call-r1")
+        guard case .toolGroup(let payload) = doc.items[1].payload else {
+            Issue.record("Expected collapsed work group")
+            return
+        }
+        #expect(payload.isWorkGroup)
+        #expect(payload.noteCount == 2)
+        #expect(payload.totalCount == 10)
+        // Edits are prioritized ahead of reads/shells on the collapsed summary, omitting `+N more`.
+        #expect(payload.plainSummaryText == "10 tools · 1 edit · 4 reads · 2 notes")
+        #expect(payload.fullSummaryText == "10 tools · 1 edit · 4 reads · 3 shells · 2 searches · 2 notes")
+
+        // Unread "New" divider targeting the first response item resolves onto the collapsed work group.
+        doc.showNewDivider(after: PCodeNewDivider.Position(prompts: 1, complete: false), scroll: false)
+        let divider = try #require(doc.subviews.compactMap { $0 as? PCodeNewDividerView }.first)
+        #expect(!divider.isHidden)
+        #expect(divider.frame.midY <= doc.layoutEngine.entries[1].yOffset + 0.5)
+
+        // Level-1 expand: mounts notes, inner collapsed groups, and lone edits at depth 1.
+        doc.toggleExpansionForAccessibility(id: "work-group-call-r1")
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == [
+            "stream-turn-1-prompt",
+            "work-group-call-r1",
+            "tool-group-call-r1",
+            "narration-host-msg-1",
+            "call-e1",
+            "narration-host-msg-2",
+            "tool-group-call-sh1",
+            "call-bg1",
+            "call-d1",
+        ])
+        for idx in 2...6 {
+            #expect(doc.items[idx].depth == 1)
+        }
+        #expect(doc.items[7].depth == 0)
+        #expect(doc.items[8].depth == 0)
+
+        // Level-2 expand: expanding an inner tool group mounts its calls at depth 2.
+        doc.toggleExpansionForAccessibility(id: "tool-group-call-sh1")
+        #expect(doc.items.first { $0.id == "call-sh2" }?.depth == 2)
+
+        // Collapsing outer work group tucks both levels back cleanly; `revealItem` re-expands both levels
+        // and also reaches a lone tool (`call-e1`).
+        doc.toggleExpansionForAccessibility(id: "work-group-call-r1")
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .tool])
+        #expect(doc.revealItem(callID: "r3"))
+        #expect(doc.indexOfItem(id: "call-r3") != nil)
+        #expect(doc.items.first { $0.id == "call-r3" }?.depth == 2)
+
+        doc.toggleExpansionForAccessibility(id: "work-group-call-r1")
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .tool])
+        #expect(doc.revealItem(callID: "e1"))
+        #expect(doc.indexOfItem(id: "call-e1") != nil)
+        #expect(doc.items.first { $0.id == "call-e1" }?.depth == 1)
+    }
+
+    @Test @MainActor func workGroupAutoOpensWhenChildWasExpandedAndHonorsLaterCollapse() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "First paragraph.\n\nSecond paragraph."), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: false)
+
+        // Reader expands the demoted note while t1 is still running.
+        guard let noteID = doc.items.first(where: { $0.kind == .narration })?.id else {
+            Issue.record("Expected narration item")
+            return
+        }
+        doc.toggleExpansionForAccessibility(id: noteID)
+        #expect(doc.items.contains { $0.kind == .prose })
+
+        // t1 settles and forms a new work group: it auto-opens so the expanded note stays visible.
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        let workID = "work-group-\(noteID)"
+        if let wg = doc.item(withID: workID), case .toolGroup(let payload) = wg.payload {
+            #expect(payload.isExpanded)
+        } else {
+            Issue.record("Expected auto-opened work group")
+        }
+        #expect(doc.items.contains { $0.kind == .prose })
+
+        // Explicitly collapsing the work group works and keeps it collapsed as more work arrives.
+        doc.toggleExpansionForAccessibility(id: workID)
+        if let wg = doc.item(withID: workID), case .toolGroup(let payload) = wg.payload {
+            #expect(!payload.isExpanded)
+        }
+        reducer.apply(.message(markdown: "Next step."), reveal: false)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        if let wg = doc.item(withID: workID), case .toolGroup(let payload) = wg.payload {
+            #expect(!payload.isExpanded)
+            #expect(payload.noteCount == 2)
+        }
+
+        // Expanding an inner pure tool group before a note turns it into a work group also auto-opens.
+        doc.setItems([], pinToBottom: false)
+        reducer.apply(.turnStarted(prompt: "Again", isSide: false, runID: "r2"), reveal: false)
+        reducer.apply(.toolSummary(callID: "a1", parentCallID: "", name: "read_file", detail: "1.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolSummary(callID: "a2", parentCallID: "", name: "read_file", detail: "2.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        doc.toggleExpansionForAccessibility(id: "tool-group-call-a1")
+        #expect(doc.indexOfItem(id: "call-a1") != nil)
+
+        reducer.apply(.message(markdown: "Checking one more file."), reveal: false)
+        reducer.apply(.toolSummary(callID: "a3", parentCallID: "", name: "read_file", detail: "3.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        #expect(doc.indexOfItem(id: "call-a1") != nil)
+        #expect(doc.items.first { $0.id == "call-a1" }?.depth == 2)
+    }
+
+    @Test func collapsedWorkGroupKeepsTrailingRunningToolOfExpandedInnerGroupAtTopLevel() {
+        let raw: [PCodeTranscriptItem] = [
+            Self.prompt("1"),
+            Self.prose("turn-1-md-a-0", "Checking."),
+            Self.tool("t1"),
+            Self.tool("t2"),
+            Self.tool("t3", running: true),
+            Self.prose("turn-1-md-b-0", "Answer."),
+        ]
+        let collapsedOuter = Self.project(
+            raw,
+            expandedGroupIDs: ["tool-group-call-t1"])
+        #expect(collapsedOuter.items.map(\.id) == [
+            "turn-1-prompt", "work-group-narration-turn-1-md-a", "call-t3", "turn-1-md-b-0",
+        ])
+        #expect(collapsedOuter.items[2].depth == 0)
+
+        let expandedOuter = Self.project(
+            raw,
+            expandedGroupIDs: ["work-group-narration-turn-1-md-a", "tool-group-call-t1"])
+        #expect(expandedOuter.items.map(\.id) == [
+            "turn-1-prompt", "work-group-narration-turn-1-md-a", "narration-turn-1-md-a",
+            "tool-group-call-t1", "call-t1", "call-t2", "call-t3", "turn-1-md-b-0",
+        ])
+        #expect(expandedOuter.items[4...6].allSatisfy { $0.depth == 2 })
+    }
+
+    @Test func steeringBoundaryAndPureToolRunsRespectWorkGroupBoundaries() {
+        // Steering prompt + its reply break work stretches cleanly.
+        let steered: [PCodeTranscriptItem] = [
+            Self.prompt("1"),
+            Self.prose("turn-1-md-a-0", "Step 1."),
+            Self.tool("t1"),
+            Self.steering("s1"),
+            Self.prose("turn-1-md-b-0", "Direct reply to steering."),
+            Self.tool("t2"),
+            Self.prose("turn-1-md-c-0", "Step 2."),
+            Self.tool("t3"),
+            Self.prose("turn-1-md-d-0", "Done."),
+        ]
+        let projected = Self.project(steered)
+        #expect(projected.items.map(\.id) == [
+            "turn-1-prompt",
+            "work-group-narration-turn-1-md-a",
+            "turn-1-steer-s1",
+            "turn-1-md-b-0",
+            "work-group-call-t2",
+            "turn-1-md-d-0",
+        ])
+
+        // Pure tool run with 0 notes stays a normal 1-level tool group (isWorkGroup == false).
+        let pureTools: [PCodeTranscriptItem] = [
+            Self.prompt("2"),
+            Self.tool("p1"),
+            Self.tool("p2"),
+            Self.prose("turn-2-md-a-0", "Done."),
+        ]
+        let pure = Self.project(pureTools)
+        #expect(pure.items.map(\.id) == ["turn-2-prompt", "tool-group-call-p1", "turn-2-md-a-0"])
+        if case .toolGroup(let payload) = pure.items[1].payload {
+            #expect(!payload.isWorkGroup)
+            #expect(payload.noteCount == 0)
+        } else {
+            Issue.record("Expected pure tool group")
+        }
+
+        // A lone note followed only by a running tool stays as a `.narration` row.
+        let loneNoteBeforeRunning: [PCodeTranscriptItem] = [
+            Self.prompt("3"),
+            Self.prose("turn-3-md-a-0", "Starting..."),
+            Self.tool("r1", running: true),
+        ]
+        let ungroupedNote = Self.project(loneNoteBeforeRunning)
+        #expect(ungroupedNote.items.map(\.kind) == [.prompt, .narration, .tool])
+
+        // Settled sub-agent and settled non-delegate nested parent (`run_workflow`) break a stretch into two.
+        let withNestedParents: [PCodeTranscriptItem] = [
+            Self.prompt("4"),
+            Self.prose("turn-4-md-a-0", "Before delegate."),
+            Self.tool("a1"),
+            Self.tool("d1", "delegate_task"),
+            Self.tool("dc1", depth: 1),
+            Self.prose("turn-4-md-b-0", "Between parents."),
+            Self.tool("a2"),
+            Self.tool("wf1", "run_workflow"),
+            Self.tool("wfc1", depth: 1),
+            Self.prose("turn-4-md-c-0", "After workflow."),
+            Self.tool("a3"),
+            Self.prose("turn-4-md-d-0", "Done."),
+        ]
+        let splitByParents = Self.project(withNestedParents)
+        #expect(splitByParents.items.map(\.id) == [
+            "turn-4-prompt",
+            "work-group-narration-turn-4-md-a",
+            "call-d1",
+            "work-group-narration-turn-4-md-b",
+            "call-wf1",
+            "tool-group-call-wfc1",
+            "work-group-narration-turn-4-md-c",
+            "turn-4-md-d-0",
+        ])
+    }
+
+    @Test func expandedInnerToolGroupWithHeldOpenChildNeverDuplicatesInWorkGroup() {
+        let raw: [PCodeTranscriptItem] = [
+            Self.prompt("1"),
+            Self.prose("turn-1-md-a-0", "Step 1."),
+            Self.tool("t1"),
+            Self.tool("t2"),
+            Self.tool("t3"),
+            Self.prose("turn-1-md-b-0", "Done."),
+        ]
+        // Collapsed outer work group + expanded inner tool group + `call-t2` held open:
+        // `call-t2` and trailing `call-t3` stay outside at depth 0 and are NOT counted in workGroup.entries.
+        let collapsedOuter = Self.project(
+            raw,
+            expandedGroupIDs: ["tool-group-call-t1"],
+            heldOpenIDs: ["call-t2"])
+        #expect(collapsedOuter.items.map(\.id) == [
+            "turn-1-prompt", "work-group-narration-turn-1-md-a", "call-t2", "call-t3", "turn-1-md-b-0",
+        ])
+        if case .toolGroup(let wg) = collapsedOuter.items[1].payload {
+            #expect(wg.entries.map(\.id) == ["call-t1"])
+            #expect(wg.totalCount == 1)
+            #expect(wg.plainSummaryText == "1 read · 1 note")
+        } else {
+            Issue.record("Expected work group")
+        }
+        #expect(collapsedOuter.groupIDByRawItemID["call-t2"] == nil)
+        #expect(collapsedOuter.groupIDByRawItemID["call-t3"] == nil)
+        #expect(collapsedOuter.items[2].depth == 0)
+        #expect(collapsedOuter.items[3].depth == 0)
+
+        // Expanded outer work group + expanded inner tool group: all children remain mounted at depth 2.
+        let expandedOuter = Self.project(
+            raw,
+            expandedGroupIDs: ["work-group-narration-turn-1-md-a", "tool-group-call-t1"],
+            heldOpenIDs: ["call-t2"])
+        #expect(expandedOuter.items.map(\.id) == [
+            "turn-1-prompt", "work-group-narration-turn-1-md-a", "narration-turn-1-md-a",
+            "tool-group-call-t1", "call-t1", "call-t2", "call-t3", "turn-1-md-b-0",
+        ])
+        #expect(expandedOuter.items[4...6].allSatisfy { $0.depth == 2 })
+    }
+
+    @Test @MainActor func collapsedWorkGroupHoldsTrailingToolEvenWhenInnerToolGroupWasExpanded() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.5
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Checking files."), reveal: false)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+
+        // Expand outer work group, expand inner `tool-group-call-t1`, then collapse outer work group
+        // (leaving `tool-group-call-t1` in `expandedGroupIDs` while hidden).
+        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
+        doc.toggleExpansionForAccessibility(id: "tool-group-call-t1")
+        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
+
+        // A trailing tool settling live while the outer work group is collapsed stays held open at depth 0.
+        reducer.apply(.toolStarted(callID: "t3", parentCallID: "", name: "read_file", detail: "c.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t3", parentCallID: "", name: "read_file", detail: "c.swift", command: "", failed: false, elapsedSeconds: 0.05, error: "", result: "ok", isBackgroundJob: false), reveal: true)
+        #expect(doc.indexOfItem(id: "call-t3") != nil)
+        #expect(doc.items.last?.depth == 0)
+
+        // When `t3` eventually flushes into the collapsed work group, absorbPulse and revision bump.
+        let prevRev = doc.item(withID: "work-group-narration-host-msg-1")?.revision ?? 0
+        doc.flushHeldOpenToolFolds()
+        #expect(doc.indexOfItem(id: "call-t3") == nil)
+        if let wg = doc.item(withID: "work-group-narration-host-msg-1"), case .toolGroup(let payload) = wg.payload {
+            #expect(payload.totalCount == 3)
+            #expect(payload.absorbPulse > 0)
+            #expect(wg.revision > prevRev)
+        } else {
+            Issue.record("Expected updated work group after fold")
+        }
+    }
+
+    @Test @MainActor func expandingWorkGroupDoesNotHideHeldOpenCardIntoCollapsedInnerToolGroup() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.5
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Checking."), reveal: false)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.05, error: "", result: "line 1\nline 2", isBackgroundJob: false), reveal: true)
+        doc.toggleExpansionForAccessibility(id: "call-t2")
+        #expect(doc.indexOfItem(id: "call-t2") != nil)
+
+        // Expanding the work group above `call-t2` must NOT swallow the held/in-use `call-t2` into a collapsed inner `tool-group-call-t1`.
+        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
+        #expect(doc.indexOfItem(id: "call-t2") != nil)
+    }
+
+    @Test @MainActor func hiddenExpandedRawToolInsideCollapsedInnerGroupDoesNotAutoOpenNewWorkGroup() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "a1", parentCallID: "", name: "read_file", detail: "1.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "line 1", isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolSummary(callID: "a2", parentCallID: "", name: "read_file", detail: "2.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        doc.toggleExpansionForAccessibility(id: "tool-group-call-a1")
+        doc.toggleExpansionForAccessibility(id: "call-a1")
+        doc.toggleExpansionForAccessibility(id: "tool-group-call-a1")
+        #expect(doc.indexOfItem(id: "call-a1") == nil)
+
+        reducer.apply(.message(markdown: "Note after collapsed group."), reveal: false)
+        reducer.apply(.toolSummary(callID: "a3", parentCallID: "", name: "read_file", detail: "3.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        if let wg = doc.item(withID: "work-group-call-a1"), case .toolGroup(let payload) = wg.payload {
+            #expect(!payload.isExpanded)
+        } else {
+            Issue.record("Expected collapsed work group when raw tool was hidden inside collapsed inner group")
+        }
+    }
+
+    @Test @MainActor func scrolledUpOnNoteLedWorkGroupAnchorsToNoteTopWhenTurningDemoteNotesOff() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 680, height: 320)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        for n in 0..<8 {
+            reducer.apply(.turnStarted(prompt: "Old \(n)", isSide: false, runID: "old-\(n)"), reveal: false)
+            reducer.apply(.message(markdown: "Old answer \(n)."), reveal: false)
+            reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
+        reducer.apply(.turnStarted(prompt: "Target", isSide: false, runID: "r1"), reveal: false)
+        let longNote = Array(repeating: "Target opening prose line.", count: 14).joined(separator: "\n\n")
+        reducer.apply(.message(markdown: longNote), reveal: false)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.message(markdown: "Final answer."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        let workIdx = try #require(doc.items.firstIndex { $0.id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix) })
+        let workY = doc.layoutEngine.entries[workIdx].yOffset
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: workY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.prepareContent(in: doc.visibleRect)
+
+        doc.demoteNotes = false
+        doc.layoutSubtreeIfNeeded()
+        let firstNoteProseIdx = try #require(doc.items.firstIndex { $0.plainText.contains("Target opening prose line.") })
+        let noteScreenY = doc.layoutEngine.entries[firstNoteProseIdx].yOffset - scrollView.contentView.bounds.origin.y
+        #expect(abs(noteScreenY) < 20)
+    }
+
+    @Test @MainActor func workGroupDividerCopyAndFindContracts() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "NoteStartedFirst."), reveal: false)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.message(markdown: "Answer."), reveal: false)
+
+        // Divider targets work-group whose first raw item is a demoted narration prose row.
+        doc.showNewDivider(after: PCodeNewDivider.Position(prompts: 1, complete: false), scroll: false)
+        let divider = try #require(doc.subviews.compactMap { $0 as? PCodeNewDividerView }.first)
+        #expect(!divider.isHidden)
+        #expect(divider.frame.midY <= doc.layoutEngine.entries[1].yOffset + 0.5)
+
+        // Collapsed copy / Find exposes the summary line (matching pure collapsed tool groups).
+        doc.selectAll(nil)
+        let collapsedCopy = doc.selectedPlainText()
+        #expect(collapsedCopy.contains("1 read · 1 note"))
+        #expect(!collapsedCopy.contains("NoteStartedFirst."))
+        let collapsedSearch = doc.currentSearchIndex()
+        #expect(collapsedSearch.entries.count == doc.items.count)
+
+        // Expanded work group exposes level-1 step rows in Find/Copy.
+        doc.toggleExpansionForAccessibility(id: "work-group-narration-host-msg-1")
+        doc.selectAll(nil)
+        let expandedCopy = doc.selectedPlainText()
+        #expect(expandedCopy.contains("NoteStartedFirst."))
     }
 }

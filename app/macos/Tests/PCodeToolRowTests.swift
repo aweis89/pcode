@@ -487,4 +487,111 @@ extension PCodeTranscriptTests {
             #expect(card.headerText.frame.minX == PCodeToolRowHeader.textX)
         }
     }
+
+    @Test func peekContentForWorkGroupShowsChronologicalNotesAndTools() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let editEntry = PCodeToolGroupEntry(
+            id: "call-e1",
+            content: .diff(PCodeDiffPayload(
+                callID: "e1", path: "Sidebar.swift", operation: "edit",
+                patch: "@@ -1 +1 @@\n-a\n+b\n", added: 1, removed: 1,
+                isPreview: false, truncated: false, depth: 0,
+                toolName: "edit_file", elapsedSeconds: 0.02)),
+            depth: 0)
+        let steps: [PCodeToolGroupPayload.WorkStep] = [
+            .note(id: "narration-1", excerpt: "Checking the **grouping** rules."),
+            .toolGroup(id: "tool-group-call-1", summary: "4 reads", elapsed: "0.4s", failedCount: 0, succeededCount: 4),
+            .note(id: "narration-2", excerpt: "Applying the edit now."),
+            .entry(editEntry),
+        ]
+        let entries = [Self.entry(1, "read_file"), Self.entry(2, "read_file"), Self.entry(3, "read_file"), Self.entry(4, "read_file"), editEntry]
+        let payload = PCodeToolGroupPayload(entries: entries, isExpanded: false, noteCount: 2, workSteps: steps)
+        let item = PCodeTranscriptItem(id: "work-group-narration-1", payload: .toolGroup(payload), spacingAfter: 6)
+
+        let text = PCodeRowPeekContent.attributedText(for: item, typography: snap, theme: theme)?.string ?? ""
+        #expect(text.hasPrefix("5 tools · 1 edit · 4 reads · 2 notes"))
+        #expect(text.contains("Checking the grouping rules."))
+        #expect(!text.contains("**grouping**"))
+        #expect(text.contains("✓ 4 reads  0.4s"))
+        #expect(text.contains("Applying the edit now."))
+        #expect(text.contains("✓ edit Sidebar.swift +1 −1  0.02s"))
+
+        // Work steps past maxEntries fold into `+N more`.
+        let manySteps = (1...(PCodeRowPeekContent.maxEntries + 5)).map {
+            PCodeToolGroupPayload.WorkStep.note(id: "narration-\($0)", excerpt: "Step \($0)")
+        }
+        let capped = PCodeToolGroupPayload(entries: [editEntry], isExpanded: false, noteCount: manySteps.count, workSteps: manySteps)
+        let cappedText = PCodeRowPeekContent.attributedText(
+            for: PCodeTranscriptItem(id: "work-group-cap", payload: .toolGroup(capped), spacingAfter: 6),
+            typography: snap,
+            theme: theme)?.string ?? ""
+        #expect(cappedText.contains("Step \(PCodeRowPeekContent.maxEntries)"))
+        #expect(!cappedText.contains("Step \(PCodeRowPeekContent.maxEntries + 1)"))
+        #expect(cappedText.contains("+5 more"))
+    }
+
+    @Test func workGroupPeekSanitizesMarkdownClampsHeadingsAndUsesStepGlyphs() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let baseFont = snap.proseNSFont(scale: 0.82)
+        let longMarkdown = String(repeating: "word ", count: 47) + "**important** trailing clause"
+        let steps: [PCodeToolGroupPayload.WorkStep] = [
+            .note(id: "n-heading", excerpt: "# Big heading"),
+            .note(id: "n-quote", excerpt: "> Quoted text\n> second line"),
+            .note(id: "n-list", excerpt: "- First item\n- Second item"),
+            .note(id: "n-break", excerpt: "---\n\nAfter break"),
+            .note(id: "n-ref", excerpt: "See [the docs][d] now.", referenceDefinitions: "[d]: https://example.com"),
+            .note(id: "n-clip", excerpt: longMarkdown),
+            .toolGroup(id: "g-partial", summary: "2 shells · 1 failed", elapsed: "1.0s", failedCount: 1, succeededCount: 1),
+            .toolGroup(id: "g-fail", summary: "2 shells · 2 failed", elapsed: "2.0s", failedCount: 2, succeededCount: 0),
+        ]
+        let payload = PCodeToolGroupPayload(
+            entries: [Self.entry(1, "shell", failed: true)],
+            isExpanded: false,
+            noteCount: 6,
+            workSteps: steps)
+        let item = PCodeTranscriptItem(id: "work-group-sanitized", payload: .toolGroup(payload), spacingAfter: 6)
+        guard let attr = PCodeRowPeekContent.attributedText(for: item, typography: snap, theme: theme) else {
+            Issue.record("Expected work group peek text")
+            return
+        }
+        let text = attr.string
+        #expect(text.contains("Big heading"))
+        #expect(text.contains("Quoted text second line"))
+        #expect(text.contains("First item"))
+        #expect(!text.contains("\t"))
+        #expect(text.contains("After break"))
+        #expect(!text.contains("\u{00A0}"))
+        #expect(text.contains("See the docs now."))
+        #expect(!text.contains("[d]"))
+        #expect(!text.contains("**important**"))
+        #expect(text.contains("…"))
+        #expect(text.contains("• 2 shells · 1 failed  1.0s"))
+        #expect(text.contains("✗ 2 shells · 2 failed  2.0s"))
+
+        let full = NSRange(location: 0, length: attr.length)
+        var hasBlockquote = false
+        var hasLink = false
+        var hasBreak = false
+        attr.enumerateAttributes(in: full, options: []) { attrs, _, _ in
+            if attrs[.pcodeBlockquoteDepth] != nil { hasBlockquote = true }
+            if attrs[.link] != nil { hasLink = true }
+            if attrs[.pcodeThematicBreak] != nil { hasBreak = true }
+        }
+        #expect(!hasBlockquote)
+        #expect(!hasLink)
+        #expect(!hasBreak)
+
+        let headingRange = (text as NSString).range(of: "Big heading")
+        #expect(headingRange.location != NSNotFound)
+        if let headingFont = attr.attribute(.font, at: headingRange.location, effectiveRange: nil) as? NSFont {
+            #expect(headingFont.pointSize <= baseFont.pointSize + 0.5)
+        }
+        let refRange = (text as NSString).range(of: "the docs")
+        #expect(refRange.location != NSNotFound)
+        if let fg = attr.attribute(.foregroundColor, at: refRange.location, effectiveRange: nil) as? NSColor {
+            #expect(fg != theme.linkColor)
+        }
+    }
 }

@@ -380,7 +380,8 @@ extension PCodeTranscriptDocumentView {
             return (.group, "Tool call", "\(call.spokenDisplayName) (\(state))", call.canExpand)
         case .toolGroup(let payload):
             let state = "\(PCodeToolGroupCardView.statusLabel(for: payload).lowercased()), \(payload.isExpanded ? "expanded" : "collapsed")"
-            return (.group, "Tool group", "\(payload.fullSummaryText) (\(state))", true)
+            let roleDesc = payload.isWorkGroup ? "Work summary" : "Tool group"
+            return (.group, roleDesc, "\(payload.fullSummaryText) (\(state))", true)
         case .diff(let payload, let isExpanded):
             let state = isExpanded ? "expanded" : "collapsed"
             return (.group, "Diff", "\(payload.displayToolName) \(payload.path) (\(state))", !payload.patch.isEmpty)

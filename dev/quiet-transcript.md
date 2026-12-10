@@ -19,7 +19,8 @@ Every display update runs from canonical `rawItems` through a fixed pipeline:
 1. Filter `.thinking` rows when `showThinking == false`.
 2. `PCodeNarration.project` (when `demoteNotes == true`) collapses intermediary messages into `.narration` rows and builds `narrationIDByRawItemID`.
 3. `PCodeToolGrouper.project` (when `groupTools == true`) folds consecutive standalone settled tool/edit runs into `.toolGroup` rows, rolls each sub-agent's nested calls into an inline `PCodeDelegateNestedSummary` on the sub-agent's own row, emits nested groups for non-delegate parents (such as workflows), and builds `groupIDByRawItemID`.
-4. `PCodeTranscriptDocumentView.normalizeStackedToolSpacings` removes gaps between adjacent stackable tool/diff/card-group rows at the same depth.
+4. `PCodeToolGrouper.foldWorkBlocks` (when `groupTools == true && demoteNotes == true`) folds each contiguous settled top-level stretch containing at least one `.narration` and one settled tool/edit/group into a single expandable work-group `.toolGroup` (`work-group-<anchor>`, `noteCount > 0`), leaving pure tool runs, lone notes without settled tools, active/held-open tools, sub-agents, background shell jobs, and non-delegate nested parents outside.
+5. `PCodeTranscriptDocumentView.normalizeStackedToolSpacings` removes gaps between adjacent stackable tool/diff/card-group rows at the same depth.
 
 Key files:
 
@@ -33,7 +34,7 @@ Key files:
 - `app/macos/PCode/PCodeTranscriptView.swift`: `PCodeTranscriptDocumentView` projection wiring, fast-path guards, delegate expansion, `revealItem`, scroll anchoring, unread divider lookup, copy, and live preference subscription.
 - `app/macos/PCode/PCodeTranscriptFindAndAccessibility.swift` and `app/macos/PCode/PCodeTranscriptSelection.swift`: Find highlight clipping, accessibility proxies, and plain-text vs. Markdown selection/copy.
 - `app/macos/PCode/PCodeBtwDrawerView.swift`: opts `/btw` side transcripts out of note demotion.
-- `app/macos/PCode/PCodeSettingsView.swift`: live **Notes** toggle (`Dim and shorten notes between tool calls`, on by default).
+- `app/macos/PCode/PCodeSettingsView.swift`: live **Notes** toggle (`Dim and fold notes between tool calls`, on by default).
 - `app/macos/Tests/PCodeQuietTranscriptTests.swift`: unit and document-level tests for demotion, one-line sub-agents, in-place background jobs, quiet pills, and edge cases.
 
 ## Rules and exceptions
@@ -45,6 +46,7 @@ Key files:
 - Messages with `toolAfter == true` collapse to one `.narration` row (`narration-<messageID>`, suffixed `#2` etc. if a late delta split the message). Messages with `toolAfter == false` (final answers, tool-less turns, and streaming messages before a tool starts) pass through untouched.
 - **Replies to steering are answers.** The first message after a steering prompt (a non-side `.prompt` with `isMainTurnPrompt == false`) passes through untouched even when tools follow it, as long as no top-level tool row sits between the prompt and the message. The user asked something mid-turn and this is the reply; the model going back to work afterwards doesn't make it a note. If the model's first move after the steering was a tool call, later text is a note as usual.
 - A collapsed note shows up to two lines of the opening prose dimmed like thinking, with a trailing fade mask when clamped; if the message opens with code or a table, it renders a one-line stand-in (`lang: \`first line\`` or `Col A · Col B`). Clicking expands it in place as a `"Show less"` header above the message's original rows.
+- When both `groupTools` and `demoteNotes` are on, contiguous settled stretches mixing demoted notes and settled tools/edits fold into one quiet `.toolGroup` row (`work-group-<anchor>`) prioritizing file edits/writes and naming the note count (e.g. `46 tools · 7 edits · 18 shells · 7 notes`). Hovering peeks the chronological arc of note excerpts and tool bursts; clicking expands level-1 to the indented timeline of notes and per-step tool groups, and clicking an inner group or note expands level-2. If a user already expanded an inner note, tool group, or tool before the outer work group forms live, `syncProjectedItems` auto-opens the new work group so nothing collapses out from under them.
 
 ### Rows that do not count as tool calls
 
@@ -100,7 +102,7 @@ Known minor remaining cases to keep in mind:
 
 ### Other invariants not to break
 
-- **Copy:** Selecting a collapsed `.narration` row copies the full message as rendered plain text (no Markdown code fences); Copy as Markdown copies `payload.markdown`.
+- **Copy:** Selecting a collapsed `.narration` row copies the full message as rendered plain text (no Markdown code fences); Copy as Markdown copies `payload.markdown`. Selecting a collapsed work-group row copies its summary line (matching pure collapsed `.toolGroup` rows).
 - **Find highlights:** `PCodeTextKit2BlockView` clips match rects to its bounds so hits on clamped lines never paint a sliver outside the 2-line clip.
 - **Unread "New" divider:** Resolves raw row IDs through `narrationIDByRawItemID` and `groupIDByRawItemID` (which maps nested sub-agent calls to their parent sub-agent ID) so the divider stays anchored.
 - **Scroll anchoring on toggle:** `syncProjectedItems` maps between raw row IDs and collapsed narration IDs (`narrationIDByRawItemID` and `oldNarrationMap`) so toggling `demoteNotes` or expanding/collapsing a note keeps the viewport anchored.

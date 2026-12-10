@@ -251,7 +251,7 @@ struct PCodeSettingsView: View {
                 }
 
                 settingRow("Notes") {
-                    Toggle("Dim and shorten notes between tool calls", isOn: $transcriptPrefs.demoteNotes)
+                    Toggle("Dim and fold notes between tool calls", isOn: $transcriptPrefs.demoteNotes)
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }

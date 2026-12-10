@@ -290,8 +290,190 @@ enum PCodeRowPeekContent {
         }
     }
 
-    /// The full breakdown, then each call on one line with its own duration.
+    /// The full breakdown, then each call (or chronological work steps for work groups).
     static func group(
+        _ payload: PCodeToolGroupPayload,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme
+    ) -> NSAttributedString {
+        if payload.isWorkGroup {
+            return workGroup(payload, typography: typography, theme: theme)
+        }
+        let s = Styles(typography: typography, theme: theme)
+        let out = NSMutableAttributedString()
+        out.append(s.run(payload.fullSummaryText, s.primary))
+        if let total = payload.formattedTotalElapsed {
+            out.append(s.run("  \(total)", s.dim))
+        }
+        for entry in payload.entries.prefix(maxEntries) {
+            appendEntryLine(entry, to: out, styles: s, theme: theme)
+        }
+        if payload.entries.count > maxEntries {
+            out.append(s.run("\n+\(payload.entries.count - maxEntries) more", s.dim, oneLine: true))
+        }
+        return out
+    }
+
+    private static func appendEntryLine(
+        _ entry: PCodeToolGroupEntry,
+        to out: NSMutableAttributedString,
+        styles s: Styles,
+        theme: PCodeTranscriptTheme
+    ) {
+        let line = PCodeToolGroupCardView.entryLine(entry)
+        let (glyph, glyphColor) = PCodeToolGroupCardView.windowGlyph(for: entry, theme: theme)
+        out.append(s.run("\n", s.secondary, oneLine: true))
+        out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
+        out.append(s.run(line.name, s.primary, oneLine: true))
+        if !line.detail.isEmpty { out.append(s.run(" \(line.detail)", s.secondary, oneLine: true)) }
+        if let elapsed = line.elapsed { out.append(s.run("  \(elapsed)", s.dim, oneLine: true)) }
+    }
+
+    private static func groupStepGlyph(
+        failedCount: Int,
+        succeededCount: Int,
+        theme: PCodeTranscriptTheme
+    ) -> (String, NSColor) {
+        if failedCount > 0 {
+            return succeededCount == 0
+                ? ("✗", theme.toolFailureForeground)
+                : ("•", theme.secondaryForeground.withAlphaComponent(0.68))
+        }
+        return ("✓", theme.secondaryForeground.withAlphaComponent(0.55))
+    }
+
+    private static func renderedNoteLine(
+        _ excerpt: String,
+        referenceDefinitions: String,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme,
+        styles s: Styles
+    ) -> NSAttributedString? {
+        let baseFont = typography.proseNSFont(scale: 0.82)
+        let boldFont = typography.proseNSFont(scale: 0.82, weight: .semibold)
+        let peekNoteTheme = PCodeTranscriptTheme(
+            isDark: theme.isDark,
+            background: theme.background,
+            foreground: s.body,
+            secondaryForeground: s.secondary,
+            accent: theme.accent,
+            linkColor: s.body,
+            promptBackground: theme.promptBackground,
+            codeBackground: theme.codeBackground,
+            inlineCodeFill: theme.inlineCodeFill,
+            toolBackground: theme.toolBackground,
+            toolFailureForeground: theme.toolFailureForeground)
+
+        let paragraphs = excerpt
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        for paragraph in paragraphs {
+            let rendered = NSMutableAttributedString(attributedString: PCodeTranscriptMarkdown.attributedString(
+                forProse: paragraph,
+                referenceDefinitions: referenceDefinitions,
+                typography: typography,
+                theme: peekNoteTheme,
+                scale: 0.82))
+            guard rendered.length > 0 else { continue }
+
+            // Strip thematic break placeholder runs (`\u{00A0}` with `.pcodeThematicBreak`).
+            var breakRanges: [NSRange] = []
+            rendered.enumerateAttribute(
+                .pcodeThematicBreak,
+                in: NSRange(location: 0, length: rendered.length),
+                options: []
+            ) { value, range, _ in
+                if value != nil { breakRanges.append(range) }
+            }
+            for range in breakRanges.reversed() {
+                rendered.deleteCharacters(in: range)
+            }
+            guard rendered.length > 0 else { continue }
+
+            // Strip block-level and interactive attributes that clash with a single-line peek.
+            let fullRange = NSRange(location: 0, length: rendered.length)
+            for key: NSAttributedString.Key in [
+                .pcodeBlockquoteDepth,
+                .pcodeCodeBlockFill,
+                .pcodeThematicBreak,
+                .pcodeTableHeaderRule,
+                .pcodeTableWidth,
+                .link,
+            ] {
+                rendered.removeAttribute(key, range: fullRange)
+            }
+
+            // Clamp oversized heading fonts so lines never clip inside `s.lineStyle`.
+            rendered.enumerateAttribute(.font, in: fullRange, options: []) { value, range, _ in
+                if let font = value as? NSFont, font.pointSize > baseFont.pointSize + 0.5 {
+                    rendered.addAttribute(.font, value: boldFont, range: range)
+                }
+            }
+
+            // Normalize runs of newlines, tabs, and consecutive spaces into single spaces.
+            let ns = rendered.string as NSString
+            var idx = ns.length
+            var runEnd: Int?
+            while idx > 0 {
+                idx -= 1
+                let ch = ns.character(at: idx)
+                let isWS = ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D || ch == 0x2028 || ch == 0x2029
+                if isWS {
+                    if runEnd == nil { runEnd = idx + 1 }
+                } else if let end = runEnd {
+                    let start = idx + 1
+                    let len = end - start
+                    if len > 1 || ns.character(at: start) != 0x20 {
+                        rendered.replaceCharacters(in: NSRange(location: start, length: len), with: " ")
+                    }
+                    runEnd = nil
+                }
+            }
+            if let end = runEnd {
+                rendered.deleteCharacters(in: NSRange(location: 0, length: end))
+            }
+            while rendered.length > 0 {
+                let last = (rendered.string as NSString).character(at: rendered.length - 1)
+                if last == 0x20 || last == 0x09 || last == 0x0A || last == 0x0D || last == 0x2028 || last == 0x2029 {
+                    rendered.deleteCharacters(in: NSRange(location: rendered.length - 1, length: 1))
+                } else {
+                    break
+                }
+            }
+            guard rendered.length > 0 else { continue }
+
+            // Clip rendered text cleanly (never mid-Markdown token or mid-surrogate pair).
+            let maxChars = 240
+            if rendered.length > maxChars {
+                let safeBoundary = (rendered.string as NSString)
+                    .rangeOfComposedCharacterSequence(at: maxChars - 1)
+                    .location
+                let cut = safeBoundary > 0 ? safeBoundary : maxChars
+                rendered.deleteCharacters(in: NSRange(location: cut, length: rendered.length - cut))
+                rendered.append(NSAttributedString(
+                    string: "…",
+                    attributes: [.font: baseFont, .foregroundColor: s.body]))
+            }
+
+            rendered.insert(NSAttributedString(
+                string: "  ",
+                attributes: [.font: baseFont, .foregroundColor: s.body]), at: 0)
+            rendered.addAttribute(
+                .paragraphStyle,
+                value: s.lineStyle,
+                range: NSRange(location: 0, length: rendered.length))
+            return rendered
+        }
+        return nil
+    }
+
+    /// Narrative timeline peek for a collapsed work stretch: uncapped summary, then each
+    /// note excerpt and tool burst in order.
+    private static func workGroup(
         _ payload: PCodeToolGroupPayload,
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
@@ -302,17 +484,37 @@ enum PCodeRowPeekContent {
         if let total = payload.formattedTotalElapsed {
             out.append(s.run("  \(total)", s.dim))
         }
-        for entry in payload.entries.prefix(maxEntries) {
-            let line = PCodeToolGroupCardView.entryLine(entry)
-            let (glyph, glyphColor) = PCodeToolGroupCardView.windowGlyph(for: entry, theme: theme)
-            out.append(s.run("\n", s.secondary, oneLine: true))
-            out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
-            out.append(s.run(line.name, s.primary, oneLine: true))
-            if !line.detail.isEmpty { out.append(s.run(" \(line.detail)", s.secondary, oneLine: true)) }
-            if let elapsed = line.elapsed { out.append(s.run("  \(elapsed)", s.dim, oneLine: true)) }
+        for step in payload.workSteps.prefix(maxEntries) {
+            switch step {
+            case .note(_, let excerpt, let refDefs):
+                guard let line = renderedNoteLine(
+                    excerpt,
+                    referenceDefinitions: refDefs,
+                    typography: typography,
+                    theme: theme,
+                    styles: s)
+                else {
+                    continue
+                }
+                out.append(s.run("\n", s.secondary, oneLine: true))
+                out.append(line)
+            case .toolGroup(_, let summary, let elapsed, let failedCount, let succeededCount):
+                let (glyph, glyphColor) = groupStepGlyph(
+                    failedCount: failedCount,
+                    succeededCount: succeededCount,
+                    theme: theme)
+                out.append(s.run("\n", s.secondary, oneLine: true))
+                out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
+                out.append(s.run(summary, s.primary, oneLine: true))
+                if let elapsed {
+                    out.append(s.run("  \(elapsed)", s.dim, oneLine: true))
+                }
+            case .entry(let entry):
+                appendEntryLine(entry, to: out, styles: s, theme: theme)
+            }
         }
-        if payload.entries.count > maxEntries {
-            out.append(s.run("\n+\(payload.entries.count - maxEntries) more", s.dim, oneLine: true))
+        if payload.workSteps.count > maxEntries {
+            out.append(s.run("\n+\(payload.workSteps.count - maxEntries) more", s.dim, oneLine: true))
         }
         return out
     }
