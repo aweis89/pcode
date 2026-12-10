@@ -1595,6 +1595,7 @@ private final class PCodeSourceEditorJumpCoordinator: TextViewCoordinator {
 private final class PCodeSourceEditorClipCoordinator: TextViewCoordinator {
     var backgroundColor: NSColor? {
         didSet {
+            guard backgroundColor != oldValue else { return }
             if let scrollView = controller?.scrollView, let backgroundColor {
                 scrollView.drawsBackground = true
                 scrollView.backgroundColor = backgroundColor

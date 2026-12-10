@@ -7926,7 +7926,7 @@ final class PCodeWorkspace: ObservableObject {
                 unreadFilterSticky = PCodeUnread.sticky(
                     afterSelecting: selectedKey, shown: unreadFilterRows.map(\.row.key))
             }
-            if sidebarSortMode == .byStatus {
+            if sidebarLayoutMode == .flat || sidebarSortMode == .byStatus {
                 let row = PCodeSidebarRow.pane(pane)
                 statusGroupSticky = PCodeSidebarGrouping.sticky(
                     forSelectedKey: selectedKey,
@@ -9207,7 +9207,6 @@ struct PCodeWorkspaceView: View {
             .onChange(of: proxy.size) { workspace.detailSize = $0 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
     }
 
     /// A help string without its trailing shortcut, e.g. "Global Browser (⌥⌘G)" -> "Global Browser".
@@ -9289,10 +9288,7 @@ private struct PCodeSidebarView: View {
 
     private var sidebarBackground: Color {
         // Solid, a shade off the terminal's background: no vibrancy behind it.
-        let base = NSColor(ghostty.config.backgroundColor)
-        let tint: NSColor = base.isLightColor ? .black : .white
-        let fraction: CGFloat = base.isLightColor ? 0.035 : 0.06
-        return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
+        PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
     }
 
     /// Top of the sidebar: a full-width `+ New Conversation` button followed by a tidy
