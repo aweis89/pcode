@@ -1350,6 +1350,7 @@ struct PCodeTranscriptTests {
         let items = PCodeTranscriptItem.flatten(turns: turns)
         // prompt + prose + 2 code chunks + table + tool + status = 7 items
         #expect(items.count == 7)
+        scrollView.transcriptDocumentView.demoteNotes = false
         scrollView.transcriptDocumentView.setItems(items, pinToBottom: false)
         #expect(scrollView.transcriptDocumentView.layoutEngine.totalHeight > 120)
 

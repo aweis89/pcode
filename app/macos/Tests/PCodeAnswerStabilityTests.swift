@@ -558,4 +558,117 @@ extension PCodeTranscriptTests {
         #expect(abs(doc.layoutEngine.entries[errorIdx].height - errorHeight) < 0.5)
         #expect(abs(try #require(Self.screenY(answerID, doc, scrollView)) - answerY) < 0.5)
     }
+
+    @Test @MainActor func multiStepWorkFoldsBeforeStreamingAnswerWithoutMovingAnswerUp() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.25
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        for n in 0..<10 {
+            reducer.apply(.turnStarted(prompt: "Earlier \(n)", isSide: false, runID: "old-\(n)"), reveal: false)
+            reducer.apply(.message(markdown: "Earlier answer \(n) taking enough room to scroll."), reveal: false)
+            reducer.apply(.turnEnded(status: .complete), reveal: false)
+        }
+
+        reducer.apply(.turnStarted(prompt: "Inspect", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: "1\n2", isBackgroundJob: false), reveal: true)
+        reducer.apply(.message(markdown: "Checked first file, checking second."), reveal: true)
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: "3\n4", isBackgroundJob: false), reveal: true)
+
+        doc.beginStreamingMessage(id: "ans-1")
+        doc.appendStreamingDelta("Here is the final answer.\n\n", reveal: false)
+        doc.scrollToBottomAndPin()
+        doc.layoutSubtreeIfNeeded()
+        let workIdx = try #require(doc.items.lastIndex { $0.kind == .toolGroup })
+        #expect(doc.items[workIdx].id.hasPrefix(PCodeToolGrouper.workGroupIDPrefix))
+        if case .toolGroup(let payload) = doc.items[workIdx].payload {
+            #expect(payload.totalCount == 2)
+            #expect(payload.noteCount == 1)
+        } else {
+            Issue.record("Expected collapsed work group before streaming answer")
+        }
+        let workHeightBefore = doc.layoutEngine.entries[workIdx].height
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerIdx = try #require(doc.indexOfItem(id: answerID))
+        let answerYOffsetBefore = doc.layoutEngine.entries[answerIdx].yOffset
+        let answerY = try #require(Self.screenY(answerID, doc, scrollView))
+
+        try await Task.sleep(nanoseconds: 500_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(abs(doc.layoutEngine.entries[workIdx].height - workHeightBefore) < 0.5)
+        #expect(doc.layoutEngine.entries[answerIdx].yOffset >= answerYOffsetBefore - 0.5)
+        #expect(try #require(Self.screenY(answerID, doc, scrollView)) >= answerY - 0.5)
+    }
+
+    @Test @MainActor func cardInUseWhenAnswerArrivesDoesNotFoldIntoWorkGroupAboveVisibleAnswer() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.2
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Read two", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Reading first."), reveal: true)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "t1.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "t1.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: "one\ntwo\nthree", isBackgroundJob: false), reveal: true)
+        doc.toggleExpansionForAccessibility(id: "call-t1")
+
+        doc.beginStreamingMessage(id: "m1")
+        doc.appendStreamingDelta("Here is what I found.\n\n")
+        #expect(doc.indexOfItem(id: "call-t1") != nil)
+
+        doc.toggleExpansionForAccessibility(id: "call-t1")
+        doc.layoutSubtreeIfNeeded()
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerY = try #require(Self.screenY(answerID, doc, scrollView))
+        try await Task.sleep(nanoseconds: 700_000_000)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.indexOfItem(id: "call-t1") != nil)
+        #expect(try #require(Self.screenY(answerID, doc, scrollView)) >= answerY - 0.5)
+    }
+
+    @Test @MainActor func backgroundJobAfterCollapsedWorkGroupSettlesInPlaceWithoutMovingAnswer() throws {
+        let (scrollView, doc) = Self.stabilityDoc()
+        doc.groupTools = true
+        doc.demoteNotes = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Build", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.message(markdown: "Checking files first."), reveal: false)
+        reducer.apply(.toolSummary(callID: "r1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "bg1", parentCallID: "", name: "shell", detail: "make build", command: "make build", purpose: "build"), reveal: false)
+        reducer.apply(.toolSummary(callID: "bg1", parentCallID: "", name: "shell", detail: "make build → j13 · still running", command: "make build", failed: false, elapsedSeconds: 0.01, error: "", result: "[j13 · running · pid 10 · 1ms]", isBackgroundJob: true), reveal: false)
+        reducer.apply(.message(markdown: "Build started."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .prose])
+        let answerID = try #require(doc.items.last(where: { $0.kind == .prose })?.id)
+        let answerY = try #require(Self.screenY(answerID, doc, scrollView))
+
+        reducer.apply(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "build → j13 · exit 0", command: "make build", failed: false, elapsedSeconds: 5.0, error: "", result: "ok\n[j13 · exit 0 · 5s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true), reveal: false)
+        doc.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .prose])
+        #expect(abs(try #require(Self.screenY(answerID, doc, scrollView)) - answerY) < 0.5)
+    }
 }

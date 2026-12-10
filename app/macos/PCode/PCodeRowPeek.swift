@@ -290,8 +290,93 @@ enum PCodeRowPeekContent {
         }
     }
 
-    /// The full breakdown, then each call on one line with its own duration.
+    /// The full breakdown, then each call (or chronological work steps for work groups).
     static func group(
+        _ payload: PCodeToolGroupPayload,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme
+    ) -> NSAttributedString {
+        if payload.isWorkGroup {
+            return workGroup(payload, typography: typography, theme: theme)
+        }
+        let s = Styles(typography: typography, theme: theme)
+        let out = NSMutableAttributedString()
+        out.append(s.run(payload.fullSummaryText, s.primary))
+        if let total = payload.formattedTotalElapsed {
+            out.append(s.run("  \(total)", s.dim))
+        }
+        for entry in payload.entries.prefix(maxEntries) {
+            appendEntryLine(entry, to: out, styles: s, theme: theme)
+        }
+        if payload.entries.count > maxEntries {
+            out.append(s.run("\n+\(payload.entries.count - maxEntries) more", s.dim, oneLine: true))
+        }
+        return out
+    }
+
+    private static func appendEntryLine(
+        _ entry: PCodeToolGroupEntry,
+        to out: NSMutableAttributedString,
+        styles s: Styles,
+        theme: PCodeTranscriptTheme
+    ) {
+        let line = PCodeToolGroupCardView.entryLine(entry)
+        let (glyph, glyphColor) = PCodeToolGroupCardView.windowGlyph(for: entry, theme: theme)
+        out.append(s.run("\n", s.secondary, oneLine: true))
+        out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
+        out.append(s.run(line.name, s.primary, oneLine: true))
+        if !line.detail.isEmpty { out.append(s.run(" \(line.detail)", s.secondary, oneLine: true)) }
+        if let elapsed = line.elapsed { out.append(s.run("  \(elapsed)", s.dim, oneLine: true)) }
+    }
+
+    private static func groupStepGlyph(
+        failedCount: Int,
+        succeededCount: Int,
+        theme: PCodeTranscriptTheme
+    ) -> (String, NSColor) {
+        if failedCount > 0 {
+            return succeededCount == 0
+                ? ("✗", theme.toolFailureForeground)
+                : ("•", theme.secondaryForeground.withAlphaComponent(0.68))
+        }
+        return ("✓", theme.secondaryForeground.withAlphaComponent(0.55))
+    }
+
+    private static func renderedNoteLine(
+        _ excerpt: String,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme,
+        styles s: Styles
+    ) -> NSAttributedString? {
+        let trimmed = excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let clipped = trimmed.count > 240 ? String(trimmed.prefix(240)) + "…" : trimmed
+        let rendered = NSMutableAttributedString(attributedString: PCodeTranscriptMarkdown.attributedString(
+            forProse: clipped,
+            typography: typography,
+            theme: theme,
+            scale: 0.82))
+        // Collapse multiline markdown (headings, soft breaks, paragraphs) onto one truncating line.
+        let ns = rendered.string as NSString
+        var idx = ns.length
+        while idx > 0 {
+            idx -= 1
+            let ch = ns.character(at: idx)
+            if ch == 0x0A || ch == 0x0D || ch == 0x2028 || ch == 0x2029 {
+                rendered.replaceCharacters(in: NSRange(location: idx, length: 1), with: " ")
+            }
+        }
+        guard rendered.length > 0 else { return nil }
+        rendered.insert(NSAttributedString(
+            string: "  ",
+            attributes: [.font: typography.proseNSFont(scale: 0.82), .foregroundColor: s.body]), at: 0)
+        rendered.addAttribute(.paragraphStyle, value: s.lineStyle, range: NSRange(location: 0, length: rendered.length))
+        return rendered
+    }
+
+    /// Narrative timeline peek for a collapsed work stretch: uncapped summary, then each
+    /// note excerpt and tool burst in order.
+    private static func workGroup(
         _ payload: PCodeToolGroupPayload,
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
@@ -302,17 +387,31 @@ enum PCodeRowPeekContent {
         if let total = payload.formattedTotalElapsed {
             out.append(s.run("  \(total)", s.dim))
         }
-        for entry in payload.entries.prefix(maxEntries) {
-            let line = PCodeToolGroupCardView.entryLine(entry)
-            let (glyph, glyphColor) = PCodeToolGroupCardView.windowGlyph(for: entry, theme: theme)
-            out.append(s.run("\n", s.secondary, oneLine: true))
-            out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
-            out.append(s.run(line.name, s.primary, oneLine: true))
-            if !line.detail.isEmpty { out.append(s.run(" \(line.detail)", s.secondary, oneLine: true)) }
-            if let elapsed = line.elapsed { out.append(s.run("  \(elapsed)", s.dim, oneLine: true)) }
+        for step in payload.workSteps.prefix(maxEntries) {
+            switch step {
+            case .note(_, let excerpt):
+                guard let line = renderedNoteLine(excerpt, typography: typography, theme: theme, styles: s) else {
+                    continue
+                }
+                out.append(s.run("\n", s.secondary, oneLine: true))
+                out.append(line)
+            case .toolGroup(_, let summary, let elapsed, let failedCount, let succeededCount):
+                let (glyph, glyphColor) = groupStepGlyph(
+                    failedCount: failedCount,
+                    succeededCount: succeededCount,
+                    theme: theme)
+                out.append(s.run("\n", s.secondary, oneLine: true))
+                out.append(s.run("\(glyph) ", glyphColor, oneLine: true))
+                out.append(s.run(summary, s.primary, oneLine: true))
+                if let elapsed {
+                    out.append(s.run("  \(elapsed)", s.dim, oneLine: true))
+                }
+            case .entry(let entry):
+                appendEntryLine(entry, to: out, styles: s, theme: theme)
+            }
         }
-        if payload.entries.count > maxEntries {
-            out.append(s.run("\n+\(payload.entries.count - maxEntries) more", s.dim, oneLine: true))
+        if payload.workSteps.count > maxEntries {
+            out.append(s.run("\n+\(payload.workSteps.count - maxEntries) more", s.dim, oneLine: true))
         }
         return out
     }
