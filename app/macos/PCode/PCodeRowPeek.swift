@@ -361,6 +361,7 @@ enum PCodeRowPeekContent {
             promptBackground: theme.promptBackground,
             codeBackground: theme.codeBackground,
             inlineCodeFill: theme.inlineCodeFill,
+            inlineCodeForeground: theme.inlineCodeForeground,
             toolBackground: theme.toolBackground,
             toolFailureForeground: theme.toolFailureForeground)
 
