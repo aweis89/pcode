@@ -67,7 +67,7 @@ chains, and model teams.
 
 ## Your first session
 
-**In Pcode.app:** open a project (`⇧⌘N`), start a session (`⌘T`), pick a model
+**In Pcode.app:** open a project (`⇧⌘N`), start a session (`⌘N`), pick a model
 (`⌘L`), and send a prompt. Open the Inspector (`⌘I`) to watch live diffs in
 **Files** (`⌥⌘1`) and sub-agents/commands in **Activity** (`⌥⌘2`), or press
 `⌥⌘K` for **Conductor**.

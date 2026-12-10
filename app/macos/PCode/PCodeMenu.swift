@@ -80,13 +80,17 @@ enum PCodeMenu {
 
         if replacesTerminalWindows {
             if let fileMenu = submenu(named: "File", in: menu) {
+                // One "New Session" item, on New Window's ⌘N (⇧⌘N opens a project).
+                // Both selectors start a session; New Tab's ⌘T is left unbound in the menu.
                 renameItems(in: fileMenu, map: [
-                    "newTab:": "New Session",
+                    "newWindow:": "New Session",
                 ])
                 removeItems(in: fileMenu, actions: fileWorkspaceRemovedActions)
                 PCodeSessionSearchMenu.shared.install(in: fileMenu)
                 PCodeForkMenu.shared.install(in: fileMenu)
                 PCodeBoardMenu.shared.installInFileMenu(fileMenu)
+                // After the installs above, which anchor on New Tab.
+                removeItems(in: fileMenu, actions: ["newTab:"])
             }
 
             if let viewMenu = submenu(named: "View", in: menu) {

@@ -251,7 +251,7 @@ struct PCodeMenuTests {
             ("hide:", "Hide Pcode"),
             ("terminate:", "Quit Pcode"),
             ("showHelp:", "Pcode Help"),
-            ("newTab:", "New Session"),
+            ("newWindow:", "New Session"),
             ("toggleVisibility:", "Show/Hide All Windows"),
             ("openCommunity:", "Pcode Community"),
         ]
@@ -263,9 +263,17 @@ struct PCodeMenuTests {
             #expect(found.title == expected.title)
         }
 
+        // New Tab goes, but the session items that anchored on it stay right under New Session.
+        let newSession = try #require(Self.item(withAction: "newWindow:", in: menu))
+        let fileMenu = try #require(newSession.menu)
+        let newSessionIndex = fileMenu.index(of: newSession)
+        #expect(fileMenu.items[newSessionIndex + 1].title == PCodeBoardMenu.quickAddTitle)
+        #expect(fileMenu.items[newSessionIndex + 2].title == PCodeSessionSearchMenu.title)
+
         // Removed items are gone.
         let removedSelectors = [
             "setAsDefaultTerminal:",
+            "newTab:",
             "splitRight:",
             "splitLeft:",
             "splitDown:",

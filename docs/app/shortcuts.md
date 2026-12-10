@@ -24,7 +24,7 @@ For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
 | Keys | Action |
 | --- | --- |
-| `⌘T` | New session in the current project |
+| `⌘N` | New session in the current project |
 | `⇧⌘N` | Open or add a project (`Return` starts a session; `⌘Return` pins the project to the sidebar; `⌘O` opens in your editor) |
 | `⇧⌘O` | Search sessions by title and content |
 | `⇧⌘B` | Fork the current session from any turn |
