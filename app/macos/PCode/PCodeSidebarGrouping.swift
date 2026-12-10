@@ -1,6 +1,60 @@
 import AppKit
 import SwiftUI
 
+/// Top-level sidebar presentation: flat 3-section status list or project folders.
+enum PCodeSidebarLayoutMode: String, CaseIterable, Equatable {
+    /// Flat list across all projects: Running, Unread, Idle.
+    case flat = "flat"
+    /// Project folder sections with per-folder grouping/sorting.
+    case folders = "folders"
+
+    var title: String {
+        switch self {
+        case .flat: return "Flat List"
+        case .folders: return "Project Folders"
+        }
+    }
+
+    var shortHelp: String {
+        switch self {
+        case .flat: return "All sessions grouped into Running, Unread, and Idle"
+        case .folders: return "Sessions grouped inside project folders"
+        }
+    }
+}
+
+/// Logical sections in flat sidebar mode (`PCodeSidebarLayoutMode.flat`).
+enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
+    case running
+    case unread
+    case idle
+
+    var title: String {
+        switch self {
+        case .running: return "Running"
+        case .unread: return "Unread"
+        case .idle: return "Idle"
+        }
+    }
+}
+
+/// Shared visual tokens for calmer sidebar styling in both flat and folder modes.
+enum PCodeSidebarStyle {
+    /// Subtle neutral dark-gray selection pill (Antigravity `#26272B` on dark frame)
+    /// that adapts cleanly to light themes instead of saturated accent blue.
+    static func selectionFill(colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.095)
+            : Color.black.opacity(0.085)
+    }
+
+    static func hoverFill(colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.05)
+            : Color.black.opacity(0.045)
+    }
+}
+
 /// How session rows are ordered inside each sidebar project folder.
 enum PCodeSidebarSortMode: String, CaseIterable, Equatable {
     /// Conveyor-belt grouping: Pinned -> Inbox -> Running -> Inactive (newest first).
@@ -511,6 +565,111 @@ enum PCodeSidebarGrouping {
         sticky: PCodeSidebarStickyRow? = nil
     ) -> [Section<ID>] {
         familySections(candidates, sticky: sticky).map { Section(kind: $0.kind, ids: $0.ids) }
+    }
+
+    struct FlatSection<ID: Hashable>: Equatable {
+        let kind: PCodeSidebarFlatSectionKind
+        let ids: [ID]
+    }
+
+    /// Partition and sort sessions across all projects into 3 clean flat sections:
+    /// 1. `running`: waiting or actively running turns (waiting first, then oldest start first)
+    /// 2. `unread`: failed or unread sessions (including a sticky unread selection), newest first
+    /// 3. `idle`: remaining sessions (drafts at top, then pinned, then newest recency first)
+    static func flatSections<ID: Hashable>(
+        _ candidates: [Candidate<ID>],
+        sticky: PCodeSidebarStickyRow? = nil
+    ) -> [FlatSection<ID>] {
+        guard !candidates.isEmpty else { return [] }
+
+        var runningEntries: [(offset: Int, isWaiting: Bool, date: Date?, id: ID)] = []
+        var unreadEntries: [(offset: Int, date: Date?, id: ID)] = []
+        var idleEntries: [(offset: Int, isDraft: Bool, isStarred: Bool, date: Date?, id: ID)] = []
+
+        for (offset, candidate) in candidates.enumerated() {
+            if candidate.isDraft {
+                idleEntries.append((offset, true, false, candidate.recencyDate, candidate.id))
+                continue
+            }
+            if candidate.activity == .waiting {
+                runningEntries.append((
+                    offset,
+                    true,
+                    candidate.waitingSince ?? candidate.runningSince ?? candidate.recencyDate,
+                    candidate.id
+                ))
+                continue
+            }
+            if candidate.activity == .running {
+                runningEntries.append((
+                    offset,
+                    false,
+                    candidate.runningSince ?? candidate.recencyDate,
+                    candidate.id
+                ))
+                continue
+            }
+            let isSticky = sticky != nil && candidate.key == sticky?.key
+            if candidate.activity == .failed || candidate.isUnread || isSticky {
+                let date = (isSticky ? sticky?.arrivedAt : nil)
+                    ?? candidate.finishedAt
+                    ?? candidate.recencyDate
+                unreadEntries.append((offset, date, candidate.id))
+                continue
+            }
+            idleEntries.append((
+                offset,
+                false,
+                candidate.isStarred,
+                candidate.recencyDate ?? candidate.finishedAt,
+                candidate.id
+            ))
+        }
+
+        // Running: waiting first, then oldest start first so in-flight rows stay stable.
+        runningEntries.sort { lhs, rhs in
+            if lhs.isWaiting != rhs.isWaiting { return lhs.isWaiting }
+            switch (lhs.date, rhs.date) {
+            case let (l?, r?) where l != r: return l < r
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default: return lhs.offset < rhs.offset
+            }
+        }
+
+        // Unread: newest finished response first.
+        unreadEntries.sort { lhs, rhs in
+            switch (lhs.date, rhs.date) {
+            case let (l?, r?) where l != r: return l > r
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default: return lhs.offset < rhs.offset
+            }
+        }
+
+        // Idle: drafts first (newest/input order), then pinned, then newest activity first.
+        idleEntries.sort { lhs, rhs in
+            if lhs.isDraft != rhs.isDraft { return lhs.isDraft }
+            if lhs.isStarred != rhs.isStarred { return lhs.isStarred }
+            switch (lhs.date, rhs.date) {
+            case let (l?, r?) where l != r: return l > r
+            case (.some, nil): return true
+            case (nil, .some): return false
+            default: return lhs.offset < rhs.offset
+            }
+        }
+
+        var result: [FlatSection<ID>] = []
+        if !runningEntries.isEmpty {
+            result.append(FlatSection(kind: .running, ids: runningEntries.map(\.id)))
+        }
+        if !unreadEntries.isEmpty {
+            result.append(FlatSection(kind: .unread, ids: unreadEntries.map(\.id)))
+        }
+        if !idleEntries.isEmpty {
+            result.append(FlatSection(kind: .idle, ids: idleEntries.map(\.id)))
+        }
+        return result
     }
 
 }
@@ -1034,54 +1193,110 @@ enum PCodeSidebarMotion {
 
 // MARK: - Sidebar UI pieces
 
-/// Compact sort-mode picker in the sidebar's header row.
+/// Full-width `+ New Conversation` button pinned at the top of the sidebar.
+struct PCodeSidebarNewConversationButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.82))
+                Text("New Conversation")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.primary.opacity(0.9))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity)
+            .frame(height: 31)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        colorScheme == .dark
+                            ? Color.white.opacity(hovering ? 0.095 : 0.055)
+                            : Color.black.opacity(hovering ? 0.08 : 0.045)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        colorScheme == .dark
+                            ? Color.white.opacity(hovering ? 0.14 : 0.08)
+                            : Color.black.opacity(hovering ? 0.14 : 0.08),
+                        lineWidth: 0.75
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("New conversation in current project (⌘N)")
+        .accessibilityLabel("New Conversation")
+    }
+}
+
+/// Compact layout & sort-mode picker in the sidebar's header row.
 struct PCodeSidebarSortControl: View {
+    var layoutMode: PCodeSidebarLayoutMode = .flat
     let mode: PCodeSidebarSortMode
+    var onSelectLayout: ((PCodeSidebarLayoutMode) -> Void)? = nil
     let onSelect: (PCodeSidebarSortMode) -> Void
     @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Menu {
-            ForEach(PCodeSidebarSortMode.allCases, id: \.self) { option in
-                Button {
-                    onSelect(option)
-                } label: {
-                    if option == mode {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
+            if let onSelectLayout {
+                Section("Sidebar Layout") {
+                    ForEach(PCodeSidebarLayoutMode.allCases, id: \.self) { option in
+                        Button {
+                            onSelectLayout(option)
+                        } label: {
+                            if option == layoutMode {
+                                Label(option.title, systemImage: "checkmark")
+                            } else {
+                                Text(option.title)
+                            }
+                        }
+                    }
+                }
+                Divider()
+            }
+            Section("Folder Order") {
+                ForEach(PCodeSidebarSortMode.allCases, id: \.self) { option in
+                    Button {
+                        onSelect(option)
+                    } label: {
+                        if option == mode {
+                            Label(option.title, systemImage: "checkmark")
+                        } else {
+                            Text(option.title)
+                        }
                     }
                 }
             }
         } label: {
-            Image(systemName: "arrow.up.arrow.down")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(mode == .byStatus ? Color.accentColor : Color.secondary)
+            Image(systemName: "slider.horizontal.3")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(hovering ? Color.primary.opacity(0.9) : Color.secondary)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .frame(width: 24, height: 22)
         .background(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(
-                    mode == .byStatus
-                        ? Color.accentColor.opacity(hovering ? 0.18 : 0.11)
-                        : Color.primary.opacity(hovering ? 0.10 : 0.0)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(
-                    mode == .byStatus ? Color.accentColor.opacity(0.22) : Color.clear,
-                    lineWidth: 0.5
-                )
+                .fill(hovering ? PCodeSidebarStyle.hoverFill(colorScheme: colorScheme) : Color.clear)
         )
         .contentShape(Rectangle())
         .fixedSize()
         .onHover { hovering = $0 }
-        .help("Sidebar order: \(mode.title) — \(mode.shortHelp)")
-        .accessibilityLabel("Sidebar sort order")
-        .accessibilityValue(mode.title)
+        .help("Sidebar view: \(layoutMode.title) — \(layoutMode.shortHelp)")
+        .accessibilityLabel("Sidebar view and sort options")
+        .accessibilityValue(layoutMode == .flat ? layoutMode.title : "\(layoutMode.title), \(mode.title)")
     }
 }
 

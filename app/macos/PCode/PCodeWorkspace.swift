@@ -2415,6 +2415,21 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// The row opened from the filtered list, kept there until another is selected.
     @Published private(set) var unreadFilterSticky: String?
+    /// Top-level sidebar presentation: flat 3-section list (default) or project folders.
+    @Published var sidebarLayoutMode: PCodeSidebarLayoutMode = {
+        if let raw = UserDefaults.standard.string(forKey: PCodeWorkspace.sidebarLayoutModeKey),
+           let parsed = PCodeSidebarLayoutMode(rawValue: raw) {
+            return parsed
+        }
+        return .flat
+    }() {
+        didSet {
+            if sidebarLayoutMode != oldValue {
+                UserDefaults.standard.set(sidebarLayoutMode.rawValue, forKey: Self.sidebarLayoutModeKey)
+                statusGroupSticky = nil
+            }
+        }
+    }
     /// How sessions are grouped inside each folder: by status (default) or classic order.
     @Published var sidebarSortMode: PCodeSidebarSortMode = {
         if let raw = UserDefaults.standard.string(forKey: PCodeWorkspace.sidebarSortModeKey),
@@ -4654,6 +4669,17 @@ final class PCodeWorkspace: ObservableObject {
     private static let sidebarWidthKey = "PCodeWorkspaceSidebarWidth"
     private static let sidebarAutoHideKey = "PCodeWorkspaceSidebarAutoHide"
     private static let sidebarSortModeKey = "PCodeWorkspaceSidebarSortMode"
+    private static let sidebarLayoutModeKey = "PCodeWorkspaceSidebarLayoutMode"
+
+    func setSidebarLayoutMode(_ mode: PCodeSidebarLayoutMode) {
+        guard sidebarLayoutMode != mode else { return }
+        peek.clearHoverAndUnpinned()
+        sidebarLayoutMode = mode
+    }
+
+    func toggleSidebarLayoutMode() {
+        setSidebarLayoutMode(sidebarLayoutMode == .flat ? .folders : .flat)
+    }
 
     func setSidebarSortMode(_ mode: PCodeSidebarSortMode) {
         guard sidebarSortMode != mode else { return }
@@ -7081,7 +7107,7 @@ final class PCodeWorkspace: ObservableObject {
     /// already selected (e.g. finished while unfocused, failed, or paused for approval), so
     /// dwell-reading or clearing the error does not jump it out from under the cursor.
     private func pinSelectedIfInNeedsYou() {
-        guard sidebarSortMode == .byStatus, let pane = selectedPane else { return }
+        guard sidebarLayoutMode == .flat || sidebarSortMode == .byStatus, let pane = selectedPane else { return }
         let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
         let row = PCodeSidebarRow.pane(pane)
         guard let pin = PCodeSidebarGrouping.sticky(
@@ -7327,9 +7353,54 @@ final class PCodeWorkspace: ObservableObject {
         PCodeProjectGroup.isUnread(row, unseenIDs: unseenIDs)
     }
 
-    /// Every session row, in sidebar order (folders top to bottom, collapsed ones included).
+    /// Every session row, in sidebar order (flat sections in Flat mode, else folders top to bottom).
     var sidebarRows: [PCodeSidebarRow] {
-        projectGroups.flatMap { laidOutRows(for: $0, collapsedParents: []).map(\.row) }
+        if sidebarLayoutMode == .flat {
+            return flatSidebarSections().flatMap { $0.entries.map(\.row) }
+        }
+        return projectGroups.flatMap { laidOutRows(for: $0, collapsedParents: []).map(\.row) }
+    }
+
+    /// Flat sidebar sections (`Running`, `Unread`, `Idle`) across all project folders.
+    func flatSidebarSections() -> [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String)])] {
+        var entries: [(row: PCodeSidebarRow, folder: String)] = []
+        var candidates: [PCodeSidebarGrouping.Candidate<Int>] = []
+        var seenKeys: Set<String> = []
+        for group in projectGroups {
+            let starred = group.starredSessionIDs
+            let drafts = group.draftPaneIDs
+            for row in group.visualRows {
+                guard seenKeys.insert(row.key).inserted else { continue }
+                let idx = entries.count
+                entries.append((row: row, folder: group.name))
+                let isDraft: Bool
+                if case .pane(let pane) = row {
+                    isDraft = drafts.contains(pane.id)
+                } else {
+                    isDraft = false
+                }
+                let isStarred = row.sessionID.map(starred.contains) == true
+                let resolvedActivity = group.rowActivities[row.key] ?? activity(for: row)
+                candidates.append(PCodeSidebarGrouping.Candidate(
+                    id: idx,
+                    key: row.key,
+                    sessionID: row.sessionID,
+                    forkedFrom: forkedFrom(for: row),
+                    isDraft: isDraft,
+                    isStarred: isStarred,
+                    activity: resolvedActivity,
+                    isUnread: isUnread(row),
+                    waitingSince: activityTracker.waitingSince[row.key],
+                    finishedAt: responseDate(for: row),
+                    runningSince: activityTracker.runningSince[row.key],
+                    recencyDate: recencyDate(for: row),
+                    createdDate: createdDate(for: row)
+                ))
+            }
+        }
+        return PCodeSidebarGrouping.flatSections(candidates, sticky: statusGroupSticky).map { section in
+            (kind: section.kind, entries: section.ids.map { entries[$0] })
+        }
     }
 
     /// Parent session ID for a sidebar row, when it was forked from another session.
@@ -9203,19 +9274,22 @@ private struct PCodeSidebarView: View {
         return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
     }
 
-    /// The sidebar's one header row: search, the Unread filter and sort order on the left;
-    /// create (new session, add folder) on the right. Window-level toggles (sidebar, shell,
-    /// board, browser, Conductor, inspector) live in the title bar, which keeps this row
-    /// about the session list. Narrower sidebars get a shorter Unread pill.
+    /// Top of the sidebar: a full-width `+ New Conversation` button followed by a tidy
+    /// utility strip (Search, Unread filter, Add Project, and Layout/Sort menu).
     private var sidebarHeader: some View {
         // Compute once so ViewThatFits doesn't recount unread sessions twice.
         let unreadCount = workspace.unreadCount
-        return ViewThatFits(in: .horizontal) {
-            sidebarHeaderRow(unreadCount: unreadCount, unread: .full)
-            sidebarHeaderRow(unreadCount: unreadCount, unread: .compact)
+        return VStack(spacing: 8) {
+            PCodeSidebarNewConversationButton {
+                workspace.newSession()
+            }
+            ViewThatFits(in: .horizontal) {
+                sidebarHeaderRow(unreadCount: unreadCount, unread: .full)
+                sidebarHeaderRow(unreadCount: unreadCount, unread: .compact)
+            }
         }
         .padding(.horizontal, 10)
-        .padding(.top, 7)
+        .padding(.top, 8)
         .padding(.bottom, 6)
     }
 
@@ -9223,7 +9297,7 @@ private struct PCodeSidebarView: View {
         unreadCount: Int,
         unread: PCodeUnreadFilterToggle.Style
     ) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             sidebarIconButton(
                 "magnifyingglass",
                 active: workspace.sessionSearchActive,
@@ -9241,19 +9315,18 @@ private struct PCodeSidebarView: View {
                 // Next/Previous Unread with nothing unread: a short nudge, no sound.
                 .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
                 .padding(.horizontal, 1)
-                if !workspace.unreadFilterOn {
-                    PCodeSidebarSortControl(
-                        mode: workspace.sidebarSortMode,
-                        onSelect: { workspace.setSidebarSortMode($0) }
-                    )
-                }
             }
             Spacer(minLength: 4)
-            sidebarIconButton("square.and.pencil", help: "New session in current project (⌘N)") {
-                workspace.newSession()
-            }
             sidebarIconButton("folder.badge.plus", help: "Open or add project… (⌘⇧N)") {
                 workspace.openDirectoryPicker()
+            }
+            if !workspace.sessionSearchActive && !workspace.unreadFilterOn {
+                PCodeSidebarSortControl(
+                    layoutMode: workspace.sidebarLayoutMode,
+                    mode: workspace.sidebarSortMode,
+                    onSelectLayout: { workspace.setSidebarLayoutMode($0) },
+                    onSelect: { workspace.setSidebarSortMode($0) }
+                )
             }
         }
     }
@@ -9266,7 +9339,8 @@ private struct PCodeSidebarView: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .foregroundStyle(active ? Color.accentColor : Color.primary)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
                 .frame(width: 24, height: 22)
                 .contentShape(Rectangle())
         }
@@ -9354,6 +9428,8 @@ private struct PCodeSidebarView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     if workspace.unreadFilterOn {
                         unreadList(now: now)
+                    } else if workspace.sidebarLayoutMode == .flat {
+                        flatList(now: now)
                     } else {
                         let layout = sidebarFolderLayoutSnapshot()
                         let activePaths = layout.activeGroups.map(\.path)
@@ -9428,6 +9504,20 @@ private struct PCodeSidebarView: View {
             dividerColor: ghostty.config.splitDividerColor,
             sidebarBackground: sidebarBackground,
             folderMenu: { folderMenu(group) },
+            rowMenu: { rowMenu($0) }
+        )
+    }
+
+    /// Flat 3-section sidebar list (`Running`, `Unread`, `Idle`) across all projects.
+    @ViewBuilder
+    private func flatList(now: Date) -> some View {
+        let sections = workspace.flatSidebarSections()
+        PCodeFlatSidebarSectionsView(
+            workspace: workspace,
+            peekTarget: workspace.peekTargetMirror,
+            pendingSelection: workspace.pendingSelection,
+            sections: sections,
+            now: now,
             rowMenu: { rowMenu($0) }
         )
     }
@@ -9695,6 +9785,50 @@ private struct PCodeNudge: ViewModifier {
     }
 }
 
+/// Flat 3-section sidebar list (`Running`, `Unread`, `Idle`). Observes Peek and pending
+/// selection itself so changes re-resolve only the rows here, not the whole sidebar.
+private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var peekTarget: PCodePeekTargetMirror
+    @ObservedObject var pendingSelection: PCodePendingSelection
+    let sections: [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String)])]
+    let now: Date
+    @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
+
+    var body: some View {
+        let selected = workspace.selected
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(sections, id: \.kind) { section in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(section.kind.title)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color.secondary.opacity(0.72))
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 3)
+
+                    ForEach(section.entries, id: \.row.id) { entry in
+                        PCodeSidebarRowView(
+                            workspace: workspace,
+                            props: .make(
+                                row: entry.row,
+                                source: workspace,
+                                isPeeked: { peekTarget.isPeeked(paneID: $0, sessionID: $1, selectedPaneID: selected) },
+                                pendingRowKey: pendingSelection.rowKey,
+                                now: now,
+                                folderName: entry.folder,
+                                flatSection: section.kind
+                            ),
+                            menu: rowMenu
+                        )
+                        .equatable()
+                    }
+                }
+            }
+        }
+        .padding(.top, 2)
+    }
+}
+
 /// The unread filter's flat list. Observes Peek itself so a Peek change re-resolves the
 /// rows here, not the whole sidebar.
 private struct PCodeUnreadRowsView<RowMenu: View>: View {
@@ -9796,6 +9930,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             isPinned: state.isPinned,
             scheduleTitle: state.scheduleTitle,
             forkEntry: props.forkEntry,
+            flatSection: state.flatSection,
             onSelect: { workspace.choose(row) },
             // Read the id on click: closures aren't compared by the row's `==`.
             onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
@@ -9839,6 +9974,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             isPinned: state.isPinned,
             scheduleTitle: state.scheduleTitle,
             forkEntry: props.forkEntry,
+            flatSection: state.flatSection,
             onSelect: onSelect,
             onTogglePin: onTogglePin,
             onToggleForkCollapse: onToggleForkCollapse,
@@ -11199,6 +11335,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var isPinned = false
     var scheduleTitle: String? = nil
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
+    var flatSection: PCodeSidebarFlatSectionKind? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
@@ -11212,6 +11349,8 @@ private struct PCodePaneRow<Actions: View>: View {
         if pane.isBlank, let composer = pane.composer {
             PCodeDraftPaneRow(
                 draft: composer.draftTitle,
+                folderName: folderName,
+                flatSection: flatSection,
                 isSelected: isSelected,
                 isPeeked: isPeeked,
                 onSelect: onSelect,
@@ -11235,6 +11374,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 isPinned: isPinned,
                 scheduleTitle: scheduleTitle,
                 forkEntry: forkEntry,
+                flatSection: flatSection,
                 browserPane: pane,
                 onSelect: onSelect,
                 onTogglePin: onTogglePin,
@@ -11252,6 +11392,8 @@ private struct PCodePaneRow<Actions: View>: View {
 /// draft's first line and has no pin or age.
 private struct PCodeDraftPaneRow<Actions: View>: View {
     @ObservedObject var draft: PCodeComposerDraftTitle
+    var folderName: String? = nil
+    var flatSection: PCodeSidebarFlatSectionKind? = nil
     var isSelected: Bool
     var isPeeked = false
     var onSelect: () -> Void
@@ -11262,10 +11404,12 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
         PCodeSessionRow(
             title: PCodeBlankPane.rowTitle(draftTitle: draft.title),
             subtitle: nil,
+            folderName: folderName,
             activity: .idle,
             isSelected: isSelected,
             isPeeked: isPeeked,
             isDraft: true,
+            flatSection: flatSection,
             onSelect: onSelect,
             onHoverChange: onHoverChange,
             actions: actions)
@@ -11333,6 +11477,8 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
+    /// Non-nil when rendered in Flat sidebar mode (`Running`, `Unread`, `Idle`).
+    var flatSection: PCodeSidebarFlatSectionKind? = nil
     var browserPane: PCodeSessionPane? = nil
     var onSelect: () -> Void
     var onTogglePin: (() -> Void)? = nil
@@ -11355,6 +11501,7 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// window, and its accessibility focus walk, scale with the sidebar's length.
     @State private var hoverControlsMounted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     private func hoverChanged(_ inside: Bool) {
         hovering = inside
@@ -11412,88 +11559,116 @@ private struct PCodeSessionRow<Actions: View>: View {
 
     var body: some View {
         let subtitleText = subtitle ?? ""
-        let isNested = forkEntry?.isNested == true
-        let pillLeadingX = PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
+        let isFlat = flatSection != nil
+        let isNested = !isFlat && forkEntry?.isNested == true
+        let pillLeadingX = isFlat ? 0 : PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
         let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(activity: activity, unread: unread)
         let isActive = activity != nil && activity != .idle
         let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
-        let hasOrphanForkBadge = !isNested && forkEntry?.isFork == true
+        let hasOrphanForkBadge = !isFlat && !isNested && forkEntry?.isFork == true
         let showsPeekOutline = isPeeked && !isSelected
         let titleColor: Color = {
             if isDraft { return Color.secondary }
-            if unread || isSelected || showsPeekOutline { return Color.primary }
+            if unread || isSelected || showsPeekOutline { return Color.primary.opacity(0.94) }
             if isNested {
                 return Color.primary.opacity(isActive ? 0.84 : 0.65)
             }
-            return Color.primary.opacity(0.72)
+            return Color.primary.opacity(0.76)
         }()
-        HStack(spacing: isNested ? (hasNestedStatus ? 3.5 : 0) : PCodeSidebarLayout.rowStatusGap) {
-            if !isNested {
-                statusMark(showsUnreadDot: showsUnreadDot, compact: false)
-            } else if hasNestedStatus {
-                statusMark(showsUnreadDot: showsUnreadDot, compact: true)
+        let titleFont: Font = isNested
+            ? .system(size: 11.5)
+            : .system(size: 12.5, weight: (unread || isSelected) ? .medium : .regular)
+        HStack(spacing: isFlat ? 0 : (isNested ? (hasNestedStatus ? 3.5 : 0) : PCodeSidebarLayout.rowStatusGap)) {
+            if !isFlat {
+                if !isNested {
+                    statusMark(showsUnreadDot: showsUnreadDot, compact: false)
+                } else if hasNestedStatus {
+                    statusMark(showsUnreadDot: showsUnreadDot, compact: true)
+                }
             }
             ZStack(alignment: .trailing) {
-                let titleRow = HStack(spacing: isNested ? 3.5 : 4) {
+                let titleRow = HStack(spacing: isNested ? 3.5 : 6) {
                     if hasOrphanForkBadge {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.secondary.opacity(0.75))
                             .help(forkHelpText)
                     }
-                    Text(title)
-                        .font(isNested ? .system(size: 11.5) : nil)
-                        .foregroundStyle(titleColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
-                        .accessibilityValue(
-                            Self.stateDescription(unread: unread, activity: activity, attention: attention))
-                        .accessibilityActions {
-                            if let entry = forkEntry, let onToggleForkCollapse {
-                                switch entry.collapseControl {
-                                case .none:
-                                    EmptyView()
-                                case .manual(let count, let isCollapsed):
-                                    Button(
-                                        isCollapsed
-                                            ? "Show \(count) forked session\(count == 1 ? "" : "s")"
-                                            : "Collapse forked sessions",
-                                        action: onToggleForkCollapse
-                                    )
-                                case .activeQuiet(let count, let isExpanded):
-                                    Button(
-                                        isExpanded
-                                            ? "Hide idle forks"
-                                            : "Show \(count) idle fork\(count == 1 ? "" : "s")",
-                                        action: onToggleForkCollapse
-                                    )
-                                }
+                    Group {
+                        if isFlat, let folder = folderName, !folder.isEmpty {
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text(title)
+                                    .font(titleFont)
+                                    .foregroundStyle(titleColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Text(folder)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Color.secondary.opacity(isSelected ? 0.68 : 0.55))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
-                            if let browserPane, let onOpenBrowser,
-                               browserPane.browserStore.hasAnyTabAgentDriving
-                                || browserPane.browserStore.hasAnyTabPaused
-                                || browserPane.composer?.state.browserPaneEnabled == true
-                                || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
-                            {
-                                Button("Open Browser", action: onOpenBrowser)
-                            }
-                            if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
-                               let onMarkRead
-                            {
-                                Button("Mark as Read", action: onMarkRead)
-                            }
-                            if let onTogglePin {
-                                Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
-                            }
-                            if let onArchive {
-                                Button("Archive", action: onArchive)
+                        } else {
+                            Text(title)
+                                .font(titleFont)
+                                .foregroundStyle(titleColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+                    .accessibilityValue(
+                        Self.stateDescription(unread: unread, activity: activity, attention: attention))
+                    .accessibilityActions {
+                        if let entry = forkEntry, let onToggleForkCollapse {
+                            switch entry.collapseControl {
+                            case .none:
+                                EmptyView()
+                            case .manual(let count, let isCollapsed):
+                                Button(
+                                    isCollapsed
+                                        ? "Show \(count) forked session\(count == 1 ? "" : "s")"
+                                        : "Collapse forked sessions",
+                                    action: onToggleForkCollapse
+                                )
+                            case .activeQuiet(let count, let isExpanded):
+                                Button(
+                                    isExpanded
+                                        ? "Hide idle forks"
+                                        : "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                                    action: onToggleForkCollapse
+                                )
                             }
                         }
+                        if let browserPane, let onOpenBrowser,
+                           browserPane.browserStore.hasAnyTabAgentDriving
+                            || browserPane.browserStore.hasAnyTabPaused
+                            || browserPane.composer?.state.browserPaneEnabled == true
+                            || (browserPane.inspectorState.isOpen && browserPane.inspectorState.activeTab == .browser)
+                        {
+                            Button("Open Browser", action: onOpenBrowser)
+                        }
+                        if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+                           let onMarkRead
+                        {
+                            Button("Mark as Read", action: onMarkRead)
+                        }
+                        if let onTogglePin {
+                            Button(isPinned ? "Unpin" : "Pin", action: onTogglePin)
+                        }
+                        if let onArchive {
+                            Button("Archive", action: onArchive)
+                        }
+                    }
                     if !hovering {
-                        restingTrailingControls(compact: isNested)
-                            .accessibilityHidden(true)
+                        if let flatSection {
+                            flatRestingTrailingControls(section: flatSection, showsUnreadDot: showsUnreadDot)
+                                .accessibilityHidden(true)
+                        } else {
+                            restingTrailingControls(compact: isNested)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
                 if hovering {
@@ -11523,19 +11698,19 @@ private struct PCodeSessionRow<Actions: View>: View {
                 }
             }
             // Same height for every single-line row, whichever controls it shows.
-            .frame(minHeight: isNested ? 14 : 16)
+            .frame(minHeight: isNested ? 15 : 18)
         }
-        .padding(.leading, isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding)
-        .padding(.trailing, PCodeSidebarLayout.rowPadding)
-        .padding(.vertical, isNested ? 2 : 4)
+        .padding(.leading, isFlat ? 8 : (isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding))
+        .padding(.trailing, isFlat ? 8 : PCodeSidebarLayout.rowPadding)
+        .padding(.vertical, isNested ? 2.5 : (isFlat ? 5.5 : 5))
         .background {
-            let pill = RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
+            let pill = RoundedRectangle(cornerRadius: isNested ? 5 : 7, style: .continuous)
             ZStack {
                 pill
                     .fill(
                         isSelected
-                            ? Color.accentColor.opacity(0.22)
-                            : (hovering || showsPeekOutline ? Color.primary.opacity(0.06) : Color.clear)
+                            ? PCodeSidebarStyle.selectionFill(colorScheme: colorScheme)
+                            : (hovering || showsPeekOutline ? PCodeSidebarStyle.hoverFill(colorScheme: colorScheme) : Color.clear)
                     )
                     .animation(nil, value: isSelected)
                     .animation(nil, value: hovering)
@@ -11618,6 +11793,79 @@ private struct PCodeSessionRow<Actions: View>: View {
             }
         }
         .frame(width: slot, height: slot)
+    }
+
+    /// Right-aligned status mark in Flat sidebar mode: running spinner / waiting dot,
+    /// blue unread dot (or failure dot), or muted relative timestamp.
+    @ViewBuilder private func flatRestingTrailingControls(
+        section: PCodeSidebarFlatSectionKind,
+        showsUnreadDot: Bool
+    ) -> some View {
+        HStack(spacing: 5) {
+            if let browserPane, let onOpenBrowser {
+                PCodeSidebarBrowserIndicator(
+                    pane: browserPane,
+                    compact: false,
+                    action: onOpenBrowser
+                )
+            }
+            if let scheduleTitle {
+                Image(systemName: "clock")
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(Color.secondary.opacity(0.75))
+                    .frame(width: 13, height: 14)
+                    .help("Scheduled: \(scheduleTitle)")
+            }
+            if isPinned, onTogglePin != nil {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(Color.secondary.opacity(0.72))
+                    .frame(width: 13, height: 14)
+            }
+            switch section {
+            case .running:
+                PCodeActivityIndicator(
+                    activity: activity ?? .running,
+                    failureHelp: failureHelp,
+                    attention: attention,
+                    compact: false
+                )
+                .frame(width: 14, height: 14)
+            case .unread:
+                if activity == .failed {
+                    PCodeActivityIndicator(
+                        activity: .failed,
+                        failureHelp: failureHelp,
+                        attention: attention,
+                        compact: false
+                    )
+                    .frame(width: 14, height: 14)
+                } else if showsUnreadDot || unread {
+                    PCodeUnreadDot(size: 6.5)
+                        .frame(width: 14, height: 14)
+                        .help("Unread response")
+                } else if let age = ageText, !age.isEmpty {
+                    Text(age)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.secondary.opacity(0.68))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            case .idle:
+                if isDraft {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Color.secondary.opacity(0.7))
+                        .frame(width: 14, height: 14)
+                } else if let age = ageText, !age.isEmpty {
+                    Text(age)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.secondary.opacity(0.68))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+        }
     }
 
     /// Compact trailing metadata shown at rest: collapsed fork count, active browser globe,

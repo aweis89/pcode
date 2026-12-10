@@ -2096,4 +2096,120 @@ extension PCodeSidebarTests {
         PCodeInactiveFolders.setExpanded(false, in: defaults)
         #expect(!PCodeInactiveFolders.isExpanded(in: defaults))
     }
+
+    // MARK: - Flat sidebar mode
+
+    @Test func flatSectionsBucketIntoRunningUnreadAndIdle() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let candidates: [PCodeSidebarGrouping.Candidate<String>] = [
+            .init(
+                id: "idle-old", key: "s:idle-old", isDraft: false, isStarred: false,
+                activity: .idle, isUnread: false,
+                waitingSince: nil, finishedAt: nil, runningSince: nil,
+                recencyDate: t0.addingTimeInterval(10)
+            ),
+            .init(
+                id: "running-later", key: "s:running-later", isDraft: false, isStarred: false,
+                activity: .running, isUnread: false,
+                waitingSince: nil, finishedAt: nil, runningSince: t0.addingTimeInterval(200),
+                recencyDate: t0.addingTimeInterval(200)
+            ),
+            .init(
+                id: "unread-older", key: "s:unread-older", isDraft: false, isStarred: false,
+                activity: .idle, isUnread: true,
+                waitingSince: nil, finishedAt: t0.addingTimeInterval(50), runningSince: nil,
+                recencyDate: t0.addingTimeInterval(50)
+            ),
+            .init(
+                id: "waiting", key: "s:waiting", isDraft: false, isStarred: false,
+                activity: .waiting, isUnread: false,
+                waitingSince: t0.addingTimeInterval(300), finishedAt: nil, runningSince: nil,
+                recencyDate: t0.addingTimeInterval(300)
+            ),
+            .init(
+                id: "running-earlier", key: "s:running-earlier", isDraft: false, isStarred: false,
+                activity: .running, isUnread: false,
+                waitingSince: nil, finishedAt: nil, runningSince: t0.addingTimeInterval(100),
+                recencyDate: t0.addingTimeInterval(100)
+            ),
+            .init(
+                id: "failed", key: "s:failed", isDraft: false, isStarred: false,
+                activity: .failed, isUnread: false,
+                waitingSince: nil, finishedAt: t0.addingTimeInterval(150), runningSince: nil,
+                recencyDate: t0.addingTimeInterval(150)
+            ),
+            .init(
+                id: "idle-pinned", key: "s:idle-pinned", isDraft: false, isStarred: true,
+                activity: .idle, isUnread: false,
+                waitingSince: nil, finishedAt: nil, runningSince: nil,
+                recencyDate: t0.addingTimeInterval(5)
+            ),
+            .init(
+                id: "idle-new", key: "s:idle-new", isDraft: false, isStarred: false,
+                activity: .idle, isUnread: false,
+                waitingSince: nil, finishedAt: nil, runningSince: nil,
+                recencyDate: t0.addingTimeInterval(500)
+            ),
+            .init(
+                id: "draft", key: "p:draft", isDraft: true, isStarred: false,
+                activity: .idle, isUnread: false,
+                waitingSince: nil, finishedAt: nil, runningSince: nil,
+                recencyDate: nil
+            ),
+        ]
+
+        let sections = PCodeSidebarGrouping.flatSections(candidates)
+        #expect(sections == [
+            .init(kind: .running, ids: ["waiting", "running-earlier", "running-later"]),
+            .init(kind: .unread, ids: ["failed", "unread-older"]),
+            .init(kind: .idle, ids: ["draft", "idle-pinned", "idle-new", "idle-old"]),
+        ])
+    }
+
+    @Test func flatSectionsKeepStickyRowInUnreadUntilCleared() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let candidates: [PCodeSidebarGrouping.Candidate<String>] = [
+            .init(
+                id: "just-read", key: "s:just-read", isDraft: false, isStarred: false,
+                activity: .idle, isUnread: false,
+                waitingSince: nil, finishedAt: t0.addingTimeInterval(100), runningSince: nil,
+                recencyDate: t0.addingTimeInterval(100)
+            ),
+            .init(
+                id: "idle", key: "s:idle", isDraft: false, isStarred: false,
+                activity: .idle, isUnread: false,
+                waitingSince: nil, finishedAt: nil, runningSince: nil,
+                recencyDate: t0.addingTimeInterval(200)
+            ),
+        ]
+        let sticky = PCodeSidebarStickyRow(key: "s:just-read", wasWaiting: false, arrivedAt: t0.addingTimeInterval(100))
+        let sections = PCodeSidebarGrouping.flatSections(candidates, sticky: sticky)
+        #expect(sections == [
+            .init(kind: .unread, ids: ["just-read"]),
+            .init(kind: .idle, ids: ["idle"]),
+        ])
+    }
+
+    @Test func flatSectionsOmitEmptyBuckets() {
+        let candidates: [PCodeSidebarGrouping.Candidate<String>] = [
+            .init(
+                id: "only-idle", key: "s:only-idle", isDraft: false, isStarred: false,
+                activity: .idle, isUnread: false,
+                waitingSince: nil, finishedAt: nil, runningSince: nil,
+                recencyDate: Date(timeIntervalSince1970: 1_700_000_000)
+            ),
+        ]
+        #expect(PCodeSidebarGrouping.flatSections(candidates) == [
+            .init(kind: .idle, ids: ["only-idle"]),
+        ])
+        #expect(PCodeSidebarGrouping.flatSections([PCodeSidebarGrouping.Candidate<String>]()).isEmpty)
+    }
+
+    @Test func layoutModeTitlesAndRawValues() {
+        #expect(PCodeSidebarLayoutMode(rawValue: "flat") == .flat)
+        #expect(PCodeSidebarLayoutMode(rawValue: "folders") == .folders)
+        #expect(PCodeSidebarLayoutMode.flat.title == "Flat List")
+        #expect(PCodeSidebarLayoutMode.folders.title == "Project Folders")
+        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Running", "Unread", "Idle"])
+    }
 }

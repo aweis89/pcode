@@ -351,4 +351,39 @@ struct PCodeSidebarRowPropsTests {
         }
         #expect(drawnAtSwitch.last == "s:a")
     }
+
+    @Test func flatSectionChangeInvalidatesRowPropsEquality() throws {
+        let source = FakeSource()
+        let info = try makeInfo("s1", label: "Flat row")
+        let row = PCodeSidebarRow.recent(info)
+
+        let running = PCodeSidebarRowProps.make(
+            row: row,
+            source: source,
+            isPeeked: { _, _ in false },
+            now: now,
+            folderName: "pcode",
+            flatSection: .running
+        )
+        let unread = PCodeSidebarRowProps.make(
+            row: row,
+            source: source,
+            isPeeked: { _, _ in false },
+            now: now,
+            folderName: "pcode",
+            flatSection: .unread
+        )
+        let folderMode = PCodeSidebarRowProps.make(
+            row: row,
+            source: source,
+            isPeeked: { _, _ in false },
+            now: now,
+            folderName: nil,
+            flatSection: nil
+        )
+        #expect(running != unread)
+        #expect(running != folderMode)
+        #expect(running.state.flatSection == PCodeSidebarFlatSectionKind.running)
+        #expect(running.state.folderName == "pcode")
+    }
 }

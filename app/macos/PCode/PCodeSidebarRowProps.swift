@@ -44,6 +44,8 @@ struct PCodeSidebarRowProps: Equatable {
         var isPinned: Bool
         var scheduleTitle: String?
         var forkLayout: PCodeSidebarForkTree.LaidOut<String>?
+        /// Non-nil when rendered in Flat sidebar mode (`Running`, `Unread`, `Idle`).
+        var flatSection: PCodeSidebarFlatSectionKind? = nil
     }
 
     /// Carried for the row's actions and menu; compared by `isSameRow`.
@@ -77,7 +79,8 @@ struct PCodeSidebarRowProps: Equatable {
         pendingRowKey: String? = nil,
         now: Date,
         folderName: String? = nil,
-        forkEntry: PCodeSidebarForkTree.Entry? = nil
+        forkEntry: PCodeSidebarForkTree.Entry? = nil,
+        flatSection: PCodeSidebarFlatSectionKind? = nil
     ) -> PCodeSidebarRowProps {
         func subtitle(worktreeName: String?, updatedDate: Date?) -> String? {
             PCodeWorkspace.sessionSubtitle(
@@ -120,7 +123,8 @@ struct PCodeSidebarRowProps: Equatable {
             isPeeked: isPeeked(paneID, sessionID),
             isPinned: source.isStarred(sessionID),
             scheduleTitle: source.scheduleTitle(forSession: sessionID),
-            forkLayout: forkEntry.map(forkLayout(of:)))
+            forkLayout: forkEntry.map(forkLayout(of:)),
+            flatSection: flatSection)
         return PCodeSidebarRowProps(row: row, forkEntry: forkEntry, state: state)
     }
 
