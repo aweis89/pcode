@@ -1959,7 +1959,8 @@ enum PCodeOpenRow: Identifiable {
 enum PCodeFolderHideState: Equatable {
     /// Hiding drops the folder now (or trims it to its starred sessions).
     case available
-    /// Live panes or running hosts would keep it listed: the item shows, disabled.
+    /// Live panes (blank ones too) or running hosts would keep it listed: the item
+    /// shows, disabled, with the count.
     case blocked(liveCount: Int)
     /// Already hidden, listed only for starred sessions: nothing left to hide.
     case hidden
@@ -1967,7 +1968,7 @@ enum PCodeFolderHideState: Equatable {
     /// The menu title, which carries the reason when hiding is blocked.
     var menuTitle: String {
         guard case .blocked(let count) = self else { return "Hide Folder" }
-        return "Hide Folder (\(count) live session\(count == 1 ? "" : "s"))"
+        return "Hide Folder (\(count) session\(count == 1 ? "" : "s") still open)"
     }
 }
 
@@ -2639,13 +2640,6 @@ final class PCodeWorkspace: ObservableObject {
             self.scheduleSidebarHideIfPointerOutside()
         })
         observers.append(center.addObserver(
-            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            // Rows only leave while the user isn't looking.
-            guard let self, self.hasRestored, !self.restoring, !self.restarting else { return }
-            self.sweepExpiredOpen()
-        })
-        observers.append(center.addObserver(
             forName: NSWindow.didEndSheetNotification, object: nil, queue: .main
         ) { [weak self] note in
             guard let self, let sheetWindow = note.object as? NSWindow,
@@ -2845,6 +2839,7 @@ final class PCodeWorkspace: ObservableObject {
         for pane in panes {
             if pane.id == selected || pane.id == peeked {
                 pane.lastShownAt = now
+                noteShown(pane)
                 continue
             }
             guard !pane.hibernating,
@@ -2891,7 +2886,6 @@ final class PCodeWorkspace: ObservableObject {
                 return
             }
             if let hostPID { self.releasing[sessionID] = hostPID }
-            self.noteShown(pane)
             // Listed as dormant first, so the session is never briefly a detached host.
             self.dormant.append(info)
             self.peek.clearHover(paneID: pane.id)
@@ -4163,6 +4157,11 @@ final class PCodeWorkspace: ObservableObject {
                     saved: saved, marked: Set(marked), ready: ready, all: all, selectedID: selectedID,
                     hosted: hosted, openElsewhere: openElsewhere)
                 self.reopenHostPanes(savedHosts, live: liveHosts)
+                // Everything open is back: forget touches of sessions that no longer are.
+                let open = self.openSessionIDs
+                if self.openTouched.keys.contains(where: { !open.contains($0) }) {
+                    self.openTouched = self.openTouched.filter { open.contains($0.key) }
+                }
                 self.folderOrderSyncSuppressionDepth = max(0, self.folderOrderSyncSuppressionDepth - 1)
                 self.syncFolderOrders()
                 PCodeStartupTrace.mark("reopen done (\(self.panes.count) panes)")
@@ -4238,8 +4237,13 @@ final class PCodeWorkspace: ObservableObject {
         // Any session a host holds (`hosted`), even one a terminal is attached
         // to as well: `pcode -c` attaches to the host, and the window shows them all.
         let extra = all.map(\.id).filter { hosted.contains($0) && !saved.contains($0) }
+        // Stale ones don't come back: they stay in recents (`expiredOpenIDs`). Never the
+        // shown session, nor one a host holds or a restart just moved.
+        let expired = Self.expiredOpenIDs(
+            saved.compactMap { infos[$0] }.filter { !hosted.contains($0.id) && !marked.contains($0.id) && $0.id != selectedID },
+            touched: openTouched, unseen: unseenIDs, now: Date())
         var asleep: [PCodeSessionInfo] = []
-        for id in saved + extra {
+        for id in saved + extra where !expired.contains(id) {
             guard let info = infos[id] else { continue }
             // Not one open in another process (a terminal, another window)
             // without a host: that would start a copy of it here instead.
@@ -4256,8 +4260,10 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         if !asleep.isEmpty { dormant += asleep }
-        // Before any row shows: the stale ones go straight to recents.
-        sweepExpiredOpen()
+        if !expired.isEmpty {
+            NSLog("pcode: left %d expired open session(s) in recents", expired.count)
+            saveOpen()
+        }
         if openedMeanwhile {
             return
         } else if !panes.isEmpty {
@@ -5592,9 +5598,8 @@ final class PCodeWorkspace: ObservableObject {
     func removeFolder(_ path: String) {
         peek.clearHoverAndUnpinned()
         let normalized = Self.normalizePath(path)
-        closeDormant(ids: Set(dormant.filter {
-            (historyByID[$0.id] ?? $0).normalizedProjectPath == normalized
-        }.map(\.id)))
+        // Matched as `buildProjectGroups` lists them.
+        closeDormant(ids: Set(dormant.filter { $0.normalizedProjectPath == normalized }.map(\.id)))
         withDeferredFolderOrderSync {
             pinnedFolders.removeAll { $0 == normalized }
             hiddenFolders.insert(normalized)
@@ -6862,16 +6867,22 @@ final class PCodeWorkspace: ObservableObject {
         }.map(\.id))
     }
 
-    /// Record that the user has `pane`'s session on screen (or had it, until `lastShownAt`).
+    /// Record that the user has `pane`'s session on screen (selected or peeked), as of
+    /// `lastShownAt`. Only called when it really is shown: a pane's `lastShownAt` also
+    /// starts at its creation, which is no sign the user looked.
     private func noteShown(_ pane: PCodeSessionPane?) {
         guard let pane, let id = pane.sessionID else { return }
-        if (openTouched[id] ?? .distantPast) < pane.lastShownAt { openTouched[id] = pane.lastShownAt }
+        // Minute resolution: the reconcile tick calls this every few seconds.
+        if pane.lastShownAt.timeIntervalSince(openTouched[id] ?? .distantPast) >= 60 {
+            openTouched[id] = pane.lastShownAt
+        }
     }
 
-    /// Close expired dormant sessions to recents. Runs at launch (before the rows
-    /// show) and when the app goes to the background, never while the user watches
-    /// the sidebar, so no row vanishes under them.
+    /// Close expired dormant sessions to recents. Called as the window leaves the
+    /// screen (`syncOcclusion`), so no row vanishes under the user; launch does the
+    /// same in `reopen`.
     func sweepExpiredOpen(now: Date = Date()) {
+        guard hasRestored, !restoring, !restarting else { return }
         let peeked = peek.target?.sessionID
         let candidates = dormant.filter { $0.id != peeked && releasing[$0.id] == nil && !waking.contains($0.id) }
         let expired = Self.expiredOpenIDs(
@@ -6879,10 +6890,6 @@ final class PCodeWorkspace: ObservableObject {
         if !expired.isEmpty {
             NSLog("pcode: closed %d expired open session(s) to recents", expired.count)
             closeDormant(ids: expired)
-        }
-        let open = openSessionIDs
-        if openTouched.keys.contains(where: { !open.contains($0) }) {
-            openTouched = openTouched.filter { open.contains($0.key) }
         }
     }
 
@@ -6987,6 +6994,10 @@ final class PCodeWorkspace: ObservableObject {
         let wasVisible = windowVisibility.onScreen
         windowVisibility.update(activityState: nextActivityState)
         let isVisible = nextActivityState.isVisible
+        if wasVisible && !isVisible {
+            // Out of sight: stale open rows can leave without moving anything under the user.
+            sweepExpiredOpen()
+        }
         if !wasVisible && isVisible {
             // The periodic history reload skips a hidden window: catch up now.
             if hasRestored, !restoring,

@@ -530,7 +530,7 @@ struct PCodeSidebarTests {
         #expect(groups[1].remainingRecentCount == 0)
         // The live host blocks hiding (and says why); the starred-only one is hidden already.
         #expect(groups.map(\.hideState) == [.blocked(liveCount: 1), .hidden])
-        #expect(groups[0].hideState.menuTitle == "Hide Folder (1 live session)")
+        #expect(groups[0].hideState.menuTitle == "Hide Folder (1 session still open)")
     }
 
     @Test func hideStateIgnoresDormantAndStarredButNotLiveSessions() throws {
@@ -551,7 +551,8 @@ struct PCodeSidebarTests {
         let live = PCodeProjectGroup(
             path: proj, openPanes: [], hostedSessions: [PCodeHostedSession(info: info, host: host)], recentSessions: [])
         #expect(live.hideState == .blocked(liveCount: 1))
-        #expect(PCodeFolderHideState.blocked(liveCount: 2).menuTitle == "Hide Folder (2 live sessions)")
+        #expect(PCodeFolderHideState.blocked(liveCount: 2).menuTitle == "Hide Folder (2 sessions still open)")
+        #expect(PCodeFolderHideState.available.menuTitle == "Hide Folder")
     }
 
     @Test func openSessionsExpireWhenUntouched() throws {
@@ -576,6 +577,7 @@ struct PCodeSidebarTests {
         #expect(expired([try info("unread", daysAgo: 4)], unseen: ["unread"]).isEmpty)
         #expect(expired([try info("running", daysAgo: 4, status: "running")]).isEmpty)
         #expect(expired([try info("unread", daysAgo: 15)], unseen: ["unread"]) == ["unread"])
+        #expect(expired([try info("running", daysAgo: 15, status: "running")]) == ["running"])
     }
 
     @Test func hostedSessionsSurfaceActivityAndUnseenInProjectGroup() throws {
