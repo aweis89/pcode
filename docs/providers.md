@@ -138,16 +138,14 @@ On `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`, run
 against a clock instead of choosing a fixed effort. In the app, choose ∞ Persistent
 in the effort picker. [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
 can run for up to 24 hours per turn and use substantially more tokens. Time spent
-waiting on tools counts. The picker shows the server's deadline once received.
-Pcode stops on expiry rather than renewing automatically.
+waiting on tools counts. The picker shows the deadline. OpenAI issues it with
+the hosted clock. Codex uses a local clock and developer instructions instead.
+Pcode stops before the next step on expiry rather than renewing automatically.
 
 `/persistent` toggles the mode; `/persistent off` returns to the previous effort. This choice is only
 for the current session. Picking a fixed effort, running `/effort default`,
 switching models, restarting the session host, or starting a new conversation
 also ends persistent mode.
-The Codex endpoint may reject the clock parameter. If it does, pcode reports
-the error rather than silently retrying at a different effort. Run
-`/persistent off` and try again.
 
 - From the provider default, `Ctrl+N` starts at `high` and `Ctrl+P` starts at
   `low`.

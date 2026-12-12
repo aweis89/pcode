@@ -26,6 +26,8 @@ class TurnContext:
     """
 
     run_id: str = ""
+    # Codex doesn't issue a server cutoff. Keep it across tools and compaction.
+    codex_deadline: str = ""
     # Settled history for this branch: what the next request carries.
     history: list[ModelMessage] = field(default_factory=list)
     # Finished `!command` exchanges riding on the next request; see `record_shell`.

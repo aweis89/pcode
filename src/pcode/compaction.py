@@ -446,6 +446,16 @@ class ContextTracking(AbstractCapability):
         # Instructions and tool schemas as resolved for a real request: the only
         # place /status can read them without re-deriving the system prompt.
         self.runtime.request_parameters = request_context.model_request_parameters
+        settings = request_context.model_settings or {}
+        if settings.get("pcode_persistent") and request_context.model.system == "openai-codex":
+            from datetime import UTC, datetime, timedelta
+
+            if not self.context.codex_deadline:
+                self.context.codex_deadline = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+            return replace(
+                request_context,
+                model_settings={**settings, "pcode_codex_deadline": self.context.codex_deadline},
+            )
         return request_context
 
     async def after_model_request(self, ctx, *, request_context, response):

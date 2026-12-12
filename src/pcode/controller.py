@@ -5092,6 +5092,8 @@ class SessionController:
             return ""
         from pcode.compaction import reasoning_deadline
 
+        if self.model.partition(":")[0].partition("@")[0] == "openai-codex":
+            return self.runtime.context.codex_deadline
         cutoff = reasoning_deadline(self.runtime.context_history or ())
         if cutoff and cutoff["run_id"] == self.runtime.context.run_id:
             return cutoff["item"]["deadline"]

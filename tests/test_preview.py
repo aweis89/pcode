@@ -44,6 +44,7 @@ def make_app(width=80, workspace=None):
                 "/model",
                 "/chain",
                 "/effort",
+                "/persistent",
                 "/advisor",
                 "/mcp",
                 "/env",

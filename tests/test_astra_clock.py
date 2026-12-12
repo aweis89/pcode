@@ -47,7 +47,7 @@ OUTPUT = [
 ]
 
 
-def reply(stream, expired=False):
+def reply(stream, expired=False, output=OUTPUT):
     status = "incomplete" if expired else "completed"
     body = dict(
         id="resp_1",
@@ -55,7 +55,7 @@ def reply(stream, expired=False):
         model=NAME,
         created_at=1796652000,
         status=status,
-        output=[] if expired else OUTPUT,
+        output=[] if expired else output,
         store=False,
     )
     if expired:
@@ -79,9 +79,8 @@ def reply(stream, expired=False):
     )
 
 
-@pytest.mark.parametrize("codex", [False, True])
 @pytest.mark.parametrize("failure", [None, "expired", "unsupported"])
-def test_clock_round_trip(codex, failure):
+def test_clock_round_trip(failure):
     bodies = []
 
     def handle(request):
@@ -93,22 +92,9 @@ def test_clock_round_trip(codex, failure):
 
     async def run():
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
-            if codex:
-                provider = OpenAICodexProvider(
-                    credentials=OpenAICodexCredentials(
-                        access_token="test", refresh_token="test", account_id="test"
-                    ),
-                    http_client=client,
-                )
-                m = AstraCodexModel(
-                    NAME,
-                    provider=provider,
-                    profile=unlisted_openai_profile(OpenAICodexProvider, NAME),
-                )
-            else:
-                m = openai_model(
-                    "openai:" + NAME, lambda _: OpenAIProvider(api_key="test", http_client=client)
-                )
+            m = openai_model(
+                "openai:" + NAME, lambda _: OpenAIProvider(api_key="test", http_client=client)
+            )
             history = [ModelRequest(parts=[UserPromptPart("check")])]
             settings = {
                 "pcode_persistent": True,
@@ -158,5 +144,62 @@ def test_clock_round_trip(codex, failure):
             compacted.metadata["pcode_deadline"] = reasoning_deadline(history)
             await m.request([compacted, *history], settings, params)
             assert "reasoning_deadline" not in json.dumps(bodies[-1])
+
+    asyncio.run(run())
+
+
+def test_codex_uses_local_budget_instead_of_hosted_clock():
+    from types import SimpleNamespace
+
+    from pydantic_ai import Agent
+
+    from pcode.compaction import ContextTracking
+    from pcode.preferences import apply_effort
+    from pcode.turn import TurnContext
+
+    bodies = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        return reply(body["stream"], output=OUTPUT[-1:])
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+            provider = OpenAICodexProvider(
+                credentials=OpenAICodexCredentials(
+                    access_token="test", refresh_token="test", account_id="test"
+                ),
+                http_client=client,
+            )
+            model = AstraCodexModel(
+                NAME, provider=provider, profile=unlisted_openai_profile(OpenAICodexProvider, NAME)
+            )
+            state = TurnContext()
+            agent = Agent(model, capabilities=[ContextTracking(SimpleNamespace(), state)])
+            apply_effort(agent, "openai-codex:" + NAME, "persistent")
+
+            @agent.tool_plain
+            def check() -> str:
+                return "ok"
+
+            # Stop after the second request; the mock always returns another check.
+            from pydantic_ai.exceptions import UsageLimitExceeded
+            from pydantic_ai.usage import UsageLimits
+
+            with pytest.raises(UsageLimitExceeded):
+                await agent.run("check", usage_limits=UsageLimits(request_limit=2))
+            assert len(bodies) == 2
+            assert state.codex_deadline
+            for body in bodies:
+                assert body["reasoning"]["effort"] == "disabled"
+                assert "experimental" not in body["reasoning"]
+                assert {"type": "clock"} not in body["tools"]
+                assert state.codex_deadline in body["input"][-1]["content"]
+            assert any(i.get("type") == "function_call_output" for i in bodies[1]["input"])
+            state.codex_deadline = "2020-01-01T00:00:00Z"
+            with pytest.raises(PersistentError, match="expired"):
+                await agent.run("check")
+            assert len(bodies) == 2
 
     asyncio.run(run())

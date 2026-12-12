@@ -1768,6 +1768,8 @@ class AgentRuntime:
                 }
             )
         self.inspections.run_id = run_id
+        if context.run_id != run_id:
+            context.codex_deadline = ""
         context.run_id = run_id
         context.compaction_usage = RunUsage()
         tools_started = False

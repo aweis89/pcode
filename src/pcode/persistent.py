@@ -4,6 +4,7 @@ https://developers.openai.com/api/docs/guides/persistent-reasoning
 """
 
 from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta
 
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse
@@ -20,7 +21,7 @@ class PersistentError(RuntimeError):
     sanitized = True
 
 
-class _ClockReplay:
+class AstraResponsesModel(OpenAIResponsesModel):
     async def _responses_create(self, messages, stream, model_settings, model_request_parameters):
         try:
             return await super()._responses_create(
@@ -108,9 +109,43 @@ class _ClockReplay:
                 context.openai_messages.insert(start + index, item)
 
 
-class AstraResponsesModel(_ClockReplay, OpenAIResponsesModel):
-    pass
+class AstraCodexModel(OpenAICodexModel):
+    """Codex 0.177.3 uses a client clock, not the Responses beta clock tool.
 
+    See codex-rs/protocol/src/openai_models/reasoning_effort.rs and
+    codex-rs/core/src/context/world_state/persistent_mode.rs. The wire value
+    'disabled' disables the fixed effort budget, not persistent reasoning.
+    """
 
-class AstraCodexModel(_ClockReplay, OpenAICodexModel):
-    pass
+    async def _build_responses_request_params(
+        self, messages, model_settings, model_request_parameters, profile
+    ):
+        build = super()._build_responses_request_params
+        if not model_settings.get("pcode_persistent"):
+            return await build(messages, model_settings, model_request_parameters, profile)
+        now = datetime.now(UTC)
+        deadline = model_settings.get("pcode_codex_deadline")
+        if not deadline:
+            # Direct Agent.run outside the session host has no TurnContext.
+            run_id = messages[-1].run_id if messages else None
+            start = next((m.timestamp for m in messages if m.run_id == run_id and m.timestamp), now)
+            deadline = (start + timedelta(days=1)).isoformat()
+        if now >= datetime.fromisoformat(deadline):
+            raise PersistentError("Persistent deadline expired. Start a new turn to continue.")
+        settings = {**model_settings, "openai_reasoning_effort": "disabled"}
+        params = await build(messages, settings, model_request_parameters, profile)
+        # This is request-local, never part of a saved transcript or later normal turns.
+        params.input.append(
+            {
+                "role": "developer",
+                "content": (
+                    "<persistent_mode>Work persistently toward the user's goal. Check your "
+                    "assumptions, test the result, and iterate while there is meaningful "
+                    "work within scope. Respect user time limits and approvals. Finish early "
+                    "when done. Check UTC with `date -u` if needed.</persistent_mode>\n"
+                    f"The task deadline is {deadline}.\n"
+                    f"<current_time_reminder>It is {now.isoformat()}.</current_time_reminder>"
+                ),
+            }
+        )
+        return params
