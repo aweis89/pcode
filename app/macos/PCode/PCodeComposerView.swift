@@ -751,6 +751,11 @@ struct PCodeNativeSessionPaneContent: View {
         !session.state.context.isEmpty ? session.state.context : pane.contextUsage
     }
 
+    private var draftProject: PCodeDraftProjectControls? {
+        guard interactive, pane.isBlank, !session.isConductor, let workspace else { return nil }
+        return PCodeDraftProjectControls(workspace: workspace, pane: pane, session: session)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let maxEditor = max(40, geometry.size.height * 0.36)
@@ -825,6 +830,7 @@ struct PCodeNativeSessionPaneContent: View {
                     // Always laid out, empty when idle: toggling the row would resize the
                     // tray and jolt the transcript above it (e.g. as the host starts up).
                     PCodeNativeActivityStrip(
+                        draftProject: draftProject,
                         status: session.composerStatus,
                         startedAt: session.phaseStartedAt,
                         tasks: session.state.plan,
@@ -852,10 +858,6 @@ struct PCodeNativeSessionPaneContent: View {
                         // The thinking toggle is always there when interactive.
                         .accessibilityHidden(!showsActivityStrip && !interactive)
                         .zIndex(1)
-                    if interactive, !session.isConductor, let workspace {
-                        PCodeComposerProjectRow(workspace: workspace, pane: pane, session: session)
-                            .padding(.horizontal, 8)
-                    }
                     composerCard(editorHeight: min(maxEditor, contentHeight))
                         .overlay(alignment: .topLeading) {
                             if interactive {
@@ -1555,8 +1557,8 @@ struct PCodeNativeSessionPaneContent: View {
     }
 }
 
-/// Keep the same height while host metadata arrives and after the first send.
-private struct PCodeComposerProjectRow: View {
+/// Shares the activity strip's leading slot with the session title, never a second row.
+private struct PCodeDraftProjectControls: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
@@ -1580,7 +1582,7 @@ private struct PCodeComposerProjectRow: View {
             .buttonStyle(.plain)
             .help("\(workspace.projectPath(for: pane))\nChoose project (⌘⇧N)")
             .layoutPriority(1)
-            if pane.isBlank && session.canChooseWorktree {
+            if session.canChooseWorktree {
                 Menu {
                     Picker("Checkout", selection: $session.worktreeChoice) {
                         Text("Project Default").tag(PCodeComposerSession.WorktreeChoice.automatic)
@@ -1598,13 +1600,12 @@ private struct PCodeComposerProjectRow: View {
                 Label(checkout, systemImage: "arrow.triangle.branch")
                     .help(workspace.info(for: pane)?.workspace ?? pane.directory)
             }
-            Spacer(minLength: 0)
         }
-        .font(.system(size: 12))
+        .font(.system(size: 11.5))
+        .controlSize(.small)
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .truncationMode(.middle)
-        .frame(height: 20)
     }
 
     private var choiceLabel: String {
@@ -1693,6 +1694,7 @@ private struct PCodeTurnFailureNotice: View {
 /// MCP status) anchored to the right so spinner and elapsed-clock updates never shift them.
 private struct PCodeNativeActivityStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    let draftProject: PCodeDraftProjectControls?
     let status: PCodeComposerStatus
     let startedAt: Date?
     var tasks: [PCodePlanItem] = []
@@ -1768,6 +1770,8 @@ private struct PCodeNativeActivityStrip: View {
                     }
                 }
                 .layoutPriority(1)
+            } else if let draftProject {
+                draftProject
             } else {
                 // Idle, the row says what the session is, or what a new one can do.
                 PCodeStripIdleLabel(idle: session.state.stripIdle, frozen: session.hasDraft)
