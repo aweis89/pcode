@@ -1698,7 +1698,14 @@ def openai_profile(model: str, resolved=None) -> dict:
         return profile
     from pydantic_ai.profiles.openai import openai_model_profile
 
-    return openai_model_profile(model.split(":", 1)[-1]) or {}
+    from pcode.models import unlisted_openai_model
+
+    model_id = model.split(":", 1)[-1]
+    unlisted = unlisted_openai_model(model_id)
+    if unlisted is not None:
+        twin, overrides = unlisted
+        return {**(openai_model_profile(twin) or {}), **overrides}
+    return openai_model_profile(model_id) or {}
 
 
 def thinking_settings(model: str, resolved, mode: str) -> dict:

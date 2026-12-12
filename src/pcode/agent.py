@@ -706,10 +706,41 @@ def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
     # The tool-search deferral and addition modes come from the provider's
     # profile, which layers `OpenAIProvider.model_profile` under the Codex
     # dialect since AI 2.49.0 (pydantic/pydantic-ai#8693).
+    from pcode.models import unlisted_openai_profile
+
     return OpenAICodexModel(
         model_id,
-        profile=OpenAIModelProfile(openai_supports_prompt_cache_breakpoints=False),
+        profile=OpenAIModelProfile(
+            **{
+                **(unlisted_openai_profile(OpenAICodexProvider, model_id) or {}),
+                "openai_supports_prompt_cache_breakpoints": False,
+            }
+        ),
         **({"provider": provider} if provider is not None else {}),
+    )
+
+
+def openai_model(model: str, provider_factory=None) -> Model | str:
+    """Leave `openai:` to Pydantic AI, except an unlisted model, which gets its twin's profile.
+
+    `provider_factory` builds the provider (as for `infer_model`) when one is built.
+    """
+    from pcode.models import unlisted_openai_model
+
+    model_id = model.partition(":")[2]
+    # Checked before importing the OpenAI SDK, which every listed model defers.
+    if unlisted_openai_model(model_id) is None:
+        return model
+    from pydantic_ai.models.openai import OpenAIResponsesModel
+    from pydantic_ai.providers import infer_provider
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    from pcode.models import unlisted_openai_profile
+
+    return OpenAIResponsesModel(
+        model_id,
+        provider=(provider_factory or infer_provider)("openai"),
+        profile=unlisted_openai_profile(OpenAIProvider, model_id),
     )
 
 
@@ -757,6 +788,8 @@ def _resolve_single_model(model: str) -> Model | str:
         from pcode.antigravity import antigravity_model
 
         return antigravity_model(model)
+    if model.startswith("openai:"):
+        return openai_model(model)
     if not model.startswith("anthropic:"):
         return model
     from pcode.auth import anthropic_model
@@ -790,10 +823,14 @@ def profile_model(model: str) -> Model | str:
         if parsed.provider == "anthropic":
             resolved = anthropic_model(parsed.canonical, key)
         else:
-            resolved = infer_model(
-                parsed.canonical,
-                provider_factory=lambda name: _api_key_provider(name, key),
-            )
+
+            def factory(name: str):
+                return _api_key_provider(name, key)
+
+            spec = parsed.canonical
+            if parsed.provider == "openai":
+                spec = openai_model(spec, factory)
+            resolved = infer_model(spec, provider_factory=factory)
     else:
         raise ValueError(
             f"Named account profiles are not supported for provider '{parsed.provider}'."

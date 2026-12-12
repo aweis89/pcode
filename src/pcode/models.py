@@ -112,9 +112,39 @@ def anthropic_credential_hint() -> str:
 # separate SDK catalog, so expose every OpenAI model ID and let the provider
 # enforce account access; Claude Code fronts Anthropic models.
 CATALOG_SOURCES = {"openai-codex": "openai", "claude": "anthropic"}
+# Released OpenAI models the locked Pydantic AI and genai-prices don't know
+# yet: model ID -> (the known model it behaves and prices like, profile keys
+# that differ from it). Without this an unknown ID resolves to a profile with
+# reasoning, phase and stable instructions all off. Drop an entry once the
+# locked releases list the model.
+UNLISTED_OPENAI_MODELS: dict[str, tuple[str, dict[str, object]]] = {
+    # Released 2026-12-11 for the API and Codex (no separate -codex model).
+    # Pydantic AI main profiles it as GPT-6.2 Astra minus `reasoning.mode`.
+    "gpt-6.3-astra": ("gpt-6.2-astra", {"openai_responses_supports_reasoning_mode": False}),
+}
 # Released models Pydantic AI's KnownModelName doesn't list yet, by catalog
 # source. Drop an entry once the locked release lists it.
-UNLISTED_MODELS: dict[str, tuple[str, ...]] = {}
+UNLISTED_MODELS: dict[str, tuple[str, ...]] = {"openai": tuple(UNLISTED_OPENAI_MODELS)}
+
+
+def unlisted_openai_model(model_id: str) -> tuple[str, dict[str, object]] | None:
+    """The `UNLISTED_OPENAI_MODELS` entry for `model_id` (or a dated snapshot of it)."""
+    for name, entry in UNLISTED_OPENAI_MODELS.items():
+        if model_id == name or model_id.startswith(f"{name}-"):
+            return entry
+    return None
+
+
+def unlisted_openai_profile(provider_cls, model_id: str) -> dict | None:
+    """`provider_cls`'s profile for an unlisted OpenAI model, built from its known twin.
+
+    None for every model the locked Pydantic AI already knows.
+    """
+    entry = unlisted_openai_model(model_id)
+    if entry is None:
+        return None
+    twin, overrides = entry
+    return {**(provider_cls.model_profile(twin) or {}), **overrides}
 
 
 def claude_code_configured() -> bool:

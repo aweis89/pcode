@@ -204,6 +204,10 @@ def _resolve_model_price(retail_provider: str, norm_model: str, *, base_only: bo
     from genai_prices import Usage, calc_price
     from genai_prices.types import ModelPrice, TieredPrices
 
+    from pcode.models import unlisted_openai_model
+
+    if retail_provider == "openai" and (unlisted := unlisted_openai_model(norm_model)):
+        norm_model = unlisted[0]  # Priced like its twin until genai-prices lists it.
     try:
         mp = calc_price(
             Usage(input_tokens=1, output_tokens=1),
