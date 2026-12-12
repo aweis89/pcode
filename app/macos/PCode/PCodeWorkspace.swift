@@ -2186,6 +2186,7 @@ final class PCodeWorkspace: ObservableObject {
     @Published private(set) var panes: [PCodeSessionPane] = [] {
         didSet {
             MainActor.assumeIsolated {
+                guard browserRegistry.started else { return }
                 for pane in oldValue where !panes.contains(where: { $0 === pane }) {
                     pane.browserStore.retireTabs(to: globalBrowserStore)
                     if browserFocusStore === pane.browserStore { browserFocusStore = nil }
@@ -3091,6 +3092,12 @@ final class PCodeWorkspace: ObservableObject {
         if displayedBrowserStore.activeTab.isPlaceholder, let last = browserRegistry.entries.first {
             browserFocusStore = last.store
             last.store.selectTab(last.id)
+        } else if displayedBrowserStore.activeTab.isPlaceholder {
+            browserFocusStore = nil
+            let profile = globalBrowserStore.profileForNewTab(browserProfileID)
+            if globalBrowserStore.activeTab.historyProfileID != profile.id {
+                globalBrowserStore.newTab(profileID: profile.id)
+            }
         }
         showingGlobalBrowser = true
         window?.makeKeyAndOrderFront(nil)
@@ -13831,8 +13838,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         if instance == nil { PCodeWorkspaceMode.warmLoginShellCache() }
         let controller = shared(ghostty)
         MainActor.assumeIsolated {
-            controller.workspace.browserRegistry.sync(workspace: controller.workspace)
-            controller.workspace.browserRegistry.restore()
+            controller.workspace.browserRegistry.start(workspace: controller.workspace)
         }
         if !controller.workspace.hasRestored {
             controller.workspace.restore()
@@ -14008,8 +14014,9 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         MainActor.assumeIsolated {
             workspace.browserRegistry.stop()
             workspace.browserFocusStore = nil
+            // The controller can reopen with these same panes. Their RPC handlers
+            // live until pane retirement; teardown clears tab grants and waiters.
             for pane in workspace.panes {
-                pane.composer?.onBrowserAction = nil
                 pane.browserStore.teardown()
             }
             workspace.teardownGlobalBrowser()

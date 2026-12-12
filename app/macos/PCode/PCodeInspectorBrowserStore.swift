@@ -230,6 +230,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard supportsAgent, !retired, self.tab(withID: tab.id) === tab, !tab.isClosed else { return }
         if allowed {
             guard profile(for: tab).allowAgent else { return }
+            if (isFetchingCredentials || pendingFill?.tabID == tab.id) && !tab.isPausedOrWaiting {
+                takeControl(tabID: tab.id, reason: "Finish filling credentials before resuming agent control.")
+            }
             tab.markUsed()
             tabConsent[tab.id] = true
         } else {

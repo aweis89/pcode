@@ -1021,7 +1021,14 @@ private struct PCodeBrowserBeside: View {
         let store = preview?.store ?? pane.browserStore
         let scope = PCodeBrowserScopeMode(workspace: workspace, pane: pane)
         if workspace.isGlobalBrowserPoppedOut && workspace.displayedBrowserStore === store {
-            Button("Show Here") { workspace.dockGlobalBrowser(); workspace.openBrowser(for: pane) }
+            Button("Show Here") {
+                if store.activeTab.isPlaceholder {
+                    workspace.dockGlobalBrowser()
+                    workspace.openBrowser(for: pane)
+                } else {
+                    workspace.showBrowserTab(store.activeTabID, beside: pane)
+                }
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let composer = pane.composer, store === pane.browserStore {
             PCodePaneBrowserWithComposer(composer: composer, store: store, scopeMode: scope)

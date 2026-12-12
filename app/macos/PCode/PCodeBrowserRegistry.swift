@@ -63,7 +63,18 @@ final class PCodeBrowserRegistry: ObservableObject {
         self.file = file
     }
 
+    private var draining: [PCodeInspectorBrowserStore] = []
+    private(set) var started = false
+
+    func start(workspace: PCodeWorkspace) {
+        guard !started else { return }
+        started = true
+        sync(workspace: workspace)
+        restore()
+    }
+
     func sync(workspace: PCodeWorkspace) {
+        guard started else { return }
         sync(global: workspace.globalBrowserStore, sessions: workspace.panes.map { pane in
             (pane.id, { [weak workspace, weak pane] in
                 guard let workspace, let pane else { return "" }
@@ -80,6 +91,11 @@ final class PCodeBrowserRegistry: ObservableObject {
         sessions: [(id: UUID, name: () -> String, store: PCodeInspectorBrowserStore)]
     ) {
         self.global = global
+        // An agent action may still hold the tab lock after the pane disappears.
+        // Keep those pages indexed without a connection until the transfer completes.
+        for old in self.sessions where !sessions.contains(where: { $0.store === old.store }) {
+            if old.store.tabs.contains(where: \.agentActionLockHeld) { draining.append(old.store) }
+        }
         self.sessions = sessions
         subscriptions.removeAll()
         for store in [global] + sessions.map(\.store) {
@@ -156,6 +172,8 @@ final class PCodeBrowserRegistry: ObservableObject {
         }
         collect(global, sessionID: nil, sessionName: nil)
         for session in sessions { collect(session.store, sessionID: session.id, sessionName: session.name()) }
+        draining.removeAll { !$0.tabs.contains(where: \.agentActionLockHeld) }
+        for store in draining { collect(store, sessionID: nil, sessionName: nil) }
         activations.removeAll()
         tabSubscriptions = tabSubscriptions.filter { live.contains($0.key) }
         metadata = metadata.filter { live.contains($0.key) }
@@ -215,6 +233,8 @@ final class PCodeBrowserRegistry: ObservableObject {
         refreshPending = false
         global = nil
         sessions.removeAll()
+        draining.removeAll()
+        started = false
         entries.removeAll()
         restored = false
     }

@@ -4,6 +4,18 @@ import Testing
 
 @MainActor
 struct PCodeGlobalBrowserTests {
+    @Test func grantingConsentDuringCredentialLookupRequiresResume() {
+        let store = PCodeInspectorBrowserStore(requiresTabConsent: true,
+                                               settings: PCodeBrowserProfileTrustTests.makeSettings())
+        defer { store.teardown() }
+        let tab = store.activeTab
+        tab.currentURLString = "https://example.org/"
+        store.beginFill()
+        #expect(store.isFetchingCredentials)
+        store.setAgentAllowed(true, for: tab)
+        #expect(tab.isPausedByUser)
+    }
+
     @Test func consentHidesHumanPagesAndKeepsAgentOnItsOwnTab() async {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let store = PCodeInspectorBrowserStore(requiresTabConsent: true, settings: settings)
@@ -69,14 +81,22 @@ struct PCodeGlobalBrowserTests {
         let busy = store.activeTab
         #expect(created["tab_id"] as? String == busy.id.uuidString)
         #expect(store.isAgentAllowed(busy))
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [(UUID(), { "Session" }, store)])
+        registry.assign(busy.id, projectPath: "/tmp/project")
+        registry.togglePin(busy.id)
         await busy.withAgentActionLock {
             #expect(!store.canTransferTab(busy.id))
             store.retireTabs(to: global)
+            registry.sync(global: global, sessions: [])
+            #expect(registry.entries.contains { $0.id == busy.id && $0.sessionID == nil })
             store.teardown()
             #expect(!store.isAgentAllowed(busy))
             #expect(global.tabs.map(\.id) == [blank.id])
             #expect(!busy.isClosed)
         }
+        registry.sync(global: global, sessions: [])
+        #expect(registry.entries.contains { $0.id == busy.id && $0.pinned && $0.matches("project") })
         #expect(placeholder.isClosed)
         #expect(global.tabs.map(\.id) == [blank.id, busy.id])
         #expect(!global.isAgentAllowed(busy))
