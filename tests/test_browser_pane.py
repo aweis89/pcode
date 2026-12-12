@@ -445,6 +445,7 @@ def test_background_tabs_target_handoffs_without_claiming_foreground():
     opened = asyncio.run(tools["browser_new_tab"].function(background=True))
     assert "background" in opened and "active" not in opened
     asyncio.run(tools["browser_request_human"].function(**handoff))
+    handoff.pop("resume_on_navigation")  # A login always needs explicit resume.
     asyncio.run(tools["browser_switch_tab"].function("B", background=True))
     asyncio.run(
         tools["browser_request_human"].function(

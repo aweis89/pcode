@@ -24,6 +24,8 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 - Password fields, one-time-code fields, payment inputs, and any field you type into or fill from a password manager appear as `[REDACTED]` in snapshots, are masked in screenshots (along with cross-origin iframes), and are refused by `browser_type`.
 - If the 1Password CLI (`op`) or Bitwarden CLI (`bw`) is installed, a key button appears in the toolbar and inside the handoff banner on login pages. Clicking it pauses the agent on that tab, unlocks your vault (Touch ID for 1Password, or Bitwarden biometrics / master password), and fills username, password, and TOTP straight into the page without sending secrets to the agent. Multiple matching logins, cross-site embedded frames, and shared hosting domains ask you to pick and confirm the login first.
 
+For manual help the banner can highlight a control and show what will happen next. You can opt in to resuming after following a same-site link to a different path. Login and approval handoffs require explicit resumption.
+
 ### Agent pinned to its tab
 
 The agent stays pinned to the tab it started on (or explicitly opened or switched to), so switching to another tab to read docs never redirects the agent's clicks onto your tab.

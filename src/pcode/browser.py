@@ -903,7 +903,7 @@ PANE_BROWSER_INSTRUCTIONS = (
     "reversible actions with `browser_workflow`.\n"
     "Password, OTP, and sensitive fields are redacted from snapshots and masked in "
     "screenshots. Never ask the user to paste credentials in chat or attempt to type "
-    "into password fields: call `browser_request_human(reason)` instead so the user "
+    "into password fields: call `browser_request_human(reason, kind='login')` so the user "
     "can sign in directly in the side pane and click Resume Agent.\n"
     "When an action lands on a new sign-in page, the pane pauses on its own and "
     "hands the page to the user, who signs in (often with their password manager) "
@@ -1289,7 +1289,7 @@ def pane_browser_capability(pcode: Any):
             reason: Short explanation shown in the browser pane banner.
             kind: Manual help, login, or explicit approval.
             ref: Optional control needing attention.
-            resume_on_navigation: Request resumption on navigation, never for approval.
+            resume_on_navigation: Offer user opt-in on manual handoffs only.
             next_step: What you plan to do after resuming.
         """
         params: dict[str, Any] = {"reason": reason}
@@ -1297,7 +1297,7 @@ def pane_browser_capability(pcode: Any):
             params["kind"] = kind
         if ref:
             params["ref"] = ref
-        if resume_on_navigation and kind != "approval":
+        if resume_on_navigation and kind == "manual":
             params["resume_on_navigation"] = True
         if next_step:
             params["next_step"] = next_step
