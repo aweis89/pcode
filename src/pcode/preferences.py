@@ -1553,6 +1553,13 @@ def _provider_of(model: str | None) -> str:
     return head.partition("@")[0] if "@" in head else head
 
 
+def supports_persistent(model: str | None) -> bool:
+    """Only native Astra Responses routes offer persistent reasoning."""
+    return _provider_of(model) in ("openai", "openai-codex") and bool(
+        re.fullmatch(r"gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?", (model or "").partition(":")[2])
+    )
+
+
 def effort_setting(model: str | None, resolved=None) -> str | None:
     """The settings key /effort writes for `model`, or None where it has none.
 
@@ -1604,6 +1611,8 @@ def current_effort(agent, model: str) -> str:
         return "n/a"
     settings = getattr(resolved, "settings", None) or {}
     settings = {**settings, **(getattr(agent, "model_settings", None) or {})}
+    if settings.get("pcode_persistent") and supports_persistent(model):
+        return "persistent"
     effort = settings.get(key, "default")
     if effort == "max":
         return "xhigh"
@@ -1614,6 +1623,12 @@ def current_effort(agent, model: str) -> str:
 def apply_effort(agent, model: str, effort: str | None) -> None:
     resolved = getattr(agent, "model", None)
     key = effort_setting(model, resolved)
+    if effort == "persistent" and supports_persistent(model):
+        settings = dict(agent.model_settings or {})
+        settings.pop("openai_reasoning_effort", None)
+        settings["pcode_persistent"] = True
+        agent.model_settings = settings
+        return
     if effort not in EFFORTS:
         return
     if key is None:
@@ -1629,6 +1644,7 @@ def apply_effort(agent, model: str, effort: str | None) -> None:
             agent.model_settings = settings
         return
     settings = dict(agent.model_settings or {})
+    settings.pop("pcode_persistent", None)
     if effort == "default":
         settings.pop(key, None)
     else:

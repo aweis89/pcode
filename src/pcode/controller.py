@@ -55,6 +55,7 @@ from pcode.preferences import (
     save_model_effort,
     save_preferences,
     subagent_models,
+    supports_persistent,
 )
 from pcode.rpc import transportable
 from pcode.runtime import CommandOutput, JobFinished, Message, RunStatus, TextDelta, ToolSummary
@@ -759,6 +760,7 @@ class SessionController:
         # A started task's own effort (`effort:`): this session only, never saved,
         # and dropped by /effort or a switch to another model.
         self.session_effort: str | None = None
+        self._effort_before_persistent: str | None = None
         # When set, `self.model` was auto-switched away from this model spec because
         # of a provider rate limit; cleared by any explicit model selection.
         self.rate_limit_fallback_from: str | None = None
@@ -999,9 +1001,17 @@ class SessionController:
             ),
             Command(
                 "/effort",
-                "Set reasoning effort: low / medium / high / xhigh / default",
+                "Set reasoning effort or use persistent mode on GPT-6.3 Astra",
                 self.effort,
-                ("low", "medium", "high", "xhigh", "default"),
+                (*EFFORTS, "persistent"),
+                argument_provider=self.effort_arguments,
+                group="Model",
+            ),
+            Command(
+                "/persistent",
+                "Toggle persistent reasoning for this session (GPT-6.3 Astra)",
+                self.persistent,
+                ("on", "off"),
                 group="Model",
             ),
             Command(
@@ -5070,6 +5080,9 @@ class SessionController:
         """The effort to build `model`'s agent with: this session's own, else the saved one."""
         if self.session_effort and (self.model is None or model == self.model):
             return self.session_effort
+        return self._saved_effort(model)
+
+    def _saved_effort(self, model: str | None) -> str | None:
         if self.conductor_mode:
             return load_preferences().get("conductor_effort") or "default"
         return effort_for(model)
@@ -5093,8 +5106,42 @@ class SessionController:
             return self.effort_for(self.model) or "default"
         return current_effort(getattr(self.runtime, "agent", None), self.model)
 
+    def effort_arguments(self) -> tuple[str, ...]:
+        return (*EFFORTS, "persistent") if supports_persistent(self.model) else EFFORTS
+
+    def restart_effort(self) -> str | None:
+        """Carry a session's fixed effort across host restart, never the opt-in."""
+        if self.session_effort == "persistent":
+            return self._effort_before_persistent
+        return self.session_effort
+
+    def persistent(self, argument: str) -> None:
+        if not supports_persistent(self.model):
+            self.view.flash("Persistent mode requires GPT-6.3 Astra on OpenAI or Codex.")
+            return
+        agent = getattr(self.runtime, "agent", None)
+        if agent is None or self._pending_failover_model is not None:
+            self.view.flash("Persistent mode is unavailable until the agent has started.")
+            return
+        current = self.current_effort()
+        active = current == "persistent"
+        enable = argument == "on" if argument else not active
+        if enable != active:
+            if enable:
+                # Another session can change the saved effort while this one runs.
+                self._effort_before_persistent = current
+                self.session_effort = "persistent"
+            else:
+                self.session_effort = self._effort_before_persistent
+                self._effort_before_persistent = None
+            apply_effort(agent, self.model, self.effort_for(self.model) or "default")
+        self.view.flash(f"Effort: {self.current_effort()} (this session only).")
+
     def effort(self, argument: str) -> None:
         value = argument.strip().lower()
+        if value == "persistent":
+            self.persistent("on")
+            return
         agent = getattr(self.runtime, "agent", None)
         adopting = self._pending_failover_model is not None
         gated = (
@@ -5102,16 +5149,16 @@ class SessionController:
             if adopting
             else (agent is not None and effort_setting(self.model, agent.model) is None)
         )
+        usage = f"Usage: /effort {'|'.join(self.effort_arguments())}"
         if not value:
             self.view.flash(
                 effort_unavailable(self.model)
                 if gated
-                else f"Effort: {self.current_effort()}. "
-                "Usage: /effort low|medium|high|xhigh|default"
+                else f"Effort: {self.current_effort()}. {usage}"
             )
             return
-        if value not in ("low", "medium", "high", "xhigh", "default"):
-            self.view.flash("Usage: /effort low|medium|high|xhigh|default")
+        if value not in EFFORTS:
+            self.view.flash(usage)
             return
         if agent is None:
             self.view.flash("Effort is unavailable until the agent has started.")
@@ -5705,7 +5752,7 @@ class SessionController:
         if self.session_effort is not None:
             self.session_effort = None
             if (agent := getattr(self.runtime, "agent", None)) is not None and self.model:
-                apply_effort(agent, self.model, effort_for(self.model) or "default")
+                apply_effort(agent, self.model, self._saved_effort(self.model) or "default")
                 apply_thinking(agent, self.model, self.activity.thinking_mode)
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
@@ -6417,7 +6464,7 @@ class SessionController:
                 )
                 saved.info.model = self.model
                 saved.info.rate_limit_fallback_from = None
-            apply_effort(agent, saved.info.model, self.effort_for(saved.info.model))
+            apply_effort(agent, saved.info.model, self._saved_effort(saved.info.model))
             apply_thinking(agent, saved.info.model, self.activity.thinking_mode)
             runtime = AgentRuntime(agent, saved)
             await runtime.restore()

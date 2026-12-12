@@ -2492,8 +2492,8 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         "conductor": conductor_mode,
         "profile": profile,
         "carry": (
-            {**(host.carry or {}), "effort": controller.session_effort}
-            if controller.session_effort
+            {**(host.carry or {}), "effort": restart_effort}
+            if (restart_effort := controller.restart_effort())
             else host.carry
         ),
     }

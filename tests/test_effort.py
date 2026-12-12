@@ -68,6 +68,84 @@ def test_unsupported_models_do_not_silently_change_settings(model):
     )
 
 
+@pytest.mark.parametrize(
+    "model",
+    ["openai-codex:gpt-6.3-astra", "openai@work:gpt-6.3-astra-2026-12-01"],
+)
+def test_persistent_is_session_only_and_excludes_fixed_effort(model):
+    from pcode.preferences import model_efforts
+
+    app, output = make_app(model)
+    completions = SlashCompleter(app.registry).get_completions(
+        Document("/effort p"), CompleteEvent()
+    )
+    assert [item.text for item in completions] == ["persistent"]
+    app.handle("/effort high")
+    before = app.runtime.agent.model_settings
+    app.handle("/effort persistent")
+    app.handle("/persistent on")
+    assert app.current_effort() == "persistent"
+    assert app.runtime.agent.model_settings["pcode_persistent"] is True
+    assert "openai_reasoning_effort" not in app.runtime.agent.model_settings
+    assert before["openai_reasoning_effort"] == "high"
+    assert model_efforts() == {model: "high"}
+    assert make_app(model)[0].current_effort() == "high"
+    app.handle("/effort")
+    assert "Effort: persistent" in output.getvalue()
+    app.handle("/persistent off")
+    assert app.runtime.agent.model_settings == before
+    app.handle("/persistent")
+    assert app.current_effort() == "persistent"
+    app.handle("/effort low")
+    assert app.current_effort() == "low"
+    assert "pcode_persistent" not in app.runtime.agent.model_settings
+    app.handle("/persistent on")
+    app.handle("/effort default")
+    assert app.current_effort() == "default"
+    assert "pcode_persistent" not in app.runtime.agent.model_settings
+
+
+@pytest.mark.parametrize(
+    "model",
+    [None, "openai:gpt-6.2-astra", "openai:gpt-6.3-astra-mini", "openai-chat:gpt-6.3-astra"],
+)
+def test_persistent_rejects_unsupported_models(model):
+    app, output = make_app(model)
+    app.handle("/persistent on")
+    app.handle("/effort persistent")
+    assert "requires GPT-6.3 Astra" in output.getvalue()
+    assert "pcode_persistent" not in app.runtime.agent.model_settings
+    assert app.controller.session_effort is None
+
+
+def test_persistent_restores_this_sessions_effort_not_another_sessions_default():
+    model = "openai:gpt-6.3-astra"
+    app, _ = make_app(model)
+    app.handle("/effort high")
+    app.handle("/persistent")
+    make_app(model)[0].handle("/effort low")
+    assert app.controller.restart_effort() == "high"
+    app.handle("/persistent")
+    assert app.current_effort() == "high"
+    assert make_app(model)[0].current_effort() == "low"
+
+
+def test_persistent_ends_with_the_conversation_or_model(monkeypatch):
+    model = "openai-codex:gpt-6.3-astra"
+    monkeypatch.setattr("pcode.agent.create_agent", lambda *args: Agent("test"))
+    app, _ = make_app(model, AgentRuntime(Agent("test")))
+    app.handle("/persistent on")
+    assert app.controller.session_state()["effort"] == "persistent"
+    app.controller.new("")
+    assert app.current_effort() == "default"
+    app.handle("/persistent on")
+    asyncio.run(app.switch_model("openai-codex:other"))
+    assert app.current_effort() == "default"
+    asyncio.run(app.switch_model(model))
+    assert app.current_effort() == "default"
+    app.runtime.close()
+
+
 def test_gemini_models_that_do_not_think_are_refused():
     app, output = make_app("google:gemma-3-27b-it")
     app.handle("/effort high")
