@@ -49,6 +49,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published private(set) var agentMark: PCodeBrowserAgentMark?
     @Published var humanHandoffReason: String?
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
+    private var activity = PCodeBrowserDiagnostics()
     @Published var pageHasLoginForm = false
 
     var isPausedOrWaiting: Bool { isWaitingForHuman || isPausedByUser }
@@ -345,8 +346,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         self.frameMessageProxy = frameProxy
         controller.add(frameProxy, contentWorld: PCodeInspectorBrowserStore.agentWorld, name: Self.frameHandlerName)
 
-        // Page-world hook: captures console output, uncaught errors, and failed fetch/XHR status
-        // codes while stripping query strings, OAuth fragments, userinfo, and Bearer tokens.
+        // Page-world hook: console output, uncaught errors, validation and fetch/XHR metadata.
         let consoleScript = WKUserScript(
             source: PCodeInspectorBrowserStore.consoleHookJS,
             injectionTime: .atDocumentStart,
@@ -702,6 +702,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         isAgentDriving = true
         refreshAgentControl()
         let markSerial = await beginAgentMark(action, params: params)
+        activity.action(action)
         defer {
             activeAgentActions = max(0, activeAgentActions - 1)
             isAgentDriving = activeAgentActions > 0
@@ -1459,11 +1460,22 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return message.frameInfo.isMainFrame && message.webView === view
     }
 
+    func diagnostics(_ action: String, params: [String: Any]) -> [String: Any] {
+        activity.read(action, params: params)
+    }
+
     private func handleConsoleMessage(_ body: Any) {
-        guard let dict = body as? [String: Any],
-              let message = dict["message"] as? String
-        else { return }
-        appendConsoleEntry(level: (dict["level"] as? String) ?? "log", message: message)
+        guard let dict = body as? [String: Any] else { return }
+        if dict["kind"] != nil {
+            if let failure = activity.receive(dict) {
+                appendConsoleEntry(level: "network", message: failure)
+            }
+            return
+        }
+        guard let message = dict["message"] as? String else { return }
+        let level = dict["level"] as? String ?? "log"
+        activity.console(level)
+        appendConsoleEntry(level: level, message: message)
     }
 
     private func appendConsoleEntry(level: String, message: String) {
@@ -1810,6 +1822,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.committedURL = webView.url
             let byAgent = self.mainFrameNavigationByAgent
                 || (self.agentIsActing && !self.mainFrameNavigationByUser)
+            self.activity.navigation(byAgent: byAgent)
             return (webView.url, byAgent)
         }
         Task { @MainActor in

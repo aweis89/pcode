@@ -1640,7 +1640,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 // MARK: - Injected JavaScript
 
 extension PCodeInspectorBrowserStore {
-    /// Page-world console and failed-request capture.
+    /// Page-world console and request metadata capture.
     /// Strips query strings, OAuth fragments, URL userinfo, and Bearer/Authorization tokens.
     static let consoleHookJS = #"""
     (function() {
@@ -1689,37 +1689,63 @@ extension PCodeInspectorBrowserStore {
         var reason = e.reason;
         emit('error', 'Unhandled rejection: ' + (reason && reason.message ? reason.message : String(reason)));
       });
+      function diagnostic(data) {
+        try { window.webkit.messageHandlers.pcodeConsole.postMessage(data); } catch (_) {}
+      }
+      document.addEventListener('invalid', function(e) {
+        var validity = e.target.validity;
+        if (!validity) return;
+        var reason = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort',
+                      'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError']
+          .find(function(key) { return validity[key]; });
+        if (reason) diagnostic({kind: 'validation', reason: reason});
+      }, true);
+      function methodName(method) {
+        if (typeof method !== 'string' || method.length > 7) return 'OTHER';
+        var name = method.toUpperCase();
+        return /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(name) ? name : 'OTHER';
+      }
+      function completed(kind, method, status, start, opaque) {
+        diagnostic({kind: kind, method: method, status: status, opaque: !!opaque,
+                    ms: Math.min(3600000, Math.max(0, Math.round(performance.now() - start)))});
+      }
       if (typeof window.fetch === 'function') {
         var origFetch = window.fetch;
         window.fetch = function(input, init) {
-          var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-          var cleanUrl = scrubUrl(url);
-          return origFetch.apply(this, arguments).then(function(resp) {
-            if (resp && resp.status >= 400) {
-              emit('network', 'fetch ' + resp.status + ' ' + cleanUrl);
-            }
+          var start = performance.now();
+          var result = origFetch.apply(this, arguments);
+          var method = 'OTHER';
+          try {
+            method = methodName((init && init.method) || (input instanceof Request && input.method) || 'GET');
+          } catch (_) {}
+          return result.then(function(resp) {
+            completed('fetch', method, resp.status, start, resp.status === 0);
             return resp;
           }, function(err) {
-            emit('network', 'fetch failed ' + cleanUrl + ': ' + (err && err.message ? err.message : String(err)));
+            completed('fetch', method, 0, start);
             throw err;
           });
         };
       }
       if (typeof XMLHttpRequest !== 'undefined') {
+        var methods = new WeakMap();
         var origOpen = XMLHttpRequest.prototype.open;
         var origSend = XMLHttpRequest.prototype.send;
-        XMLHttpRequest.prototype.open = function(method, url) {
-          this.__pcodeUrl = scrubUrl(url);
-          return origOpen.apply(this, arguments);
+        XMLHttpRequest.prototype.open = function(method) {
+          var result = origOpen.apply(this, arguments);
+          methods.set(this, methodName(method));
+          return result;
         };
         XMLHttpRequest.prototype.send = function() {
-          var xhr = this;
-          xhr.addEventListener('loadend', function() {
-            if (xhr.status === 0 || xhr.status >= 400) {
-              emit('network', 'xhr ' + xhr.status + ' ' + (xhr.__pcodeUrl || ''));
-            }
-          });
-          return origSend.apply(this, arguments);
+          var xhr = this, method = methods.get(xhr) || 'OTHER', start = performance.now();
+          function done() { completed('xhr', method, xhr.status, start); }
+          xhr.addEventListener('loadend', done, {once: true});
+          try { return origSend.apply(this, arguments); }
+          catch (err) {
+            xhr.removeEventListener('loadend', done);
+            completed('xhr', method, 0, start);
+            throw err;
+          }
         };
       }
     })();

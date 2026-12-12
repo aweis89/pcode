@@ -1,0 +1,114 @@
+import Foundation
+
+/// Per-tab metadata only. The page can forge any bridge message: never copy arbitrary
+/// strings (even method names, validation messages or error descriptions) into this log.
+struct PCodeBrowserDiagnostics {
+    private struct Event {
+        let text: String
+        let failed: Bool
+        let hint: String?
+    }
+
+    private static let limit = 100
+    private var network: [Event] = []
+    private var timeline: [Event] = []
+    private var sequence = 0
+    private var actions: [(date: Date, label: String)] = []
+
+    mutating func action(_ name: String) {
+        switch name {
+        case "navigate", "history", "click", "type", "scroll", "press", "select", "check", "hover",
+             "drag", "scroll_to", "fill_form", "click_at", "upload":
+            let now = Date()
+            let label = "#\(sequence + 1) \(name)"
+            record("action \(name)", date: now)
+            actions.append((now, label))
+            if actions.count > Self.limit { actions.removeFirst() }
+        default: break
+        }
+    }
+
+    mutating func navigation(byAgent: Bool) {
+        if !byAgent { actions.removeAll() }
+        record(byAgent ? "navigation committed (agent)" : "navigation committed (user)", elapsed: 0)
+    }
+
+    mutating func console(_ level: String) {
+        if level == "warn" || level == "error" {
+            record("console \(level)", failed: level == "error", elapsed: 0)
+        }
+    }
+
+    /// Returns a sanitized summary for the existing console on failed requests only.
+    mutating func receive(_ data: [String: Any]) -> String? {
+        switch data["kind"] as? String {
+        case "validation":
+            guard let reason = data["reason"] as? String,
+                  ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow",
+                   "rangeOverflow", "stepMismatch", "badInput", "customError"].contains(reason) else { return nil }
+            record("form invalid", failed: true, hint: reason, elapsed: 0)
+        case "fetch", "xhr":
+            guard let kind = data["kind"] as? String, let method = data["method"] as? String,
+                  ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "OTHER"].contains(method),
+                  let status = data["status"] as? Int, status == 0 || (100...599).contains(status),
+                  let elapsed = data["ms"] as? Int, (0...3_600_000).contains(elapsed) else { return nil }
+            let opaque = kind == "fetch" && status == 0 && data["opaque"] as? Bool == true
+            let outcome = opaque ? "opaque" : String(status)
+            let summary = "\(kind) \(method) \(outcome) \(elapsed)ms"
+            let hint: String?
+            switch status {
+            case 0: hint = opaque ? nil : "request aborted or failed"
+            case 400, 422: hint = "check request validation"
+            case 401, 403: hint = "check authentication or permissions"
+            case 429: hint = "rate limited"
+            case 400...499: hint = "client error"
+            case 500...599: hint = "server error"
+            default: hint = nil
+            }
+            record(summary, failed: hint != nil, hint: hint, elapsed: elapsed, request: true)
+            if hint != nil { return summary }
+        default: break
+        }
+        return nil
+    }
+
+    private mutating func record(
+        _ text: String, date: Date = Date(), failed: Bool = false, hint: String? = nil,
+        elapsed: Int? = nil, request: Bool = false
+    ) {
+        sequence += 1
+        var line = "#\(sequence) \(Int(date.timeIntervalSince1970 * 1000)) \(text)"
+        // Correlation by estimated start time, not causation. A slow request may
+        // finish after another click, and background polling can coincide with either.
+        if let elapsed {
+            let start = date.addingTimeInterval(-Double(elapsed) / 1000)
+            if let action = actions.last(where: { $0.date <= start && start.timeIntervalSince($0.date) <= 5 }) {
+                line += " (after \(action.label))"
+            }
+        }
+        let event = Event(text: line, failed: failed, hint: hint)
+        timeline.append(event)
+        if timeline.count > Self.limit { timeline.removeFirst() }
+        if request {
+            network.append(event)
+            if network.count > Self.limit { network.removeFirst() }
+        }
+    }
+
+    mutating func read(_ action: String, params: [String: Any]) -> [String: Any] {
+        let requests = action == "network"
+        let events = requests ? network : timeline
+        if params["clear"] as? Bool == true {
+            if requests { network.removeAll() } else { timeline.removeAll(); actions.removeAll() }
+        }
+        let preview = params["preview"] as? Bool == true
+        let failedOnly = params["failed_only"] as? Bool == true
+        let lines = events.filter { !failedOnly || $0.failed }.map { event in
+            if preview, let hint = event.hint { return event.text + " — " + hint }
+            return event.text
+        }
+        let title = requests ? "Network (main-frame fetch/XHR)" : "Activity timeline"
+        let header = "\(title): \(lines.count) events (Unix ms; action links are approximate)"
+        return ["ok": true, "message": ([header] + lines).joined(separator: "\n")]
+    }
+}
