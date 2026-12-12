@@ -63,6 +63,13 @@ struct PCodeBrowserSnapshotTests {
         return api.snapshot().text;
         """)
         #expect(clicked.contains("123") && clicked.contains("456") && !clicked.contains("private"))
+        let moved = try await bridge(tab, """
+        const field = document.querySelector('iframe').contentDocument.querySelector('input');
+        field.type = 'text';
+        document.body.append(field);
+        return JSON.stringify([api.snapshot(), api.probe()]);
+        """)
+        #expect(moved.contains("input:text") && !moved.contains("private"))
     }
 
     @Test func paginationAndFindReachControlsPastBothLimits() async throws {

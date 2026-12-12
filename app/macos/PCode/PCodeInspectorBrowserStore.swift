@@ -1728,7 +1728,15 @@ extension PCodeInspectorBrowserStore {
         }).join('');
       }
       var refs = new Map();
+      // Share taint within the private world: a page can adopt a human-filled node from
+      // a same-origin frame, changing its ownerDocument without firing another input event.
       var tainted = new WeakSet();
+      try {
+        if (!window.top.__pcodeTainted) {
+          Object.defineProperty(window.top, '__pcodeTainted', { value: tainted });
+        }
+        tainted = window.top.__pcodeTainted;
+      } catch (_) { /* Cross-origin frames keep their own set. */ }
       var savedMasks = [];
       var sensitiveRe = /(passw|passcode|otp|totp|2fa|mfa|pin|cvv|cvc|card.?num|secret|token|verification.?code|security.?code|auth.?code)/i;
 
