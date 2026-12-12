@@ -40,8 +40,11 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urljoin
+
+from pydantic import Field
+from typing_extensions import TypedDict
 
 # A coding agent's usual target is its own dev server on localhost, which the
 # Harness default (an SSRF guard for untrusted deployments) would refuse.
@@ -890,7 +893,14 @@ PANE_BROWSER_INSTRUCTIONS = (
     "to inspect interactive elements with stable `@eN` refs, `browser_click` and "
     "`browser_type` to act by ref, `browser_scroll` to move through the page, "
     "`browser_screenshot` to see the rendered page, and `browser_console_logs` to "
-    "inspect console output, JS errors, and failed network requests.\n"
+    "inspect console output, JS errors, and failed network requests. Use `browser_find` "
+    "or a scoped snapshot to narrow results, `changes_only` for updates, and "
+    "`browser_screenshot(annotate=True)` to locate refs visually. Prefer refs over "
+    "`browser_click_at`. Use `browser_wait_for` or a click's `wait_for` instead of "
+    "sleeping. A timeout after a click doesn't undo it: inspect before retrying. "
+    "Use `browser_network` and `browser_timeline` to diagnose failures. "
+    "For `browser_upload`, the user chooses the files. Only record nonsensitive, "
+    "reversible actions with `browser_workflow`.\n"
     "Password, OTP, and sensitive fields are redacted from snapshots and masked in "
     "screenshots. Never ask the user to paste credentials in chat or attempt to type "
     "into password fields: call `browser_request_human(reason)` instead so the user "
@@ -905,7 +915,8 @@ PANE_BROWSER_INSTRUCTIONS = (
     "`browser_tabs` lists the tabs and marks yours; `browser_close_tab` closes one. If "
     "your tab is closed, the next tool says so: call `browser_tabs` and pick a tab before "
     "going on. Open a new tab rather than navigating away from a page the user is working "
-    "in.\n"
+    "in. Use `background=True` when opening or switching tabs to leave the user's "
+    "view alone. Switch to the foreground for screenshots and uploads.\n"
     "Each tab belongs to a browser profile, and a profile can turn off agent control; "
     "`browser_tabs` marks those tabs and every tool refuses them. Opening a site the user "
     "hasn't trusted asks them first. If a profile refuses you or the user blocks a site, "
@@ -938,6 +949,9 @@ def _format_tab(tab: dict[str, Any], pinned: str | None = None) -> str:
         # The app withholds the page of a tab the agent may not use.
         tab_id = tab.get("id", "?")
         return f"{tab_id}{marker}: (hidden) [profile: {profile or '?'}; agent control off]"
+    if tab.get("status") in {"waiting_for_human", "paused"}:
+        kind = tab.get("handoff_kind")
+        marker += f" ({tab['status']}{': ' + kind if kind else ''})"
     title = tab.get("title") or "(untitled)"
     url = tab.get("url") or "about:blank"
     line = f"{tab.get('id', '?')}{marker}: {title} — {url}"
@@ -963,6 +977,27 @@ def _pane_result(result: dict[str, Any], message: str) -> str:
     return message + _auth_wall_note(result)
 
 
+_SnapshotScope = Literal["page", "dialog", "viewport"]
+_WaitState = Literal["visible", "enabled", "hidden"]
+_WaitTimeout = Annotated[int, Field(ge=0, le=20_000)]
+
+
+class _WaitConditions(TypedDict, total=False, closed=True):
+    text: str
+    gone: str
+    ref: str
+    state: _WaitState
+    url_contains: str
+    dialog: bool
+    download: bool
+    timeout_ms: _WaitTimeout
+
+
+class _FormField(TypedDict, closed=True):
+    ref: str
+    value: str | bool
+
+
 def pane_browser_capability(pcode: Any):
     """Capability exposing Pcode.app's side-pane WKWebView browser over host RPC."""
     import base64
@@ -970,12 +1005,14 @@ def pane_browser_capability(pcode: Any):
     from pydantic_ai import BinaryContent, ToolReturn
     from pydantic_ai.capabilities import Capability
 
+    from pcode.browser_workflows import PaneWorkflows
+
     # The tab the agent works in. Every page action names it, so a user switching tabs in
     # the pane between a snapshot and a click can't send `@eN` refs to another page. Unset
     # until the first result names a tab (the active one then), or after the tab closed.
     pinned: str | None = None
 
-    async def _call(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _rpc(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """A page action on the pinned tab (the active tab while nothing is pinned)."""
         nonlocal pinned
         if not (STATE.enabled and STATE.pane):
@@ -997,6 +1034,12 @@ def pane_browser_capability(pcode: Any):
         return await pcode.ui.browser_action(action, params or {})
 
     _format_error = _pane_error
+    workflows = PaneWorkflows(_rpc)
+    _call = workflows.call
+
+    async def _action(action: str, **params: Any) -> str:
+        result = await _call(action, {k: v for k, v in params.items() if v is not None})
+        return _pane_result(result, str(result.get("message") or "Done."))
 
     async def browser_navigate(url: str) -> str:
         """Open a URL in Pcode.app's side-pane browser and wait for it to load.
@@ -1019,13 +1062,31 @@ def pane_browser_capability(pcode: Any):
             )
         return note
 
-    async def browser_snapshot() -> str:
+    async def browser_snapshot(
+        scope: _SnapshotScope = "page",
+        ref: str | None = None,
+        query: str | None = None,
+        changes_only: bool = False,
+        offset: int = 0,
+    ) -> str:
         """Return a compact interactive DOM snapshot (`@e1`, `@e2`, ...) and page text.
 
         Sensitive fields (passwords, OTPs, payment fields, human-filled inputs) are
-        always returned as `[REDACTED]`.
+        always returned as `[REDACTED]`. Narrow by scope, subtree ref or text query.
+        Use changes_only to compare with the last matching snapshot, and offset to page.
         """
-        result = await _call("snapshot")
+        params: dict[str, Any] = {}
+        if scope != "page":
+            params["scope"] = scope
+        if ref:
+            params["ref"] = ref
+        if query:
+            params["query"] = query
+        if changes_only:
+            params["changes_only"] = True
+        if offset:
+            params["offset"] = offset
+        result = await _call("snapshot", params)
         if not result.get("ok"):
             return _format_error(result)
         url = result.get("url") or ""
@@ -1039,12 +1100,18 @@ def pane_browser_capability(pcode: Any):
             parts.append(f"Visible text:\n{text}")
         return _head("\n\n".join(parts), 16_000)
 
-    async def browser_screenshot() -> Any:
+    async def browser_find(
+        query: str, scope: _SnapshotScope = "page", ref: str | None = None, offset: int = 0
+    ) -> str:
+        """Find matching interactive refs and visible text in a page, dialog or subtree."""
+        return await browser_snapshot(scope=scope, ref=ref, query=query, offset=offset)
+
+    async def browser_screenshot(annotate: bool = False) -> Any:
         """Capture a PNG screenshot of the side-pane browser viewport.
 
-        Sensitive and password fields are automatically masked before capture.
+        Set annotate to overlay element refs. Sensitive and password fields are masked.
         """
-        result = await _call("screenshot")
+        result = await _call("screenshot", {"annotate": True} if annotate else {})
         if not result.get("ok"):
             return _format_error(result)
         encoded = result.get("png_base64")
@@ -1060,13 +1127,22 @@ def pane_browser_capability(pcode: Any):
             content=[BinaryContent(data=png, media_type="image/png")],
         )
 
-    async def browser_click(ref: str) -> str:
+    async def browser_click(
+        ref: str, wait_for: _WaitConditions | None = None, return_snapshot: bool = False
+    ) -> str:
         """Click an element identified by its `@eN` ref from `browser_snapshot`.
 
         Args:
             ref: Element ref such as `@e3` (or `e3`).
+            wait_for: Optional browser_wait_for conditions. A timeout does not undo the click.
+            return_snapshot: Include the resulting interactive elements.
         """
-        result = await _call("click", {"ref": ref})
+        params: dict[str, Any] = {"ref": ref}
+        if wait_for is not None:
+            params["wait_for"] = {k: v for k, v in wait_for.items() if v is not None}
+        if return_snapshot:
+            params["return_snapshot"] = True
+        result = await _call("click", params)
         return _pane_result(result, str(result.get("message") or f"Clicked {ref}."))
 
     async def browser_type(ref: str, text: str, submit: bool = False) -> str:
@@ -1081,6 +1157,87 @@ def pane_browser_capability(pcode: Any):
         """
         result = await _call("type", {"ref": ref, "text": text, "submit": submit})
         return _pane_result(result, str(result.get("message") or f"Typed into {ref}."))
+
+    async def browser_press(ref: str, key: str) -> str:
+        """Send a key (e.g. Enter, ArrowDown or Shift+Tab) to a nonsensitive control."""
+        return await _action("press", ref=ref, key=key)
+
+    async def browser_select(ref: str, value: str) -> str:
+        """Select an option by value or visible label."""
+        return await _action("select", ref=ref, value=value)
+
+    async def browser_check(ref: str, checked: bool) -> str:
+        """Set the checked state of a checkbox or radio button."""
+        return await _action("check", ref=ref, checked=checked)
+
+    async def browser_hover(ref: str) -> str:
+        """Hover over an element by snapshot ref."""
+        return await _action("hover", ref=ref)
+
+    async def browser_drag(ref: str, target: str) -> str:
+        """Drag an element from its ref to a target ref."""
+        return await _action("drag", ref=ref, target=target)
+
+    async def browser_scroll_to(ref: str) -> str:
+        """Scroll a referenced element into view."""
+        return await _action("scroll_to", ref=ref)
+
+    async def browser_fill_form(fields: list[_FormField]) -> str:
+        """Fill 1–30 nonsensitive fields by ref. Use booleans for checks, strings otherwise."""
+        return await _action("fill_form", fields=fields)
+
+    async def browser_click_at(x: float, y: float) -> str:
+        """Click at viewport CSS pixels from the top left. Prefer browser_click by ref."""
+        return await _action("click_at", x=x, y=y)
+
+    async def browser_history(direction: Literal["back", "forward", "reload"]) -> str:
+        """Go back, go forward or reload the current tab."""
+        return await _action("history", direction=direction)
+
+    async def browser_wait_for(
+        text: str | None = None,
+        gone: str | None = None,
+        ref: str | None = None,
+        state: _WaitState | None = None,
+        url_contains: str | None = None,
+        dialog: bool | None = None,
+        download: bool | None = None,
+        timeout_ms: _WaitTimeout = 5000,
+    ) -> str:
+        """Wait for all supplied conditions (at least one, up to 20000 ms).
+
+        Wait for text to appear, gone text to disappear, a ref's state (default visible),
+        a URL substring, dialog presence/absence, or a new completed download (true).
+        """
+        return await _action(
+            "wait_for",
+            text=text,
+            gone=gone,
+            ref=ref,
+            state=state,
+            url_contains=url_contains,
+            dialog=dialog,
+            download=download,
+            timeout_ms=timeout_ms,
+        )
+
+    async def browser_downloads() -> str:
+        """List download status for this tab."""
+        return await _action("downloads")
+
+    async def browser_upload(ref: str, paths: list[str]) -> str:
+        """Open a file input's picker. Paths are suggestions only; the user chooses files."""
+        return await _action("upload", ref=ref, paths=paths)
+
+    async def browser_network(
+        failed_only: bool = False, clear: bool = False, preview: bool = False
+    ) -> str:
+        """Inspect buffered requests; optionally filter failures, preview or clear after reading."""
+        return await _action("network", failed_only=failed_only, clear=clear, preview=preview)
+
+    async def browser_timeline(clear: bool = False) -> str:
+        """Read the tab's event timeline, optionally clearing it after reading."""
+        return await _action("timeline", clear=clear)
 
     async def browser_scroll(direction: str = "down", amount: int = 500) -> str:
         """Scroll the side-pane browser viewport.
@@ -1116,16 +1273,35 @@ def pane_browser_capability(pcode: Any):
                 lines.append(str(entry))
         return _head("\n".join(lines), 12_000)
 
-    async def browser_request_human(reason: str) -> str:
+    async def browser_request_human(
+        reason: str,
+        kind: Literal["manual", "login", "approval"] = "manual",
+        ref: str | None = None,
+        resume_on_navigation: bool = False,
+        next_step: str | None = None,
+    ) -> str:
         """Pause and hand control of the side-pane browser to the user.
 
         Use this whenever a page needs sign-in, 2FA/OTP, a passkey, a CAPTCHA,
-        or manual confirmation. Blocks until the user clicks Resume Agent or Cancel.
+        or manual confirmation. Blocks until resumed or cancelled.
 
         Args:
             reason: Short explanation shown in the browser pane banner.
+            kind: Manual help, login, or explicit approval.
+            ref: Optional control needing attention.
+            resume_on_navigation: Request resumption on navigation, never for approval.
+            next_step: What you plan to do after resuming.
         """
-        result = await _call("request_human", {"reason": reason})
+        params: dict[str, Any] = {"reason": reason}
+        if kind != "manual":
+            params["kind"] = kind
+        if ref:
+            params["ref"] = ref
+        if resume_on_navigation and kind != "approval":
+            params["resume_on_navigation"] = True
+        if next_step:
+            params["next_step"] = next_step
+        result = await _call("request_human", params)
         if not result.get("ok"):
             return _format_error(result)
         url = result.get("url") or ""
@@ -1146,25 +1322,29 @@ def pane_browser_capability(pcode: Any):
             return "No tabs open."
         return "\n".join(_format_tab(t, pinned) for t in tabs)
 
-    async def browser_new_tab(url: str = "") -> str:
-        """Open a new tab in the side-pane browser and make it active.
+    async def browser_new_tab(url: str = "", background: bool = False) -> str:
+        """Open a new tab and target it for later tools.
 
         Args:
             url: Optional URL to load in the new tab (waits for it to load).
+            background: Leave the user's visible tab unchanged.
         """
         nonlocal pinned
-        result = await _tab_call("new_tab", {"url": url} if url else {})
+        params: dict[str, Any] = {"url": url} if url else {}
+        if background:
+            params["background"] = True
+        result = await _tab_call("new_tab", params)
         tab_id = result.get("tab_id") or (result.get("tab") or {}).get("id")
         if isinstance(tab_id, str):
-            # The tab is open (and active) even when its page failed to load.
+            # The tab is open even when its page failed to load.
             pinned = tab_id
         if not result.get("ok"):
-            # The tab opens (and becomes active) before the page loads, so say so on failure.
-            opened = f" (tab {tab_id} is open and active)" if tab_id else ""
+            status = "in the background" if background else "and active"
+            opened = f" (tab {tab_id} is open {status})" if tab_id else ""
             return _format_error(result) + opened
         if not url:
-            tab = result.get("tab") or {}
-            return f"Opened a blank tab ({tab.get('id', '?')}); it is now active."
+            status = "in the background" if background else "active"
+            return f"Opened a blank tab ({tab_id or '?'}); it is now {status}."
         title = result.get("title") or "(untitled)"
         final_url = result.get("url") or url
         note = f"Opened tab {tab_id or '?'}: {final_url} — {title}"
@@ -1175,14 +1355,18 @@ def pane_browser_capability(pcode: Any):
             )
         return _pane_result(result, note)
 
-    async def browser_switch_tab(tab_id: str) -> str:
-        """Make another tab active; later browser tools act on it.
+    async def browser_switch_tab(tab_id: str, background: bool = False) -> str:
+        """Target another tab for later browser tools.
 
         Args:
             tab_id: Tab id from `browser_tabs`.
+            background: Leave the user's visible tab unchanged.
         """
         nonlocal pinned
-        result = await _tab_call("switch_tab", {"tab_id": tab_id})
+        params: dict[str, Any] = {"tab_id": tab_id}
+        if background:
+            params["background"] = True
+        result = await _tab_call("switch_tab", params)
         if not result.get("ok"):
             return _format_error(result)
         canonical = result.get("tab_id") or (result.get("tab") or {}).get("id")
@@ -1214,9 +1398,25 @@ def pane_browser_capability(pcode: Any):
         tools=[
             browser_navigate,
             browser_snapshot,
+            browser_find,
             browser_screenshot,
             browser_click,
             browser_type,
+            browser_press,
+            browser_select,
+            browser_check,
+            browser_hover,
+            browser_drag,
+            browser_scroll_to,
+            browser_fill_form,
+            browser_click_at,
+            browser_history,
+            browser_wait_for,
+            browser_downloads,
+            browser_upload,
+            browser_network,
+            browser_timeline,
+            workflows.browser_workflow,
             browser_scroll,
             browser_console_logs,
             browser_request_human,
