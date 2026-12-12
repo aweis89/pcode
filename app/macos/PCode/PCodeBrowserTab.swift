@@ -28,8 +28,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Supplies the address bar's search engine.
     let settings: PCodeBrowserSettingsStore
 
-    @Published var currentURLString: String = ""
-    @Published var addressBarText: String = ""
+    /// Only the store's lazy initial/replacement blank may be silently discarded.
+    private(set) var isPlaceholder: Bool
+    func markUsed() { isPlaceholder = false }
+
+    @Published var currentURLString: String = "" {
+        didSet { if !currentURLString.isEmpty { markUsed() } }
+    }
+    @Published var addressBarText: String = "" {
+        didSet { if !addressBarText.isEmpty { markUsed() } }
+    }
     @Published var pageTitle: String = ""
     @Published var isLoading: Bool = false
     @Published var canGoBack: Bool = false
@@ -98,7 +106,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// so receiving transferred tabs can replace it instead of leaving a stray "New Tab" pill.
     var isPristineBlank: Bool {
         !isClosed
-            && !isLoading
+            && !isLoading && _webView?.isLoading != true && _webView?.url == nil
             && currentURLString.isEmpty
             && addressBarText.isEmpty
             && pageTitle.isEmpty
@@ -118,7 +126,22 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var humanContinuation: CheckedContinuation<String, Never>?
     private var humanHandoffOwnerID: UUID?
     private var pauseWaiters: [(ownerID: UUID?, cont: CheckedContinuation<Bool, Never>)] = []
-    private var agentActionLockHeld = false
+    private(set) var agentActionLockHeld = false
+    private(set) var agentAccessVersion = UUID()
+    private(set) var agentActionRevoked = false
+    var onAgentActionsDrained: (() -> Void)?
+
+    /// Invalidate queued calls even if the user immediately shares this tab again.
+    func revokeAgentAccess() {
+        agentAccessVersion = UUID()
+        guard agentActionLockHeld else { return }
+        agentActionRevoked = true
+        cancelUpload()
+        if navigationContinuation != nil {
+            _webView?.stopLoading()
+            resolveNavigation(.failure(BrowserError.superseded))
+        }
+    }
     private var agentActionLockWaiters: [CheckedContinuation<Void, Never>] = []
     private var agentLastActionEnd: Date?
     private var agentControlTimer: Task<Void, Never>?
@@ -249,8 +272,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         dataStore: WKWebsiteDataStore = .default(),
         profileID: UUID? = nil,
         history: PCodeBrowserHistory? = nil,
-        settings: PCodeBrowserSettingsStore? = nil
+        settings: PCodeBrowserSettingsStore? = nil,
+        isPlaceholder: Bool = false
     ) {
+        self.isPlaceholder = isPlaceholder
         self.dataStore = dataStore
         self.profileID = profileID
         self.history = history ?? .shared
@@ -596,11 +621,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         agentActionLockHeld = true
         defer {
+            agentActionRevoked = false
             if !agentActionLockWaiters.isEmpty {
                 let next = agentActionLockWaiters.removeFirst()
                 next.resume()
             } else {
                 agentActionLockHeld = false
+                let drained = onAgentActionsDrained
+                onAgentActionsDrained = nil
+                drained?()
             }
         }
         return await body()
@@ -780,7 +809,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Runs one page-level agent action on this tab. The pane gate and auth-wall pause are the
     /// store's job; this only marks the tab as agent-driven while the action runs.
     func performAgentAction(_ action: String, params: [String: Any]) async -> [String: Any] {
-        guard !isClosed else { return Self.closedResult }
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        markUsed()
         activeAgentActions += 1
         isAgentDriving = true
         refreshAgentControl()
@@ -793,6 +823,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             refreshAgentControl()
             endAgentMark(markSerial)
         }
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
 
         switch action {
         case "navigate":
@@ -986,6 +1017,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     func navigate(to url: URL) async -> [String: Any] {
+        markUsed()
         let view = webView
         resolveNavigation(.failure(BrowserError.superseded))
 
@@ -1893,6 +1925,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        MainActor.assumeIsolated { self.markUsed() }
         Task { @MainActor in
             self.syncNavigationState()
         }
