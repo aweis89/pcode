@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Presents the native macOS Pcode Settings window (⌘,).
 @MainActor
@@ -2421,6 +2422,18 @@ private struct PCodeProfileEnvSection: View {
     }
 }
 
+/// Only extract the requested property. Never display or log the file, path or parse errors.
+enum PCodeOAuthDownload {
+    static func clientSecret(_ data: Data) -> String? {
+        guard data.count <= 65536,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let clients = ["installed", "web"].compactMap { object[$0] as? [String: Any] }
+        guard clients.count == 1, let secret = clients[0]["client_secret"] as? String,
+              !secret.isEmpty, !secret.contains(where: { $0.isNewline }) else { return nil }
+        return secret
+    }
+}
+
 /// Adds a variable or replaces one's value. The value lives only in this sheet's
 /// state until submit, is passed to the CLI over stdin, and is then cleared.
 private struct PCodeEnvVarSheet: View {
@@ -2476,6 +2489,8 @@ private struct PCodeEnvVarSheet: View {
                     TextField("Name", text: $name, prompt: Text("e.g. GITHUB_TOKEN"))
                 }
                 SecureField("Value", text: $value, prompt: Text(editing == nil ? "" : "New value"))
+                Button("Import client secret from OAuth JSON…") { importSecret() }
+                    .disabled(saving)
                 if editing == nil {
                     Toggle("Visible to shell commands", isOn: $shell)
                 }
@@ -2510,6 +2525,20 @@ private struct PCodeEnvVarSheet: View {
             }
         }
         .onDisappear { value = "" }
+    }
+
+    private func importSecret() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        value = ""
+        error = "Choose an OAuth client JSON file containing a client secret."
+        guard let file = try? FileHandle(forReadingFrom: url) else { return }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: 65537),
+              let secret = PCodeOAuthDownload.clientSecret(data) else { return }
+        error = nil
+        value = secret
     }
 
     private func submit() {

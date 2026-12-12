@@ -965,21 +965,26 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             return ["ok": false, "error": "Browser view is not laid out yet."]
         }
 
+        // Install labels before recording layout: adding them after masking invalidates the hit map.
+        if annotate {
+            let labels = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:true})", arguments: [:])
+            guard labels["ok"] as? Bool == true else { return labels }
+        }
         // Fail closed: never capture an unmasked screenshot if the masking bridge cannot run.
         let maskResult = await evalBridge(
             "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(true) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: [:]
         )
         guard (maskResult["ok"] as? Bool) == true else {
+            if annotate {
+                _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:false})", arguments: [:])
+            }
             return [
                 "ok": false,
                 "error": (maskResult["error"] as? String) ?? "Could not mask sensitive fields before screenshot.",
             ]
         }
         screenshotMaskDepth += 1
-        if annotate {
-            _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:true})", arguments: [:])
-        }
 
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = true

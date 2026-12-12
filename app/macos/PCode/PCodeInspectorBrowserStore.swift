@@ -1926,6 +1926,10 @@ extension PCodeInspectorBrowserStore {
         var line = '[' + redact(role).replace(/\s+/g, ' ').slice(0, 40) + '] ' + JSON.stringify(labelFor(el));
         if (disabled(el)) line += ' disabled';
         if (el.required) line += ' required';
+        if (!isSensitive(el) && el.matches('input,textarea,select') && el.matches(':user-invalid')) line += ' invalid';
+        if (el.tagName === 'SELECT' && !isSensitive(el)) {
+          line += ' options=' + JSON.stringify(Array.from(el.options).slice(0, 12).map(o => redact(o.value).slice(0, 40)));
+        }
         if (el.readOnly) line += ' readonly';
         if (el.matches(':focus')) line += ' focused';
         ['checked', 'expanded', 'pressed', 'selected', 'current', 'invalid', 'required'].forEach(function(name) {
@@ -2399,6 +2403,7 @@ extension PCodeInspectorBrowserStore {
           annotations.setAttribute('aria-hidden', 'true');
           annotations.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;overflow:hidden!important';
           var layer = annotations.attachShadow({ mode: 'closed' });
+          for (var control of readPage('viewport', null).controls) refFor(control);
           for (var ref of refs.keys()) {
             var el = resolveRef(ref);
             if (!el || !isVisible(el)) continue;
@@ -2494,15 +2499,29 @@ extension PCodeInspectorBrowserStore {
         el.focus();
         if (protectedTarget(el)) return failure(privateField);
         var view = el.ownerDocument.defaultView;
+        var parts = key.split('+');
+        key = parts.pop();
+        var modifiers = new Set(parts);
         if (key === 'Space') key = ' ';
         var code = key === ' ' ? 'Space' : /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : key;
         function send(type) {
           return el.dispatchEvent(new view.KeyboardEvent(type, {
-            key: key, code: code, bubbles: true, cancelable: true, composed: true
+            key: key, code: code, bubbles: true, cancelable: true, composed: true,
+            shiftKey: modifiers.has('Shift'), altKey: modifiers.has('Alt'),
+            metaKey: modifiers.has('Meta'), ctrlKey: modifiers.has('Control')
           }));
         }
         if (send('keydown') && el.isConnected && !protectedTarget(el)) {
-          if (key === ' ' && el.matches('input[type=checkbox],input[type=radio]')) activate(el);
+          if (key === 'Tab') {
+            var container = el.closest('dialog[open],[aria-modal=true]') || el.getRootNode();
+            var stops = Array.from(container.querySelectorAll(semanticSelector)).filter(node =>
+              node.tabIndex >= 0 && isVisible(node) && !disabled(node));
+            var next = stops[stops.indexOf(el) + (modifiers.has('Shift') ? -1 : 1)];
+            if (next && !protectedTarget(next)) next.focus();
+          } else if (key === 'Escape' && el.closest('dialog[open]')) {
+            var dialog = el.closest('dialog[open]');
+            if (dialog.dispatchEvent(new view.Event('cancel', {cancelable:true}))) dialog.close();
+          } else if (key === ' ' && el.matches('input[type=checkbox],input[type=radio]')) activate(el);
           else if ((key === 'Enter' && el.matches('button,a[href],input[type=submit],input[type=button]')) ||
                    (key === ' ' && el.matches('button'))) el.click();
           else if (key === 'Enter' && el.tagName === 'INPUT' && el.form) implicitSubmit(el.form);
@@ -2543,6 +2562,13 @@ extension PCodeInspectorBrowserStore {
             if (el.checked !== value) return failure('Checked state did not change.');
           }
         } else if (action === 'select') {
+          if (el.matches('[role=combobox],[role=listbox]') && el.tagName !== 'SELECT') {
+            var list = el.getRootNode().getElementById(el.getAttribute('aria-controls')) || el;
+            var choices = Array.from(list.querySelectorAll('[role=option]')).filter(o =>
+              isVisible(o) && !disabled(o) && !protectedTarget(o) && labelFor(o) === value);
+            if (choices.length !== 1) return failure('Open the list and choose a unique visible option.');
+            return validateOnly ? success('Found option.') : activate(choices[0]);
+          }
           if (el.tagName !== 'SELECT' || typeof value !== 'string') return failure('Expected a select and option value.');
           var option = Array.from(el.options).find(o => o.value === value && !o.matches(':disabled'));
           if (!option) return failure('No matching enabled option.');
@@ -2566,7 +2592,7 @@ extension PCodeInspectorBrowserStore {
           if (action === 'annotate') return annotate(params.enabled === true);
           if (action === 'click_at') return clickAt(params.x, params.y);
           if (action === 'fill_form') {
-            if (!Array.isArray(params.fields) || !params.fields.length) return failure('Expected form fields.');
+            if (!Array.isArray(params.fields) || !params.fields.length || params.fields.length > 30) return failure('Expected 1–30 form fields.');
             // Preflight every field before making edits; recheck after each page event handler.
             for (var validateOnly of [true, false]) {
               for (var field of params.fields) {
@@ -2777,6 +2803,13 @@ extension PCodeInspectorBrowserStore {
             role: role
           };
         },
+        upload: function(ref) {
+          var el = resolveRef(ref);
+          if (!(el instanceof HTMLInputElement) || el.type !== 'file' || !el.isConnected ||
+              disabled(el) || el.webkitdirectory) return failure('Choose an enabled file input on this page.');
+          el.click();
+          return {ok:true};
+        },
         click: function(ref) {
           var el = resolveRef(ref);
           if (!el) return { ok: false, error: 'Unknown ref ' + ref + '. Run browser_snapshot first.' };
@@ -2827,7 +2860,7 @@ extension PCodeInspectorBrowserStore {
         }
       };
       if (!isTopFrame) {
-        ["snapshot", "probe", "peek", "click", "type", "scroll", "interact"].forEach(function(name) { delete window.__pcodeBrowser[name]; });
+        ["snapshot", "probe", "peek", "click", "type", "scroll", "interact", "upload"].forEach(function(name) { delete window.__pcodeBrowser[name]; });
         // Register this document with Swift. The handler exists only in this content world, so a
         // page can't post to it; Swift takes the frame and its origin from WebKit, not from here.
         // Only http(s) documents: about:blank and srcdoc children inherit their parent's origin,

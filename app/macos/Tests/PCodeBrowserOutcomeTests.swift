@@ -4,6 +4,14 @@ import WebKit
 @testable import Ghostty
 
 struct PCodeBrowserOutcomeTests {
+    @Test
+    func importsOnlyExplicitClientSecret() {
+        let json = #"{"installed":{"client_secret":"fixture","client_id":"other"}}"#
+        #expect(PCodeOAuthDownload.clientSecret(Data(json.utf8)) == "fixture")
+        #expect(PCodeOAuthDownload.clientSecret(Data(#"{"token":"fixture"}"#.utf8)) == nil)
+        #expect(PCodeOAuthDownload.clientSecret(Data(repeating: 32, count: 65537)) == nil)
+    }
+
     @Test @MainActor
     func delayedDialogFormAndTimeout() async throws {
         let store = PCodeBrowserTabTests.makeStore()
@@ -36,7 +44,7 @@ struct PCodeBrowserOutcomeTests {
         let outcome = await run("click", ["ref": open, "wait_for": ["dialog": true], "return_snapshot": true])
         #expect((outcome["message"] as? String)?.contains("Save") == true)
         let dialog = await run("snapshot", ["scope": "dialog"])
-        let save = try ref(dialog, "Save")
+        let save = try ref(dialog, "[button] \"Save\"")
         let error = await run("click", ["ref": save])
         #expect((error["message"] as? String)?.contains("Missing name") == true)
         let selection = await run("select", ["ref": try ref(dialog, "Kind"), "value": "Desktop"])
