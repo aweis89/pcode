@@ -62,6 +62,60 @@ def test_spawns_a_host_and_prints_where_it_is(monkeypatch, capsys, tmp_path, hos
     assert kwargs["model"] is None
 
 
+@pytest.mark.parametrize(
+    ("flags", "worktree", "no_worktree"),
+    [((), None, False), (("--worktree",), True, False), (("--no-worktree",), None, True)],
+)
+def test_fresh_composer_checkout_choice(
+    monkeypatch, capsys, tmp_path, host_dir, flags, worktree, no_worktree
+):
+    with fake_spawn() as spawn:
+        code, _ = run(monkeypatch, capsys, "-C", str(tmp_path), *flags)
+    assert code == 0
+    assert spawn.call_args.kwargs["worktree"] is worktree
+    assert spawn.call_args.kwargs["no_worktree"] is no_worktree
+
+
+def test_replacing_eager_host_during_setup_does_not_orphan_checkout(tmp_path, host_dir):
+    from pcode.preferences import preferences_path
+
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ],
+        cwd=repo,
+        check=True,
+    )
+    setup = preferences_path().parent / "worktree-setup"
+    setup.parent.mkdir(parents=True, exist_ok=True)
+    setup.write_text('kill -TERM "$PPID"\n')
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pcode.host",
+            "--id",
+            "deadbeef",
+            "--workspace",
+            str(repo),
+            "--worktree",
+        ],
+        check=True,
+        timeout=30,
+    )
+    assert not list((repo / ".worktrees").glob("pcode-*"))
+
+
 def test_continue_resumes_in_the_sessions_workspace(monkeypatch, capsys, tmp_path, host_dir):
     root = tmp_path / "sessions"
     saved = SavedSession.create("test:local", tmp_path, root)

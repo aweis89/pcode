@@ -324,6 +324,47 @@ struct PCodeComposerTests {
             == ["--host", "--spawn-only=trust", "-c", "s1"])
     }
 
+    @Test func checkoutOverrideOnlyAppliesToFreshHosts() {
+        let base = ["--host", "--spawn-only"]
+        #expect(PCodeComposerSession.spawnArguments(resume: nil, trust: nil, worktreeChoice: .new)
+            == base + ["--worktree"])
+        #expect(PCodeComposerSession.spawnArguments(resume: nil, trust: "trust", worktreeChoice: .main)
+            == ["--host", "--spawn-only=trust", "--no-worktree"])
+        #expect(PCodeComposerSession.spawnArguments(resume: "s1", trust: nil, worktreeChoice: .new)
+            == base + ["-c", "s1"])
+        #expect(PCodeComposerSession.spawnArguments(resume: nil, trust: nil, taskID: "t", worktreeChoice: .main)
+            == base + ["--task", "t"])
+        #expect(PCodeComposerSession.spawnArguments(resume: nil, trust: nil, isConductor: true, worktreeChoice: .new)
+            == base + ["--conductor"])
+    }
+
+    @Test @MainActor func onlyBlankMainCheckoutSessionsCanChangeWorktree() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let linked = root.appendingPathComponent("linked")
+        try FileManager.default.createDirectory(at: linked, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: false)
+        try "gitdir: ../.git/worktrees/linked".write(to: linked.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        let session = PCodeComposerSession(directory: root.path, resumeSessionID: nil, launchHostID: "deadbeef")
+        let existing = PCodeComposerSession(directory: root.path, resumeSessionID: nil, launchHostID: "deadbeef",
+                                            existingHostID: "deadbeef")
+        let other = PCodeComposerSession(directory: linked.path, resumeSessionID: nil, launchHostID: "deadbeef")
+        defer { session.stop(); existing.stop(); other.stop() }
+        #expect(!existing.canChooseWorktree)
+        #expect(!other.canChooseWorktree)
+        #expect(session.canChooseWorktree)
+        #expect(session.worktreeChoice == .automatic)
+        session.worktreeChoice = .new
+        #expect(session.canChooseWorktree)
+        session.worktreeChoice = .automatic
+        #expect(session.worktreeChoice == .automatic)
+        session.worktreeChoice = .new
+        #expect(session.submitPrompt("first prompt"))
+        #expect(!session.canChooseWorktree)
+        session.worktreeChoice = .main
+        #expect(session.worktreeChoice == .new)
+    }
+
     /// Reopen after pcode removed the pane's session worktree: spawn from somewhere that exists.
     @Test func spawnDirectoryFallsBackWhenWorktreeIsGone() throws {
         let root = FileManager.default.temporaryDirectory
