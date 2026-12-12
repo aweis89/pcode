@@ -7,7 +7,7 @@ import pytest
 from pydantic_ai.models import KnownModelName, infer_model
 
 from pcode.agent import codex_model, openai_model, profile_model
-from pcode.models import UNLISTED_OPENAI_MODELS, model_catalog
+from pcode.models import UNLISTED_OPENAI_MODELS, model_catalog, unlisted_openai_model
 from pcode.preferences import openai_profile
 from pcode.usage_ledger import estimate_api_cost_usd
 
@@ -40,6 +40,14 @@ def test_entries_are_dropped_once_the_locked_release_lists_them(name):
 
 
 @pytest.mark.parametrize("name", UNLISTED)
+def test_the_price_alias_is_dropped_once_genai_prices_lists_them(name):
+    from genai_prices import Usage, calc_price
+
+    with pytest.raises(LookupError):
+        calc_price(Usage(input_tokens=1), name, provider_id="openai")
+
+
+@pytest.mark.parametrize("name", UNLISTED)
 def test_the_picker_offers_it_under_openai_and_codex(name, monkeypatch):
     monkeypatch.setattr("pcode.preferences.recent_providers", lambda: [])
     catalog = model_catalog({"openai", "openai-codex"})
@@ -59,6 +67,23 @@ def test_it_resolves_with_its_twins_profile_plus_overrides(name, placeholder_cre
     assert differences(api, infer_model(f"openai:{twin}")) == overrides
     assert openai_profile(f"openai:{name}")["openai_supports_reasoning"] is True
     assert differences(profile_model(f"openai@default:{name}"), api) == {}
+
+
+@pytest.mark.parametrize("name", UNLISTED)
+def test_a_named_key_profile_gets_the_profile_and_its_own_key(
+    name, monkeypatch, placeholder_credentials
+):
+    monkeypatch.setattr("pcode.accounts.read_api_key_profile", lambda provider, profile: "k-work")
+    twin, overrides = UNLISTED_OPENAI_MODELS[name]
+    model = profile_model(f"openai@work:{name}")
+    assert differences(model, infer_model(f"openai:{twin}")) == overrides
+    assert model.client.api_key == "k-work"
+
+
+@pytest.mark.parametrize("name", UNLISTED)
+def test_dated_snapshots_match_but_siblings_do_not(name):
+    assert unlisted_openai_model(f"{name}-2026-12-11") == UNLISTED_OPENAI_MODELS[name]
+    assert unlisted_openai_model(f"{name}-mini") is None
 
 
 def test_listed_models_stay_strings_for_pydantic_ai():

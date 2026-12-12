@@ -128,11 +128,12 @@ UNLISTED_MODELS: dict[str, tuple[str, ...]] = {"openai": tuple(UNLISTED_OPENAI_M
 
 
 def unlisted_openai_model(model_id: str) -> tuple[str, dict[str, object]] | None:
-    """The `UNLISTED_OPENAI_MODELS` entry for `model_id` (or a dated snapshot of it)."""
-    for name, entry in UNLISTED_OPENAI_MODELS.items():
-        if model_id == name or model_id.startswith(f"{name}-"):
-            return entry
-    return None
+    """The `UNLISTED_OPENAI_MODELS` entry for `model_id` (or a dated snapshot of it).
+
+    Siblings such as `-mini` or `-pro` don't match: they may profile differently.
+    """
+    name = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model_id)
+    return UNLISTED_OPENAI_MODELS.get(name)
 
 
 def unlisted_openai_profile(provider_cls, model_id: str) -> dict | None:
