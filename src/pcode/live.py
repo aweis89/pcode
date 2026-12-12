@@ -1231,6 +1231,8 @@ class AgentRuntime:
         """
         if self.recovery_blocked:
             raise SessionError(self.recovery_blocked)
+        # Each checkpoint retry gets a fresh run_id, not a fresh time budget.
+        self.context.codex_deadline = ""
         send = prompt
         request = ""
         continue_kind = ""
@@ -1768,8 +1770,6 @@ class AgentRuntime:
                 }
             )
         self.inspections.run_id = run_id
-        if context.run_id != run_id:
-            context.codex_deadline = ""
         context.run_id = run_id
         context.compaction_usage = RunUsage()
         tools_started = False

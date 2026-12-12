@@ -154,6 +154,7 @@ def test_pending_first_request_exposes_estimate_before_response():
     request = SimpleNamespace(
         messages=history,
         model="unknown-provider:example",
+        model_settings=None,
         model_request_parameters=ModelRequestParameters(),
     )
     asyncio.run(ContextTracking(runtime).before_model_request(None, request))

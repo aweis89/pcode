@@ -169,7 +169,10 @@ def test_the_request_hook_publishes_parameters_for_the_overview():
         history=[], session=object(), context_history=None, request_parameters=None
     )
     request = SimpleNamespace(
-        messages=[], model="unknown-provider:example", model_request_parameters=parameters
+        messages=[],
+        model="unknown-provider:example",
+        model_request_parameters=parameters,
+        model_settings=None,
     )
     # Measured on every run, not only when autocompact is on.
     asyncio.run(ContextTracking(runtime).before_model_request(None, request))

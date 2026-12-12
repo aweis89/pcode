@@ -259,6 +259,7 @@ def test_retry_preserves_tools_and_exact_request_after_partial_stream(tmp_path, 
     @agent.tool_plain
     def write_once() -> str:
         effects.append("written")
+        runtime.context.codex_deadline = "2026-12-08T14:00:00Z"
         return "written"
 
     session = SavedSession.create("test:local", tmp_path, tmp_path / "sessions") if saved else None
@@ -270,6 +271,7 @@ def test_retry_preserves_tools_and_exact_request_after_partial_stream(tmp_path, 
         assert effects == ["written"]
         assert len(calls) == 4
         assert len(notices) == 2
+        assert runtime.context.codex_deadline == "2026-12-08T14:00:00Z"
         for messages in calls[1:]:
             prompts = [
                 p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)
