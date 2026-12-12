@@ -324,9 +324,22 @@ final class PCodeSessionSearchModel: ObservableObject {
         failed = true
     }
 
-    /// The result list: title matches (or, with no query, recent sessions) first,
-    /// then sessions matched only by their conversation.
-    func rows(sessions: [PCodeSessionInfo]) -> (titles: [PCodeSessionSearchRow], content: [PCodeSessionSearchRow]) {
+    struct Rows {
+        let titles: [PCodeSessionSearchRow]
+        let tabs: [PCodeBrowserEntry]
+        let content: [PCodeSessionSearchRow]
+
+        enum Target {
+            case session(PCodeSessionSearchRow)
+            case tab(UUID)
+        }
+
+        var targets: [Target] {
+            titles.map(Target.session) + tabs.map { Target.tab($0.id) } + content.map(Target.session)
+        }
+    }
+
+    func rows(sessions: [PCodeSessionInfo], tabs: [PCodeBrowserEntry]) -> Rows {
         let path = scope == .project ? projectPath : nil
         let query = trimmedQuery
         let titles = Self.titleMatches(
@@ -335,7 +348,11 @@ final class PCodeSessionSearchModel: ObservableObject {
         // Hits answer an earlier query while the next one runs, which keeps the list
         // steady as you type; they are dropped once the query is too short to search.
         let hits = query.count >= Self.minContentQuery ? hits : []
-        return Self.merge(titles: titles, hits: hits, known: sessions)
+        let rows = Self.merge(titles: titles, hits: hits, known: sessions)
+        let matches = query.isEmpty ? [] : tabs.filter { tab in
+            (path == nil || tab.projectPath == path) && tab.matches(query)
+        }
+        return Rows(titles: rows.titles, tabs: matches, content: rows.content)
     }
 
     /// Sessions in scope whose title, folder or ID holds every query word, newest first.
@@ -410,12 +427,19 @@ final class PCodeSessionSearchModel: ObservableObject {
 struct PCodeSessionSearchPanel: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var search: PCodeSessionSearchModel
+    @ObservedObject private var registry: PCodeBrowserRegistry
     @FocusState private var fieldFocused: Bool
     @StateObject private var keys = PCodeSessionSearchKeyMonitor()
 
+    init(workspace: PCodeWorkspace, search: PCodeSessionSearchModel) {
+        self.workspace = workspace
+        self.search = search
+        self.registry = workspace.browserRegistry
+    }
+
     var body: some View {
-        let rows = search.rows(sessions: workspace.allHistory)
-        let all = rows.titles + rows.content
+        let rows = search.rows(sessions: workspace.allHistory, tabs: registry.entries)
+        let all = rows.targets
         let words = search.trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
         VStack(alignment: .leading, spacing: 0) {
             field
@@ -438,12 +462,18 @@ struct PCodeSessionSearchPanel: View {
                                 resultRow(row, words: words, selected: index == search.selection)
                             }
                         }
+                        if !rows.tabs.isEmpty {
+                            header("Browser tabs")
+                            ForEach(Array(rows.tabs.enumerated()), id: \.element.id) { index, tab in
+                                tabRow(tab, selected: rows.titles.count + index == search.selection)
+                            }
+                        }
                         if !rows.content.isEmpty {
                             header("In conversations")
                             ForEach(Array(rows.content.enumerated()), id: \.element.id) { index, row in
                                 resultRow(
                                     row, words: words,
-                                    selected: rows.titles.count + index == search.selection)
+                                    selected: rows.titles.count + rows.tabs.count + index == search.selection)
                             }
                         }
                     }
@@ -452,7 +482,10 @@ struct PCodeSessionSearchPanel: View {
                 }
                 .onChange(of: search.selection) { selection in
                     guard all.indices.contains(selection) else { return }
-                    proxy.scrollTo(all[selection].id)
+                    switch all[selection] {
+                    case .session(let row): proxy.scrollTo(row.id)
+                    case .tab(let id): proxy.scrollTo(id)
+                    }
                 }
             }
         }
@@ -476,7 +509,7 @@ struct PCodeSessionSearchPanel: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Search titles and conversations", text: $search.query)
+            TextField("Search sessions and tabs", text: $search.query)
                 .textFieldStyle(.plain)
                 .focused($fieldFocused)
             if !search.query.isEmpty {
@@ -500,7 +533,7 @@ struct PCodeSessionSearchPanel: View {
     @ViewBuilder
     private func status(isEmpty: Bool) -> some View {
         let text: String? = if search.failed {
-            "Conversation search is unavailable; showing title matches."
+            "Conversation search is unavailable."
         } else if search.pending > 0 {
             "Indexing \(search.pending) more session\(search.pending == 1 ? "" : "s")…"
         } else if search.searching {
@@ -540,6 +573,31 @@ struct PCodeSessionSearchPanel: View {
         .id(row.id)
     }
 
+    private func tabRow(_ tab: PCodeBrowserEntry, selected: Bool) -> some View {
+        Button { Self.openTab(tab.id, workspace: workspace) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(tab.title)
+                Text([tab.profileName, tab.sessionName, tab.url].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.accentColor.opacity(0.22) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(tab.url)
+        .id(tab.id)
+    }
+
+    private static func openTab(_ id: UUID, workspace: PCodeWorkspace) {
+        workspace.endSessionSearch()
+        workspace.showBrowserTab(id)
+    }
+
     /// ↑/↓ (or ⌃P/⌃N) move the selection, Return opens it, Esc clears then closes.
     private static func handle(
         _ event: NSEvent, workspace: PCodeWorkspace, search: PCodeSessionSearchModel
@@ -549,8 +607,7 @@ struct PCodeSessionSearchPanel: View {
             return event
         }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let rows = search.rows(sessions: workspace.allHistory)
-        let all = rows.titles + rows.content
+        let all = search.rows(sessions: workspace.allHistory, tabs: workspace.browserRegistry.entries).targets
         switch event.keyCode {
         case 53 where flags.isEmpty:
             if search.query.isEmpty { workspace.endSessionSearch() } else { search.query = "" }
@@ -563,8 +620,10 @@ struct PCodeSessionSearchPanel: View {
             return nil
         case 36 where flags.isEmpty, 76 where flags.isEmpty:
             guard all.indices.contains(search.selection) else { return nil }
-            let row = all[search.selection]
-            workspace.openSearchResult(sessionID: row.id, turnID: row.turns.first?.turnID)
+            switch all[search.selection] {
+            case .session(let row): workspace.openSearchResult(sessionID: row.id, turnID: row.turns.first?.turnID)
+            case .tab(let id): openTab(id, workspace: workspace)
+            }
             return nil
         default:
             return event
