@@ -716,10 +716,34 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             return await navigate(to: url)
 
         case "snapshot":
-            return await takeDOMSnapshot()
+            return await takeDOMSnapshot(params)
 
         case "screenshot":
-            return await takeScreenshot()
+            return await takeScreenshot(annotate: params["annotate"] as? Bool == true)
+
+        case "network", "timeline":
+            return diagnostics(action, params: params)
+
+        case "downloads", "upload":
+            return await transferAction(action, params: params)
+
+        case "press", "select", "check", "hover", "drag", "scroll_to", "fill_form", "click_at":
+            return await evalBridge(
+                "window.__pcodeBrowser.interact(action, params)",
+                arguments: ["action": action, "params": params]
+            )
+
+        case "history":
+            // Do not set pendingUserLoad: this navigation belongs to the agent trust scope.
+            let navigation: WKNavigation?
+            switch params["direction"] as? String {
+            case "back": navigation = webView.goBack()
+            case "forward": navigation = webView.goForward()
+            case "reload": navigation = webView.reload()
+            default: navigation = nil
+            }
+            guard navigation != nil else { return ["ok": false, "error": "No such history entry."] }
+            return ["ok": true, "message": "History navigation requested."]
 
         case "click":
             guard let ref = params["ref"] as? String, !ref.isEmpty else {
@@ -917,10 +941,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
-    private func takeDOMSnapshot() async -> [String: Any] {
+    private func takeDOMSnapshot(_ params: [String: Any]) async -> [String: Any] {
         var result = await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.snapshot() : {ok: false, error: 'Browser bridge not ready.'}",
-            arguments: [:]
+            "window.__pcodeBrowser ? window.__pcodeBrowser.snapshot(params) : {ok: false, error: 'Browser bridge not ready.'}",
+            arguments: ["params": params]
         )
         if result["url"] == nil {
             result["url"] = currentURLString
@@ -931,7 +955,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return result
     }
 
-    private func takeScreenshot() async -> [String: Any] {
+    private func takeScreenshot(annotate: Bool) async -> [String: Any] {
         let view = webView
         // If the Browser tab was just opened by this RPC call, give SwiftUI a brief moment to lay out.
         for _ in 0..<6 where view.bounds.width <= 0 || view.bounds.height <= 0 {
@@ -953,6 +977,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             ]
         }
         screenshotMaskDepth += 1
+        if annotate {
+            _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:true})", arguments: [:])
+        }
 
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = true
@@ -977,6 +1004,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             output = ["ok": false, "error": "Screenshot failed: \(error.localizedDescription)"]
         }
 
+        if annotate {
+            _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:false})", arguments: [:])
+        }
         screenshotMaskDepth = max(0, screenshotMaskDepth - 1)
         if screenshotMaskDepth == 0 {
             _ = await evalBridge(

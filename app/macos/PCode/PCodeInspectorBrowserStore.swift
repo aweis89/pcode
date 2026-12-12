@@ -773,8 +773,26 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 endAgentScope(tab.id)
                 return ["ok": false, "error": Self.blockedNavigationMessage(blocked), "blocked_host": blocked]
             }
+            let observing = Self.observedActions.contains(action)
+            var conditions = action == "wait_for" ? params : (params["wait_for"] as? [String: Any] ?? [:])
+            conditions.removeValue(forKey: "tab_id")
+            if action == "wait_for" || params["wait_for"] != nil, let error = Self.waitError(conditions) {
+                endAgentScope(tab.id)
+                return ["ok": false, "error": error]
+            }
+            let before = observing ? await probe(tab)["summary"] as? String : nil
+            var completed = 0
+            if observing && conditions["download"] as? Bool == true {
+                completed = await tab.transferAction("downloads", params: [:])["completed"] as? Int ?? 0
+            }
+            guard !tab.isPausedOrWaiting, !tab.isClosed, agentBlockedError(for: tab) == nil else {
+                endAgentScope(tab.id)
+                return ["ok": false, "error": "Tab is no longer available for agent control."]
+            }
             var result: [String: Any]
-            if action == "navigate" {
+            if action == "wait_for" {
+                result = ["ok": true]
+            } else if action == "navigate" {
                 result = await agentNavigate(tab, params: params)
             } else {
                 result = await tab.performAgentAction(action, params: params)
@@ -785,6 +803,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 // redirect a loaded page fires at once) and any prompt it raised settle, so a
                 // block lands in this action's result.
                 await tab.waitForPageToSettle()
+            }
+            if (observing || action == "wait_for"), result["ok"] as? Bool == true {
+                result = await observe(tab, conditions: conditions, before: before, completed: completed,
+                                       includeSnapshot: params["return_snapshot"] as? Bool == true, result: result)
             }
             let scope = endAgentScope(tab.id)
             if let host = scope.blocked {
@@ -1032,7 +1054,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     static func triggersAuthWallCheck(action: String, params: [String: Any], result: [String: Any]) -> Bool {
         guard (result["ok"] as? Bool) == true else { return false }
         switch action {
-        case "navigate", "click": return true
+        case "navigate", "click", "press", "click_at", "history", "select", "check", "drag", "fill_form", "upload": return true
         case "type": return (params["submit"] as? Bool) == true
         default: return false
         }
