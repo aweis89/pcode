@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from pathlib import Path
@@ -591,6 +591,7 @@ def _named_toolset() -> type:
         server: str = ""
         config: ServerConfig | None = None
         raw_entry: dict[str, Any] | None = None
+        confirmation: Any = None
 
         async def __aenter__(self):
             transport = mcp_transport(self.wrapped)
@@ -618,7 +619,8 @@ def _named_toolset() -> type:
 
             auth = getattr(mcp_transport(self.wrapped), "auth", None)
             try:
-                return await super().call_tool(name, tool_args, ctx, tool)
+                with self.confirmation.calling() if self.confirmation else contextlib.nullcontext():
+                    return await super().call_tool(name, tool_args, ctx, tool)
             except ModelRetry as error:
                 # A server that lists tools without sign-in can demand it on the
                 # first call. When that sign-in fails the session closes, and the
@@ -1256,6 +1258,7 @@ class MCPState:
 
     def __init__(self) -> None:
         self.enabled: dict[str, Any] = {}
+        self.confirm: Callable[[str, str], Awaitable[str]] | None = None
         # Captured at enable, like the toolset, so a later config edit changes
         # neither until the server is disabled and enabled again.
         self.descriptions: dict[str, str] = {}
@@ -1423,6 +1426,14 @@ class MCPState:
         # Read before building, so a bad entry fails here, not after enabling.
         description = _config(name, servers[name]).description
         toolset = build_toolset(name, servers[name], interactive=interactive, workspace=workspace)
+        # Direct, deferred and proxy calls all pass through NamedServer and
+        # share this client. Install before its first capability handshake.
+        if self.confirm is not None:
+            from pcode.mcp_elicitation import Confirmation
+
+            named = _raw_toolset(toolset)
+            named.confirmation = Confirmation(name, self.confirm)
+            named.wrapped.client.set_elicitation_callback(named.confirmation)
         # Only OAuth needs an enable-time connection. Entering the MCP toolset
         # initializes the server and completes native auth without a model call.
         # Publish it only after successful login AND connection cleanup, retaining

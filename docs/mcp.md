@@ -80,6 +80,12 @@ Services without dynamic client registration (such as Google Workspace MCP serve
 
 Sign-in redirects to `http://127.0.0.1:PORT/callback` on a random free port, so the client must allow any loopback port (for Google, create a **Desktop app** client and follow the [Drive MCP setup](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server)). Missing a required `client_id` fails with `Registration failed: 400`.
 
+## Confirming a tool request
+
+When an MCP server requests confirmation during a tool call, the terminal or Pcode.app shows the configured server name and its message. Check both before choosing **Accept**. **Decline** explicitly refuses the request; **Cancel** or dismissing the prompt cancels it. Each answer applies only to that request, even for a signed-in or default-on server.
+
+Pcode supports empty confirmation forms and a single boolean field (Accept sends `true`, as shown in the prompt). It won't fill in other forms, open elicitation URLs, or approve a request without an interactive client. The message comes from the server, not from Pcode.
+
 ## Default-on servers
 
 Set `"enabled": true` (or run `/mcp enable NAME --save`) to enable a server automatically at launch, after `/new`, and on resume. `/mcp disable NAME --save` clears it.

@@ -1050,6 +1050,7 @@ class FakeMCPOAuthProvider(FakeOAuthProvider):
             if "id" not in message:
                 return httpx2.Response(202)
             if message["method"] == "initialize":
+                self.client_capabilities = message["params"]["capabilities"]
                 result = {
                     "protocolVersion": message["params"]["protocolVersion"],
                     "capabilities": {"tools": {}},
@@ -1070,6 +1071,32 @@ class FakeMCPOAuthProvider(FakeOAuthProvider):
         transport.httpx_client_factory = lambda **kwargs: httpx2.AsyncClient(
             transport=httpx2.MockTransport(self.http), **kwargs
         )
+
+
+@pytest.mark.parametrize("interactive_session", [True, False])
+def test_oauth_handshake_advertises_forms_only_with_user_channel(monkeypatch, interactive_session):
+    entry = {"url": URL, "auth": "oauth"}
+    monkeypatch.setattr("pcode.mcp.configured_servers", lambda: {"remote": entry})
+
+    async def run():
+        async def confirm(server, message):
+            pytest.fail("No tool call is active during sign-in")
+
+        state = MCPState()
+        if interactive_session:
+            state.confirm = confirm
+        toolset = build_toolset("remote", entry)
+        provider = FakeMCPOAuthProvider()
+        provider.install_toolset(toolset)
+        monkeypatch.setattr("pcode.mcp.build_toolset", lambda name, raw, **kw: toolset)
+        await state.enable("remote")
+        capabilities = provider.client_capabilities
+        if interactive_session:
+            assert "form" in capabilities["elicitation"]
+        else:
+            assert "elicitation" not in capabilities
+
+    asyncio.run(run())
 
 
 def test_enable_allows_browser_sign_in_longer_than_default_init_timeout(monkeypatch):

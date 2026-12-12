@@ -15,6 +15,15 @@ from pcode.app import PreviewApp
 from pcode.commands import Command
 
 app = PreviewApp()
+
+async def confirm(_):
+    answer = await app.mcp_confirm("sample", "Read sample A1?")
+    app.transcript.note("MCP answer: " + answer)
+
+app.registry.register(Command(
+    "/ask-mcp", "Test MCP confirmation",
+    lambda arg: app.prompt_session.app.create_background_task(confirm(arg)),
+))
 app.registry.register(Command(
     "/after", "Mark the end of the command queue",
     lambda _: app.transcript.note("Queued commands finished"),
@@ -22,6 +31,17 @@ app.registry.register(Command(
 with patch("pcode.models.active_providers", return_value={"anthropic"}):
     app.run()
 """
+
+
+@pytest.mark.parametrize("pane", [SCRIPT], indirect=True)
+def test_mcp_confirmation_defaults_to_cancel(pane):
+    capture(pane, "❯")
+    pane("send-keys", "-t", "preview:0.0", "/ask-mcp", "Enter")
+    screen = modal(pane, "Read sample A1?")
+    for text in ("MCP request: sample", "Cancel", "Decline", "Accept"):
+        assert text in screen
+    pane("send-keys", "-t", "preview:0.0", "Enter")
+    capture(pane, "MCP answer: cancel")
 
 
 @pytest.mark.parametrize("pane", [SCRIPT], indirect=True)

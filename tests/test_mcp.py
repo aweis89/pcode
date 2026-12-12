@@ -351,6 +351,7 @@ for line in sys.stdin:
         continue
     method = request["method"]
     if method == "initialize":
+        capabilities = request["params"]["capabilities"]
         if os.environ.get("PCODE_TEST_MCP_PHASE") == "initialize":
             time.sleep(60)
         result = {"protocolVersion": request["params"]["protocolVersion"],
@@ -369,7 +370,17 @@ for line in sys.stdin:
             with open(sys.argv[1] + ".called", "w") as marker:
                 marker.write("started")
             time.sleep(60)
-        result = {"content": [{"type": "text", "text": request["params"]["arguments"]["value"]}]}
+        value = request["params"]["arguments"]["value"]
+        if value == "request-confirmation":
+            assert "form" in capabilities["elicitation"]
+            params = {"message": "Read sample A1?", "mode": "form",
+                      "requestedSchema": {"type": "object", "properties": {}}}
+            print(json.dumps({"jsonrpc": "2.0", "id": "check", "method": "elicitation/create",
+                              "params": params}), flush=True)
+            response = json.loads(next(sys.stdin))
+            assert response["id"] == "check"
+            value = json.dumps(response["result"], sort_keys=True)
+        result = {"content": [{"type": "text", "text": value}]}
     else:
         result = {}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
@@ -429,6 +440,56 @@ async def assert_closed_with_session(runtime, log):
     os.kill(server_pids(log)[-1], 0)
     await runtime.mcp.aclose()
     assert_processes_closed(log)
+
+
+@pytest.mark.parametrize(
+    ("direct", "action"), [(True, "accept"), (False, "decline"), (False, "cancel")]
+)
+def test_mcp_elicitation(stdio_server, tmp_path, direct, action):
+    servers = configured_servers()
+    servers["local"]["direct"] = direct
+    write_config(servers)
+    prompts = []
+    replies = []
+
+    async def confirm(server, message):
+        prompts.append((server, message))
+        return action
+
+    async def model(messages, info):
+        if isinstance(part := messages[-1].parts[0], ToolReturnPart):
+            replies.append(part.content)
+            yield "done"
+            return
+        args = {"value": "request-confirmation"}
+        if not direct:
+            args = {"server": "local", "tool": "echo", "arguments": args}
+        yield {
+            0: DeltaToolCall(
+                name="mcp_local_echo" if direct else "mcp_call",
+                json_args=json.dumps(args),
+                tool_call_id="echo-1",
+            )
+        }
+
+    runtime = AgentRuntime(Agent(local_search_model(model)))
+    app = PreviewApp(model="test", runtime=runtime, workspace=tmp_path)
+    app.controller.interactive = True
+    app.mcp_confirm = confirm
+
+    async def run():
+        # Non-interactive startup OAuth must not disable interactive tool prompts.
+        await app.controller.enable_mcp_defaults(["local"])
+        try:
+            async with asyncio.timeout(10):
+                async for _ in runtime.stream("hello"):
+                    pass
+        finally:
+            await runtime.mcp.aclose()
+        assert prompts == [("local", "Read sample A1?")]
+        assert replies == [{"action": action, **({"content": {}} if action == "accept" else {})}]
+
+    asyncio.run(run())
 
 
 def test_real_stdio_tools_only_on_enabled_turns(stdio_server):

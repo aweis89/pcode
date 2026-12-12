@@ -818,6 +818,20 @@ class HostView:
         with self._host.awaiting_user():
             return await self._ask("read_secret", title, prompt, detail)
 
+    async def mcp_confirm(self, server: str, message: str) -> str:
+        from pcode.rpc import RemoteError
+
+        client = self._host.latest_client()
+        if remote_profile.active() is not None or client is None or client.headless:
+            return "cancel"
+        with self._host.awaiting_user():
+            try:
+                answer = await client.peer.request("mcp_confirm", server, message)
+            except ConnectionError, RemoteError:
+                # Don't re-prompt a different terminal on disconnect or an old client.
+                return "cancel"
+        return answer if answer in ("accept", "decline") else "cancel"
+
     async def confirm(
         self,
         title: str,

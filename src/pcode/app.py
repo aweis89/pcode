@@ -978,17 +978,27 @@ class PreviewApp:
         deny_label: str = "Deny",
     ) -> bool:
         """Two-choice confirmation sheet; returns False when dismissed or non-interactive."""
+        header = "\n".join(part for part in (message, detail) if part)
+        return await self._confirmation_sheet(title, header, deny_label, allow_label) == "allow"
+
+    async def mcp_confirm(self, server: str, message: str) -> str:
+        choice = await self._confirmation_sheet(
+            f"MCP request: {server}", message, "Decline", "Accept", cancel=True
+        )
+        return {"allow": "accept", "deny": "decline"}.get(choice, "cancel")
+
+    async def _confirmation_sheet(
+        self, title: str, header: str, deny_label: str, allow_label: str, *, cancel: bool = False
+    ) -> str:
         output, session = self.output, self.prompt_session
         if output is None or session is None:
-            return False
+            return "cancel"
         from pcode.pick_ui import PickItem
 
-        header = "\n".join(part for part in (message, detail) if part)
-        # Put Deny first so an accidental Enter never approves an unsandboxed command.
-        items = [
-            PickItem(id="deny", label=deny_label),
-            PickItem(id="allow", label=allow_label),
-        ]
+        # An accidental Enter must never approve a request.
+        items = [PickItem(id="deny", label=deny_label), PickItem(id="allow", label=allow_label)]
+        if cancel:
+            items.insert(0, PickItem(id="cancel", label="Cancel"))
         try:
             async with self.popup(
                 output, session, layout="sheet", title=title, pick=True
@@ -1000,8 +1010,8 @@ class PreviewApp:
                     style=session.app.style,
                 )
         except _PopupSuperseded:
-            return False
-        return picked is not None and picked.id == "allow"
+            return "cancel"
+        return picked.id if picked is not None else "cancel"
 
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "error": "The side-pane browser requires Pcode.app."}

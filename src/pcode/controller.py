@@ -633,6 +633,8 @@ class SessionView(Protocol):
     async def choose_model(self, values, providers, current: str | None) -> str | None: ...
     async def read_asides(self, thread: str | None = None): ...
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None: ...
+    async def mcp_confirm(self, server: str, message: str) -> str: ...
+
     async def confirm(
         self,
         title: str,
@@ -3698,9 +3700,16 @@ class SessionController:
         self.view.note(f"MCP '{name}' is now {default} ({path}).")
         self.view.session_changed()
 
+    def _mcp_for_enable(self):
+        # Default-on servers skip interactive OAuth, not later tool confirmations.
+        state = self.runtime.mcp
+        if self.interactive:
+            state.confirm = getattr(self.view, "mcp_confirm", None)
+        return state
+
     async def enable_mcp(self, name: str, *, save: bool = False, quiet: bool = False) -> None:
         """Authorize outside the model loop; publish only a successfully enabled server."""
-        await self.runtime.mcp.enable(name, workspace=self.workspace)
+        await self._mcp_for_enable().enable(name, workspace=self.workspace)
         self._mcp_needs_sign_in.discard(name)
         self._mcp_errors.pop(name, None)
         if not quiet:
@@ -3948,7 +3957,7 @@ class SessionController:
         """Enable servers in order; one that fails stays off, the rest proceed."""
         for name in names:
             try:
-                await self.runtime.mcp.enable(name, workspace=self.workspace)
+                await self._mcp_for_enable().enable(name, workspace=self.workspace)
             except Exception as error:
                 if quiet:
                     self._record_quiet_mcp_error(name, error)
@@ -3974,7 +3983,9 @@ class SessionController:
 
         for name in names:
             try:
-                await self.runtime.mcp.enable(name, interactive=False, workspace=self.workspace)
+                await self._mcp_for_enable().enable(
+                    name, interactive=False, workspace=self.workspace
+                )
             except SignInRequired:
                 self._mcp_needs_sign_in.add(name)
                 self._mcp_errors.pop(name, None)
