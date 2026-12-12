@@ -1,15 +1,18 @@
 # The built-in browser
 
-Pcode.app embeds a real WebKit browser in each session's inspector (`⌥⌘4`). Run `/browser pane` (or click **Agent Off**) to let the agent inspect your running app, click through flows, read console errors, and take screenshots, while Pcode automatically pauses on sign-in pages, keeps password fields `[REDACTED]`, and fills from 1Password or Bitwarden without secrets ever reaching the model.
+Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
 
-![Inspector Browser tab rendering a local Acme Supply Orders page beside the session](../assets/screenshots/app/inspector-browser-light.png#only-light)
-![Inspector Browser tab rendering a local Acme Supply Orders page beside the session](../assets/screenshots/app/inspector-browser-dark.png#only-dark)
+## Projects, profiles, and sessions
 
-*The built-in Browser tab (⌥⌘4) renders local dev servers and web pages right beside your session.*
+- **Project** is where a tab appears. Drag a tab to a project or use its context menu. Pin frequently used tabs to keep them above the project groups, or switch to **Recent**. Use the plus beside a project to start a tab with its profile.
+- **Profile** determines which logins, site storage, and history a tab uses. Moving a tab between projects never switches accounts. If the destination uses a different profile, you can open a separate copy there. The original stays signed in. Unrelated tabs use the last explicitly chosen browsing profile or Default.
+- **Session** is an optional connection. Use the connection menu to connect or disconnect a tab. Viewing a page beside a session doesn't transfer control to it. Human tabs require permission for that tab as well as session browser control. A profile that blocks agent control still takes precedence.
+
+Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that session and project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, and project assignments, but without session connections or agent grants. A restart doesn't preserve unsaved page state.
 
 ## Agent control with `/browser pane` and sign-in handoff
 
-Agent browser control is off by default for every session. Enable it with `/browser pane` in [the composer](composer.md) (or click **Agent Off** in the toolbar), and turn it back off with `/browser off` (or **Ready > Turn Off Agent Control**).
+Agent browser control is off by default. Use `/browser pane` and `/browser off` in [the composer](composer.md), or toggle **Agent Control for Session** in the connection menu beside the conversation. To share an existing page, connect it to that session and turn on **Allow Agent on This Tab**. Otherwise the agent works in its own tab. Disconnecting revokes access.
 
 !!! note "Side-pane browser vs. external Chrome"
     `/browser pane` drives Pcode.app's built-in browser. If you need Chrome extensions, full file downloads and uploads via Playwright, or want the agent to join an existing Chrome or Edge window, `/browser launch` and `/browser attach` remain available; see [Browser (per conversation)](../tools.md#browser-per-conversation).
@@ -20,7 +23,7 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 
 - Whenever an agent navigation, click, or form submission lands on a sign-in page it has not already handed off in that profile, Pcode switches to that tab, pauses the agent automatically, and shows an orange handoff banner.
 - When a page requires 2FA, a passkey, a CAPTCHA, or manual confirmation, the agent calls `browser_request_human` with a short explanation in the banner.
-- You can take over at any moment by clicking **Driving** in the toolbar (or **Ready > Pause on This Tab**). Incoming agent actions wait until you click **Resume Agent**, or abort if you click **Cancel**.
+- You can take over at any moment by selecting **Pause on This Tab** in the connection menu. Incoming agent actions wait until you click **Resume Agent**, or abort if you click **Cancel**.
 - Password fields, one-time-code fields, payment inputs, and any field you type into or fill from a password manager appear as `[REDACTED]` in snapshots, are masked in screenshots (along with cross-origin iframes), and are refused by `browser_type`.
 - If the 1Password CLI (`op`) or Bitwarden CLI (`bw`) is installed, a key button appears in the toolbar and inside the handoff banner on login pages. Clicking it pauses the agent on that tab, unlocks your vault (Touch ID for 1Password, or Bitwarden biometrics / master password), and fills username, password, and TOTP straight into the page without sending secrets to the agent. Multiple matching logins, cross-site embedded frames, and shared hosting domains ask you to pick and confirm the login first.
 
@@ -50,7 +53,7 @@ With `/browser pane` on, the session and its dedicated `browser` sub-agent share
 | `browser_workflow` | Record and replay short, in-memory sequences of pane actions. Replay asks for approval and needs fresh values for typing and selection. |
 | `browser_console_logs` | Reads buffered console logs, JS errors, and failed `fetch`/XHR requests |
 | `browser_request_human` | Pauses the browser with a reason banner until you resume or cancel |
-| `browser_tabs`, `browser_new_tab`, `browser_switch_tab`, `browser_close_tab` | Manages tabs in the session's browser |
+| `browser_tabs`, `browser_new_tab`, `browser_switch_tab`, `browser_close_tab` | Manages only tabs shared with this session's agent |
 
 A click reports what changed, not just that it fired. A timeout does **not** mean the action failed: check the page before submitting again. A snapshot shows up to 120 controls and 4,000 characters of text; narrow the query or use the next offset when truncated.
 
@@ -59,20 +62,6 @@ For downloaded OAuth client JSON, use **Settings > Profiles > Environment & Secr
 To reuse a routine, ask the agent to start a named workflow, perform the steps and stop recording. Replay starts at the same URL and stops on missing or ambiguous targets. Record only reversible tasks: stopping does not undo earlier steps. Recordings last only for that tool instance, not across restarts or separate agents.
 
 Before the agent opens or acts on an untrusted host, Pcode shows a confirmation sheet: **Block** (default, also auto-blocks after 5 minutes), **Allow Once** (current tab until the host changes), or **Always Allow** (adds the host and its subdomains to **Trusted**). `localhost`, `127.0.0.1`, and `[::1]` are always allowed so local dev servers work without prompts, and your own manual browsing is never gated.
-
-## Global Browser and moving live tabs
-
-Press `⌥⌘G` (or click the globe button in the title bar) to open the **Global Browser**. Unlike the per-session **Browser** tab, it belongs to no project or session, stays put while you switch sessions, and never accepts agent control. Keep it docked full-width over the workspace or click **Pop out into separate window** to move it onto another display. (When no session is selected, `⌥⌘4` toggles Global Browser too.)
-
-![Global Browser open full-width inside Pcode.app showing the Acme Supply Orders page and Attach toolbar menu](../assets/screenshots/app/global-browser-light.png#only-light)
-![Global Browser open full-width inside Pcode.app showing the Acme Supply Orders page and Attach toolbar menu](../assets/screenshots/app/global-browser-dark.png#only-dark)
-
-*Global Browser (⌥⌘G) expands across the workspace for shared browsing and lets you attach a tab to any session.*
-
-You can move live tabs between the Global Browser and any session's Browser tab without reloading pages or losing sign-in state:
-
-- From a session's **Browser** tab, use **Detach to Global** (or right-click a tab) to move the current tab or all tabs to Global Browser, or straight into a popped-out window. Detaching is disabled while the agent is mid-action on that tab.
-- From Global Browser, click **Attach** (or right-click a tab) and pick an open session to hand the current tab or all tabs over to it. Moving the last tab closes Global Browser and opens that session's **Browser** tab.
 
 ## Clean history, console debugging, and native auth
 
@@ -101,4 +90,4 @@ Configure link handling, trust rules, and search in **Settings > Browser** (`⌘
 | **Agent Sites** | **Ask for New Sites** (default) or **Allow All but Blocked**, plus **Trusted** and **Blocked** lists | Which hosts the agent may open without prompting. Entries match subdomains, **Blocked** overrides **Trusted**, bare public suffixes (`com`, `co.uk`) are rejected, and shared hosts (`vercel.app`, `github.io`) require an explicit `*.` wildcard |
 | **Search** | **Google** (default), **DuckDuckGo**, **Bing**, **Kagi**, or **Custom** | Search engine for non-URL address bar input (**Custom** takes an `http://` or `https://` template with `%s`) |
 
-See [keyboard shortcuts](shortcuts.md) for browser and Global Browser shortcuts.
+See [keyboard shortcuts](shortcuts.md) for browser shortcuts.

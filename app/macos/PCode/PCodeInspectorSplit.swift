@@ -1001,33 +1001,42 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             )
             .id(pane.id)
         case .browser:
-            let scopeMode: PCodeBrowserScopeMode? = workspace.map { ws in
-                .session(
-                    onDetachTab: { tabID in
-                        ws.detachBrowserTab(tabID, from: pane, popOut: false)
-                    },
-                    onDetachAll: {
-                        ws.detachAllBrowserTabs(from: pane, popOut: false)
-                    },
-                    onPopOutToWindow: {
-                        ws.detachAllBrowserTabs(from: pane, popOut: true)
-                    }
-                )
-            }
-            if let composer = pane.composer {
-                PCodePaneBrowserWithComposer(composer: composer, store: browserStore, scopeMode: scopeMode)
-                    .id(ObjectIdentifier(browserStore))
+            if let workspace {
+                PCodeBrowserBeside(workspace: workspace, registry: workspace.browserRegistry, pane: pane)
             } else {
-                // Terminal-backed panes do not host `onBrowserAction` RPCs, so keep agent toggle off.
-                PCodeInspectorBrowserView(
-                    store: browserStore,
-                    agentEnabled: false,
-                    canToggleAgent: false,
-                    onSetAgentEnabled: nil,
-                    scopeMode: scopeMode
-                )
-                .id(ObjectIdentifier(browserStore))
+                PCodeInspectorBrowserView(store: browserStore)
             }
+        }
+    }
+}
+
+/// A preview is a reference, not an agent connection. Never mount a live web view twice.
+private struct PCodeBrowserBeside: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var registry: PCodeBrowserRegistry
+    @ObservedObject var pane: PCodeSessionPane
+
+    var body: some View {
+        let preview = registry.entries.first { $0.id == pane.browserPreviewID && $0.store.activeTabID == $0.id }
+        let store = preview?.store ?? pane.browserStore
+        let scope = PCodeBrowserScopeMode(workspace: workspace, pane: pane)
+        if workspace.isGlobalBrowserPoppedOut && workspace.displayedBrowserStore === store {
+            Button("Show Here") {
+                if store.activeTab.isPlaceholder {
+                    workspace.dockGlobalBrowser()
+                    workspace.openBrowser(for: pane)
+                } else {
+                    workspace.showBrowserTab(store.activeTabID, beside: pane)
+                }
+            }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let composer = pane.composer, store === pane.browserStore {
+            PCodePaneBrowserWithComposer(composer: composer, store: store, scopeMode: scope)
+                .id(store.storeID)
+        } else {
+            PCodeInspectorBrowserView(store: store, agentEnabled: false, canToggleAgent: false,
+                                      onSetAgentEnabled: nil, scopeMode: scope)
+                .id(store.storeID)
         }
     }
 }

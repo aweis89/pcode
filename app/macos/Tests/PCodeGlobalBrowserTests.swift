@@ -4,6 +4,107 @@ import Testing
 
 @MainActor
 struct PCodeGlobalBrowserTests {
+    @Test func grantingConsentDuringCredentialLookupRequiresResume() {
+        let store = PCodeInspectorBrowserStore(requiresTabConsent: true,
+                                               settings: PCodeBrowserProfileTrustTests.makeSettings())
+        defer { store.teardown() }
+        let tab = store.activeTab
+        tab.currentURLString = "https://example.org/"
+        store.beginFill()
+        #expect(store.isFetchingCredentials)
+        store.setAgentAllowed(true, for: tab)
+        #expect(tab.isPausedByUser)
+    }
+
+    @Test func consentHidesHumanPagesAndKeepsAgentOnItsOwnTab() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let store = PCodeInspectorBrowserStore(requiresTabConsent: true, settings: settings)
+        defer { store.teardown() }
+        let human = store.activeTab
+        #expect(human.isPlaceholder)
+        human.currentURLString = "https://private.example/"
+        #expect(!human.isPlaceholder)
+        #expect(!store.isAgentAllowed(human))
+        #expect(store.describe(human)["id"] == nil)
+        for action in ["open", "switch_tab", "close_tab", "console_logs", "navigate", "request_human", "cancel_handoff"] {
+            let denied = await store.performRPCAction(action, params: ["tab_id": human.id.uuidString])
+            #expect(denied["ok"] as? Bool == false)
+        }
+        let opened = await store.performRPCAction("open", params: [:])
+        let agent = store.activeTab
+        #expect(agent !== human)
+        #expect(opened["tab_id"] as? String == agent.id.uuidString)
+        #expect(store.isAgentAllowed(agent))
+        store.selectTab(human.id)
+        let listed = await store.performRPCAction("tabs", params: [:])
+        let visible = listed["tabs"] as? [[String: Any]]
+        #expect(visible?.count == 1)
+        #expect(visible?.first?["id"] as? String == agent.id.uuidString)
+        let closed = await store.performRPCAction("close_tab", params: ["tab_id": agent.id.uuidString])
+        #expect(closed["active_tab"] == nil)
+        #expect(store.activeTab === human)
+    }
+
+    @Test func consentRevocationCancelsHandoffAndNeverTravelsWithTab() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let store = PCodeInspectorBrowserStore(requiresTabConsent: true, settings: settings)
+        let other = PCodeInspectorBrowserStore(requiresTabConsent: true, settings: settings)
+        defer { store.teardown(); other.teardown() }
+        let tab = store.newTab()
+        store.setAgentAllowed(true, for: tab)
+        let handoff = Task { @MainActor in
+            await store.performRPCAction("request_human", params: ["tab_id": tab.id.uuidString])
+        }
+        for _ in 0..<20 where !tab.isWaitingForHuman { await Task.yield() }
+        #expect(tab.isWaitingForHuman)
+        store.setAgentAllowed(false, for: tab)
+        let cancelled = await handoff.value
+        #expect(cancelled["status"] as? String == "cancelled")
+        #expect(cancelled["url"] == nil)
+        #expect(!tab.isWaitingForHuman)
+        store.setAgentAllowed(true, for: tab)
+        #expect(store.transferTab(tab.id, to: other) === tab)
+        #expect(!other.isAgentAllowed(tab))
+        settings.setAllowAgent(false, forProfile: tab.historyProfileID)
+        other.setAgentAllowed(true, for: tab)
+        #expect(!other.isAgentAllowed(tab))
+    }
+
+    @Test func retirementPreservesExplicitBlanksAndDrainsBusyTabsBeforeMoving() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let store = PCodeInspectorBrowserStore(requiresTabConsent: true, settings: settings)
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+        let placeholder = store.activeTab
+        let blank = store.newTab()
+        let created = await store.performRPCAction("new_tab", params: [:])
+        let busy = store.activeTab
+        #expect(created["tab_id"] as? String == busy.id.uuidString)
+        #expect(store.isAgentAllowed(busy))
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [(UUID(), { "Session" }, store)])
+        registry.assign(busy.id, projectPath: "/tmp/project")
+        registry.togglePin(busy.id)
+        await busy.withAgentActionLock {
+            #expect(!store.canTransferTab(busy.id))
+            store.retireTabs(to: global)
+            registry.sync(global: global, sessions: [])
+            #expect(registry.entries.contains { $0.id == busy.id && $0.sessionID == nil })
+            store.teardown()
+            #expect(!store.isAgentAllowed(busy))
+            #expect(global.tabs.map(\.id) == [blank.id])
+            #expect(!busy.isClosed)
+        }
+        registry.sync(global: global, sessions: [])
+        #expect(registry.entries.contains { $0.id == busy.id && $0.pinned && $0.matches("project") })
+        #expect(placeholder.isClosed)
+        #expect(global.tabs.map(\.id) == [blank.id, busy.id])
+        #expect(!global.isAgentAllowed(busy))
+        #expect(!busy.isClosed)
+        let denied = await store.performRPCAction("new_tab", params: [:])
+        #expect(denied["ok"] as? Bool == false)
+    }
+
     @Test func transferTabSessionToGlobalAndBackPreservesTabIdentityAndReplacesPristineBlank() {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)

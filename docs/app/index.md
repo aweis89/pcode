@@ -70,7 +70,7 @@ attaches the window to it.
   session's worktree for running your own commands without leaving the window
   (`⌘J` hides and shows it without ending it; `⌘W` inside it closes the shell).
 - **App-wide views:** [Conductor](conductor.md) (`⌥⌘K`),
-  [Task Board](board.md) (`⌥⌘B`), and [Global Browser](browser.md) (`⌥⌘G`).
+  [Task Board](board.md) (`⌥⌘B`), and [Browser](browser.md) (`⌥⌘G`).
 
 ## Install
 
