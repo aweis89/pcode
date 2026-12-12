@@ -10,6 +10,37 @@ struct PCodeComposerTests {
         try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
     }
 
+    @Test @MainActor func mcpConfirmationRequiresAnExplicitCurrentAnswer() throws {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", history: PCodePromptHistory(drafts: nil))
+        defer { session.stop() }
+        var replies: [String] = []
+        let message = String(repeating: "**literal**\n", count: 200) + "end"
+        func request() throws -> UUID {
+            PCodeHostRequests.mcpConfirm(args: ["test\nserver", message + "\u{202e}"], session: session) {
+                replies.append($0)
+            }
+            let card = try #require(session.pendingApproval)
+            #expect(card.mcpServer == "test\\u{a}server")
+            #expect(card.message == message + "\\u{202e}")
+            return card.id
+        }
+        let stale = try request()
+        #expect(replies.isEmpty)
+        let current = try request()
+        session.resolveApproval(.accept, id: stale)
+        #expect(replies == ["cancel"])
+        session.resolveApproval(.decline, id: current)
+        session.resolveApproval(.accept, id: try request())
+        _ = try request()
+        session.cancel()
+        #expect(session.pendingApproval == nil)
+        #expect(replies == ["cancel", "decline", "accept", "cancel"])
+        PCodeHostRequests.mcpConfirm(args: ["missing message"], session: session) { replies.append($0) }
+        #expect(replies == ["cancel", "decline", "accept", "cancel", "cancel"])
+    }
+
     // MARK: Framing
 
     @Test func helloNamesTheProtocol() throws {

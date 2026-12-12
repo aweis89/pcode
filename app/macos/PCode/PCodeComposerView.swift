@@ -1514,10 +1514,8 @@ struct PCodeNativeSessionPaneContent: View {
     /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.
     @ViewBuilder private var cards: some View {
         if let approval = session.pendingApproval {
-            PCodeApprovalCard(
-                approval: approval,
-                onApprove: { session.resolveApproval(true) },
-                onDeny: { session.resolveApproval(false) })
+            PCodeApprovalCard(approval: approval) { session.resolveApproval($0, id: approval.id) }
+                .id(approval.id)
         }
         switch session.connection {
         case .needsTrust(let key, let code):
@@ -2541,8 +2539,7 @@ private struct PCodeComposerNotice: View {
 private struct PCodeApprovalCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
     let approval: PCodePendingApproval
-    let onApprove: () -> Void
-    let onDeny: () -> Void
+    let choose: (PCodePendingApproval.Choice) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2554,10 +2551,15 @@ private struct PCodeApprovalCard: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ghostty.config.foregroundColor.opacity(0.92))
                 Spacer(minLength: 8)
-                Button(approval.denyLabel, action: onDeny)
+                if approval.mcpServer != nil {
+                    Button("Cancel") { choose(.cancel) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                Button(approval.denyLabel) { choose(.decline) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                Button(approval.allowLabel, action: onApprove)
+                Button(approval.allowLabel) { choose(.accept) }
                     .buttonStyle(.borderedProminent)
                     .tint(.orange)
                     .controlSize(.small)
@@ -2565,7 +2567,15 @@ private struct PCodeApprovalCard: View {
 
             if !approval.message.isEmpty {
                 ScrollView {
-                    Text(approval.message)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let server = approval.mcpServer {
+                            Text(verbatim: "Server: \(server)").bold()
+                            Divider()
+                        }
+                        Text(verbatim: approval.message)
+                    }
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(ghostty.config.foregroundColor.opacity(0.9))
                         .textSelection(.enabled)
