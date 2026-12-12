@@ -85,7 +85,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 Divider()
             }
 
-            if let scope = scopeMode, scope.pane != nil, store.tabs.count > 1 {
+            if let scope = scopeMode, scope.pane?.browserStore === store, store.tabs.count > 1 {
                 PCodeBrowserTabStrip(store: store, settings: settings, scopeMode: scope)
                 Divider()
             }
@@ -412,7 +412,7 @@ private struct PCodeBrowserTabControls: View {
             Button {
                 // A tab borrowed from another session must not change where new tabs open.
                 if let pane {
-                    workspace.newSideTab(pane, profileID: workspace.browserProfileID)
+                    workspace.newSideTab(pane, profileID: nil)
                 } else {
                     workspace.newBrowserTab(projectPath: nil)
                 }
@@ -558,13 +558,13 @@ private struct PCodeBrowserProfileActions: View {
                 .disabled(profile.id == store.profile(for: tab).id || !store.canTransferTab(tab.id))
             }
         }
-        Picker("New Tabs", selection: $workspace.browserProfileID) {
-            Text("Project Default").tag(nil as UUID?)
+        Picker("New Tabs Outside Projects", selection: $workspace.browserProfileID) {
+            Text("Use Default").tag(nil as UUID?)
             ForEach(settings.profiles) { profile in
                 Text(profile.name).tag(Optional(profile.id))
             }
         }
-        if let project = store.projectPath {
+        if let project = workspace.browserRegistry.entries.first(where: { $0.id == tab.id })?.projectPath {
             Picker("Default for This Project", selection: Binding(
                 get: { settings.defaultProfile(forProject: project).id },
                 set: { settings.setDefaultProfile($0, forProject: project) })) {
