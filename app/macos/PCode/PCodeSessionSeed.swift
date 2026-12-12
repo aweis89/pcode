@@ -187,6 +187,13 @@ struct PCodeSessionSeed: Equatable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func supportsPersistentEffort(model: String) -> Bool {
+        let (provider, name) = PCodeSessionMetadataDisplay.splitModel(model.lowercased())
+        let base = provider?.prefix { $0 != "@" }
+        guard base == "openai" || base == "openai-codex" else { return false }
+        return name.range(of: #"^gpt-6\.3-astra(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$"#, options: .regularExpression) != nil
+    }
+
     /// Mirrors `pcode.preferences.effort_setting` conservatively so non-reasoning models
     /// do not flash an effort pill before the host reconciles the exact model profile.
     static func supportsEffort(model raw: String) -> Bool {

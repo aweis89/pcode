@@ -1464,6 +1464,54 @@ struct PCodeComposerTests {
         #expect(PCodeSessionMetadataDisplay.normalizedEffort("high") == "high")
     }
 
+    @Test @MainActor func persistentEffortRequiresAnExplicitAstraSessionPick() {
+        let sideChat = PCodeEffortPopover(activeEffort: "high", shortcut: nil) { _ in }
+        #expect(sideChat.options.map(\.id) == PCodeComposerSession.effortLevels)
+        for model in ["openai:gpt-6.3-astra", "openai-codex:gpt-6.3-astra", "openai@work:gpt-6.3-astra-2026-12-01"] {
+            let picker = PCodeEffortPopover(activeEffort: "xhigh", model: model) { _ in }
+            #expect(picker.options.last?.id == "persistent")
+            #expect(picker.options.last?.title.contains("∞") == true)
+            let session = PCodeComposerSession(
+                directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+                launchHostID: "test-persistent", seed: PCodeSessionSeed(model: model, effort: "xhigh"))
+            defer { session.stop() }
+            session.adjustEffort(1)
+            #expect(session.pendingEffort == nil)
+            session.setEffort("persistent")
+            #expect(session.pendingEffort == "persistent")
+            session.adjustEffort(1)
+            #expect(session.state.effort == "persistent")
+            session.adjustEffort(-1)
+            #expect(session.pendingEffort == "xhigh")
+        }
+    }
+
+    @Test @MainActor func reasoningDeadlineOnlyAppearsDuringPersistentTurns() {
+        var state = PCodeHostClientState()
+        state.applyActivity(["busy": true, "reasoning_deadline": "2026-01-01T00:00:00.000Z"])
+        #expect(state.activeReasoningDeadline == nil)
+        state.applySession(["effort": "persistent"])
+        #expect(state.activeReasoningDeadline == Date(timeIntervalSince1970: 1_767_225_600))
+        state.applyActivity(["busy": false])
+        #expect(state.activeReasoningDeadline == nil)
+        state.applyActivity(["busy": true, "reasoning_deadline": ""])
+        #expect(state.activeReasoningDeadline == nil)
+    }
+
+    @Test @MainActor func persistentEffortRejectsOtherModelsAndProviders() {
+        for model in ["openai:gpt-6.2-astra", "openai:gpt-6.3-astra-mini", "openai-chat:gpt-6.3-astra", "gpt-6.3-astra"] {
+            let picker = PCodeEffortPopover(activeEffort: "high", model: model) { _ in }
+            #expect(picker.options.map(\.id) == PCodeComposerSession.effortLevels)
+            let session = PCodeComposerSession(
+                directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+                launchHostID: "test-unsupported", seed: PCodeSessionSeed(model: model, effort: "high"))
+            defer { session.stop() }
+            session.setEffort("persistent")
+            #expect(session.pendingEffort == nil)
+            #expect(session.state.effort == "high")
+        }
+    }
+
     @Test func effortShortcutsPassThroughComposerTextView() {
         // Cmd+Option+N / Cmd+Option+P are handled by the workspace shortcut buttons.
         #expect(PCodeComposerTextView.action(

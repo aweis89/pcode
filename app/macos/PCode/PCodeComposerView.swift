@@ -1310,7 +1310,8 @@ struct PCodeNativeSessionPaneContent: View {
         let pill = HStack(spacing: 3.5) {
             Image(systemName: "brain")
                 .font(.system(size: 10, weight: .medium))
-            Text(effortLabel)
+            Text(effortLabel == "persistent" ? "∞" : effortLabel)
+                .accessibilityLabel(effortLabel)
                 .font(.system(size: 10.5, weight: .medium))
                 .lineLimit(1)
         }
@@ -1333,6 +1334,8 @@ struct PCodeNativeSessionPaneContent: View {
                 .floatingCard(isPresented: $effortPopoverShown) {
                     PCodeEffortPopover(
                         activeEffort: effortLabel,
+                        model: activeModel,
+                        reasoningDeadline: session.state.activeReasoningDeadline,
                         onSelect: { level in
                             effortPopoverShown = false
                             if level != effortLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -2869,6 +2872,9 @@ private struct PCodeSandboxPopover: View {
 /// Popover anchored to the composer toolbar's (or `/btw` side chat's) thinking effort pill.
 struct PCodeEffortPopover: View {
     let activeEffort: String
+    /// Only the main session can opt in to persistent reasoning, not a `/btw` target.
+    var model: String = ""
+    var reasoningDeadline: Date?
     /// The keys that step the effort, shown in the heading when it has them.
     var shortcut: String? = "⌘⌥P / ⌘⌥N"
     let onSelect: (String) -> Void
@@ -2877,13 +2883,18 @@ struct PCodeEffortPopover: View {
     @Namespace private var highlightNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let options: [(id: String, title: String, subtitle: String)] = [
+    private static let standardOptions: [(id: String, title: String, subtitle: String)] = [
         ("default", "Default", "Model's provider default"),
         ("low", "Low", "Fastest, minimal thinking"),
         ("medium", "Medium", "Balanced speed and depth"),
         ("high", "High", "Deeper reasoning"),
         ("xhigh", "XHigh", "Maximum reasoning effort"),
     ]
+
+    var options: [(id: String, title: String, subtitle: String)] {
+        guard PCodeSessionSeed.supportsPersistentEffort(model: model) else { return Self.standardOptions }
+        return Self.standardOptions + [("persistent", "∞ Persistent", "Extended reasoning for this session only")]
+    }
 
     private var normalizedActive: String {
         activeEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2892,9 +2903,14 @@ struct PCodeEffortPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             PCodeCardHeader(icon: "brain", title: "Thinking Effort", shortcut: shortcut)
+            if let reasoningDeadline {
+                Text("Reasoning deadline: \(reasoningDeadline.formatted(date: .abbreviated, time: .shortened))")
+                    .cardFont(.detail)
+                    .foregroundStyle(.secondary)
+            }
             PCodeCardDivider()
             VStack(alignment: .leading, spacing: 1) {
-                ForEach(Array(Self.options.enumerated()), id: \.element.id) { index, option in
+                ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
                     Button {
                         onSelect(option.id)
                     } label: {
@@ -2927,10 +2943,10 @@ struct PCodeEffortPopover: View {
         .padding(PCodeFloatingCard.padding)
         .frame(width: 250)
         .cardMenuKeyboard(
-            count: Self.options.count,
+            count: options.count,
             focused: $focused,
-            start: Self.options.firstIndex { $0.id == normalizedActive },
-            onAccept: { onSelect(Self.options[$0].id) })
+            start: options.firstIndex { $0.id == normalizedActive },
+            onAccept: { onSelect(options[$0].id) })
     }
 }
 
@@ -3148,7 +3164,8 @@ struct PCodeClosedSessionComposerTray: View {
                             HStack(spacing: 3.5) {
                                 Image(systemName: "brain")
                                     .font(.system(size: 10, weight: .medium))
-                                Text(effortLabel)
+                                Text(effortLabel == "persistent" ? "∞" : effortLabel)
+                                    .accessibilityLabel(effortLabel)
                                     .font(.system(size: 10.5, weight: .medium))
                                     .lineLimit(1)
                             }
