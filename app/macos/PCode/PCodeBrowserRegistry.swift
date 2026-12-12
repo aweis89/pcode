@@ -54,6 +54,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     private var tabSubscriptions: [UUID: AnyCancellable] = [:]
     private var metadata: [UUID: Metadata] = [:]
     private var clock = 0
+    private var activations: [UUID: Int] = [:]
     private var refreshPending = false
     private var pendingSave: DispatchWorkItem?
     private var snapshot: [SavedTab] = []
@@ -112,7 +113,8 @@ final class PCodeBrowserRegistry: ObservableObject {
 
     private func markRecent(_ id: UUID) {
         clock += 1
-        metadata[id]?.recency = clock
+        // Selection can arrive before the deferred refresh discovers the new tab.
+        activations[id] = clock
     }
 
     /// Combine publishes before mutation. Wait for both sides of a transfer to settle
@@ -139,7 +141,11 @@ final class PCodeBrowserRegistry: ObservableObject {
                 guard !tab.isPlaceholder else { continue }
                 if metadata[tab.id] == nil {
                     clock += 1
-                    metadata[tab.id] = Metadata(projectPath: store.projectPath, recency: clock)
+                    let rank = store.activeTabID == tab.id ? clock : -clock
+                    metadata[tab.id] = Metadata(projectPath: store.projectPath, recency: rank)
+                }
+                if let rank = activations[tab.id] {
+                    metadata[tab.id]?.recency = rank
                 }
                 guard let info = metadata[tab.id] else { continue }
                 result.append(PCodeBrowserEntry(
@@ -150,6 +156,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         }
         collect(global, sessionID: nil, sessionName: nil)
         for session in sessions { collect(session.store, sessionID: session.id, sessionName: session.name()) }
+        activations.removeAll()
         tabSubscriptions = tabSubscriptions.filter { live.contains($0.key) }
         metadata = metadata.filter { live.contains($0.key) }
         result.sort { (metadata[$0.id]?.recency ?? 0) > (metadata[$1.id]?.recency ?? 0) }
