@@ -1834,16 +1834,17 @@ extension PCodeInspectorBrowserStore {
       }
 
       function setNativeValue(el, value) {
+        var view = el.ownerDocument.defaultView;
         var proto = el.tagName === 'TEXTAREA'
-          ? window.HTMLTextAreaElement.prototype
-          : window.HTMLInputElement.prototype;
+          ? view.HTMLTextAreaElement.prototype
+          : view.HTMLInputElement.prototype;
         var desc = Object.getOwnPropertyDescriptor(proto, 'value');
         if (desc && desc.set) {
           desc.set.call(el, value);
         } else {
           el.value = value;
         }
-        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
@@ -2070,7 +2071,274 @@ extension PCodeInspectorBrowserStore {
         return { username: username, password: password, otp: otp, otpBoxes: otpBoxes };
       }
 
+      function failure(error) { return { ok: false, error: error }; }
+      function success(message) { return { ok: true, message: message }; }
+      var staleRef = 'Unknown or stale ref. Run browser_snapshot again.';
+      var privateField = 'Refused to interact with a sensitive field. Call browser_request_human.';
+      var stalePoint = 'No matching screenshot or layout changed. Take another browser_screenshot.';
+
+      function protectedTarget(el) {
+        for (var node = el; node; node = node.parentElement || node.getRootNode().host) {
+          if (isSensitive(node) || node.type === 'file') return true;
+          if (node.tagName === 'LABEL' && node.control &&
+              (isSensitive(node.control) || node.control.type === 'file')) return true;
+        }
+        return false;
+      }
+
+      // Frame borders and CSS scaling affect both screenshot coordinates and the inspector overlay.
+      function frameBox(frame) {
+        var r = frame.getBoundingClientRect();
+        var sx = r.width / frame.offsetWidth, sy = r.height / frame.offsetHeight;
+        return { x: r.left + frame.clientLeft * sx, y: r.top + frame.clientTop * sy, sx: sx, sy: sy };
+      }
+      function viewportBox(el) {
+        var r = el.getBoundingClientRect();
+        var x = r.left, y = r.top, w = r.width, h = r.height;
+        for (var view = el.ownerDocument.defaultView; view !== window; view = view.parent) {
+          if (!view || !view.frameElement) return null;
+          var f = frameBox(view.frameElement);
+          x = f.x + x * f.sx; y = f.y + y * f.sy;
+          w *= f.sx; h *= f.sy;
+        }
+        return { left: x, top: y, width: w, height: h };
+      }
+
+      // Keep only geometry and weak identities, never copied text or values. A hit must match
+      // the captured node and box at every frame/shadow boundary, not just the window size.
+      var capture = null;
+      function rememberLayout() {
+        var boxes = new WeakMap();
+        function visit(root) {
+          for (var el of root.querySelectorAll('*')) {
+            var r = el.getBoundingClientRect(), view = el.ownerDocument.defaultView;
+            if (r.width && r.height && r.bottom > 0 && r.right > 0 &&
+                r.left < view.innerWidth && r.top < view.innerHeight && isVisible(el)) {
+              boxes.set(el, r);
+              if (el.tagName === 'IFRAME' && el.contentDocument) visit(el.contentDocument);
+            }
+            if (el.shadowRoot) visit(el.shadowRoot);
+          }
+        }
+        visit(document);
+        capture = { boxes: boxes, width: innerWidth, height: innerHeight, x: scrollX, y: scrollY };
+      }
+      function clickAt(x, y) {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight)
+          return failure('Expected viewport CSS pixel coordinates.');
+        if (!capture || capture.width !== innerWidth || capture.height !== innerHeight ||
+            capture.x !== scrollX || capture.y !== scrollY) return failure(stalePoint);
+        var root = document;
+        while (root) {
+          var el = root.elementFromPoint(x, y);
+          if (!el || el === root.host) return failure(stalePoint);
+          var before = capture.boxes.get(el), now = el.getBoundingClientRect();
+          if (!before || before.left !== now.left || before.top !== now.top ||
+              before.width !== now.width || before.height !== now.height) return failure(stalePoint);
+          if (protectedTarget(el)) return failure(privateField);
+          if (el.tagName === 'IFRAME') {
+            if (!el.contentDocument) return failure('Cannot click inside a cross-origin frame.');
+            var f = frameBox(el);
+            x = (x - f.x) / f.sx; y = (y - f.y) / f.sy;
+            root = el.contentDocument;
+          } else if (el.shadowRoot) {
+            root = el.shadowRoot;
+          } else {
+            capture = null;
+            return activate(el, { clientX: x, clientY: y });
+          }
+        }
+        return failure(stalePoint);
+      }
+
+      var annotations = null;
+      function annotate(enabled) {
+        if (annotations) annotations.remove();
+        annotations = null;
+        if (enabled) {
+          annotations = document.createElement('div');
+          annotations.setAttribute('aria-hidden', 'true');
+          annotations.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;overflow:hidden!important';
+          var layer = annotations.attachShadow({ mode: 'closed' });
+          for (var ref of refs.keys()) {
+            var el = resolveRef(ref);
+            if (!el || !isVisible(el)) continue;
+            var r = viewportBox(el);
+            if (!r || r.left + r.width <= 0 || r.top + r.height <= 0 || r.left >= innerWidth || r.top >= innerHeight) continue;
+            var label = document.createElement('span');
+            label.textContent = ref;
+            label.style.cssText = 'position:absolute;background:#5025af;color:white;border:1px solid white;padding:1px 3px;font:bold 12px monospace;pointer-events:none';
+            label.style.left = Math.max(0, r.left) + 'px';
+            label.style.top = Math.max(0, r.top - 15) + 'px';
+            layer.appendChild(label);
+          }
+          document.documentElement.appendChild(annotations);
+        }
+        return success(enabled ? 'Added ref labels.' : 'Removed ref labels.');
+      }
+
+      function center(el) {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        var r = el.getBoundingClientRect();
+        return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      }
+      function mouse(el, type, point, buttons) {
+        var view = el.ownerDocument.defaultView;
+        var enter = type.endsWith('enter');
+        var EventClass = type.startsWith('pointer') ? view.PointerEvent : view.MouseEvent;
+        return el.dispatchEvent(new EventClass(type, {
+          ...point, view: view, bubbles: !enter, cancelable: !enter, composed: !enter,
+          pointerType: 'mouse', pointerId: 1, isPrimary: true, buttons: buttons || 0,
+          detail: /^(mousedown|mouseup|click)$/.test(type) ? 1 : 0
+        }));
+      }
+      function hover(el, point) {
+        for (var type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove']) {
+          mouse(el, type, point);
+        }
+      }
+      function activate(el, point) {
+        if (el.closest(':disabled,[inert]')) return failure('Control is disabled.');
+        point = point || center(el);
+        hover(el, point);
+        var down = mouse(el, 'pointerdown', point, 1);
+        if (down && mouse(el, 'mousedown', point, 1)) {
+          var focus = el.closest('input,textarea,select,button,a[href],[tabindex],[contenteditable]');
+          if (focus) focus.focus({ preventScroll: true });
+        }
+        mouse(el, 'pointerup', point);
+        if (down) mouse(el, 'mouseup', point);
+        if (!el.isConnected) return failure(staleRef);
+        // A single MouseEvent performs native activation (including checkbox toggling).
+        mouse(el, 'click', point);
+        return success('Clicked element.');
+      }
+
+      function drag(el, target) {
+        if (!target || !isVisible(target)) return failure(staleRef);
+        if (protectedTarget(target)) return failure(privateField);
+        var view = el.ownerDocument.defaultView;
+        if (target.ownerDocument !== el.ownerDocument) return failure('Cannot drag across documents.');
+        var data = new view.DataTransfer();
+        function send(node, type, point) {
+          return node.dispatchEvent(new view.DragEvent(type, {
+            ...point, dataTransfer: data, bubbles: true, composed: true, cancelable: true
+          }));
+        }
+        var start = center(el);
+        if (!send(el, 'dragstart', start)) return failure('Drag cancelled.');
+        var end = center(target);
+        send(target, 'dragenter', end);
+        send(target, 'dragover', end);
+        send(target, 'drop', end);
+        send(el, 'dragend', end);
+        return success('Dispatched drag and drop.');
+      }
+
+      function press(el, key) {
+        if (typeof key !== 'string' || !key) return failure('Expected a key.');
+        center(el);
+        el.focus();
+        if (protectedTarget(el)) return failure(privateField);
+        var view = el.ownerDocument.defaultView;
+        if (key === 'Space') key = ' ';
+        var code = key === ' ' ? 'Space' : /^[a-z]$/i.test(key) ? 'Key' + key.toUpperCase() : key;
+        function send(type) {
+          return el.dispatchEvent(new view.KeyboardEvent(type, {
+            key: key, code: code, bubbles: true, cancelable: true, composed: true
+          }));
+        }
+        if (send('keydown') && el.isConnected && !protectedTarget(el)) {
+          if ((key === 'Enter' && el.matches('button,a[href],input[type=submit],input[type=button]')) ||
+              (key === ' ' && el.matches('button,input[type=checkbox],input[type=radio]'))) el.click();
+          else if (key === 'Enter' && el.tagName === 'INPUT' && el.form) el.form.requestSubmit();
+        }
+        send('keyup');
+        return success('Dispatched key events.');
+      }
+
+      function enterText(el, text) {
+        center(el);
+        el.focus();
+        if (!el.isConnected || !isVisible(el)) return failure(staleRef);
+        if (protectedTarget(el)) return failure(privateField);
+        if (el.matches(':disabled') || el.readOnly) return failure('Control is not editable.');
+        if (el.isContentEditable) {
+          el.textContent = text;
+          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        } else {
+          setNativeValue(el, text);
+        }
+        return success('Updated text.');
+      }
+
+      function updateField(el, action, value, validateOnly) {
+        if (!el || !isVisible(el)) return failure(staleRef);
+        if (protectedTarget(el)) return failure(privateField);
+        if (el.matches(':disabled') || el.readOnly) return failure('Control is not editable.');
+        if (action === 'fill_form') {
+          action = el.tagName === 'SELECT' ? 'select' : el.matches('input[type=checkbox],input[type=radio]') ? 'check' : 'type';
+        }
+        if (action === 'check') {
+          if (!el.matches('input[type=checkbox],input[type=radio]') || typeof value !== 'boolean')
+            return failure('Expected a checkbox or radio and boolean checked state.');
+          if (!value && el.type === 'radio' && el.checked) return failure('Select another radio instead.');
+          if (!validateOnly && el.checked !== value) {
+            var result = activate(el);
+            if (!result.ok) return result;
+            if (el.checked !== value) return failure('Checked state did not change.');
+          }
+        } else if (action === 'select') {
+          if (el.tagName !== 'SELECT' || typeof value !== 'string') return failure('Expected a select and option value.');
+          var option = Array.from(el.options).find(o => o.value === value && !o.matches(':disabled'));
+          if (!option) return failure('No matching enabled option.');
+          if (!validateOnly) {
+            center(el);
+            el.selectedIndex = option.index;
+            el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        } else {
+          if (typeof value !== 'string' || !(el.isContentEditable || el.tagName === 'TEXTAREA' ||
+              (el.tagName === 'INPUT' && /^(text|search|tel|url|email|number|date|datetime-local|month|week|time)$/.test(el.type))))
+            return failure('Expected a text field and string value.');
+          if (!validateOnly) return enterText(el, value);
+        }
+        return success('Updated control.');
+      }
+
+      function interact(action, params) {
+        try {
+          if (action === 'annotate') return annotate(params.enabled === true);
+          if (action === 'click_at') return clickAt(params.x, params.y);
+          if (action === 'fill_form') {
+            if (!Array.isArray(params.fields) || !params.fields.length) return failure('Expected form fields.');
+            // Preflight every field before making edits; recheck after each page event handler.
+            for (var validateOnly of [true, false]) {
+              for (var field of params.fields) {
+                var result = updateField(resolveRef(field.ref), action, field.value, validateOnly);
+                if (!result.ok) return result;
+              }
+            }
+            return success('Filled ' + params.fields.length + ' fields.');
+          }
+          var el = resolveRef(params.ref);
+          if (!el || !isVisible(el)) return failure(staleRef);
+          if (action === 'scroll_to') { center(el); return success('Scrolled to element.'); }
+          if (protectedTarget(el)) return failure(privateField);
+          if (action === 'hover') { hover(el, center(el)); return success('Dispatched hover events.'); }
+          if (action === 'drag') return drag(el, resolveRef(params.target));
+          if (action === 'press') return press(el, params.key);
+          if (action === 'check') return updateField(el, action, params.checked, false);
+          if (action === 'select') return updateField(el, action, params.value, false);
+          return failure('Unsupported browser action.');
+        } catch (_) {
+          return failure('Could not perform browser action. Refresh the snapshot and retry.');
+        }
+      }
+
       window.__pcodeBrowser = {
+        interact: interact,
         // `opaque` marks a document whose own origin is opaque: its fields still count for the
         // auth-wall check, but it is never a fill target.
         describeLoginForm: function() {
@@ -2185,6 +2453,7 @@ extension PCodeInspectorBrowserStore {
         },
         setSensitiveMask: function(mask) {
           if (mask) {
+            if (isTopFrame) rememberLayout();
             var targets = collectMaskTargets(document);
             for (var i = 0; i < targets.length; i++) {
               var el = targets[i];
@@ -2290,7 +2559,8 @@ extension PCodeInspectorBrowserStore {
           } catch (_) {
             el.scrollIntoView({ block: 'center', inline: 'center' });
           }
-          var r = el.getBoundingClientRect();
+          var r = viewportBox(el);
+          if (!r) return { ok: false };
           return {
             ok: true,
             x: r.left,
@@ -2305,10 +2575,8 @@ extension PCodeInspectorBrowserStore {
         click: function(ref) {
           var el = resolveRef(ref);
           if (!el) return { ok: false, error: 'Unknown ref ' + ref + '. Run browser_snapshot first.' };
-          el.scrollIntoView({ block: 'center', inline: 'center' });
-          el.focus();
-          el.click();
-          return { ok: true, message: 'Clicked ' + ref + ' (' + el.tagName.toLowerCase() + ').' };
+          if (!isVisible(el)) return failure(staleRef);
+          return activate(el);
         },
         type: function(ref, text, submit) {
           var el = resolveRef(ref);
@@ -2323,14 +2591,8 @@ extension PCodeInspectorBrowserStore {
               error: 'Refused to type into a password or sensitive field (' + ref + '). Call browser_request_human so the user can fill it safely.'
             };
           }
-          el.scrollIntoView({ block: 'center', inline: 'center' });
-          el.focus();
-          if (el.isContentEditable) {
-            el.textContent = String(text);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-          } else {
-            setNativeValue(el, String(text));
-          }
+          var result = enterText(el, String(text));
+          if (!result.ok) return result;
           if (submit) {
             el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
             el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
@@ -2360,7 +2622,7 @@ extension PCodeInspectorBrowserStore {
         }
       };
       if (!isTopFrame) {
-        ['snapshot', 'peek', 'click', 'type', 'scroll'].forEach(function(name) { delete window.__pcodeBrowser[name]; });
+        ['snapshot', 'peek', 'click', 'type', 'scroll', 'interact'].forEach(function(name) { delete window.__pcodeBrowser[name]; });
         // Register this document with Swift. The handler exists only in this content world, so a
         // page can't post to it; Swift takes the frame and its origin from WebKit, not from here.
         // Only http(s) documents: about:blank and srcdoc children inherit their parent's origin,
