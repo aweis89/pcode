@@ -14,6 +14,35 @@ import Foundation
 /// Which commands are the session's and which the composer's is the command catalog's
 /// call (`PCodeCommandCatalog.handling(for:)`); this runs the composer's.
 enum PCodeHostRequests {
+    static func mcpConfirm(args: [Any], session: PCodeComposerSession, reply: @escaping (String) -> Void) {
+        session.resolveApproval(.cancel)
+        guard let values = args as? [String], values.count == 2,
+              values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            reply("cancel")
+            return
+        }
+        // Show controls and directional overrides as escapes, not invisible formatting.
+        func visible(_ text: String, multiline: Bool) -> String {
+            var result = ""
+            for scalar in text.unicodeScalars {
+                if multiline && scalar == "\n" {
+                    result.append("\n")
+                } else if scalar.properties.isBidiControl || scalar.properties.generalCategory == .control
+                            || CharacterSet.newlines.contains(scalar) {
+                    result += "\\u{\(String(scalar.value, radix: 16))}"
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+            return result
+        }
+        session.pendingApproval = PCodePendingApproval(
+            mcpServer: visible(values[0], multiline: false), title: "MCP request",
+            message: visible(values[1], multiline: true), detail: "",
+            allowLabel: "Accept", denyLabel: "Decline"
+        ) { reply($0.rawValue) }
+    }
+
     static func handle(
         id: Int, method: String, args: [Any], kwargs: [String: Any],
         session: PCodeComposerSession, client: PCodeHostRPCClient
@@ -55,24 +84,23 @@ enum PCodeHostRequests {
             readSecret(title: title, prompt: prompt, detail: detail, session: session) { secret in
                 client.reply(id: id, result: secret)
             }
+        case "mcp_confirm":
+            mcpConfirm(args: args, session: session) { client.reply(id: id, result: $0) }
         case "confirm":
             let title = (args.first as? String) ?? "Confirm action?"
             let message = (args.count > 1 ? args[1] as? String : nil) ?? ""
             let detail = (args.count > 2 ? args[2] as? String : nil) ?? ""
             let allowLabel = (args.count > 3 ? args[3] as? String : nil) ?? "Allow"
             let denyLabel = (args.count > 4 ? args[4] as? String : nil) ?? "Deny"
-            if let existing = session.pendingApproval {
-                session.pendingApproval = nil
-                existing.resolve(false)
-            }
+            session.resolveApproval(.cancel)
             session.pendingApproval = PCodePendingApproval(
                 title: title,
                 message: message,
                 detail: detail,
                 allowLabel: allowLabel,
                 denyLabel: denyLabel
-            ) { approved in
-                client.reply(id: id, result: approved)
+            ) { choice in
+                client.reply(id: id, result: choice == .accept)
             }
         case "browse_jobs":
             // Replied at once: the host's command queue must not wait on the sheet.

@@ -110,16 +110,18 @@ enum PCodeSandboxGrantScope: String, CaseIterable, Identifiable {
     }
 }
 
-/// One pending yes/no approval request from the session host (for example,
-/// running a command once outside the sandbox).
+/// MCP distinguishes an explicit decline from dismissal. Ordinary approvals deny both.
 struct PCodePendingApproval: Identifiable {
+    enum Choice: String { case accept, decline, cancel }
+
+    var mcpServer: String? = nil
     let id = UUID()
     let title: String
     let message: String
     let detail: String
     let allowLabel: String
     let denyLabel: String
-    let resolve: (Bool) -> Void
+    let resolve: (Choice) -> Void
 }
 
 /// One native-composer pane's connection to its session host, and everything the composer
@@ -540,10 +542,7 @@ final class PCodeComposerSession: ObservableObject {
         popoverRefocuses = false
         modelPicker?.cancel()
         modelPicker = nil
-        if let approval = pendingApproval {
-            pendingApproval = nil
-            approval.resolve(false)
-        }
+        resolveApproval(.cancel)
         closeBtw()
         client?.close()
         client = nil
@@ -617,6 +616,7 @@ final class PCodeComposerSession: ObservableObject {
     }
 
     private func relaunch() {
+        resolveApproval(.cancel)
         client?.close()
         client = nil
         if !state.sessionID.isEmpty {
@@ -869,6 +869,7 @@ final class PCodeComposerSession: ObservableObject {
         guard !stopped, let socketPath else { return }
         guard FileManager.default.fileExists(atPath: socketPath) else { return retryConnect() }
         // Never two connections: a leftover one would keep its host attached forever.
+        resolveApproval(.cancel)
         self.client?.close()
         let client = PCodeHostRPCClient()
         self.client = client
@@ -887,6 +888,7 @@ final class PCodeComposerSession: ObservableObject {
         client.onClosed = { [weak self, weak client] ending in
             guard let self, let client, self.client === client else { return }
             self.client = nil
+            self.resolveApproval(.cancel)
             switch ending {
             case .lost(let error): self.connectionLost(error)
             case .refused(let message):
@@ -923,7 +925,6 @@ final class PCodeComposerSession: ObservableObject {
         next.mcp?.clearTransientBusy()
         setState(next)
         pendingPromptAfterReset = nil
-        resolveApproval(false)
         if let successor {
             // `/restart`: the host handed the session to a successor; follow it.
             self.successor = nil
@@ -1486,7 +1487,7 @@ final class PCodeComposerSession: ObservableObject {
     func cancel() {
         let hadPendingReset = pendingPromptAfterReset != nil
         pendingPromptAfterReset = nil
-        resolveApproval(false)
+        resolveApproval(.cancel)
         if let client, connection == .attached {
             client.notify("cancel")
             return
@@ -1851,11 +1852,11 @@ final class PCodeComposerSession: ObservableObject {
         send(.command(command, marksSent: false))
     }
 
-    /// Resolve the active inline approval card and clear it.
-    func resolveApproval(_ approved: Bool) {
-        guard let approval = pendingApproval else { return }
+    /// A stale button must never answer a replacement request.
+    func resolveApproval(_ choice: PCodePendingApproval.Choice, id: UUID? = nil) {
+        guard let approval = pendingApproval, id == nil || id == approval.id else { return }
         pendingApproval = nil
-        approval.resolve(approved)
+        approval.resolve(choice)
     }
 
     /// Refresh coarse draft indicators only when their values actually change.
@@ -2051,6 +2052,10 @@ final class PCodeComposerSession: ObservableObject {
             togglePlan()
             return true
         case .escape:
+            if pendingApproval?.mcpServer != nil {
+                resolveApproval(.cancel)
+                return true
+            }
             if btwCompletion.isOpen {
                 btwCompletion.dismiss()
                 return true
