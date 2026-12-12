@@ -207,6 +207,18 @@ final class PCodeBrowserRegistry: ObservableObject {
         refresh()
     }
 
+    /// Stop observing before stores replace their live pages with teardown blanks.
+    func stop() {
+        flush()
+        subscriptions.removeAll()
+        tabSubscriptions.removeAll()
+        refreshPending = false
+        global = nil
+        sessions.removeAll()
+        entries.removeAll()
+        restored = false
+    }
+
     func flush() {
         guard global != nil, file != nil else { return }
         refresh()

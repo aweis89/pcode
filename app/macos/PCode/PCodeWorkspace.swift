@@ -1171,6 +1171,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let agentsStore: PCodeInspectorAgentsStore
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
+    @Published var browserPreviewID: UUID?
     let browserStore: PCodeInspectorBrowserStore
     /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
     var debugActivityTimer: Timer?
@@ -1436,7 +1437,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 PCodeInspectorAgentsStore(sequencer: activitySequencer),
                 PCodeInspectorCommandsStore(sequencer: activitySequencer),
                 PCodeConversationTreeStore(sessionID: sessionID),
-                PCodeInspectorBrowserStore(projectPath: browserProject)
+                PCodeInspectorBrowserStore(projectPath: browserProject, requiresTabConsent: true)
             )
         }
         self.inspectorState = inspectorBundle.0
@@ -1497,6 +1498,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     }
                     let background = ["new_tab", "switch_tab"].contains(action) && params["background"] as? Bool == true
                     if !background && ["open", "navigate", "request_human", "screenshot", "upload", "new_tab", "switch_tab"].contains(action) {
+                        self.browserPreviewID = nil
                         self.inspectorState.openBrowser()
                     }
                     let result = await self.browserStore.performRPCAction(action, params: params)
@@ -2183,6 +2185,13 @@ struct PCodeDirectoryCandidate: Identifiable, Hashable {
 final class PCodeWorkspace: ObservableObject {
     @Published private(set) var panes: [PCodeSessionPane] = [] {
         didSet {
+            MainActor.assumeIsolated {
+                for pane in oldValue where !panes.contains(where: { $0 === pane }) {
+                    pane.browserStore.retireTabs(to: globalBrowserStore)
+                    if browserFocusStore === pane.browserStore { browserFocusStore = nil }
+                }
+                browserRegistry.sync(workspace: self)
+            }
             syncDetachedHostStatuses()
             publishHistory()
         }
@@ -2217,6 +2226,9 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// When true, `globalBrowserStore` is hosted in its own detached macOS window.
     @Published var isGlobalBrowserPoppedOut = false
+    @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
+    @Published var browserFocusStore: PCodeInspectorBrowserStore?
+    @Published var showingBrowserSwitcher = false
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
@@ -2895,7 +2907,6 @@ final class PCodeWorkspace: ObservableObject {
             // Out of `panes` first: a terminal's close notification finds no pane.
             if let surface = pane.surface { PCode.retire(surface) }
             pane.composer?.onBrowserAction = nil
-            MainActor.assumeIsolated { pane.browserStore.teardown() }
             pane.composer?.stop()
             self.saveOpen()
         }
@@ -3123,7 +3134,7 @@ final class PCodeWorkspace: ObservableObject {
     func popOutGlobalBrowser() {
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
-        let store = globalBrowserStore
+        let store = displayedBrowserStore
         // Unmount from the main window before mounting in the pop-out window so `WKWebView`
         // never fights over two superviews.
         showingGlobalBrowser = false
@@ -4011,87 +4022,10 @@ final class PCodeWorkspace: ObservableObject {
         conductorPane = nil
     }
 
-    /// Moves a single tab from a session's Inspector Browser into the Global Browser without reloading.
-    @MainActor
-    func detachBrowserTab(_ tabID: UUID, from pane: PCodeSessionPane, popOut: Bool = false) {
-        let wasOnlyTab = pane.browserStore.tabs.count == 1
-        guard pane.browserStore.transferTab(tabID, to: globalBrowserStore, clearPauseState: true) != nil else {
-            return
-        }
-        if wasOnlyTab && pane.inspectorState.isOpen && pane.inspectorState.activeTab == .browser {
-            pane.inspectorState.close()
-        }
-        if popOut || isGlobalBrowserPoppedOut {
-            popOutGlobalBrowser()
-        } else {
-            openGlobalBrowser()
-        }
-    }
-
-    /// Moves all tabs from a session's Inspector Browser into the Global Browser without reloading.
-    @MainActor
-    func detachAllBrowserTabs(from pane: PCodeSessionPane, popOut: Bool = false) {
-        guard !pane.browserStore.transferAllTabs(to: globalBrowserStore, clearPauseState: true).isEmpty else {
-            return
-        }
-        if pane.inspectorState.isOpen && pane.inspectorState.activeTab == .browser {
-            pane.inspectorState.close()
-        }
-        if popOut || isGlobalBrowserPoppedOut {
-            popOutGlobalBrowser()
-        } else {
-            openGlobalBrowser()
-        }
-    }
-
-    /// Moves a single tab from the Global Browser into `pane`'s Inspector Browser without reloading.
-    @MainActor
-    func attachGlobalBrowserTab(_ tabID: UUID, toPaneID paneID: UUID) {
-        guard let pane = panes.first(where: { $0.id == paneID }) else { return }
-        attachGlobalBrowserTab(tabID, to: pane)
-    }
-
-    @MainActor
-    func attachGlobalBrowserTab(_ tabID: UUID, to pane: PCodeSessionPane) {
-        let wasOnlyTab = globalBrowserStore.tabs.count == 1
-        guard globalBrowserStore.transferTab(tabID, to: pane.browserStore, clearPauseState: true) != nil else {
-            return
-        }
-        finishAttachToSession(pane, globalEmptied: wasOnlyTab)
-    }
-
-    /// Moves all tabs from the Global Browser into `pane`'s Inspector Browser without reloading.
-    @MainActor
-    func attachAllGlobalBrowserTabs(toPaneID paneID: UUID) {
-        guard let pane = panes.first(where: { $0.id == paneID }) else { return }
-        attachAllGlobalBrowserTabs(to: pane)
-    }
-
-    @MainActor
-    func attachAllGlobalBrowserTabs(to pane: PCodeSessionPane) {
-        guard !globalBrowserStore.transferAllTabs(to: pane.browserStore, clearPauseState: true).isEmpty else {
-            return
-        }
-        finishAttachToSession(pane, globalEmptied: true)
-    }
-
-    @MainActor
-    private func finishAttachToSession(_ pane: PCodeSessionPane, globalEmptied: Bool) {
-        if globalEmptied, let controller = globalBrowserWindowController {
-            globalBrowserWindowController = nil
-            controller.closeProgrammatically()
-            isGlobalBrowserPoppedOut = false
-        }
-        showingGlobalBrowser = false
-        dismissDockedConductorIfNeeded()
-        select(pane)
-        pane.inspectorState.openBrowser()
-        window?.makeKeyAndOrderFront(nil)
-    }
-
     @MainActor
     func openBrowser(for pane: PCodeSessionPane) {
         dismissDockedConductorIfNeeded()
+        pane.browserPreviewID = nil
         select(pane)
         pane.inspectorState.openBrowser()
     }
@@ -8300,7 +8234,6 @@ final class PCodeWorkspace: ObservableObject {
         panes[index] = fresh
         if let surface = pane.surface { PCode.retire(surface) }
         pane.composer?.onBrowserAction = nil
-        MainActor.assumeIsolated { pane.browserStore.teardown() }
         pane.composer?.stop()
         schedulePresize()
         if wasSelected {
@@ -8368,7 +8301,6 @@ final class PCodeWorkspace: ObservableObject {
         if let shell = pane.shell { PCode.retire(shell) }
         if let surface = pane.surface { PCode.retire(surface) }
         pane.composer?.onBrowserAction = nil
-        MainActor.assumeIsolated { pane.browserStore.teardown() }
         pane.composer?.stop()
         if shouldStopHost, Self.stopHost(hostID: hostID, sessionID: sessionID).isEmpty,
            let launchHostID = pane.launchHostID {
@@ -8773,6 +8705,7 @@ final class PCodeWorkspace: ObservableObject {
     /// The sessions are marked as restarting, for the relaunched app to
     /// wait for their hosts (`PCodeSessionInfo.awaitRestarted`).
     func beginRestart() {
+        MainActor.assumeIsolated { browserRegistry.flush() }
         saveOpen()
         saveSelected()
         let defaults = UserDefaults.standard
@@ -8982,6 +8915,11 @@ struct PCodeWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             PCodeWindowTitleBar(workspace: workspace)
+                .sheet(isPresented: $workspace.showingBrowserSwitcher) {
+                    PCodeBrowserSwitcher(workspace: workspace, registry: workspace.browserRegistry, pane: nil) {
+                        workspace.showingBrowserSwitcher = false
+                    }
+                }
                 .zIndex(10)
             ZStack(alignment: .top) {
                 GeometryReader { geometry in
@@ -9162,6 +9100,8 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("3", modifiers: [.command, .option])
                 Button("") { workspace.selectInspectorTab(.browser) }
                     .keyboardShortcut("4", modifiers: [.command, .option])
+                Button("") { workspace.showingBrowserSwitcher = true }
+                    .keyboardShortcut("g", modifiers: [.command, .control])
                 Button("") { workspace.toggleGlobalBrowser() }
                     .keyboardShortcut("g", modifiers: [.command, .option])
                 Button("") { workspace.toggleConductor() }
@@ -9277,7 +9217,7 @@ struct PCodeWorkspaceView: View {
                         } else if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
                             PCodeGlobalBrowserView(
                                 workspace: workspace,
-                                store: workspace.globalBrowserStore
+                                store: workspace.displayedBrowserStore
                             )
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .pcodeInsetPanel(
@@ -9544,10 +9484,21 @@ private struct PCodeSidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            sidebarHeader
+            if workspace.isGlobalBrowserFullWidth && !workspace.sessionSearchActive {
+                Button { workspace.dismissGlobalBrowser() } label: {
+                    Label("Sessions", systemImage: "chevron.left").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain).padding(12)
+                PCodeBrowserSidebar(workspace: workspace, store: workspace.displayedBrowserStore)
+            } else {
+                sidebarHeader
+                if !workspace.sessionSearchActive {
+                    PCodeBrowserDestination(workspace: workspace, registry: workspace.browserRegistry)
+                }
+            }
             if workspace.sessionSearchActive {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
-            } else {
+            } else if !workspace.isGlobalBrowserFullWidth {
                 sessionList
                 if !workspace.archivedHistory.isEmpty {
                     PCodeArchivedSessionsFooter(count: workspace.archivedHistory.count) {
@@ -13145,7 +13096,7 @@ private struct PCodeWindowTitleBar: View {
                 let trailing = trailingClearance
                 if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
-                        store: workspace.globalBrowserStore,
+                        store: workspace.displayedBrowserStore,
                         leadingClearance: leading,
                         trailingClearance: trailing
                     )
@@ -13189,7 +13140,7 @@ private struct PCodeWindowTitleBar: View {
                         workspace.toggleBoard()
                     }
                 }
-                titleBarToggle("globe", active: globalBrowserShowing, help: "Global Browser (⌥⌘G)") {
+                titleBarToggle("rectangle.stack", active: globalBrowserShowing, help: "Browse all tabs (⌥⌘G)") {
                     workspace.toggleGlobalBrowser()
                 }
                 Rectangle()
@@ -13900,6 +13851,10 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         // First show: start the login shell now, beside building the window.
         if instance == nil { PCodeWorkspaceMode.warmLoginShellCache() }
         let controller = shared(ghostty)
+        MainActor.assumeIsolated {
+            controller.workspace.browserRegistry.sync(workspace: controller.workspace)
+            controller.workspace.browserRegistry.restore()
+        }
         if !controller.workspace.hasRestored {
             controller.workspace.restore()
         } else if controller.workspace.panes.isEmpty && !controller.workspace.showingDirectoryPicker {
@@ -14072,6 +14027,8 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
         workspace.peek.dismiss(restoreFocus: false)
         MainActor.assumeIsolated {
+            workspace.browserRegistry.stop()
+            workspace.browserFocusStore = nil
             for pane in workspace.panes {
                 pane.composer?.onBrowserAction = nil
                 pane.browserStore.teardown()

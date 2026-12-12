@@ -3,27 +3,26 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// One open session that a Global Browser tab (or all global tabs) can be attached to.
+/// One open session that a Browser tab (or all global tabs) can be attached to.
 struct PCodeBrowserSessionTarget: Identifiable, Equatable {
     let id: UUID
     let label: String
     let isSelected: Bool
 }
 
-/// Scope-specific chrome and transfer actions for `PCodeInspectorBrowserView`.
-enum PCodeBrowserScopeMode {
-    /// Browser docked inside a session's Inspector; tabs can be detached to Global or popped out.
-    case session(
-        onDetachTab: (UUID) -> Void,
-        onDetachAll: () -> Void,
-        onPopOutToWindow: () -> Void
-    )
-    /// Detached Global Browser (full-width or pop-out window); tabs can be attached to any open session.
-    case global(
-        sessions: [PCodeBrowserSessionTarget],
-        onAttachTab: (UUID, UUID) -> Void,
-        onAttachAll: (UUID) -> Void
-    )
+/// The pane describes where a tab is being viewed, not who may drive it.
+struct PCodeBrowserScopeMode {
+    let workspace: PCodeWorkspace
+    let pane: PCodeSessionPane?
+}
+
+struct PCodeBrowserSidebar: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        PCodeBrowserNavigator(workspace: workspace, registry: workspace.browserRegistry, selectedID: store.activeTabID)
+    }
 }
 
 /// Compact clickable globe icon shown on a session sidebar row when the session's browser
@@ -122,7 +121,7 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
     }
 }
 
-/// Full-width Global Browser shown inside the main workspace window, independent of any project
+/// Full-width Browser shown inside the main workspace window, independent of any project
 /// or session. Can pop out into its own macOS window or attach tabs directly into any open session.
 struct PCodeGlobalBrowserView: View {
     @EnvironmentObject var ghostty: Ghostty.App
@@ -141,18 +140,14 @@ struct PCodeGlobalBrowserView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        HStack(spacing: 0) {
+            if workspace.sidebarAutoHide && !workspace.sidebarRevealed {
+                PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
+                Divider()
+            }
             PCodeInspectorBrowserView(
                 store: store,
-                scopeMode: .global(
-                    sessions: workspace.browserSessionTargets(),
-                    onAttachTab: { tabID, paneID in
-                        workspace.attachGlobalBrowserTab(tabID, toPaneID: paneID)
-                    },
-                    onAttachAll: { paneID in
-                        workspace.attachAllGlobalBrowserTabs(toPaneID: paneID)
-                    }
-                )
+                scopeMode: PCodeBrowserScopeMode(workspace: workspace, pane: nil)
             ) {
                 HStack(spacing: 4) {
                     Button {
@@ -166,7 +161,7 @@ struct PCodeGlobalBrowserView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Pop out into separate window")
-                    .accessibilityLabel("Pop out Global Browser")
+                    .accessibilityLabel("Pop out Browser")
 
                     Button {
                         workspace.dismissGlobalBrowser()
@@ -178,10 +173,11 @@ struct PCodeGlobalBrowserView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Close Global Browser (Esc)")
-                    .accessibilityLabel("Close Global Browser")
+                    .help("Close Browser (Esc)")
+                    .accessibilityLabel("Close Browser")
                 }
             }
+            .id(store.storeID)
         }
         .background(ghostty.config.backgroundColor)
         .background(
@@ -193,7 +189,7 @@ struct PCodeGlobalBrowserView: View {
     }
 }
 
-/// Title bar content shown when viewing the Global Browser full-width in the main window.
+/// Title bar content shown when viewing the Browser full-width in the main window.
 struct PCodeGlobalBrowserTitleContent: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     let leadingClearance: CGFloat
@@ -203,7 +199,7 @@ struct PCodeGlobalBrowserTitleContent: View {
         let pageTitle = store.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pageTitle.isEmpty { return pageTitle }
         if let host = URL(string: store.currentURLString)?.host, !host.isEmpty { return host }
-        return "Global Browser"
+        return "Browser"
     }
 
     var body: some View {
@@ -223,41 +219,36 @@ struct PCodeGlobalBrowserTitleContent: View {
     }
 }
 
-/// Root SwiftUI view hosted inside the popped-out Global Browser `NSWindow`.
+/// Root SwiftUI view hosted inside the popped-out Browser `NSWindow`.
 private struct PCodeGlobalBrowserWindowView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
-    @ObservedObject var store: PCodeInspectorBrowserStore
+    @State private var switching = false
 
     private var colorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
     var body: some View {
-        PCodeInspectorBrowserView(
-            store: store,
-            scopeMode: .global(
-                sessions: workspace.browserSessionTargets(),
-                onAttachTab: { tabID, paneID in
-                    workspace.attachGlobalBrowserTab(tabID, toPaneID: paneID)
-                },
-                onAttachAll: { paneID in
-                    workspace.attachAllGlobalBrowserTabs(toPaneID: paneID)
+        let store = workspace.displayedBrowserStore
+        HStack(spacing: 0) {
+            PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
+            Divider()
+            PCodeInspectorBrowserView(
+                store: store, scopeMode: PCodeBrowserScopeMode(workspace: workspace, pane: nil)
+            ) {
+                Button { workspace.dockGlobalBrowser() } label: {
+                    Image(systemName: "dock.rectangle").frame(width: 22, height: 22)
                 }
-            )
-        ) {
-            Button {
-                workspace.dockGlobalBrowser()
-            } label: {
-                Image(systemName: "dock.rectangle")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help("Dock in main window")
+                .accessibilityLabel("Dock in main window")
             }
-            .buttonStyle(.plain)
-            .help("Dock in main window")
-            .accessibilityLabel("Dock in main window")
+            .id(store.storeID)
+        }
+        .background(Button("") { switching = true }.keyboardShortcut("g", modifiers: [.command, .control]).hidden())
+        .sheet(isPresented: $switching) {
+            PCodeBrowserSwitcher(workspace: workspace, registry: workspace.browserRegistry, pane: nil) { switching = false }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor)
@@ -269,7 +260,6 @@ private struct PCodeGlobalBrowserWindowView: View {
 /// Pcode or on another display without tying the browser to any project or session.
 @MainActor
 final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDelegate {
-    private let store: PCodeInspectorBrowserStore
     private let onClose: () -> Void
     private var titleSub: AnyCancellable?
     private var configSub: AnyCancellable?
@@ -281,7 +271,6 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
         ghostty: Ghostty.App,
         onClose: @escaping () -> Void
     ) {
-        self.store = store
         self.onClose = onClose
 
         let window = NSWindow(
@@ -294,12 +283,12 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
         window.backgroundColor = bg
         window.appearance = NSAppearance(named: bg.isLightColor ? .aqua : .darkAqua)
         window.tabbingMode = .disallowed
-        window.minSize = NSSize(width: 480, height: 360)
+        window.minSize = NSSize(width: 680, height: 360)
         window.isReleasedWhenClosed = false
         window.title = Self.windowTitle(for: store)
 
-        let rootView = PCodeGlobalBrowserWindowView(workspace: workspace, store: store)
-            .frame(minWidth: 480, minHeight: 360)
+        let rootView = PCodeGlobalBrowserWindowView(workspace: workspace)
+            .frame(minWidth: 680, minHeight: 360)
             .environmentObject(ghostty)
         let hosting = NSHostingController(rootView: rootView)
         hosting.sizingOptions = [.minSize]
@@ -318,11 +307,11 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
         super.init(window: window)
         window.delegate = self
 
-        titleSub = store.objectWillChange
+        titleSub = workspace.browserRegistry.$entries
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self, let window = self.window else { return }
-                let nextTitle = Self.windowTitle(for: self.store)
+            .sink { [weak self, weak workspace] _ in
+                guard let self, let workspace, let window = self.window else { return }
+                let nextTitle = Self.windowTitle(for: workspace.displayedBrowserStore)
                 if window.title != nextTitle {
                     window.title = nextTitle
                 }
@@ -379,17 +368,17 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
         if let host = URL(string: store.currentURLString)?.host, !host.isEmpty {
             return "\(host) — Browser"
         }
-        return "Global Browser"
+        return "Browser"
     }
 }
 
 // MARK: - App Menu Integration
 
-/// Installs `Global Browser` (`⌥⌘G`) in the `View` menu.
+/// Installs `Browser` (`⌥⌘G`) in the `View` menu.
 final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
     static let shared = PCodeGlobalBrowserMenu()
 
-    static let title = "Global Browser"
+    static let title = "Browser"
 
     func installInViewMenu(_ viewMenu: NSMenu) {
         guard !viewMenu.items.contains(where: { $0.action == #selector(toggleGlobalBrowser(_:)) }) else { return }
