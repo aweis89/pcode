@@ -1715,8 +1715,7 @@ extension PCodeInspectorBrowserStore {
       if (bridgeDocs.has(document)) return;
       bridgeDocs.add(document);
       var bridgeDocument = document;
-      // The bridge also runs in subframes, but there it only serves password-manager fill and
-      // screenshot masking. Agent actions (snapshot, click, type, scroll) stay main-frame only.
+      // Subframes track local taint and fills. Only the main frame exposes agent actions.
       var isTopFrame = window.top === window;
       // Random per-document id, visible only in this content world. Swift uses it to tell which
       // document answered and to refuse a fill once another document has replaced it.
@@ -1736,6 +1735,12 @@ extension PCodeInspectorBrowserStore {
       function isSensitive(el) {
         if (!el || el.nodeType !== 1) return false;
         if (tainted.has(el)) return true;
+        // The child, not the top window, received trusted edits and native fills.
+        if (el.ownerDocument !== bridgeDocument) {
+          try {
+            if (el.ownerDocument.defaultView.__pcodeBrowser.isSensitive(el)) return true;
+          } catch (_) { return true; }
+        }
         var tag = (el.tagName || '').toLowerCase();
         var isEditable = tag === 'input' || tag === 'textarea' || el.isContentEditable;
         if (!isEditable) return false;
@@ -1807,30 +1812,219 @@ extension PCodeInspectorBrowserStore {
         return r.width > 0 && r.height > 0;
       }
 
-      // `noText` skips the element's own text: for the inspector overlay, which must never show
-      // what's inside an editor.
+      function redact(value) {
+        var text = String(value || '');
+        // Scrub before clipping or quoting. A truncation boundary can bisect a password.
+        filledValues().forEach(function(v) { text = text.split(v).join('[REDACTED]'); });
+        return text;
+      }
+
       function labelFor(el, noText) {
-        var aria = el.getAttribute('aria-label');
-        if (aria) return aria.trim();
-        if (el.id) {
-          var lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-          if (lbl && lbl.innerText) return lbl.innerText.trim();
+        function caption(node) {
+          // An ancestor's innerText can include a tainted editor or a textarea's default.
+          if (!node || isSensitive(node) || node.isContentEditable || node.matches('input,textarea,select') ||
+              node.querySelector('textarea,[contenteditable]') || node.shadowRoot) return '';
+          return node.innerText || '';
         }
-        var placeholder = el.getAttribute('placeholder');
-        if (placeholder) return placeholder.trim();
-        var tag = (el.tagName || '').toLowerCase();
-        // Never read innerText/textContent from inputs, textareas, or sensitive/tainted elements.
-        if (noText || tag === 'input' || tag === 'textarea' || isSensitive(el)) {
-          return '';
+        var ids = (el.getAttribute('aria-labelledby') || '').trim();
+        var label = ids && ids.split(/\s+/).map(function(id) {
+          return caption(el.getRootNode().getElementById(id));
+        }).join(' ').trim();
+        label = label || el.getAttribute('aria-label') || caption(el.labels && el.labels[0]) ||
+          el.getAttribute('alt') || el.getAttribute('placeholder') || el.getAttribute('title');
+        if (!label && !noText && !isSensitive(el)) {
+          label = el.matches('input[type=submit],input[type=button],input[type=reset]') ? el.value : caption(el);
         }
-        var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-        return text.slice(0, 80);
+        return redact(label).replace(/\s+/g, ' ').trim().slice(0, 100);
+      }
+
+      // Identity belongs to a node, not its position. A stale ref must never target a replacement.
+      var nodeRefs = new WeakMap();
+      var nextRef = 1;
+      function refFor(el) {
+        var key = nodeRefs.get(el);
+        if (!key) {
+          key = '@e' + nextRef++;
+          nodeRefs.set(el, key);
+        }
+        refs.set(key, el);
+        return key;
       }
 
       function resolveRef(raw) {
         var key = String(raw || '').trim();
         if (!key.startsWith('@')) key = '@' + key;
-        return refs.get(key) || null;
+        var el = refs.get(key);
+        try {
+          // isConnected stays true in a detached frame's old document.
+          for (var node = el; node && node.isConnected;) {
+            var doc = node.ownerDocument;
+            if (doc === document) return el;
+            node = doc.defaultView && doc.defaultView.frameElement;
+            if (!node || node.contentDocument !== doc) break;
+          }
+        } catch (_) {}
+        refs.delete(key);
+        return null;
+      }
+
+      function inViewport(el) {
+        var r = el.getBoundingClientRect();
+        var view = el.ownerDocument.defaultView;
+        while (view) {
+          if (r.bottom <= 0 || r.right <= 0 || r.top >= view.innerHeight || r.left >= view.innerWidth) return false;
+          if (view === window) return true;
+          var frame = view.frameElement;
+          if (!frame) return false;
+          var box = frame.getBoundingClientRect();
+          var x = box.left + frame.clientLeft, y = box.top + frame.clientTop;
+          r = { top: y + r.top, bottom: y + r.bottom, left: x + r.left, right: x + r.right };
+          view = frame.ownerDocument.defaultView;
+        }
+        return false;
+      }
+
+      function disabled(el) {
+        return el.matches(':disabled') || !!el.closest('[inert],[aria-disabled=true]');
+      }
+
+      function describe(el) {
+        var tag = el.localName;
+        var role = el.getAttribute('role') || (tag === 'input' ? 'input:' + el.type :
+          el.matches('a[href]') ? 'link' : /^h[1-6]$/.test(tag) ? 'heading' : tag);
+        var line = '[' + redact(role).replace(/\s+/g, ' ').slice(0, 40) + '] ' + JSON.stringify(labelFor(el));
+        if (disabled(el)) line += ' disabled';
+        if (el.required) line += ' required';
+        if (el.readOnly) line += ' readonly';
+        if (el.matches(':focus')) line += ' focused';
+        ['checked', 'expanded', 'pressed', 'selected', 'current', 'invalid', 'required'].forEach(function(name) {
+          var state = el.getAttribute('aria-' + name);
+          if (state) line += ' ' + name + '=' + redact(state).replace(/\s+/g, ' ').slice(0, 24);
+        });
+        if (el.matches('input,textarea,select') || el.isContentEditable) {
+          if (isSensitive(el)) line += ' value=[REDACTED]';
+          else if (el.matches('input[type=checkbox],input[type=radio]')) line += el.checked ? ' checked' : ' unchecked';
+          else if (el.value && el.type !== 'file') line += ' value=' + JSON.stringify(redact(el.value).slice(0, 60));
+        }
+        if (el.ownerDocument !== document) line += ' (frame)';
+        if (el.getRootNode().host) line += ' (shadow)';
+        return line;
+      }
+
+      var semanticSelector = 'a[href],button,input:not([type=hidden]),textarea,select,summary,dialog,h1,h2,h3,h4,h5,h6,' +
+        '[tabindex]:not([tabindex="-1"]),[contenteditable]:not([contenteditable=false]),' +
+        '[role]:not([role=presentation]):not([role=none]):not([role=generic])';
+
+      // Walk the composed tree once, including assigned slots. Never mutate the page to hide
+      // editors, and never fall back to reading a cross-origin or uninstrumented document.
+      function readPage(scope, root) {
+        var controls = [], text = [], dialog = false;
+        var stack = [{ node: document.body, scoped: !root, dialog: false }];
+        while (stack.length) {
+          var item = stack.pop(), el = item.node;
+          if (!el) continue;
+          var inside = item.scoped || el === root;
+          var include = inside && (scope !== 'dialog' || item.dialog);
+          if (el.nodeType === 3) {
+            if (include && item.visible) text.push(el.data);
+            continue;
+          }
+          if (el.nodeType !== 1 || el.matches('script,style,noscript,template,[aria-hidden=true]')) continue;
+          var style = el.ownerDocument.defaultView.getComputedStyle(el);
+          if (style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden') continue;
+          var visible = style.visibility === 'visible' && (scope !== 'viewport' || inViewport(el));
+          var isDialog = el.matches('dialog[open],[role=dialog],[role=alertdialog]') && isVisible(el);
+          if (isDialog) {
+            dialog = true;
+            include = inside;
+          }
+          if (include && visible) {
+            if (el.localName === 'br' || !style.display.startsWith('inline')) text.push('\n');
+            if (el.matches(semanticSelector) && isVisible(el)) controls.push(el);
+          }
+          if (el.matches('input,textarea,select') || isSensitive(el)) continue;
+          var children = (el.shadowRoot || el).childNodes;
+          if (el.localName === 'slot' && el.assignedNodes) {
+            var assigned = el.assignedNodes({ flatten: true });
+            if (assigned.length) children = assigned;
+          } else if (el.matches('iframe,frame')) {
+            if (!isVisible(el)) continue;
+            try {
+              var child = el.contentDocument;
+              if (!child || !child.defaultView.__pcodeBrowser?.isSensitive) continue;
+              children = [child.body];
+            } catch (_) { continue; }
+          }
+          for (var i = children.length - 1; i >= 0; i--) {
+            stack.push({ node: children[i], scoped: inside, dialog: item.dialog || isDialog, visible: visible });
+          }
+        }
+        return { controls: controls, dialog: dialog,
+          text: redact(text.join('')).replace(/[^\S\n]+/g, ' ').replace(/ *\n\s*/g, '\n').trim() };
+      }
+
+      function containsText(haystack, needle) {
+        return haystack.toLowerCase().includes(String(needle).toLowerCase());
+      }
+
+      // Polls must not allocate refs or consume a changes_only baseline.
+      function probe(params = {}) {
+        var page = readPage('page', null);
+        var lines = page.controls.map(describe);
+        var content = lines.join('\n') + '\n' + page.text;
+        var matched = (!params.text || containsText(content, params.text)) &&
+          (!params.gone || !containsText(content, params.gone)) &&
+          (!params.url_contains || location.href.includes(params.url_contains)) &&
+          (typeof params.dialog !== 'boolean' || page.dialog === params.dialog);
+        if (params.ref) {
+          var el = resolveRef(params.ref);
+          var visible = !!el && page.controls.includes(el);
+          matched = matched && (params.state === 'hidden' ? !visible :
+            visible && (params.state !== 'enabled' || !disabled(el)));
+        }
+        return { ok: true, matched: matched, summary: 'dialog=' + page.dialog + '\n' +
+          lines.join('\n').slice(0, 2000) + '\n' + page.text.slice(0, 1000) };
+      }
+
+      // Keep a few independent baselines so a scoped find doesn't consume the page diff.
+      var baselines = new Map();
+      function snapshot(params = {}) {
+        for (var key of refs.keys()) resolveRef(key);
+        var root = params.ref ? resolveRef(params.ref) : null;
+        if (params.ref && !root) return { ok: false, error: 'Stale or unknown ref. Run browser_snapshot again.' };
+        var scope = params.scope || 'page', query = String(params.query || '').trim();
+        var page = readPage(scope, root);
+        var rows = new Map();
+        page.controls.forEach(function(el) {
+          var line = describe(el);
+          if (!query || containsText(line, query)) rows.set(refFor(el), line);
+        });
+        var text = page.text;
+        if (query) text = text.split('\n').filter(function(s) { return containsText(s, query); }).join('\n');
+        var id = JSON.stringify([scope, root && nodeRefs.get(root), query.toLowerCase()]);
+        var offset = Math.max(0, Math.floor(Number(params.offset) || 0));
+        var last = baselines.get(id);
+        var before = params.changes_only && last && (offset ? last.before : last.current);
+        var lines = [];
+        rows.forEach(function(line, ref) {
+          if (!before || before.rows.get(ref) !== line) lines.push(ref + ' ' + line);
+        });
+        if (before) before.rows.forEach(function(_, ref) {
+          if (!rows.has(ref)) lines.push(ref + ' [removed]');
+        });
+        if (!offset) {
+          baselines.set(id, { current: { rows: rows, text: text }, before: before });
+          if (baselines.size > 6) baselines.delete(baselines.keys().next().value);
+        }
+        if (before) {
+          // Never replay old text: a field can become sensitive between snapshots.
+          var oldLines = new Set(before.text.split('\n'));
+          text = text.split('\n').filter(function(s) { return !oldLines.has(s); }).join('\n');
+        }
+        var end = offset + 120, result = lines.slice(offset, end);
+        if (lines.length > end) result.push('[truncated: ' + lines.length + ' rows; next offset=' + end + ']');
+        if (text.length > 4000) text = text.slice(0, 4000) + '\n[truncated: narrow the scope or query]';
+        return { ok: true, url: location.href, title: redact(document.title), elements: result.join('\n'), text: text };
       }
 
       function setNativeValue(el, value) {
@@ -2217,61 +2411,11 @@ extension PCodeInspectorBrowserStore {
           }
           return { ok: true };
         },
-        snapshot: function() {
-          refs.clear();
-          var selector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [role="checkbox"], [role="tab"], [contenteditable="true"]';
-          var nodes = document.querySelectorAll(selector);
-          var lines = [];
-          var idx = 1;
-          var hiddenEditables = [];
-          for (var i = 0; i < nodes.length && idx <= 120; i++) {
-            var el = nodes[i];
-            if (!isVisible(el)) continue;
-            var ref = '@e' + idx++;
-            refs.set(ref, el);
-            var tag = el.tagName.toLowerCase();
-            var role = el.getAttribute('role') || (tag === 'input' ? 'input:' + (el.type || 'text') : tag);
-            var sensitive = isSensitive(el);
-            var lbl = labelFor(el);
-            var valPart = '';
-            if (tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable) {
-              if (sensitive) {
-                valPart = ' value=[REDACTED]';
-                if (el.isContentEditable) {
-                  hiddenEditables.push({ el: el, vis: el.style.visibility });
-                  el.style.visibility = 'hidden';
-                }
-              } else if (el.type === 'checkbox' || el.type === 'radio') {
-                valPart = el.checked ? ' checked' : ' unchecked';
-              } else if (tag !== 'div' && el.value) {
-                valPart = ' value=' + JSON.stringify(String(el.value).slice(0, 60));
-              }
-            }
-            lines.push(ref + ' [' + role + '] ' + (lbl ? JSON.stringify(lbl) : '""') + valPart);
-          }
-          var bodyText = '';
-          try {
-            bodyText = (document.body && document.body.innerText ? document.body.innerText : '')
-              .replace(/\n{3,}/g, '\n\n')
-              .trim();
-            // Redact before truncating so a value cut at the boundary can't leak a prefix.
-            filledValues().forEach(function(v) {
-              bodyText = bodyText.split(v).join('[REDACTED]');
-            });
-            bodyText = bodyText.slice(0, 4000);
-          } finally {
-            for (var k = 0; k < hiddenEditables.length; k++) {
-              hiddenEditables[k].el.style.visibility = hiddenEditables[k].vis;
-            }
-          }
-          return {
-            ok: true,
-            url: window.location.href,
-            title: document.title || '',
-            elements: lines.join('\n'),
-            text: bodyText
-          };
+        isSensitive: function(el) {
+          return el.ownerDocument !== bridgeDocument || isSensitive(el);
         },
+        snapshot: snapshot,
+        probe: probe,
         // For the inspector's overlay only: scrolls the target into view (as click/type would)
         // and reports its box and label. Never reads a field's value or an editor's text, and
         // leaves the page alone for a type that `type` would refuse.
@@ -2360,7 +2504,7 @@ extension PCodeInspectorBrowserStore {
         }
       };
       if (!isTopFrame) {
-        ['snapshot', 'peek', 'click', 'type', 'scroll'].forEach(function(name) { delete window.__pcodeBrowser[name]; });
+        ['snapshot', 'probe', 'peek', 'click', 'type', 'scroll'].forEach(function(name) { delete window.__pcodeBrowser[name]; });
         // Register this document with Swift. The handler exists only in this content world, so a
         // page can't post to it; Swift takes the frame and its origin from WebKit, not from here.
         // Only http(s) documents: about:blank and srcdoc children inherit their parent's origin,
