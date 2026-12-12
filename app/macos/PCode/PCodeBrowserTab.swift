@@ -1809,6 +1809,12 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         }
     }
 
+    nonisolated func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        MainActor.assumeIsolated {
+            if webView === self._webView { self.activity.redirect() }
+        }
+    }
+
     nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // Synchronously, before the new document's subframes can register (every registered
         // frame belonged to the old page), and before another navigation can commit (so the

@@ -32,17 +32,29 @@ While the agent is acting, the page shows an accent border, rings each clicked o
 
 ### Tools and site trust prompts
 
-With `/browser pane` on, the session gets twelve browser tools plus a dedicated `browser` sub-agent (sharing the same side-pane tabs so multi-step browsing stays out of your main context):
+With `/browser pane` on, the session and its dedicated `browser` sub-agent share the side-pane tabs. For example, ask it to open your app in a background tab, submit a test form, wait for a confirmation dialog and report any failed requests.
 
 | Tool | What it does |
 | --- | --- |
 | `browser_navigate` | Loads a URL and waits for it to finish |
-| `browser_snapshot` | Returns visible text and interactive elements labeled with `@e1`, `@e2`, ... refs |
+| `browser_snapshot`, `browser_find` | Read the page, dialog, viewport or subtree, including open shadow roots and accessible same-origin frames. Search, page through controls, or show only changes. Refs follow the same element within its document. |
+| `browser_wait_for` | Wait for text to appear or disappear, an element state, URL substring, dialog or new download completion. A click can include the wait and return updated controls. |
+| `browser_press`, `browser_select`, `browser_check`, `browser_fill_form` | Dispatch keys, choose an option, set a toggle or preflight and fill a batch of nonsensitive fields. |
+| `browser_hover`, `browser_drag`, `browser_scroll_to`, `browser_history` | Interact with controls or move back, forward or reload. Synthetic events may not work on sites that require physical input. |
 | `browser_click`, `browser_type`, `browser_scroll` | Clicks or types by `@eN` ref (refusing sensitive fields) and scrolls the page |
-| `browser_screenshot` | Captures a PNG of the visible viewport (with sensitive fields and cross-origin iframes masked) |
+| `browser_screenshot`, `browser_click_at` | Capture a masked screenshot with optional ref labels. Coordinate clicks use viewport CSS pixels and require a fresh screenshot. |
+| `browser_downloads`, `browser_upload` | Check tab download progress and outcomes. You choose the destination for saves and select upload files yourself in the native picker. Suggested paths never grant access. |
+| `browser_network`, `browser_timeline` | Inspect recent main-page fetch/XHR status and timing, validation hints and nearby actions. Correlation is approximate. No headers or response bodies are recorded. |
+| `browser_workflow` | Record and replay short, in-memory sequences of pane actions. Replay asks for approval and needs fresh values for typing and selection. |
 | `browser_console_logs` | Reads buffered console logs, JS errors, and failed `fetch`/XHR requests |
 | `browser_request_human` | Pauses the browser with a reason banner until you resume or cancel |
 | `browser_tabs`, `browser_new_tab`, `browser_switch_tab`, `browser_close_tab` | Manages tabs in the session's browser |
+
+A click reports what changed, not just that it fired. A timeout does **not** mean the action failed: check the page before submitting again. A snapshot shows up to 120 controls and 4,000 characters of text; narrow the query or use the next offset when truncated.
+
+For downloaded OAuth client JSON, use **Settings > Profiles > Environment & Secrets**. Choose Add Variable or replace a value, select **Import client secret from OAuth JSON…**, and review the variable name and visibility before saving. This imports only `client_secret` from an `installed` or `web` client into the masked field. It doesn't send the file to the model or remove the original download.
+
+To reuse a routine, ask the agent to start a named workflow, perform the steps and stop recording. Replay starts at the same URL and stops on missing or ambiguous targets. Record only reversible tasks: stopping does not undo earlier steps. Recordings last only for that tool instance, not across restarts or separate agents.
 
 Before the agent opens or acts on an untrusted host, Pcode shows a confirmation sheet: **Block** (default, also auto-blocks after 5 minutes), **Allow Once** (current tab until the host changes), or **Always Allow** (adds the host and its subdomains to **Trusted**). `localhost`, `127.0.0.1`, and `[::1]` are always allowed so local dev servers work without prompts, and your own manual browsing is never gated.
 

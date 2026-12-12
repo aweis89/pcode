@@ -28,6 +28,10 @@ struct PCodeBrowserDiagnostics {
         }
     }
 
+    mutating func redirect() {
+        record("navigation redirected", elapsed: 0)
+    }
+
     mutating func navigation(byAgent: Bool) {
         if !byAgent { actions.removeAll() }
         record(byAgent ? "navigation committed (agent)" : "navigation committed (user)", elapsed: 0)
@@ -54,7 +58,14 @@ struct PCodeBrowserDiagnostics {
                   let elapsed = data["ms"] as? Int, (0...3_600_000).contains(elapsed) else { return nil }
             let opaque = kind == "fetch" && status == 0 && data["opaque"] as? Bool == true
             let outcome = opaque ? "opaque" : String(status)
-            let summary = "\(kind) \(method) \(outcome) \(elapsed)ms"
+            var summary = "\(kind) \(method) \(outcome) \(elapsed)ms"
+            if let route = data["route"] as? String, !route.isEmpty, route.utf8.count <= 80 {
+                let safe: Set<Substring> = ["api", "v1", "v2", "v3", "graphql", "auth", "login", "users",
+                                            "settings", "profile", "search", "upload", "download", "*"]
+                let parts = route.split(separator: "/", omittingEmptySubsequences: false)
+                if parts.count <= 8, parts.allSatisfy(safe.contains) { summary += " /" + route }
+            }
+            if data["redirected"] as? Bool == true { summary += " (redirected)" }
             let hint: String?
             switch status {
             case 0: hint = opaque ? nil : "request aborted or failed"

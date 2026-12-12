@@ -38,6 +38,14 @@ extension PCodeInspectorBrowserStore {
             guard !Task.isCancelled, !tab.isClosed, !tab.isPausedOrWaiting, agentBlockedError(for: tab) == nil else {
                 return ["ok": false, "error": "Browser observation interrupted. Inspect the page before retrying."]
             }
+            // A human navigation can commit during a long wait independently of the
+            // action that started it. Recheck the committed page, not the provisional URL.
+            if let blocked = await checkCurrentPageTrust(tab) {
+                return ["ok": false, "blocked_host": blocked, "error": "Site access blocked."]
+            }
+            guard !tab.isPausedOrWaiting, !tab.isClosed, agentBlockedError(for: tab) == nil else {
+                return ["ok": false, "error": "Browser observation interrupted."]
+            }
             let sample = await probe(tab, conditions)
             var matched = sample["matched"] as? Bool == true
             if conditions["download"] as? Bool == true {

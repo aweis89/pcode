@@ -38,6 +38,20 @@ struct PCodeBrowserDiagnosticsTests {
     }
 
     @Test
+    func routeShapeCannotSmuggleArbitrarySegments() {
+        var log = PCodeBrowserDiagnostics()
+        log.redirect()
+        for route in ["api/users/*", "api/secret?token=xyz"] {
+            _ = log.receive(["kind": "fetch", "method": "GET", "ms": 8, "status": 200,
+                             "route": route, "redirected": true])
+        }
+        let text = log.read("timeline", params: [:])["message"] as? String ?? ""
+        #expect(text.contains("navigation redirected"))
+        #expect(text.contains("/api/users/* (redirected)"))
+        #expect(!text.contains("secret"))
+    }
+
+    @Test
     func bothBuffersEvictOldestEvents() {
         var log = PCodeBrowserDiagnostics()
         for i in 0...100 {

@@ -827,7 +827,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                     agentPageApproved[tab.id] = key
                 }
             }
-            guard checksAuthWall, (result["ok"] as? Bool) == true else {
+            // A failed wait doesn't undo the click: the page may be asking for sign-in
+            // instead of showing the requested result.
+            guard checksAuthWall, !tab.isClosed, !tab.isPausedOrWaiting, agentBlockedError(for: tab) == nil else {
                 return result
             }
             return await pauseForAuthWallIfNeeded(after: action, on: tab, result: result)
@@ -836,7 +838,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     /// Applies the trusted-sites rules to the page the tab shows now, before the agent reads or
     /// acts on it. Returns the blocked host, or nil to go ahead.
-    private func checkCurrentPageTrust(_ tab: PCodeBrowserTab) async -> String? {
+    func checkCurrentPageTrust(_ tab: PCodeBrowserTab) async -> String? {
         // The committed document's URL, captured when WebKit commits it: not `webView.url`,
         // which shows a provisional navigation's URL before anything of it is on screen, and
         // not `currentURLString`, which is synced a beat later (stale right after a load).
@@ -1705,8 +1707,18 @@ extension PCodeInspectorBrowserStore {
         var name = method.toUpperCase();
         return /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(name) ? name : 'OTHER';
       }
-      function completed(kind, method, status, start, opaque) {
-        diagnostic({kind: kind, method: method, status: status, opaque: !!opaque,
+      // A route shape, not an address: never send hosts, dynamic path segments or queries.
+      function route(input) {
+        try {
+          var url = new URL(input instanceof Request ? input.url : input, document.baseURI);
+          if (!/^https?:$/.test(url.protocol)) return '';
+          return url.pathname.split('/').slice(1, 9).map(s =>
+            /^(api|v1|v2|v3|graphql|auth|login|users|settings|profile|search|upload|download)$/.test(s) ? s : '*'
+          ).join('/');
+        } catch (_) { return ''; }
+      }
+      function completed(kind, method, status, start, opaque, path, redirected) {
+        diagnostic({kind: kind, method: method, status: status, opaque: !!opaque, route: path || '', redirected: !!redirected,
                     ms: Math.min(3600000, Math.max(0, Math.round(performance.now() - start)))});
       }
       if (typeof window.fetch === 'function') {
@@ -1714,15 +1726,15 @@ extension PCodeInspectorBrowserStore {
         window.fetch = function(input, init) {
           var start = performance.now();
           var result = origFetch.apply(this, arguments);
-          var method = 'OTHER';
+          var method = 'OTHER', path = route(input);
           try {
             method = methodName((init && init.method) || (input instanceof Request && input.method) || 'GET');
           } catch (_) {}
           return result.then(function(resp) {
-            completed('fetch', method, resp.status, start, resp.status === 0);
+            completed('fetch', method, resp.status, start, resp.status === 0, path, resp.redirected);
             return resp;
           }, function(err) {
-            completed('fetch', method, 0, start);
+            completed('fetch', method, 0, start, false, path);
             throw err;
           });
         };
@@ -1733,17 +1745,17 @@ extension PCodeInspectorBrowserStore {
         var origSend = XMLHttpRequest.prototype.send;
         XMLHttpRequest.prototype.open = function(method) {
           var result = origOpen.apply(this, arguments);
-          methods.set(this, methodName(method));
+          methods.set(this, {method:methodName(method), path:route(arguments[1])});
           return result;
         };
         XMLHttpRequest.prototype.send = function() {
-          var xhr = this, method = methods.get(xhr) || 'OTHER', start = performance.now();
-          function done() { completed('xhr', method, xhr.status, start); }
+          var xhr = this, meta = methods.get(xhr) || {method:'OTHER'}, start = performance.now();
+          function done() { completed('xhr', meta.method, xhr.status, start, false, meta.path); }
           xhr.addEventListener('loadend', done, {once: true});
           try { return origSend.apply(this, arguments); }
           catch (err) {
             xhr.removeEventListener('loadend', done);
-            completed('xhr', method, 0, start);
+            completed('xhr', meta.method, 0, start, false, meta.path);
             throw err;
           }
         };
