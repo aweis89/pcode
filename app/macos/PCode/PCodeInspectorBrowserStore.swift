@@ -1772,7 +1772,8 @@ extension PCodeInspectorBrowserStore {
       function onTrustedEdit(e) {
         if (!e.isTrusted) return;
         var target = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
-        if (target && target.nodeType === 1) {
+        // Native checkbox activation can fire trusted input/change even for a synthetic click.
+        if (target && target.nodeType === 1 && !target.__pcodeChecking) {
           tainted.add(target);
         }
       }
@@ -1833,7 +1834,7 @@ extension PCodeInspectorBrowserStore {
         return refs.get(key) || null;
       }
 
-      function setNativeValue(el, value) {
+      function setNativeValue(el, value, composed = false) {
         var view = el.ownerDocument.defaultView;
         var proto = el.tagName === 'TEXTAREA'
           ? view.HTMLTextAreaElement.prototype
@@ -1844,7 +1845,7 @@ extension PCodeInspectorBrowserStore {
         } else {
           el.value = value;
         }
-        el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('input', { bubbles: true, composed: composed }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
@@ -2107,9 +2108,19 @@ extension PCodeInspectorBrowserStore {
       // Keep only geometry and weak identities, never copied text or values. A hit must match
       // the captured node and box at every frame/shadow boundary, not just the window size.
       var capture = null;
+      function forgetLayout() {
+        if (capture) capture.observer.disconnect();
+        capture = null;
+      }
       function rememberLayout() {
+        forgetLayout();
         var boxes = new WeakMap();
+        // An unchanged box can become the top hit when a dialog disappears. Invalidate on
+        // DOM/stacking changes too, even when the newly exposed target didn't move at all.
+        var observer = new MutationObserver(forgetLayout);
         function visit(root) {
+          observer.observe(root, { subtree: true, childList: true, characterData: true,
+            attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'inert'] });
           for (var el of root.querySelectorAll('*')) {
             var r = el.getBoundingClientRect(), view = el.ownerDocument.defaultView;
             if (r.width && r.height && r.bottom > 0 && r.right > 0 &&
@@ -2121,11 +2132,12 @@ extension PCodeInspectorBrowserStore {
           }
         }
         visit(document);
-        capture = { boxes: boxes, width: innerWidth, height: innerHeight, x: scrollX, y: scrollY };
+        capture = { observer: observer, boxes: boxes, width: innerWidth, height: innerHeight, x: scrollX, y: scrollY };
       }
       function clickAt(x, y) {
         if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight)
           return failure('Expected viewport CSS pixel coordinates.');
+        if (capture && capture.observer.takeRecords().length) forgetLayout();
         if (!capture || capture.width !== innerWidth || capture.height !== innerHeight ||
             capture.x !== scrollX || capture.y !== scrollY) return failure(stalePoint);
         var root = document;
@@ -2144,7 +2156,7 @@ extension PCodeInspectorBrowserStore {
           } else if (el.shadowRoot) {
             root = el.shadowRoot;
           } else {
-            capture = null;
+            forgetLayout();
             return activate(el, { clientX: x, clientY: y });
           }
         }
@@ -2153,7 +2165,10 @@ extension PCodeInspectorBrowserStore {
 
       var annotations = null;
       function annotate(enabled) {
-        if (annotations) annotations.remove();
+        if (annotations) {
+          annotations.remove();
+          if (capture) capture.observer.takeRecords(); // Ignore our own overlay removal.
+        }
         annotations = null;
         if (enabled) {
           annotations = document.createElement('div');
@@ -2210,7 +2225,10 @@ extension PCodeInspectorBrowserStore {
         if (down) mouse(el, 'mouseup', point);
         if (!el.isConnected) return failure(staleRef);
         // A single MouseEvent performs native activation (including checkbox toggling).
-        mouse(el, 'click', point);
+        var toggle = el.matches('input[type=checkbox],input[type=radio]');
+        if (toggle) el.__pcodeChecking = true;
+        try { mouse(el, 'click', point); }
+        finally { if (toggle) delete el.__pcodeChecking; }
         return success('Clicked element.');
       }
 
@@ -2235,6 +2253,17 @@ extension PCodeInspectorBrowserStore {
         return success('Dispatched drag and drop.');
       }
 
+      function implicitSubmit(form) {
+        var controls = Array.from(form.elements);
+        var submit = controls.find(node => node.type === 'submit' || node.type === 'image');
+        if (submit) {
+          if (!submit.matches(':disabled')) submit.click();
+        } else if (controls.filter(node => node.tagName === 'INPUT' &&
+            /^(text|search|tel|url|email|password|date|month|week|time|datetime-local|number)$/.test(node.type)).length <= 1) {
+          form.requestSubmit();
+        }
+      }
+
       function press(el, key) {
         if (typeof key !== 'string' || !key) return failure('Expected a key.');
         center(el);
@@ -2249,9 +2278,10 @@ extension PCodeInspectorBrowserStore {
           }));
         }
         if (send('keydown') && el.isConnected && !protectedTarget(el)) {
-          if ((key === 'Enter' && el.matches('button,a[href],input[type=submit],input[type=button]')) ||
-              (key === ' ' && el.matches('button,input[type=checkbox],input[type=radio]'))) el.click();
-          else if (key === 'Enter' && el.tagName === 'INPUT' && el.form) el.form.requestSubmit();
+          if (key === ' ' && el.matches('input[type=checkbox],input[type=radio]')) activate(el);
+          else if ((key === 'Enter' && el.matches('button,a[href],input[type=submit],input[type=button]')) ||
+                   (key === ' ' && el.matches('button'))) el.click();
+          else if (key === 'Enter' && el.tagName === 'INPUT' && el.form) implicitSubmit(el.form);
         }
         send('keyup');
         return success('Dispatched key events.');
@@ -2267,7 +2297,7 @@ extension PCodeInspectorBrowserStore {
           el.textContent = text;
           el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
         } else {
-          setNativeValue(el, text);
+          setNativeValue(el, text, true);
         }
         return success('Updated text.');
       }
@@ -2453,7 +2483,6 @@ extension PCodeInspectorBrowserStore {
         },
         setSensitiveMask: function(mask) {
           if (mask) {
-            if (isTopFrame) rememberLayout();
             var targets = collectMaskTargets(document);
             for (var i = 0; i < targets.length; i++) {
               var el = targets[i];
@@ -2474,6 +2503,7 @@ extension PCodeInspectorBrowserStore {
               el.style.setProperty('-webkit-text-fill-color', 'transparent', 'important');
               el.style.setProperty('text-shadow', 'none', 'important');
             }
+            if (isTopFrame) rememberLayout();
           } else {
             for (var j = 0; j < savedMasks.length; j++) {
               var item = savedMasks[j];
@@ -2483,6 +2513,7 @@ extension PCodeInspectorBrowserStore {
               item.el.style.setProperty('text-shadow', item.shadow[0], item.shadow[1]);
             }
             savedMasks = [];
+            if (capture) capture.observer.takeRecords(); // Ignore our own mask restoration.
           }
           return { ok: true };
         },

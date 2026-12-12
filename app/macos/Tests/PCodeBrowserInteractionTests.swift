@@ -66,6 +66,25 @@ struct PCodeBrowserInteractionTests {
         #expect(await matches(store, "document.querySelector('button[data-drop]') !== null"))
     }
 
+    @Test func enterRespectsDisabledDefaultSubmitter() async throws {
+        let store = try await fixture("""
+        <form onsubmit="event.preventDefault(); this.dataset.sent = 1">
+        <input><button disabled>Submit</button></form>
+        """)
+        #expect(await run(store, "press", ["ref": "e1", "key": "Enter"]))
+        #expect(await matches(store, "!document.querySelector('form').dataset.sent"))
+    }
+
+    @Test func removingAnOverlayInvalidatesEvenAnUnmovedHit() async throws {
+        let store = try await fixture("""
+        <style>button {position:absolute;inset:0;width:100px;height:50px}</style>
+        <button>Behind</button><button id="front">Front</button>
+        """)
+        #expect(await matches(store, "window.__pcodeBrowser.setSensitiveMask(true).ok && window.__pcodeBrowser.setSensitiveMask(false).ok"))
+        #expect(await matches(store, "(document.querySelector('#front').remove(), true)"))
+        #expect(await !run(store, "click_at", ["x": 20, "y": 20]))
+    }
+
     @Test func coordinateClickNeedsCurrentScreenshotAndRejectsPasswordLabels() async throws {
         let store = try await fixture("""
         <button style="position:absolute;left:0;top:0;width:100px;height:40px" onclick="this.dataset.x = event.clientX">OK</button>
