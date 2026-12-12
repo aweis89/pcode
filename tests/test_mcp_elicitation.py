@@ -35,7 +35,7 @@ def test_only_supported_forms_reach_the_user():
                 form(properties={"a": {"type": "boolean"}, "b": {"type": "boolean"}}),
             ]:
                 result = await handler(params.message, None, params, None)
-                assert result.action in ("decline", "cancel") and result.content is None
+                assert result.action == "cancel" and result.content is None
             assert (await handler("\x1b[2J", None, form(), None)).action == "cancel"
             ask.assert_not_called()
             checkbox = form(
@@ -49,6 +49,27 @@ def test_only_supported_forms_reach_the_user():
                 if isinstance(value, Exception):
                     ask.side_effect = value
                 assert (await handler(checkbox.message, None, checkbox, None)).action == "cancel"
+
+    asyncio.run(run())
+
+
+def test_timeout_cannot_accept_a_late_reply(monkeypatch):
+    monkeypatch.setattr("pcode.mcp_elicitation.PROMPT_TIMEOUT", 0.01)
+
+    async def ask(server, message):
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            return "accept"
+
+    async def run():
+        handler = Confirmation("sample", ask)
+        async with handler.calling() as outcomes:
+            result = await handler("Read?", None, form(), None)
+            assert result.action == "cancel" and result.content is None
+        assert outcomes == ["prompt timed out"]
+        async with handler.calling() as fresh:
+            assert not fresh
 
     asyncio.run(run())
 
@@ -150,7 +171,7 @@ def test_host_requires_attached_interactive_client():
     view = HostView(host)
 
     async def run():
-        assert await view.mcp_confirm("sample", "Read?") == "cancel"
+        assert await view.mcp_confirm("sample", "Read?") == "unavailable"
         request.assert_not_called()
         client.headless = False
         assert await view.mcp_confirm("sample", "Read?") == "decline"
@@ -158,8 +179,8 @@ def test_host_requires_attached_interactive_client():
         request.return_value = True
         assert await view.mcp_confirm("sample", "Read?") == "cancel"
         request.side_effect = ConnectionError()
-        assert await view.mcp_confirm("sample", "Read?") == "cancel"
+        assert await view.mcp_confirm("sample", "Read?") == "disconnected"
         host.latest_client = lambda: None
-        assert await view.mcp_confirm("sample", "Read?") == "cancel"
+        assert await view.mcp_confirm("sample", "Read?") == "unavailable"
 
     asyncio.run(run())

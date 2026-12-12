@@ -391,7 +391,7 @@ def test_mcp_confirmation_over_socket_cancels_on_disconnect(tmp_path, host_dir):
             pending = asyncio.create_task(host.view.mcp_confirm("sample", "Read B2?"))
             await until(lambda: host.entry.waiting_for_user)
             terminal.close()
-            assert await asyncio.wait_for(pending, 5) == "cancel"
+            assert await asyncio.wait_for(pending, 5) == "disconnected"
             assert not host.entry.waiting_for_user
         finally:
             await stop_host(host)

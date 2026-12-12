@@ -824,7 +824,7 @@ class HostView:
 
         client = self._host.latest_client()
         if remote_profile.active() is not None or client is None or client.headless:
-            return "cancel"
+            return "unavailable"
         token = secrets.token_hex(16)
         with self._host.awaiting_user():
             try:
@@ -835,9 +835,11 @@ class HostView:
                     async with asyncio.timeout(1):
                         await client.peer.request("mcp_dismiss", token)
                 raise
-            except ConnectionError, RemoteError:
-                # Don't re-prompt a different terminal on disconnect or an old client.
-                return "cancel"
+            except ConnectionError:
+                # Never re-prompt a different client.
+                return "disconnected"
+            except RemoteError:
+                return "unsupported"
         return answer if answer in ("accept", "decline") else "cancel"
 
     async def confirm(

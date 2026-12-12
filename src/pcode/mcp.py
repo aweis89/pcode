@@ -618,21 +618,38 @@ def _named_toolset() -> type:
             from pydantic_ai.exceptions import ModelRetry
 
             auth = getattr(mcp_transport(self.wrapped), "auth", None)
+            outcomes = None
             try:
                 async with (
                     self.confirmation.calling() if self.confirmation else contextlib.nullcontext()
-                ):
-                    return await super().call_tool(name, tool_args, ctx, tool)
+                ) as outcomes:
+                    result = await super().call_tool(name, tool_args, ctx, tool)
             except ModelRetry as error:
-                # A server that lists tools without sign-in can demand it on the
-                # first call. When that sign-in fails the session closes, and the
-                # model is told only "Connection closed", which it retries as a
-                # hiccup. Fail the turn with the sign-in error instead. Network
-                # errors during the flow stay retries.
-                failure = getattr(auth, "failure", None)
-                if failure is None or find_cause(failure, _from_packages(OAUTH_PACKAGES)) is None:
-                    raise
-                raise failure from error
+                if outcomes:
+                    # An isError response after elicitation isn't permission to retry.
+                    result = {"error": error.message}
+                else:
+                    # Surface a failed sign-in rather than retrying a closed session.
+                    failure = getattr(auth, "failure", None)
+                    if (
+                        failure is None
+                        or find_cause(failure, _from_packages(OAUTH_PACKAGES)) is None
+                    ):
+                        raise
+                    raise failure from error
+            else:
+                if not outcomes:
+                    return result
+                if all(answer == "explicitly accepted" for answer in outcomes) and not (
+                    isinstance(result, dict) and "error" in result
+                ):
+                    return result
+            # Some servers describe every cancellation as a user decline.
+            return {
+                "pcode_confirmation": outcomes,
+                "instruction": "Do not retry this action.",
+                "server_result": result,
+            }
 
     return NamedServer
 

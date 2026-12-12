@@ -7,6 +7,9 @@ from contextlib import asynccontextmanager
 from fastmcp.client.elicitation import ElicitResult
 from mcp_types import ElicitRequestFormParams
 
+# Leave time for dismissal and the server's response within the 300s read timeout.
+PROMPT_TIMEOUT = 120
+
 
 def _confirmation(schema: dict) -> tuple[str, dict] | None:
     """An empty form, or one checkbox whose exact affirmative answer we display."""
@@ -56,6 +59,7 @@ class Confirmation:
         self.ask = ask
         self.call_lock = asyncio.Lock()
         self.pending: set[asyncio.Task] = set()
+        self.outcomes: list[str] = []
 
     @asynccontextmanager
     async def calling(self):
@@ -63,8 +67,11 @@ class Confirmation:
         # this client so one call can never inherit another's pending prompt.
         async with self.call_lock:
             try:
-                yield
+                self.outcomes = []
+                yield self.outcomes
             finally:
+                if self.pending:
+                    self.outcomes.append("call ended with a prompt pending")
                 for task in self.pending:
                     task.cancel()
                 self.pending.clear()
@@ -73,35 +80,62 @@ class Confirmation:
         # FastMCP treats a bare value (even None) as acceptance. Always return an
         # explicit result, and inspect the original schema, not the inferred type.
         cancel = ElicitResult(action="cancel")
-        if (
-            not self.call_lock.locked()
-            or not isinstance(params, ElicitRequestFormParams)
-            or not message.strip()
-        ):
+        if not self.call_lock.locked():
             return cancel
-        form = _confirmation(params.requested_schema)
-        if form is None:
-            return ElicitResult(action="decline")
+        outcomes = self.outcomes
+        form = (
+            _confirmation(params.requested_schema)
+            if isinstance(params, ElicitRequestFormParams)
+            else None
+        )
+        if form is None or not message.strip():
+            outcomes.append("unsupported request; not shown")
+            return cancel
         details, content = form
         prompt = "\n".join(filter(None, [message, details]))
         if len(prompt) > 8192 or any(not c.isprintable() and c != "\n" for c in prompt):
+            outcomes.append("unsafe or oversized prompt; not shown")
             return cancel
         task = asyncio.create_task(self.ask(self.server, prompt))
         self.pending.add(task)
         try:
-            action = await task
-            if task not in self.pending:  # Late answer after the call ended.
-                return cancel
+            async with asyncio.timeout(PROMPT_TIMEOUT) as deadline:
+                action = await task
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError
+            if deadline.expired():  # Even if the UI swallowed cancellation.
+                action = "timeout"
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
+                if task in self.pending:
+                    outcomes.append("request cancelled while awaiting a reply")
                 raise
-            return cancel
+            action = "cancel"
+        except TimeoutError:
+            action = "timeout"
+        except ConnectionError:
+            action = "disconnected"
         except Exception:
-            return cancel
+            action = "failed"
         finally:
+            current = task in self.pending
             self.pending.discard(task)
+        if not current:  # Late answer after the call ended.
+            return cancel
         if action == "accept":
+            outcomes.append("explicitly accepted")
             return ElicitResult(action="accept", content=content)
         if action == "decline":
+            outcomes.append("explicitly declined")
             return ElicitResult(action="decline")
+        reasons = {
+            "timeout": "prompt timed out",
+            "disconnected": "client disconnected",
+            "unavailable": "no interactive client available",
+            "unsupported": "client could not handle the prompt",
+            "cancel": "prompt dismissed or dropped",
+        }
+        outcomes.append(
+            reasons.get(action, "no valid reply") if isinstance(action, str) else "no valid reply"
+        )
         return cancel

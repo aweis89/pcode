@@ -371,16 +371,22 @@ for line in sys.stdin:
                 marker.write("started")
             time.sleep(60)
         value = request["params"]["arguments"]["value"]
-        if value == "request-confirmation":
+        is_error = value == "server-error"
+        if value in ("request-confirmation", "unsupported", "server-error"):
             assert "form" in capabilities["elicitation"]
             params = {"message": "Read sample A1?", "mode": "form",
                       "requestedSchema": {"type": "object", "properties": {}}}
+            if value == "unsupported":
+                params["requestedSchema"]["properties"] = {"text": {"type": "string"}}
             print(json.dumps({"jsonrpc": "2.0", "id": "check", "method": "elicitation/create",
                               "params": params}), flush=True)
             response = json.loads(next(sys.stdin))
             assert response["id"] == "check"
             value = json.dumps(response["result"], sort_keys=True)
-        result = {"content": [{"type": "text", "text": value}]}
+            if is_error:
+                assert response["result"] == {"action": "cancel"}
+                value = "The user declined the confirmation request."
+        result = {"content": [{"type": "text", "text": value}], "isError": is_error}
     else:
         result = {}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
@@ -444,7 +450,14 @@ async def assert_closed_with_session(runtime, log):
 
 @pytest.mark.parametrize(
     ("route", "action"),
-    [("direct", "accept"), ("proxy", "decline"), ("proxy", "cancel"), ("native", "decline")],
+    [
+        ("direct", "accept"),
+        ("proxy", "decline"),
+        ("proxy", "cancel"),
+        ("native", "decline"),
+        ("direct", "unsupported"),
+        ("direct", "server-error"),
+    ],
 )
 def test_mcp_elicitation(stdio_server, tmp_path, route, action):
     servers = configured_servers()
@@ -457,6 +470,8 @@ def test_mcp_elicitation(stdio_server, tmp_path, route, action):
 
     async def confirm(server, message):
         prompts.append((server, message))
+        if action == "server-error":
+            raise ConnectionError
         return action
 
     async def model(messages, info):
@@ -477,7 +492,9 @@ def test_mcp_elicitation(stdio_server, tmp_path, route, action):
             replies.append(part.content)
             yield "done"
             return
-        args = {"value": "request-confirmation"}
+        args = {
+            "value": action if action in ("unsupported", "server-error") else "request-confirmation"
+        }
         if route == "proxy":
             args = {"server": "local", "tool": "echo", "arguments": args}
         yield {
@@ -503,8 +520,25 @@ def test_mcp_elicitation(stdio_server, tmp_path, route, action):
                     pass
         finally:
             await runtime.mcp.aclose()
-        assert prompts == [("local", "Read sample A1?")]
-        assert replies == [{"action": action, **({"content": {}} if action == "accept" else {})}]
+        assert prompts == ([] if action == "unsupported" else [("local", "Read sample A1?")])
+        (reply,) = replies
+        if action == "accept":
+            assert reply == {"action": "accept", "content": {}}
+            return
+        reason = {
+            "unsupported": "unsupported request; not shown",
+            "server-error": "client disconnected",
+            "decline": "explicitly declined",
+            "cancel": "prompt dismissed or dropped",
+        }
+        assert reply["pcode_confirmation"] == [reason[action]]
+        assert reply["instruction"] == "Do not retry this action."
+        if action == "server-error":
+            assert "user declined" in reply["server_result"]["error"]
+        else:
+            assert reply["server_result"] == {
+                "action": "decline" if action == "decline" else "cancel"
+            }
 
     asyncio.run(run())
 
