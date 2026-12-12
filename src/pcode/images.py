@@ -119,6 +119,9 @@ def image_support(model: str | Model) -> bool | None:
         provider, _, name = strip_profile(model).partition(":")
     else:
         provider, name = model.system, model.model_name
+    # Codex's account catalog may not list Astra's input modalities yet.
+    if provider == "openai-codex" and name == "gpt-6.3-astra":
+        return True
     # Claude Code serves only Claude models, which all take images, so an alias
     # the catalog has no row for (`claude:opus`) still counts. Antigravity
     # serves Gemini and Claude models, all of which do too; no catalog lists
