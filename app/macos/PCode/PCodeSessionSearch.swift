@@ -332,6 +332,13 @@ final class PCodeSessionSearchModel: ObservableObject {
         enum Target {
             case session(PCodeSessionSearchRow)
             case tab(UUID)
+
+            var id: String {
+                switch self {
+                case .session(let row): return row.id
+                case .tab(let id): return "tab:\(id)"
+                }
+            }
         }
 
         var targets: [Target] {
@@ -480,12 +487,15 @@ struct PCodeSessionSearchPanel: View {
                     .padding(.horizontal, 8)
                     .padding(.bottom, 12)
                 }
+                // A live tab can stop matching or move while navigating the list.
+                .onChange(of: all.map(\.id)) { previous, current in
+                    let index = search.selection
+                    guard index > 0, previous.indices.contains(index) else { return }
+                    search.selection = current.firstIndex(of: previous[index]) ?? min(index, max(0, current.count - 1))
+                }
                 .onChange(of: search.selection) { selection in
                     guard all.indices.contains(selection) else { return }
-                    switch all[selection] {
-                    case .session(let row): proxy.scrollTo(row.id)
-                    case .tab(let id): proxy.scrollTo(id)
-                    }
+                    proxy.scrollTo(all[selection].id)
                 }
             }
         }
@@ -590,7 +600,7 @@ struct PCodeSessionSearchPanel: View {
         }
         .buttonStyle(.plain)
         .help(tab.url)
-        .id(tab.id)
+        .id(PCodeSessionSearchModel.Rows.Target.tab(tab.id).id)
     }
 
     private static func openTab(_ id: UUID, workspace: PCodeWorkspace) {
