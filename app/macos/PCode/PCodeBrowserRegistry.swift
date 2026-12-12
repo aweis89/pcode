@@ -1,0 +1,220 @@
+import Combine
+import Foundation
+
+struct PCodeBrowserEntry: Identifiable {
+    let id: UUID
+    let tab: PCodeBrowserTab
+    let store: PCodeInspectorBrowserStore
+    let title: String
+    let url: String
+    let profileName: String
+    let projectPath: String?
+    let sessionID: UUID?
+    let sessionName: String?
+    let pinned: Bool
+
+    func matches(_ query: String) -> Bool {
+        let fields = [title, url, profileName, projectPath ?? "", sessionName ?? ""]
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
+            fields.contains { $0.localizedCaseInsensitiveContains(String(term)) }
+        }
+    }
+}
+
+/// A tab's store determines who can drive it, not which project it belongs to.
+/// Only live object references link tabs to sessions; those links never reach disk.
+@MainActor
+final class PCodeBrowserRegistry: ObservableObject {
+    @Published private(set) var entries: [PCodeBrowserEntry] = []
+
+    private struct Metadata {
+        var projectPath: String?
+        var pinned = false
+        var recency: Int
+    }
+
+    private struct SavedTab: Codable, Equatable {
+        let profileID: UUID
+        let url: String?
+        let projectPath: String?
+        let pinned: Bool
+    }
+
+    private nonisolated static var defaultFile: URL? {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
+        return PCodeBrowserHistory.defaultDirectory.deletingLastPathComponent()
+            .appendingPathComponent("browser-tabs.json")
+    }
+
+    private let file: URL?
+    private var restored = false
+    private var global: PCodeInspectorBrowserStore?
+    private var sessions: [(id: UUID, name: () -> String, store: PCodeInspectorBrowserStore)] = []
+    private var subscriptions: [AnyCancellable] = []
+    private var tabSubscriptions: [UUID: AnyCancellable] = [:]
+    private var metadata: [UUID: Metadata] = [:]
+    private var clock = 0
+    private var refreshPending = false
+    private var pendingSave: DispatchWorkItem?
+    private var snapshot: [SavedTab] = []
+
+    init(file: URL? = PCodeBrowserRegistry.defaultFile) {
+        self.file = file
+    }
+
+    func sync(workspace: PCodeWorkspace) {
+        sync(global: workspace.globalBrowserStore, sessions: workspace.panes.map { pane in
+            (pane.id, { [weak workspace, weak pane] in
+                guard let workspace, let pane else { return "" }
+                return workspace.displayTitle(for: pane)
+            }, pane.browserStore)
+        })
+        for pane in workspace.panes {
+            pane.$title.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
+        }
+    }
+
+    func sync(
+        global: PCodeInspectorBrowserStore,
+        sessions: [(id: UUID, name: () -> String, store: PCodeInspectorBrowserStore)]
+    ) {
+        self.global = global
+        self.sessions = sessions
+        subscriptions.removeAll()
+        for store in [global] + sessions.map(\.store) {
+            store.$tabs.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
+            store.$activeTabID.dropFirst().sink { [weak self] id in
+                self?.markRecent(id)
+                self?.scheduleRefresh()
+            }.store(in: &subscriptions)
+        }
+        global.settings.$settings.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
+        refresh()
+    }
+
+    func togglePin(_ id: UUID) {
+        if refreshPending { refresh() }
+        metadata[id]?.pinned.toggle()
+        refresh()
+    }
+
+    func assign(_ id: UUID, projectPath: String?) {
+        if refreshPending { refresh() }
+        metadata[id]?.projectPath = projectPath
+        refresh()
+    }
+
+    func touch(_ id: UUID) {
+        if refreshPending { refresh() }
+        markRecent(id)
+        refresh()
+    }
+
+    private func markRecent(_ id: UUID) {
+        clock += 1
+        metadata[id]?.recency = clock
+    }
+
+    /// Combine publishes before mutation. Wait for both sides of a transfer to settle
+    /// before dropping metadata for closed tabs, including the last tab in a store.
+    private func scheduleRefresh() {
+        guard !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.refreshPending else { return }
+            self.refresh()
+        }
+    }
+
+    private func refresh() {
+        guard let global else { return }
+        refreshPending = false
+        var live = Set<UUID>()
+        var result: [PCodeBrowserEntry] = []
+        func collect(_ store: PCodeInspectorBrowserStore, sessionID: UUID?, sessionName: String?) {
+            for tab in store.tabs where !tab.isClosed && live.insert(tab.id).inserted {
+                if tabSubscriptions[tab.id] == nil {
+                    tabSubscriptions[tab.id] = tab.objectWillChange.sink { [weak self] in self?.scheduleRefresh() }
+                }
+                guard !tab.isPlaceholder else { continue }
+                if metadata[tab.id] == nil {
+                    clock += 1
+                    metadata[tab.id] = Metadata(projectPath: store.projectPath, recency: clock)
+                }
+                guard let info = metadata[tab.id] else { continue }
+                result.append(PCodeBrowserEntry(
+                    id: tab.id, tab: tab, store: store, title: tab.displayTitle, url: tab.currentURLString,
+                    profileName: store.profile(for: tab).name, projectPath: info.projectPath,
+                    sessionID: sessionID, sessionName: sessionName, pinned: info.pinned))
+            }
+        }
+        collect(global, sessionID: nil, sessionName: nil)
+        for session in sessions { collect(session.store, sessionID: session.id, sessionName: session.name()) }
+        tabSubscriptions = tabSubscriptions.filter { live.contains($0.key) }
+        metadata = metadata.filter { live.contains($0.key) }
+        result.sort { (metadata[$0.id]?.recency ?? 0) > (metadata[$1.id]?.recency ?? 0) }
+        // Tab publishers also fire for console output and other unrelated state.
+        if !entries.elementsEqual(result, by: { old, new in
+            old.tab === new.tab && old.store === new.store && old.title == new.title && old.url == new.url
+                && old.profileName == new.profileName && old.projectPath == new.projectPath
+                && old.sessionID == new.sessionID && old.sessionName == new.sessionName && old.pinned == new.pinned
+        }) {
+            entries = result
+        }
+        guard file != nil else { return }
+        let saved = result.map {
+            SavedTab(profileID: $0.tab.historyProfileID, url: Self.safeURL($0.url),
+                     projectPath: $0.projectPath, pinned: $0.pinned)
+        }
+        guard saved != snapshot else { return }
+        snapshot = saved
+        pendingSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.save() }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+
+    /// Never persist the editable address field or page title: either can contain
+    /// secrets even after the navigation URL itself has been scrubbed.
+    private static func safeURL(_ string: String) -> String? {
+        guard let url = URL(string: string), let host = url.host, !host.isEmpty else { return nil }
+        return PCodeBrowserHistory.key(for: url)
+    }
+
+    func restore() {
+        guard !restored, let global, let file else { return }
+        restored = true
+        guard let data = try? Data(contentsOf: file),
+              let saved = try? JSONDecoder().decode([SavedTab].self, from: data) else { return }
+        let placeholder = global.isPristineBlank && global.activeTab.isPlaceholder ? global.activeTab : nil
+        for record in saved.reversed() where global.settings.profile(id: record.profileID) != nil {
+            let tab = global.newTab(profileID: record.profileID)
+            clock += 1
+            metadata[tab.id] = Metadata(projectPath: record.projectPath, pinned: record.pinned, recency: clock)
+            if let string = record.url.flatMap(Self.safeURL), let url = URL(string: string) {
+                tab.currentURLString = string
+                tab.open(url)
+            }
+        }
+        if let placeholder, global.tabs.count > 1 { global.closeTab(placeholder.id) }
+        refresh()
+    }
+
+    func flush() {
+        guard global != nil, file != nil else { return }
+        refresh()
+        pendingSave?.cancel()
+        save()
+    }
+
+    private func save() {
+        pendingSave = nil
+        guard let file else { return }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
+        } catch {
+            NSLog("Could not save browser tabs: %@", error.localizedDescription)
+        }
+    }
+}
