@@ -372,16 +372,31 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         .accessibilityLabel("Attach to Session")
     }
 
+    private var handoffTitle: String {
+        switch tab.handoff?.kind {
+        case .login: return "Sign in · Agent paused"
+        case .approval: return "Review before approving · Agent paused"
+        case .manual: return "Waiting for you · Agent paused"
+        case nil: return "You have control"
+        }
+    }
+
     private var humanHandoffBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "hand.raised.fill")
-                .font(.system(size: 12))
+        VStack(alignment: .leading, spacing: 6) {
+            Label(handoffTitle, systemImage: "hand.raised.fill")
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.orange)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(tab.humanHandoffReason ?? "Agent paused. Interact with the page, then click Resume Agent.")
+                Text(tab.humanHandoffReason ?? "Interact with the page, then click Resume Agent.")
                     .font(.system(size: 11.5))
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if tab.handoff?.highlighted == true {
+                    Text("Target marked briefly in orange.").font(.caption).foregroundStyle(.secondary)
+                }
+                if let next = tab.handoff?.nextStep, !next.isEmpty {
+                    Text("After resume: \(next)").font(.caption).fixedSize(horizontal: false, vertical: true)
+                }
                 if let status = store.fillStatus {
                     Text(status)
                         .font(.system(size: 10.5))
@@ -391,28 +406,28 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if tab.pageHasLoginForm && !store.credentialProviders.isEmpty {
-                Button {
-                    store.beginFill()
-                } label: {
-                    Label(fillLabel, systemImage: "key.fill")
+            if tab.canOfferNavigationResume {
+                Toggle("Resume after I follow a link or submit to a new path on this site", isOn: $tab.resumeOnNavigation)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .disabled(tab.isLoading)
+            }
+
+            HStack(spacing: 8) {
+                if tab.pageHasLoginForm && !store.credentialProviders.isEmpty {
+                    Button { store.beginFill() } label: { Label(fillLabel, systemImage: "key.fill") }
+                        .buttonStyle(.bordered)
+                        .disabled(store.isFetchingCredentials)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.isFetchingCredentials)
+                Spacer(minLength: 0)
+                Button("Cancel") { store.cancelHumanHandoff(tabID: tab.id) }
+                    .buttonStyle(.bordered)
+                Button(tab.handoff?.kind == .approval ? "Approve & Resume" : "Resume Agent") {
+                    store.resumeAgent(tabID: tab.id)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
             }
-
-            Button("Resume Agent") {
-                store.resumeAgent(tabID: tab.id)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .tint(.orange)
-
-            Button("Cancel") {
-                store.cancelHumanHandoff(tabID: tab.id)
-            }
-            .buttonStyle(.bordered)
             .controlSize(.small)
         }
         .padding(.horizontal, 10)
@@ -585,7 +600,8 @@ private struct PCodeBrowserAgentPill: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("Agent paused on this tab. Click to resume.")
+            .disabled(tab.handoff?.kind == .approval)
+            .help(tab.handoff?.kind == .approval ? "Review the request below to approve or cancel." : "Agent paused on this tab. Click to resume.")
 
         case .driving:
             Button {

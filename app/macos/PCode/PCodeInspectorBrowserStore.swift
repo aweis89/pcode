@@ -535,6 +535,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             "profile_id": profile.id.uuidString,
             "agent_allowed": profile.allowAgent,
             "active": tab.id == activeTabID,
+            "status": tab.isWaitingForHuman ? "waiting_for_human" : (tab.isPausedByUser ? "paused" : "ready"),
+            "handoff_kind": (tab.handoff?.kind.rawValue as Any?) ?? NSNull(),
         ]
     }
 
@@ -633,7 +635,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 url = parsed
             }
             // Do not steal focus from a tab the user is actively filling or has paused.
-            let shouldActivate = !activeTab.isPausedOrWaiting && pendingFill == nil
+            let shouldActivate = params["background"] as? Bool != true && !activeTab.isPausedOrWaiting && pendingFill == nil
             let tab = newTab(activate: shouldActivate)
             guard let url else {
                 return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
@@ -652,6 +654,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 return ["ok": false, "error": blocked]
             }
             if action == "switch_tab" {
+                if params["background"] as? Bool == true {
+                    return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
+                }
                 if activeTab.isPausedOrWaiting || pendingFill != nil {
                     return [
                         "ok": false,
@@ -709,13 +714,19 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         var result: [String: Any]
         if action == "request_human" {
             let reason = (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let kind = PCodeBrowserTab.Handoff.Kind(rawValue: params["kind"] as? String ?? "manual") else {
+                return ["ok": false, "error": "Unknown handoff kind."]
+            }
             result = await requestHumanHandoff(
                 reason: reason?.isEmpty == false ? reason! : "Manual action needed in the browser.",
-                tab: tab
+                tab: tab, kind: kind, params: params
             )
         } else {
             // Only the shown tab's WebView is in the window; a background one can't be captured.
             if (action == "screenshot" || action == "upload") && tab.id != activeTabID {
+                guard !activeTab.isPausedOrWaiting, pendingFill == nil else {
+                    return ["ok": false, "error": "Cannot reveal a background tab while the user has control."]
+                }
                 selectTab(tab.id)
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -1064,12 +1075,51 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
     }
 
-    private func requestHumanHandoff(reason: String, tab: PCodeBrowserTab) async -> [String: Any] {
+    private func handoffPageAllowed(_ tab: PCodeBrowserTab) -> Bool {
+        guard !tab.isClosed, self.tab(withID: tab.id) != nil, agentBlockedError(for: tab) == nil,
+              let url = tab.committedURL, ["http", "https"].contains(url.scheme ?? ""),
+              !tab.webView.isLoading, tab.webView.url == url else { return false }
+        return settings.trust.decision(for: url, isMainFrame: true) == .allowed
+            || agentPageApproved[tab.id] == Self.trustKey(for: url)
+    }
+
+    private func requestHumanHandoff(
+        reason: String, tab: PCodeBrowserTab, kind: PCodeBrowserTab.Handoff.Kind, params: [String: Any] = [:]
+    ) async -> [String: Any] {
         guard self.tab(withID: tab.id) != nil, !tab.isClosed else {
             return ["ok": false, "status": "cancelled", "error": "The browser tab was closed."]
         }
+        guard !tab.isPausedOrWaiting else {
+            return ["ok": false, "status": "cancelled", "error": "This tab is already waiting for the user."]
+        }
+        // Bring a pinned background tab forward, without interrupting a different handoff or Fill.
+        if !activeTab.isPausedOrWaiting && pendingFill == nil { selectTab(tab.id) }
+        var highlighted = false
+        if let ref = params["ref"] as? String, !ref.isEmpty {
+            highlighted = await tab.withAgentActionLock {
+                guard !tab.isPausedOrWaiting, handoffPageAllowed(tab) else { return false }
+                beginAgentScope(tab.id)
+                defer { endAgentScope(tab.id) }
+                let result = await tab.evalBridge(
+                    "window.__pcodeBrowser?.peek(ref, 'handoff')", arguments: ["ref": ref]
+                )
+                return result["ok"] as? Bool == true
+            }
+            guard !tab.isPausedOrWaiting, !tab.isClosed, self.tab(withID: tab.id) != nil,
+                  agentBlockedError(for: tab) == nil else {
+                return ["ok": false, "status": "cancelled", "error": "Tab unavailable for handoff."]
+            }
+        }
+        var details = PCodeBrowserTab.Handoff(
+            kind: kind, nextStep: params["next_step"] as? String, highlighted: highlighted,
+            resumeOnNavigation: params["resume_on_navigation"] as? Bool == true && !tab.pageHasLoginForm && handoffPageAllowed(tab)
+        )
+        details.stillAllowed = { [weak self, weak tab] in
+            guard let self, let tab else { return false }
+            return self.activeTabID == tab.id && self.handoffPageAllowed(tab)
+        }
         objectWillChange.send()
-        let status = await tab.requestHumanHandoff(reason: reason, ownerID: storeID)
+        let status = await tab.requestHumanHandoff(reason: reason, ownerID: storeID, details: details)
         objectWillChange.send()
         guard self.tab(withID: tab.id) != nil, !tab.isClosed else {
             return ["ok": false, "status": "cancelled", "error": "The browser tab was closed or detached."]
@@ -1114,6 +1164,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         result: [String: Any]
     ) async -> [String: Any] {
         // runAgentAction already waited for a click's navigation to settle.
+        guard !tab.isPausedOrWaiting, handoffPageAllowed(tab) else { return result }
         let form = await tab.describeLoginForm()
         // A tab closed mid-action can't be handed to the user.
         guard form.isAuthWall, let url = form.pageURL, self.tab(withID: tab.id) != nil else { return result }
@@ -1129,13 +1180,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             let resumed = await tab.waitForResume(ownerID: storeID)
             status = resumed ? "resumed" : "cancelled"
         } else {
-            // The user has to see the page they are asked to sign in on. No Fill can be running
-            // here (Fill always pauses first), so switching tabs loses nothing.
-            selectTab(tab.id)
             let fillHint = credentialProviders.isEmpty ? "" : " (or click Fill)"
             let handoff = await requestHumanHandoff(
                 reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent.",
-                tab: tab
+                tab: tab, kind: .login
             )
             status = (handoff["status"] as? String) ?? "cancelled"
         }
@@ -1156,7 +1204,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         merged["auth_wall"] = ["status": status, "host": host]
         merged["url"] = tab.currentURLString
         merged["title"] = tab.pageTitle
-        merged["has_password_field"] = await tab.describeLoginForm().isAuthWall
+        if status == "resumed", !tab.isPausedOrWaiting, handoffPageAllowed(tab) {
+            merged["has_password_field"] = await tab.describeLoginForm().isAuthWall
+        }
         if status != "resumed" {
             merged["ok"] = false
             merged["error"] = "The user did not complete sign-in on \(host) (handoff \(status))."
@@ -2832,6 +2882,14 @@ extension PCodeInspectorBrowserStore {
             el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
           } catch (_) {
             el.scrollIntoView({ block: 'center', inline: 'center' });
+          }
+          if (kind === 'handoff') {
+            // A short native animation follows the target through layout changes without
+            // polling the page during handoff or replacing its own focus styles.
+            el.animate([{outline: '3px solid orange', outlineOffset: '4px'},
+                        {outline: '3px solid orange', outlineOffset: '4px', offset: 0.85},
+                        {outline: '3px solid transparent', outlineOffset: '4px'}], 6000);
+            return { ok: true };
           }
           var r = viewportBox(el);
           if (!r) return { ok: false };
