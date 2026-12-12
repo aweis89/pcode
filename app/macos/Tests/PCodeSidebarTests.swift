@@ -1155,13 +1155,20 @@ struct PCodeSidebarTests {
         let movedEnd = PCodeFolderOrdering.move(a, relativeTo: c, edge: .after, in: saved, visiblePaths: visible)
         #expect(movedEnd == [hiddenX, hiddenY, b, c, a])
         #expect(PCodeFolderOrdering.orderedPaths(candidates: visible, savedOrder: movedEnd) == [b, c, a])
+    }
 
-        // Drop edge calculation.
-        #expect(PCodeFolderOrdering.dropEdge(locationY: 10, sectionHeight: 100) == .before)
-        #expect(PCodeFolderOrdering.dropEdge(locationY: 49.9, sectionHeight: 100) == .before)
-        #expect(PCodeFolderOrdering.dropEdge(locationY: 50, sectionHeight: 100) == .after)
-        #expect(PCodeFolderOrdering.dropEdge(locationY: 95, sectionHeight: 100) == .after)
-        #expect(PCodeFolderOrdering.dropEdge(locationY: 10, sectionHeight: 0) == .before)
+    @Test func folderDropTakesTargetSlotRegardlessOfExpandedHeight() {
+        let paths = ["/a", "/b", "/c"]
+        func edge(_ moving: String, _ target: String) -> PCodeFolderDropEdge? {
+            PCodeFolderOrdering.dropEdge(moving: moving, target: target, sectionPaths: paths)
+        }
+        #expect(edge("/a", "/b") == .after)
+        #expect(edge("/c", "/b") == .before)
+        #expect(edge("/a", "/c") == .after)
+        #expect(edge("/c", "/a") == .before)
+        #expect(edge("/a", "/a") == nil)
+        #expect(edge("/other", "/b") == nil)
+        #expect(edge("/b", "/other") == nil)
     }
 
     // MARK: - Conveyor-belt status grouping

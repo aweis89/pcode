@@ -10208,7 +10208,6 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var measuredHeight: CGFloat = 0
-    @State private var sectionHeight: CGFloat = 0
     @State private var dragStartHeight: CGFloat?
     @State private var dragLastProposedHeight: CGFloat?
     @State private var dragDidResize = false
@@ -10351,9 +10350,6 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 scrollContent.frame = .zero
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
-            if abs(newHeight - sectionHeight) > 0.5 { sectionHeight = newHeight }
-        }
         .overlay(alignment: .top) {
             if folderDrag.target == .init(path: group.path, edge: .before) {
                 PCodeFolderDropIndicator()
@@ -10373,7 +10369,6 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 targetPath: group.path,
                 targetIsActive: group.isActive,
                 sectionPaths: sectionPaths,
-                sectionHeight: sectionHeight,
                 dragState: folderDrag,
                 onMove: { moving, target, edge, isActive in
                     withAnimation(PCodeMotion.listReorder(reduceMotion: reduceMotion)) {

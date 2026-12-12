@@ -178,10 +178,13 @@ enum PCodeFolderOrdering {
         return result
     }
 
-    /// Top half of a folder section targets `.before`; bottom half targets `.after`.
-    static func dropEdge(locationY: CGFloat, sectionHeight: CGFloat) -> PCodeFolderDropEdge {
-        guard sectionHeight > 0 else { return .before }
-        return locationY < sectionHeight / 2 ? .before : .after
+    /// Take the target's visible slot, even when its rows extend offscreen.
+    /// Paths are already normalized and scoped to the same reorderable group.
+    static func dropEdge(moving: String, target: String, sectionPaths: [String]) -> PCodeFolderDropEdge? {
+        guard moving != target,
+              let from = sectionPaths.firstIndex(of: moving),
+              let to = sectionPaths.firstIndex(of: target) else { return nil }
+        return from < to ? .after : .before
     }
 }
 
@@ -343,7 +346,6 @@ struct PCodeFolderDropDelegate: DropDelegate {
     let targetPath: String
     let targetIsActive: Bool
     let sectionPaths: [String]
-    let sectionHeight: CGFloat
     let dragState: PCodeSidebarFolderDragState
     let onMove: (String, String, PCodeFolderDropEdge, Bool) -> Bool
 
@@ -357,20 +359,18 @@ struct PCodeFolderDropDelegate: DropDelegate {
         return info.hasItemsConforming(to: [PCodeFolderOrdering.dragType])
     }
 
+    private var dropEdge: PCodeFolderDropEdge? {
+        guard let dragged = dragState.dragging, dragged.isActive == targetIsActive else { return nil }
+        return PCodeFolderOrdering.dropEdge(
+            moving: dragged.path, target: targetPath, sectionPaths: sectionPaths)
+    }
+
     func dropEntered(info: DropInfo) {
-        dragState.noteDropActivity()
-        _ = updateIndicator(for: info)
+        _ = updateIndicator()
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        dragState.noteDropActivity()
-        guard let dragged = dragState.dragging,
-              dragged.isActive == targetIsActive else {
-            dragState.clearTarget(for: targetPath)
-            return DropProposal(operation: .forbidden)
-        }
-        let wouldMove = updateIndicator(for: info)
-        return DropProposal(operation: wouldMove ? .move : .cancel)
+        DropProposal(operation: updateIndicator() ? .move : .cancel)
     }
 
     func dropExited(info: DropInfo) {
@@ -378,45 +378,19 @@ struct PCodeFolderDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        guard let dragged = dragState.dragging,
-              dragged.isActive == targetIsActive else {
-            dragState.end()
-            return false
-        }
-        let edge = PCodeFolderOrdering.dropEdge(locationY: info.location.y, sectionHeight: sectionHeight)
-        // `sectionPaths` can be narrower than the section (one tag group of Inactive):
-        // a drop outside it is no reorder.
-        guard PCodeFolderOrdering.wouldChangeVisibleOrder(
-            moving: dragged.path, target: targetPath, edge: edge, visiblePaths: sectionPaths)
-        else {
-            dragState.end()
-            return false
-        }
-        let moved = onMove(dragged.path, targetPath, edge, targetIsActive)
-        dragState.end()
-        return moved
+        defer { dragState.end() }
+        guard let dragged = dragState.dragging, let edge = dropEdge else { return false }
+        return onMove(dragged.path, targetPath, edge, targetIsActive)
     }
 
-    @discardableResult
-    private func updateIndicator(for info: DropInfo) -> Bool {
-        guard let dragged = dragState.dragging,
-              dragged.isActive == targetIsActive else {
+    private func updateIndicator() -> Bool {
+        dragState.noteDropActivity()
+        guard let edge = dropEdge else {
             dragState.clearTarget(for: targetPath)
             return false
         }
-        let edge = PCodeFolderOrdering.dropEdge(locationY: info.location.y, sectionHeight: sectionHeight)
-        let wouldMove = PCodeFolderOrdering.wouldChangeVisibleOrder(
-            moving: dragged.path,
-            target: targetPath,
-            edge: edge,
-            visiblePaths: sectionPaths
-        )
-        if wouldMove {
-            dragState.updateTarget(path: targetPath, edge: edge)
-        } else {
-            dragState.clearTarget(for: targetPath)
-        }
-        return wouldMove
+        dragState.updateTarget(path: targetPath, edge: edge)
+        return true
     }
 }
 
