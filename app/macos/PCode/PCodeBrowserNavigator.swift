@@ -305,6 +305,7 @@ struct PCodeBrowserSwitcher: View {
         }
         .padding(12)
         .frame(width: 440)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private func open(_ id: UUID, beside target: PCodeSessionPane?) {

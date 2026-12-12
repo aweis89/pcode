@@ -1061,6 +1061,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let window = tab.webView.window ?? activeTab.webView.window
         return Task { @MainActor [weak self] in
             guard let self, version == tab.agentAccessVersion, self.isAgentAllowed(tab) else { return false }
+            // A prior prompt can finish between the navigation callback and this task.
+            guard let current = self.agentScopes[tabID], !current.blocked.contains(key) else { return false }
+            if current.allowedOnce.contains(key) { return true }
             let choice = await self.askTrust(key: key, url: url, window: window, tabID: tabID)
             guard version == tab.agentAccessVersion, self.isAgentAllowed(tab) else { return false }
             switch choice {

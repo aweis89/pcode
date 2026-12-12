@@ -13920,6 +13920,24 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         // editor, and shell drawer always scale together regardless of focus.
         fontSizeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.window else { return event }
+            // Route New Tab before the workspace's New Task equivalent or a web
+            // content responder can consume it. Leave ⇧⌘T and other windows alone.
+            if event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "t",
+               !self.workspace.showingQuickAddTask, !self.workspace.showingDirectoryPicker,
+               self.window?.attachedSheet == nil {
+                let handled = MainActor.assumeIsolated {
+                    if self.workspace.isGlobalBrowserFullWidth {
+                        self.workspace.newBrowserTab(projectPath: nil)
+                        return true
+                    }
+                    guard !self.workspace.showingBoard, let pane = self.workspace.selectedPane,
+                          pane.inspectorState.isOpen, pane.inspectorState.activeTab == .browser else { return false }
+                    self.workspace.newSideTab(pane, profileID: nil)
+                    return true
+                }
+                if handled { return nil }
+            }
             // Bare Escape closes the topmost popup wherever the keyboard is, unless
             // what has the keyboard handles Escape itself.
             if event.keyCode == 53,

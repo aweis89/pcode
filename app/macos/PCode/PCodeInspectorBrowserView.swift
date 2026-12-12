@@ -467,7 +467,8 @@ private struct PCodeBrowserTabControls: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(minWidth: 34, maxWidth: 108)
+        .frame(minWidth: 78, maxWidth: 108)
+        .layoutPriority(1)
         .help("Profile: \(profile.name). Reopen in another profile or choose a profile for new tabs.")
     }
 
