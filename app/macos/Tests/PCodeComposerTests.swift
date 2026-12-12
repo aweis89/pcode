@@ -1494,7 +1494,7 @@ struct PCodeComposerTests {
         #expect(state.activeReasoningDeadline == Date(timeIntervalSince1970: 1_767_225_600))
         state.applyActivity(["busy": false])
         #expect(state.activeReasoningDeadline == nil)
-        state.applyActivity(["busy": true, "reasoning_deadline": ""])
+        state.applyActivity(["busy": true])
         #expect(state.activeReasoningDeadline == nil)
     }
 

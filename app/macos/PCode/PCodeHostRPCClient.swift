@@ -653,6 +653,7 @@ struct PCodeHostClientState: Equatable {
             default: break
             }
         }
+        if fields["busy"] as? Bool == false { reasoningDeadline = "" }
     }
 
     /// Take the scalars of a `session_state` (the welcome's `session`, or a push).
