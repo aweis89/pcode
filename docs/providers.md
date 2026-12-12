@@ -133,6 +133,16 @@ For OpenAI/Codex, Anthropic, Claude Code, Gemini, and Antigravity models,
 model remembers its own level, and changes apply from the next request
 (mid-turn too).
 
+On `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`, run
+`/effort persistent` or `/persistent on` to let Astra manage its reasoning
+against a clock instead of choosing a fixed effort. `/persistent` toggles the
+mode; `/persistent off` returns to the previous effort. This choice is only
+for the current session. Picking a fixed effort, running `/effort default`,
+switching models, or starting a new conversation also ends persistent mode.
+The Codex endpoint may reject the clock parameter. If it does, pcode reports
+the error rather than silently retrying at a different effort. Run
+`/persistent off` and try again.
+
 - From the provider default, `Ctrl+N` starts at `high` and `Ctrl+P` starts at
   `low`.
 - On Anthropic and Claude Code, effort applies to models that support it (such

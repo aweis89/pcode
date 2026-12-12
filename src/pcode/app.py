@@ -506,6 +506,7 @@ class PreviewApp:
             self.controller.registry.find("/model"),
             self.controller.registry.find("/chain"),
             self.controller.registry.find("/effort"),
+            self.controller.registry.find("/persistent"),
             self.controller.registry.find("/advisor"),
             self.controller.registry.find("/mcp"),
             self.controller.registry.find("/env"),

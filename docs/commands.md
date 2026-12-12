@@ -7,7 +7,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | Group | Commands |
 | --- | --- |
 | **App** | `/help` (`/commands`), `/config`, `/bind`, `/unbind`, `/quit` (`/exit`) |
-| **Model** | `/model`, `/team`, `/chain`, `/effort`, `/advisor`, `/login`, `/logout`, `/accounts`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
+| **Model** | `/model`, `/team`, `/chain`, `/effort`, `/persistent`, `/advisor`, `/login`, `/logout`, `/accounts`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
 | **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree`, `/sandbox`, `/todo`, `/trust` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/expand-command`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
@@ -26,7 +26,8 @@ Type `/` to open the command menu, narrow it by typing, and press Enter to accep
 - `/model`: searchable picker for configured providers, fallback chains (`chain:NAME`), and model teams (`team:NAME`). Keeps the conversation and applies from the next request even mid-turn.
   - **One-turn inline override:** put `$PROVIDER:MODEL` anywhere in a prompt (with optional `+EFFORT`, such as `fix this $openai:gpt-5+high`) or a bare `+EFFORT` word. That turn runs on that model/effort and the next prompt returns to the conversation's model. `$` autocompletes model names. Unmatched `$` tokens (`$HOME`, `$opus`) stay literal text. One-turn overrides queue as their own turn rather than steering a running turn, start without the conversation's prompt cache, and skip automatic compaction.
 - `/team [list | add NAME LEAD WORKER | show NAME | remove NAME | use NAME | off]`: manage named lead-plus-worker [model teams](model-teams.md#model-teams).
-- `/effort [low|medium|high|xhigh|default]`: set reasoning effort ([details](providers.md#reasoning-effort)).
+- `/effort [low|medium|high|xhigh|default|persistent]`: set reasoning effort ([details](providers.md#reasoning-effort)).
+- `/persistent [on|off]`: toggle GPT-6.3 Astra's persistent reasoning for this session. `/persistent on` is equivalent to `/effort persistent`.
 - `/advisor [MODEL|off] [--save]`: set a stronger model the session's model can consult on hard decisions ([details](model-teams.md#advisor)).
 - `/mcp [list | enable NAME [--save] | enable-all | disable NAME [--save] | logout NAME]`: manage [MCP servers](mcp.md).
 - `/env [list | set NAME [--shell] | unset NAME | shell NAME on|off]`: manage the current profile's [variables and secrets](configuration.md#profile-variables-and-secrets); `set` prompts masked.
