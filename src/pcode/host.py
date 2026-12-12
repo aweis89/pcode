@@ -2291,6 +2291,12 @@ async def _serve(args: argparse.Namespace) -> dict | None:
     saved = None
     session_id = None
     controller = None
+    stop_during_setup = False
+
+    def defer_stop(signum, frame) -> None:
+        nonlocal stop_during_setup
+        stop_during_setup = True
+
     try:
         if args.resume:
             saved = SavedSession.open(
@@ -2337,6 +2343,9 @@ async def _serve(args: argparse.Namespace) -> dict | None:
 
                 if _wt.main_checkout(workspace) is not None:
                     worktree_req = True
+            # A blank composer can replace its eager host while setup is running.
+            # Defer SIGTERM until normal teardown can remove the claimed checkout.
+            signal.signal(signal.SIGTERM, defer_stop)
             workspace, session_id = _enter_worktree(workspace, worktree_req)
             workspace = workspace.resolve()
         entry.workspace = str(workspace)
@@ -2389,6 +2398,8 @@ async def _serve(args: argparse.Namespace) -> dict | None:
     print(f"serving {host.socket}", file=sys.stderr, flush=True)
     watcher = None
     try:
+        if stop_during_setup:
+            return None
         # Before boot adopts what an earlier pcode left running.
         host.own_jobs()
         await host.boot()

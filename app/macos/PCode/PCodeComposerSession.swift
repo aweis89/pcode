@@ -145,6 +145,56 @@ final class PCodeComposerSession: ObservableObject {
         case failed(String)
     }
 
+    enum WorktreeChoice: String, CaseIterable {
+        case automatic, new, main
+    }
+
+    /// Only an unused, newly spawned host is ours to replace. In particular,
+    /// `--no-worktree` means *stay here*, not switch out of a linked checkout.
+    private lazy var inMainCheckout: Bool = {
+        var current = URL(fileURLWithPath: directory).resolvingSymlinksInPath()
+        while current.path != "/" {
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: current.appendingPathComponent(".git").path,
+                                              isDirectory: &isDirectory) {
+                return isDirectory.boolValue
+            }
+            current.deleteLastPathComponent()
+        }
+        return false
+    }()
+
+    @Published private var checkoutChoice: WorktreeChoice = .automatic
+    @Published private var checkoutLocked = false
+    var canChooseWorktree: Bool {
+        !stopped && !checkoutLocked && !isConductor && existingHostID == nil
+            && resumeSessionID == nil && pendingFork == nil && pendingTaskID == nil
+            && state.sessionID.isEmpty && !hasSentInput && !isBusy && state.queuedPrompts.isEmpty
+            && !state.hasActiveTurn && !transcript.hasItems && pendingApproval == nil
+            && btwThreadCount == 0 && inMainCheckout
+    }
+
+    var worktreeChoice: WorktreeChoice {
+        get { checkoutChoice }
+        set {
+            guard newValue != checkoutChoice, canChooseWorktree else { return }
+            checkoutChoice = newValue
+            guard hostID != nil else { return }
+            // start() runs as soon as a pane opens. Invalidate that host synchronously
+            // so even a send in the same event queues for the replacement. relaunch()
+            // also fences late spawn results and closes the previous RPC connection.
+            pendingModel = selectedModel
+            pendingEffort = selectedEffort
+            pendingSandboxEnabled = selectedSandbox
+            triggerManualReopen()
+        }
+    }
+
+    // Replay explicit pre-send picks even if the eager host already acknowledged them.
+    private var selectedModel: String?
+    private var selectedEffort: String?
+    private var selectedSandbox: Bool?
+
     /// Sent before the host attached, delivered in order once it has.
     enum Outgoing: Equatable {
         case submit(text: String, mode: String)
@@ -630,7 +680,8 @@ final class PCodeComposerSession: ObservableObject {
         trust: String?,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
-        isConductor: Bool = false
+        isConductor: Bool = false,
+        worktreeChoice: WorktreeChoice = .automatic
     ) -> [String] {
         var args = ["--host", trust.map { "--spawn-only=\($0)" } ?? "--spawn-only"]
         if isConductor {
@@ -647,6 +698,12 @@ final class PCodeComposerSession: ObservableObject {
             args += ["-c", resume]
         } else if let taskID, !taskID.isEmpty {
             args += ["--task", taskID]
+        } else if !isConductor {
+            switch worktreeChoice {
+            case .automatic: break
+            case .new: args.append("--worktree")
+            case .main: args.append("--no-worktree")
+            }
         }
         return args
     }
@@ -660,7 +717,7 @@ final class PCodeComposerSession: ObservableObject {
         onSessionReported?(resumeSessionID, hostID)
         let args = Self.spawnArguments(
             resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID,
-            isConductor: isConductor
+            isConductor: isConductor, worktreeChoice: worktreeChoice
         )
         let directory = Self.spawnDirectory(self.directory, projectPath: projectPath)
         // The profile follows the pane's own path, or Conductor's explicit profile ID.
@@ -1387,6 +1444,8 @@ final class PCodeComposerSession: ObservableObject {
     /// `marksSent` and waits for the host, since one sent to an attached host shows
     /// its effect (a turn, transcript rows) on its own.
     private func send(_ item: Outgoing) {
+        // Even a command with no transcript row can have side effects in this checkout.
+        if item.marksSent && !checkoutLocked { checkoutLocked = true }
         let attached = client != nil && connection == .attached
         if item.marksSent, !hasSentInput {
             switch item {
@@ -1591,6 +1650,8 @@ final class PCodeComposerSession: ObservableObject {
                 projectPath: projectPath
             )
         }
+        selectedModel = choice
+        selectedEffort = nil
         pendingEffort = nil
         awaitingConfigEffort = nil
         setState(next)
@@ -1656,11 +1717,13 @@ final class PCodeComposerSession: ObservableObject {
             PCodeConductor.saveEffort(normalized)
         }
         if let client, connection == .attached, !state.startupPending {
+            selectedEffort = normalized
             pendingEffort = nil
             awaitingConfigEffort = nil
             deliver(.command("/effort \(normalized)", marksSent: false), to: client)
         } else {
             guard PCodeSessionMetadataDisplay.normalizedEffort(state.effort) != nil else { return }
+            selectedEffort = normalized
             var next = state
             next.effort = normalized
             setState(next)
@@ -1742,6 +1805,7 @@ final class PCodeComposerSession: ObservableObject {
     func setSandboxEnabled(_ enabled: Bool) {
         let current = sandboxState
         if current.locked && !enabled { return }
+        selectedSandbox = enabled
         var optimistic = current
         optimistic.enabled = enabled
         state.sandbox = optimistic
