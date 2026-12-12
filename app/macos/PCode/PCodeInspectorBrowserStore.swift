@@ -2610,8 +2610,11 @@ extension PCodeInspectorBrowserStore {
             return validateOnly ? success('Found option.') : activate(choices[0]);
           }
           if (el.tagName !== 'SELECT' || typeof value !== 'string') return failure('Expected a select and option value.');
-          var option = Array.from(el.options).find(o => o.value === value && !o.matches(':disabled'));
-          if (!option) return failure('No matching enabled option.');
+          var enabled = Array.from(el.options).filter(o => !o.matches(':disabled'));
+          var options = enabled.filter(o => o.value === value);
+          if (!options.length) options = enabled.filter(o => o.label.trim() === value);
+          if (options.length !== 1) return failure('Choose a unique enabled option by value or label.');
+          var option = options[0];
           if (!validateOnly) {
             center(el);
             el.selectedIndex = option.index;

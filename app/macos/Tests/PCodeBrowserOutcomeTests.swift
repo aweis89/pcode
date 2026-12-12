@@ -20,7 +20,7 @@ struct PCodeBrowserOutcomeTests {
         tab.webView.loadHTMLString("""
         <button onclick="setTimeout(()=>document.querySelector('dialog').showModal(),450)">Create client</button>
         <dialog>
-          <select aria-label="Kind"><option>Web</option><option>Desktop</option></select>
+          <select aria-label="Kind"><option>Web</option><option value="desktop-id">Desktop</option></select>
           <input aria-label="App name" required>
           <button onclick="document.querySelector('output').textContent=document.querySelector('input').value?'Created':'Missing name'">Save</button>
           <output role="alert"></output>
