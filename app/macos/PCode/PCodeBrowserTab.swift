@@ -2213,8 +2213,9 @@ extension PCodeBrowserTab: WKUIDelegate {
         let request = UploadRequest(paths: params["paths"] as? [String] ?? [])
         pendingUpload = request
         defer { if pendingUpload === request { cancelUpload() } }
-        let result = await evalBridge("window.__pcodeBrowser.upload(ref)", arguments: ["ref": ref])
-        guard result["ok"] as? Bool == true else {
+        let result = await evalBridge("window.__pcodeBrowser.upload(ref)", arguments: ["ref": ref],
+                                      in: nil, timeoutSeconds: 3)
+        guard result["ok"] as? Bool == true || request.panel != nil else {
             return ["ok": false, "error": "Choose an enabled file input from a fresh snapshot."]
         }
         // WebKit may deliver the delegate callback after the click returns. Expire
