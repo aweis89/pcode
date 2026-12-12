@@ -20,6 +20,9 @@ struct PCodeBrowserHandoffTests {
         #expect(store.describe(first)["status"] as? String == "paused")
         let blocked = await store.performRPCAction("switch_tab", params: ["tab_id": second.id.uuidString])
         #expect(blocked["ok"] as? Bool == false)
+        let screenshot = await store.performRPCAction("screenshot", params: ["tab_id": second.id.uuidString])
+        #expect(screenshot["ok"] as? Bool == false)
+        #expect(store.activeTabID == first.id)
         store.resumeAgent()
     }
 
@@ -73,6 +76,7 @@ struct PCodeBrowserHandoffTests {
     func expectedTransitionRequiresDifferentPathOnSameOrigin() {
         let start = URL(string: "https://example.org/start")!
         for target in ["https://example.org/start?retry", "https://example.org/start#done",
+                       "https://example.org/login", "https://example.org/approval", "https://example.org/sign-in",
                        "https://other.example.org/done", "http://example.org/done", "https://example.org:8443/done"] {
             #expect(!PCodeBrowserTab.Handoff.matchesTransition(from: start, to: URL(string: target)!))
         }

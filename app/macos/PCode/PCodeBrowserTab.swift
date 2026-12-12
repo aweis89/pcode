@@ -44,7 +44,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
     @Published var isPausedByUser: Bool = false {
         didSet {
-            if isPausedByUser { handoff?.armed = false }
+            if isPausedByUser { handoff?.armedAt = nil }
             if oldValue != isPausedByUser { refreshAgentControl() }
         }
     }
@@ -64,7 +64,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let resumeOnNavigation: Bool
         var stillAllowed: @MainActor () -> Bool = { false }
         // The agent may offer this option. Only the user can arm it, once per request.
-        fileprivate var armed = false
+        fileprivate var armedAt: TimeInterval?
         fileprivate var destination: URL?
         fileprivate var committedNavigation: WKNavigation?
 
@@ -78,6 +78,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         static func matchesTransition(from source: URL, to target: URL) -> Bool {
             guard let scheme = source.scheme, ["https", "http"].contains(scheme),
                   let host = source.host else { return false }
+            // No DOM inspection while the user has control. Fail closed on apparent auth
+            // or approval routes even when a manual request was made on a different page.
+            let sensitive = #"(?i)(login|log[-_]?in|sign[-_]?in|auth|consent|approv|confirm|verify|challenge|password|mfa|2fa|otp|sso)"#
+            guard source.path.range(of: sensitive, options: .regularExpression) == nil,
+                  target.path.range(of: sensitive, options: .regularExpression) == nil else { return false }
             return target.scheme == scheme && target.host == host && target.port == source.port
                 && target.user == nil && target.password == nil && target.path != source.path
         }
@@ -730,20 +735,34 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     var resumeOnNavigation: Bool {
-        get { canOfferNavigationResume && handoff?.armed == true }
+        get { canOfferNavigationResume && handoff?.armedAt != nil }
         set {
             let arm = canOfferNavigationResume && newValue && !webView.isLoading
-            handoff?.armed = arm
+            handoff?.armedAt = arm ? ProcessInfo.processInfo.systemUptime : nil
             handoff?.destination = nil
             handoff?.committedNavigation = nil
         }
     }
 
-    // Only a direct main-frame link or submission to a different path on this origin.
-    // Ignore reloads, script navigations, redirects and anything already loading at opt-in.
+    // WebKit can classify synthetic activations as links or submissions. Require a recent
+    // native interaction in the page after opt-in, not just the reported navigation type.
+    private var recentPageInput: Bool {
+        guard let armedAt = handoff?.armedAt, let event = NSApp.currentEvent,
+              let window = webView.window, event.window === window, event.timestamp > armedAt,
+              ProcessInfo.processInfo.systemUptime - event.timestamp < 1 else { return false }
+        switch event.type {
+        case .leftMouseUp, .leftMouseDown:
+            return webView.bounds.contains(webView.convert(event.locationInWindow, from: nil))
+        case .keyDown, .keyUp:
+            return (window.firstResponder as? NSView)?.isDescendant(of: webView) == true
+        default:
+            return false
+        }
+    }
+
     private func expectHandoffNavigation(_ action: WKNavigationAction) {
         guard resumeOnNavigation else { return }
-        guard action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true,
+        guard recentPageInput, action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true,
               action.navigationType == .linkActivated || action.navigationType == .formSubmitted,
               !action.shouldPerformDownload, let source = committedURL, let target = action.request.url,
               Handoff.matchesTransition(from: source, to: target) else {

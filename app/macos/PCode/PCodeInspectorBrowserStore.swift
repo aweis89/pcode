@@ -724,6 +724,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         } else {
             // Only the shown tab's WebView is in the window; a background one can't be captured.
             if action == "screenshot" && tab.id != activeTabID {
+                guard !activeTab.isPausedOrWaiting, pendingFill == nil else {
+                    return ["ok": false, "error": "Cannot reveal a background tab while the user has control."]
+                }
                 selectTab(tab.id)
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
