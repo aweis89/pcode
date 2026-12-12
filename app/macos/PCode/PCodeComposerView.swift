@@ -852,6 +852,10 @@ struct PCodeNativeSessionPaneContent: View {
                         // The thinking toggle is always there when interactive.
                         .accessibilityHidden(!showsActivityStrip && !interactive)
                         .zIndex(1)
+                    if interactive, !session.isConductor, let workspace {
+                        PCodeComposerProjectRow(workspace: workspace, pane: pane)
+                            .padding(.horizontal, 8)
+                    }
                     composerCard(editorHeight: min(maxEditor, contentHeight))
                         .overlay(alignment: .topLeading) {
                             if interactive {
@@ -1548,6 +1552,44 @@ struct PCodeNativeSessionPaneContent: View {
                 PCodeTurnFailureNotice(workspace: workspace, pane: pane, session: session)
             }
         }
+    }
+}
+
+/// Keep the same height while host metadata arrives and after the first send.
+private struct PCodeComposerProjectRow: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var pane: PCodeSessionPane
+
+    private var checkout: String {
+        let branch = pane.sessionContext.branch
+        if !branch.isEmpty { return branch }
+        return workspace.info(for: pane)?.worktreeName ?? pane.worktreeName ?? ""
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { workspace.openDirectoryPicker() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                    Text(workspace.projectName(for: pane)).fontWeight(.medium)
+                    Image(systemName: "chevron.down").font(.system(size: 9))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("\(workspace.projectPath(for: pane))\nChoose project (⌘⇧N)")
+            .layoutPriority(1)
+            if !checkout.isEmpty {
+                Label(checkout, systemImage: "arrow.triangle.branch")
+                    .help(workspace.info(for: pane)?.workspace ?? pane.directory)
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .frame(height: 20)
     }
 }
 

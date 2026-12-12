@@ -836,6 +836,33 @@ struct PCodeComposerTests {
         }
     }
 
+    @Test @MainActor func projectSwitchMovesDraftIntoUnmountedEditorWithoutOverwritingAnotherDraft() {
+        func composer(_ id: String) -> PCodeComposerSession {
+            PCodeComposerSession(
+                directory: FileManager.default.temporaryDirectory.path,
+                resumeSessionID: nil, launchHostID: id, existingHostID: id)
+        }
+        let source = composer("deadbeef")
+        let destination = composer("cafebabe")
+        defer { source.stop(); destination.stop() }
+        let prompt = "Check 🐛\n  then fix it"
+        let selection = NSRange(location: 6, length: 2)
+        source.editor.textView.string = prompt
+        source.editor.textView.setSelectedRange(selection)
+        #expect(destination.textView == nil)
+        source.moveDraft(to: destination)
+        #expect(source.textView?.string == "")
+        #expect(destination.textView?.string == prompt)
+        #expect(destination.textView?.selectedRange() == selection)
+
+        source.replaceText(with: "other draft")
+        source.moveDraft(to: destination)
+        #expect(source.textView?.string == "other draft")
+        #expect(destination.textView?.string == prompt)
+        source.clearDraft()
+        destination.clearDraft()
+    }
+
     @Test @MainActor func planKeyTogglesTheChecklistOnlyWithAPlan() {
         // Cmd+Shift+K asks the pane to show or hide the checklist; with no plan there is
         // nothing to show, so the key is swallowed.

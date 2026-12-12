@@ -75,6 +75,18 @@ extension PCodeComposerSession {
         return true
     }
 
+    /// A fresh destination may not have mounted its editor yet. Keep the original
+    /// intact if another draft appeared or the destination cannot take the text.
+    func moveDraft(to destination: PCodeComposerSession) {
+        guard let textView, !isSubmitting, !destination.isSubmitting,
+              PCodeBlankPane.hasDraft(textView.string),
+              !PCodeBlankPane.hasDraft(destination.editor.textView.string) else { return }
+        let selection = textView.selectedRange()
+        destination.replaceText(with: textView.string)
+        destination.editor.textView.setSelectedRange(selection)
+        clearDraft()
+    }
+
     /// Replace the whole draft, caret at the end, without opening the completion menu.
     func replaceText(with text: String) {
         guard let textView else { return }

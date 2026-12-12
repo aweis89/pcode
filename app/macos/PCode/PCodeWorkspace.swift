@@ -5334,8 +5334,16 @@ final class PCodeWorkspace: ObservableObject {
         return historyByID[id]
     }
 
+    /// Only the project launcher retargets a prompt. Sidebar + and ⌘N still open the
+    /// destination's own draft, and a follow-up belongs to its existing conversation.
+    var pickerDraft: PCodeComposerSession? {
+        guard showingDirectoryPicker, let pane = selectedPane, pane.isBlank, pane.hasDraft,
+              let composer = pane.composer, !composer.isConductor else { return nil }
+        return composer
+    }
+
     /// ⌘N: new session in the current session's project, or open the picker if none is open.
-    func newSession(directory: String? = nil, reuseDraft: Bool = true) {
+    func newSession(directory: String? = nil, reuseDraft: Bool = true, fromPicker: Bool = false) {
         let dir: String
         if let directory {
             dir = Self.normalizePath(directory)
@@ -5348,20 +5356,33 @@ final class PCodeWorkspace: ObservableObject {
         withDeferredFolderOrderSync {
             hiddenFolders.remove(dir)
             collapsedFolders.remove(dir)
+            let source = fromPicker ? pickerDraft : nil
             showingDirectoryPicker = false
-            // One blank pane per directory: show the one already waiting instead of stacking another.
+            if source != nil, let current = selectedPane, projectPath(for: current) == dir {
+                select(current)
+                return
+            }
+            // Never overwrite another project's waiting draft.
             let candidates = panes.map {
                 PCodeBlankPane.Candidate(directory: $0.directory, isBlank: $0.isBlank, hasDraft: $0.hasDraft)
             }
-            if let index = PCodeBlankPane.reusableIndex(in: candidates, directory: dir, allowDraft: reuseDraft) {
-                select(panes[index])
-                return
+            let pane: PCodeSessionPane
+            if let index = PCodeBlankPane.reusableIndex(
+                in: candidates, directory: dir, allowDraft: reuseDraft && source == nil
+            ) {
+                pane = panes[index]
+            } else {
+                guard let created = makePane(args: ["--host"], directory: dir, projectPath: dir, sessionID: nil) else { return }
+                adopt(created)
+                panes.insert(created, at: 0)
+                pane = created
+                syncWatchedTaskProjects()
             }
-            guard let pane = makePane(args: ["--host"], directory: dir, projectPath: dir, sessionID: nil) else { return }
-            adopt(pane)
-            panes.insert(pane, at: 0)
+            // Move only after creation succeeds, before select discards an emptied pane.
+            if let source, pane.directory == dir, let destination = pane.composer {
+                source.moveDraft(to: destination)
+            }
             select(pane)
-            syncWatchedTaskProjects()
         }
     }
 
@@ -5636,7 +5657,7 @@ final class PCodeWorkspace: ObservableObject {
             if startSession {
                 // Next turn so AppKit finishes ordering out the sheet before moving focus to the terminal.
                 DispatchQueue.main.async {
-                    self.newSession(directory: path)
+                    self.newSession(directory: path, fromPicker: true)
                 }
             }
         }
@@ -12612,7 +12633,7 @@ private struct PCodeProjectLauncher: View {
                             .lineLimit(1)
                     }
                 } else {
-                    Text("↩ session")
+                    Text(workspace.pickerDraft == nil ? "↩ session" : "↩ move draft")
                     Text("⌘↩ pin")
                     Text("⌘O editor")
                     Text("⇥ complete")
@@ -12743,8 +12764,11 @@ private struct PCodeProjectLauncher: View {
     }
 
     private func selectCandidate(_ item: PCodeDirectoryCandidate) {
-        workspace.addFolder(item.path)
-        workspace.newSession(directory: item.path)
+        guard workspace.addFolder(item.path) else {
+            NSSound.beep()
+            return
+        }
+        workspace.newSession(directory: item.path, fromPicker: true)
     }
 
     private func openCandidateInEditor(_ item: PCodeDirectoryCandidate) {
@@ -12822,7 +12846,7 @@ private struct PCodeProjectLauncher: View {
                 }
                 DispatchQueue.main.async {
                     workspace.addFolder(path)
-                    workspace.newSession(directory: path)
+                    workspace.newSession(directory: path, fromPicker: true)
                 }
             }
             break

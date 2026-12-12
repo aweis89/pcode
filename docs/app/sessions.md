@@ -77,7 +77,9 @@ Press `⇧⌘N` to open the project launcher, filter existing repos, or type a p
 
 Projects with open or running sessions stay at the top; inactive projects fold behind an **Inactive** group (grouped by profile when configured). Drag project headers to reorder them, collapse a header while still seeing its unread count and running/waiting indicators, or right-click a header for **Project Settings…** (to assign a [profile](settings.md)), [Conductor](conductor.md), [Task Board](board.md), or schedules. The first time you open a repo that ships launch-time code, Pcode asks you to trust it before anything runs ([trusting a repository's own code](../configuration.md#trusting-a-repositorys-own-code)).
 
-Press `⌘N` to open a new draft in the current project (each project keeps one draft at a time; empty drafts are discarded when you leave). Whether new sessions get their own worktree follows your `worktree` setting. Pin important sessions from the row menu to keep them at the top of Idle.
+Press `⌘N` to open a draft in the current project. Click the project name above the composer or press `⇧⌘N` to choose another project. Before your first send, the prompt moves with you. If the destination already has a draft, it stays separate. Once a conversation has started, switching projects opens a draft in the destination and leaves the conversation and any unsent follow-up where they are.
+
+Empty drafts are discarded when you leave. Whether new sessions get their own worktree follows your `worktree` setting. Pin important sessions from the row menu to keep them at the top of Idle.
 
 Press `⇧⌘O` to search across **This Project** or **All Projects**. Results match session titles, folders, IDs, and full-text snippets inside saved conversations; picking a snippet opens the session straight at that turn.
 
