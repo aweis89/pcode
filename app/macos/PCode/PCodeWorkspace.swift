@@ -3112,7 +3112,10 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         showingBoard = false
-        _ = globalBrowserStore
+        if displayedBrowserStore.activeTab.isPlaceholder, let last = browserRegistry.entries.first {
+            browserFocusStore = last.store
+            last.store.selectTab(last.id)
+        }
         showingGlobalBrowser = true
         window?.makeKeyAndOrderFront(nil)
     }

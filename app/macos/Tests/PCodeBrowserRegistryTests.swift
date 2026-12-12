@@ -54,6 +54,29 @@ struct PCodeBrowserRegistryTests {
         #expect(registry.entries.map(\.id) == [second.id])
     }
 
+    @Test func shutdownDoesNotOverwriteTabsWithTeardownBlanks() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false,
+                                               settings: PCodeBrowserProfileTrustTests.makeSettings())
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        let tab = global.newTab()
+        registry.assign(tab.id, projectPath: "/tmp/demo")
+        registry.togglePin(tab.id)
+        registry.stop()
+        global.teardown()
+        await settle()
+        registry.flush()
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+        #expect(registry.entries.count == 1)
+        #expect(registry.entries.first?.pinned == true)
+        #expect(registry.entries.first?.projectPath == "/tmp/demo")
+        registry.stop()
+        global.teardown()
+    }
+
     @Test func flushScrubsURLsAndDoesNotSavePageOrSessionText() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

@@ -314,7 +314,11 @@ struct PCodeBrowserSwitcher: View {
 
     private func newTab() {
         dismiss()
-        workspace.newBrowserTab(projectPath: pane?.projectPath)
+        if let pane {
+            workspace.newSideTab(pane, profileID: nil)
+        } else {
+            workspace.newBrowserTab(projectPath: nil)
+        }
     }
 }
 
