@@ -13,6 +13,20 @@ struct PCodeBrowserOutcomeTests {
     }
 
     @Test @MainActor
+    func workflowBindsTheDestinationWithoutReturningIt() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<a href='/first'>Next</a>")
+        let first = await store.performRPCAction("snapshot", params: ["workflow": true])
+        #expect(first["destinations"] == nil)
+        let ids = try #require(first["target_ids"] as? [String: String])
+        #expect(ids.count == 1)
+        _ = await tab.evalBridge("document.querySelector('a').href = '/second'", arguments: [:])
+        let second = await store.performRPCAction("snapshot", params: ["workflow": true])
+        #expect(ids != second["target_ids"] as? [String: String])
+    }
+
+    @Test @MainActor
     func delayedDialogFormAndTimeout() async throws {
         let store = PCodeBrowserTabTests.makeStore()
         let tab = store.activeTab

@@ -813,7 +813,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 // block lands in this action's result.
                 await tab.waitForPageToSettle()
             }
-            if (observing || action == "wait_for"), result["ok"] as? Bool == true {
+            if (observing || action == "wait_for"), result["ok"] as? Bool == true,
+               agentScopes[tab.id]?.blockedHost == nil {
                 result = await observe(tab, conditions: conditions, before: before, completed: completed,
                                        includeSnapshot: params["return_snapshot"] as? Bool == true, result: result)
                 if observing, let status = tab.downloads.status()["message"] as? String,
@@ -2149,7 +2150,16 @@ extension PCodeInspectorBrowserStore {
         var end = offset + 120, result = lines.slice(offset, end);
         if (lines.length > end) result.push('[truncated: ' + lines.length + ' rows; next offset=' + end + ']');
         if (text.length > 4000) text = text.slice(0, 4000) + '\n[truncated: narrow the scope or query]';
-        return { ok: true, url: location.href, title: redact(document.title), elements: result.join('\n'), text: text };
+        var pageResult = { ok: true, url: location.href, title: redact(document.title), elements: result.join('\n'), text: text };
+        if (params.workflow) {
+          pageResult.destinations = {};
+          for (var ref of Array.from(rows.keys()).slice(offset, end)) {
+            var el = resolveRef(ref), link = el.closest('a[href]'), form = el.form;
+            pageResult.destinations[ref] = JSON.stringify([el.ownerDocument.URL, link?.href, link?.target,
+              form?.action, form?.method, form?.target, el.formAction, el.formMethod, el.formTarget]);
+          }
+        }
+        return pageResult;
       }
 
       function setNativeValue(el, value, composed = false) {

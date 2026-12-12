@@ -1019,7 +1019,7 @@ def pane_browser_capability(pcode: Any):
             return {"ok": False, "error": "Side-pane browser control is off."}
         params = dict(params or {})
         if pinned is not None:
-            params["tab_id"] = pinned
+            params.setdefault("tab_id", pinned)
         result = await pcode.ui.browser_action(action, params)
         if result.get("tab_closed"):
             pinned = None
@@ -1029,6 +1029,8 @@ def pane_browser_capability(pcode: Any):
 
     async def _tab_call(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """A tab-management action, which names its own tab (or none)."""
+        if action != "tabs" and (workflows.busy or workflows.recording):
+            return {"ok": False, "error": "Finish the workflow before changing tabs."}
         if not (STATE.enabled and STATE.pane):
             return {"ok": False, "error": "Side-pane browser control is off."}
         return await pcode.ui.browser_action(action, params or {})

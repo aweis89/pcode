@@ -21,7 +21,12 @@ class _Step:
 
 def _targets(page: Result) -> dict[str, bytes]:
     """Bind a target to its exact page and semantic row, never a reusable ref number."""
-    if not page.get("ok") or not page.get("url") or "[truncated:" in page.get("elements", ""):
+    if (
+        not page.get("ok")
+        or not page.get("tab_id")
+        or not page.get("url")
+        or "[truncated:" in page.get("elements", "")
+    ):
         return {}
     targets = {}
     for row in page.get("elements", "").splitlines():
@@ -29,7 +34,10 @@ def _targets(page: Result) -> dict[str, bytes]:
         if ref.startswith("@e") and label and "[REDACTED]" not in label:
             # Focusing an otherwise identical sibling must not make it look unique.
             label = label.removesuffix(" focused").replace(" focused ", " ")
-            targets[ref] = hashlib.sha256(f"{page['url']}\0{label}".encode()).digest()
+            destination = page.get("target_ids", {}).get(ref)
+            if destination:
+                key = f"{page['url']}\0{label}\0{destination}"
+                targets[ref] = hashlib.sha256(key.encode()).digest()
     return targets
 
 
@@ -53,12 +61,13 @@ class PaneWorkflows:
                 len(self.steps) >= 20 or args.get("wait_for")
             ):
                 return {"ok": False, "error": "Stop recording before this action (max 20 steps)."}
-            targets = _targets(await self.rpc("snapshot", {}))
+            page = await self.rpc("snapshot", {"workflow": True})
+            targets = _targets(page)
             ref = "@" + str(args.get("ref", "")).lstrip("@")
             target = targets.get(ref)
             if not target or list(targets.values()).count(target) != 1:
                 return {"ok": False, "error": "Recording requires a unique, nonsensitive target."}
-            result = await self.rpc(action, args)
+            result = await self.rpc(action, dict(args, tab_id=page["tab_id"]))
             if result.get("ok") and not result.get("auth_wall"):
                 self.steps.append(
                     _Step(action, target, args.get("checked", True), args.get("submit", False))
@@ -128,15 +137,17 @@ class PaneWorkflows:
                 return "Replay cancelled."
             replacement = iter(inputs)
             approved_tab = approval.get("tab_id")
+            if not approved_tab:
+                return "Replay cancelled: missing approved tab."
             for i, step in enumerate(steps, 1):
-                page = await self.rpc("snapshot", {})
+                page = await self.rpc("snapshot", {"workflow": True, "tab_id": approved_tab})
                 if page.get("tab_id") != approved_tab:
                     return f"Stopped before step {i}: tab changed."
                 targets = _targets(page)
                 matches = [ref for ref, digest in targets.items() if digest == step.target]
                 if len(matches) != 1:
                     return f"Stopped before step {i}: page or target changed."
-                args: Result = {"ref": matches[0]}
+                args: Result = {"ref": matches[0], "tab_id": approved_tab}
                 if step.action == "type":
                     args.update(text=next(replacement), submit=step.submit)
                 elif step.action == "select":

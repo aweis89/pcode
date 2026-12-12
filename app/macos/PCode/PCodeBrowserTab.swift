@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Security
 import WebKit
@@ -1031,6 +1032,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             "window.__pcodeBrowser ? window.__pcodeBrowser.snapshot(params) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: ["params": params]
         )
+        // Never send form or link destinations through the RPC. Workflow replay uses
+        // only a digest to detect same-label replacements on the same page.
+        if let targets = result.removeValue(forKey: "destinations") as? [String: String] {
+            result["target_ids"] = targets.mapValues { Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString() }
+        }
         if result["url"] == nil {
             result["url"] = currentURLString
         }
@@ -1944,6 +1950,12 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             if self.resumeOnNavigation, let navigation, navigation === self.handoff?.committedNavigation,
                let url = webView.url, url == self.handoff?.destination, !webView.isLoading,
                self.handoff?.stillAllowed() == true {
+                // Opt-in permits a native login-shape check only. No page content goes to
+                // the agent, and a failed check or changed navigation leaves control here.
+                let form = await self.describeLoginForm()
+                guard self.resumeOnNavigation, navigation === self.handoff?.committedNavigation,
+                      self.handoff?.stillAllowed() == true, !webView.isLoading, webView.url == url,
+                      form.pageURL == url, !form.opaqueOrigin, !form.hasFillableFields else { return }
                 self.resumeAgent()
             }
             if !self.isPausedOrWaiting && self.detectsLoginForms() {

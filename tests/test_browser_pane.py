@@ -464,7 +464,13 @@ def test_background_tabs_target_handoffs_without_claiming_foreground():
 
 
 def test_workflow_observes_pane_actions_and_respects_disable(fresh_state):
-    page = {"ok": True, "tab_id": "A", "url": "https://example.org", "elements": "@e1 Next"}
+    page = {
+        "ok": True,
+        "tab_id": "A",
+        "url": "https://example.org",
+        "elements": "@e1 Next",
+        "target_ids": {"@e1": "a"},
+    }
     tools, rpc = _pinning_tools([page, {"ok": True}])
     workflow = tools["browser_workflow"].function
     asyncio.run(workflow("start", "next"))
@@ -474,7 +480,7 @@ def test_workflow_observes_pane_actions_and_respects_disable(fresh_state):
     fresh_state.enabled = False
     assert asyncio.run(workflow("replay", "next")) == "Replay cancelled."
     assert [c.args for c in rpc.await_args_list] == [
-        ("snapshot", {}),
+        ("snapshot", {"workflow": True}),
         ("click", {"ref": "@e1", "tab_id": "A"}),
     ]
 
