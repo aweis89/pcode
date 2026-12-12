@@ -207,10 +207,17 @@ class CompactionResult:
 def reasoning_deadline(messages):
     """Latest server-issued cutoff, even when intervening tool calls omit it."""
     for message in reversed(messages):
+        if cutoff := (message.metadata or {}).get("pcode_deadline"):
+            return cutoff
         if isinstance(message, ModelResponse):
             for _, item in reversed((message.provider_details or {}).get("pcode_clock", ())):
                 if item["type"] == "reasoning_deadline":
-                    return item
+                    return {
+                        "item": item,
+                        "run_id": message.run_id,
+                        "provider_name": message.provider_name,
+                        "provider_url": message.provider_url,
+                    }
     return None
 
 
@@ -389,11 +396,7 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
     # Keep just that item, never an orphaned hosted call or result.
     if (deadline := reasoning_deadline(messages)) and deadline != reasoning_deadline(candidate):
         summary = candidate[at]
-        if isinstance(summary, ModelResponse):
-            summary.provider_details = {
-                **(summary.provider_details or {}),
-                "pcode_clock": [[0, deadline]],
-            }
+        summary.metadata = {**(summary.metadata or {}), "pcode_deadline": deadline}
     # The new summary is fresh prose the heuristic reads well; what Harness kept
     # around it (system prompts, the first request, the tail) is the same kind
     # of history `density` was measured on.

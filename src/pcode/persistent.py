@@ -6,6 +6,7 @@ https://developers.openai.com/api/docs/guides/persistent-reasoning
 from contextvars import ContextVar
 
 from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelResponse
 from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openai_codex import OpenAICodexModel
 
@@ -86,10 +87,21 @@ class _ClockReplay:
         result.provider_details = {**(result.provider_details or {}), **details}
         return result
 
+    async def _map_model_request(self, message, context):
+        await super()._map_model_request(message, context)
+        # Harness replaces the dropped history with a summary request. Retain
+        # the cutoff from that history only on its originating endpoint.
+        if _replay.get() and (cutoff := (message.metadata or {}).get("pcode_deadline")):
+            origin = ModelResponse(
+                parts=[], provider_name=cutoff["provider_name"], provider_url=cutoff["provider_url"]
+            )
+            if self.accepts_server_state(origin) and cutoff["item"]["type"] == "reasoning_deadline":
+                context.openai_messages.append(cutoff["item"])
+
     def _map_model_response(self, message_index, message, context):
         start = len(context.openai_messages)
         super()._map_model_response(message_index, message, context)
-        if not _replay.get():
+        if not _replay.get() or not self.accepts_server_state(message):
             return
         for index, item in (message.provider_details or {}).get("pcode_clock", ()):
             if item["type"] in _TIMING:

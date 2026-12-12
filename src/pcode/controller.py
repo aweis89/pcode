@@ -5093,7 +5093,9 @@ class SessionController:
         from pcode.compaction import reasoning_deadline
 
         cutoff = reasoning_deadline(self.runtime.context_history or ())
-        return cutoff["deadline"] if cutoff else ""
+        if cutoff and cutoff["run_id"] == self.runtime.context.run_id:
+            return cutoff["item"]["deadline"]
+        return ""
 
     def current_effort(self) -> str:
         if not self.model:
@@ -5195,6 +5197,10 @@ class SessionController:
     def adjust_effort(self, direction: int) -> None:
         levels = ("low", "medium", "high", "xhigh")
         current = self.current_effort()
+        if current == "persistent":
+            if direction < 0:
+                self.effort("xhigh")
+            return
         # The provider default is unspecified; use medium as the starting point.
         index = levels.index(current) if current in levels else 1
         self.effort(levels[max(0, min(len(levels) - 1, index + direction))])

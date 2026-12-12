@@ -707,7 +707,6 @@ def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
     # profile, which layers `OpenAIProvider.model_profile` under the Codex
     # dialect since AI 2.49.0 (pydantic/pydantic-ai#8693).
     from pcode.models import unlisted_openai_profile
-
     from pcode.preferences import supports_persistent
 
     model_type = OpenAICodexModel
@@ -742,7 +741,6 @@ def openai_model(model: str, provider_factory=None) -> Model | str:
     from pydantic_ai.providers.openai import OpenAIProvider
 
     from pcode.models import unlisted_openai_profile
-
     from pcode.persistent import AstraResponsesModel
 
     return AstraResponsesModel(

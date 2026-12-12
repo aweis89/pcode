@@ -118,6 +118,26 @@ def test_persistent_rejects_unsupported_models(model):
     assert app.controller.session_effort is None
 
 
+def test_persistent_deadline_and_shortcuts_follow_the_current_turn(monkeypatch):
+    from pydantic_ai.messages import ModelResponse
+
+    app, _ = make_app("openai:gpt-6.3-astra")
+    app.handle("/persistent on")
+    app.controller.adjust_effort(1)
+    assert app.current_effort() == "persistent"
+    monkeypatch.setattr(app.controller, "turn_running", lambda: True)
+    deadline = {"type": "reasoning_deadline", "deadline": "2026-12-08T14:00:00Z"}
+    app.runtime.context_history = [
+        ModelResponse(parts=[], run_id="old", provider_details={"pcode_clock": [[0, deadline]]})
+    ]
+    app.runtime.context = SimpleNamespace(run_id="new")
+    assert not app.controller.reasoning_deadline()
+    app.runtime.context_history[0].run_id = "new"
+    assert app.controller.reasoning_deadline() == deadline["deadline"]
+    app.controller.adjust_effort(-1)
+    assert app.current_effort() == "xhigh"
+
+
 def test_persistent_restores_this_sessions_effort_not_another_sessions_default():
     model = "openai:gpt-6.3-astra"
     app, _ = make_app(model)

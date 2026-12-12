@@ -114,7 +114,6 @@ def test_clock_round_trip(codex, failure):
                 "pcode_persistent": True,
                 "openai_reasoning_effort": "high",
                 "openai_reasoning_summary": "auto",
-                "openai_store": False,
             }
             params = ModelRequestParameters()
             if failure:
@@ -128,7 +127,7 @@ def test_clock_round_trip(codex, failure):
             history = ModelMessagesTypeAdapter.validate_json(
                 ModelMessagesTypeAdapter.dump_json(history)
             )
-            assert reasoning_deadline(history) == DEADLINE
+            assert reasoning_deadline(history)["item"] == DEADLINE
             history.append(
                 ModelRequest(parts=[ToolReturnPart("check", "ok", tool_call_id="call_2")])
             )
@@ -148,5 +147,16 @@ def test_clock_round_trip(codex, failure):
             assert replay[0] == DEADLINE
             assert "clock" not in json.dumps(bodies[2])
             assert "reasoning_deadline" not in json.dumps(bodies[2])
+
+            compacted = ModelRequest(
+                parts=[UserPromptPart("summary")],
+                metadata={"pcode_deadline": reasoning_deadline(history)},
+            )
+            await m.request([compacted], settings, params)
+            assert bodies[-1]["input"][-1] == DEADLINE
+            history[1].provider_name = "other"
+            compacted.metadata["pcode_deadline"] = reasoning_deadline(history)
+            await m.request([compacted, *history], settings, params)
+            assert "reasoning_deadline" not in json.dumps(bodies[-1])
 
     asyncio.run(run())

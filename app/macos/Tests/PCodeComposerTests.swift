@@ -1488,9 +1488,9 @@ struct PCodeComposerTests {
 
     @Test @MainActor func reasoningDeadlineOnlyAppearsDuringPersistentTurns() {
         var state = PCodeHostClientState()
-        state.applyActivity(["busy": true, "reasoning_deadline": "2026-01-01T00:00:00.000Z"])
+        state.applyActivity(["busy": true])
         #expect(state.activeReasoningDeadline == nil)
-        state.applySession(["effort": "persistent"])
+        state.applySession(["effort": "persistent", "reasoning_deadline": "2026-01-01T00:00:00.000Z"])
         #expect(state.activeReasoningDeadline == Date(timeIntervalSince1970: 1_767_225_600))
         state.applyActivity(["busy": false])
         #expect(state.activeReasoningDeadline == nil)

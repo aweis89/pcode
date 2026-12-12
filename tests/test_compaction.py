@@ -106,6 +106,18 @@ def summary_model(calls, *, output=SUMMARY):
     return FunctionModel(stream_function=stream)
 
 
+def test_compaction_keeps_the_original_reasoning_deadline(monkeypatch):
+    from pcode.compaction import reasoning_deadline
+
+    monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "100000")
+    source = history()
+    deadline = {"type": "reasoning_deadline", "deadline": "2026-12-08T14:00:00Z"}
+    source[1].provider_details = {"pcode_clock": [[0, deadline]]}
+    result = asyncio.run(summarize(source, model=summary_model([])))
+    assert result.changed
+    assert reasoning_deadline(result.messages)["item"] == deadline
+
+
 def test_summarizer_is_tool_free_focused_incremental_and_pair_safe(monkeypatch):
     monkeypatch.setenv("PCODE_CONTEXT_WINDOW", "100000")
 

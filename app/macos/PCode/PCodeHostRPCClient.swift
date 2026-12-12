@@ -638,7 +638,6 @@ struct PCodeHostClientState: Equatable {
         for (key, value) in fields {
             switch key {
             case "busy": busy = (value as? Bool) ?? busy
-            case "reasoning_deadline": reasoningDeadline = (value as? String) ?? ""
             case "status": status = (value as? String) ?? ""
             case "queued_prompts": queuedPrompts = (value as? [String]) ?? []
             case "queued_modes": queuedModes = (value as? [String]) ?? []
@@ -665,6 +664,7 @@ struct PCodeHostClientState: Equatable {
             teams = PCodeModelTeamInfo.decodeList(state["teams"])
         }
         effort = (state["effort"] as? String) ?? ""
+        reasoningDeadline = (state["reasoning_deadline"] as? String) ?? ""
         context = ((state["context"] as? String) ?? "")
             .trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "^· ", with: "", options: .regularExpression)

@@ -135,8 +135,13 @@ model remembers its own level, and changes apply from the next request
 
 On `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`, run
 `/effort persistent` or `/persistent on` to let Astra manage its reasoning
-against a clock instead of choosing a fixed effort. `/persistent` toggles the
-mode; `/persistent off` returns to the previous effort. This choice is only
+against a clock instead of choosing a fixed effort. In the app, choose ∞ Persistent
+in the effort picker. [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+can run for up to 24 hours per turn and use substantially more tokens. Time spent
+waiting on tools counts. The picker shows the server's deadline once received.
+Pcode stops on expiry rather than renewing automatically.
+
+`/persistent` toggles the mode; `/persistent off` returns to the previous effort. This choice is only
 for the current session. Picking a fixed effort, running `/effort default`,
 switching models, restarting the session host, or starting a new conversation
 also ends persistent mode.
