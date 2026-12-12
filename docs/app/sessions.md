@@ -79,7 +79,7 @@ Projects with open or running sessions stay at the top; inactive projects fold b
 
 Press `⌘N` to open a draft in the current project. Click the project name above the composer or press `⇧⌘N` to choose another project. Before your first send, the prompt moves with you. If the destination already has a draft, it stays separate. Once a conversation has started, switching projects opens a draft in the destination and leaves the conversation and any unsent follow-up where they are.
 
-Empty drafts are discarded when you leave. Whether new sessions get their own worktree follows your `worktree` setting. Pin important sessions from the row menu to keep them at the top of Idle.
+Empty drafts are discarded when you leave. In a new draft opened from a main Git checkout, click the branch next to the project to choose **New Worktree** or **Main Checkout** before sending. **Project Default** follows your `worktree` setting. Pin important sessions from the row menu to keep them at the top of Idle.
 
 Press `⇧⌘O` to search across **This Project** or **All Projects**. Results match session titles, folders, IDs, and full-text snippets inside saved conversations; picking a snippet opens the session straight at that turn.
 

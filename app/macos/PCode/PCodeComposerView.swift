@@ -853,7 +853,7 @@ struct PCodeNativeSessionPaneContent: View {
                         .accessibilityHidden(!showsActivityStrip && !interactive)
                         .zIndex(1)
                     if interactive, !session.isConductor, let workspace {
-                        PCodeComposerProjectRow(workspace: workspace, pane: pane)
+                        PCodeComposerProjectRow(workspace: workspace, pane: pane, session: session)
                             .padding(.horizontal, 8)
                     }
                     composerCard(editorHeight: min(maxEditor, contentHeight))
@@ -1559,6 +1559,7 @@ struct PCodeNativeSessionPaneContent: View {
 private struct PCodeComposerProjectRow: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var session: PCodeComposerSession
 
     private var checkout: String {
         let branch = pane.sessionContext.branch
@@ -1579,7 +1580,21 @@ private struct PCodeComposerProjectRow: View {
             .buttonStyle(.plain)
             .help("\(workspace.projectPath(for: pane))\nChoose project (⌘⇧N)")
             .layoutPriority(1)
-            if !checkout.isEmpty {
+            if pane.isBlank && session.canChooseWorktree {
+                Menu {
+                    Picker("Checkout", selection: $session.worktreeChoice) {
+                        Text("Project Default").tag(PCodeComposerSession.WorktreeChoice.automatic)
+                        Text("New Worktree").tag(PCodeComposerSession.WorktreeChoice.new)
+                        Text("Main Checkout").tag(PCodeComposerSession.WorktreeChoice.main)
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label(choiceLabel, systemImage: "arrow.triangle.branch")
+                }
+                .menuStyle(.borderlessButton)
+                .frame(maxWidth: 200, alignment: .leading)
+                .help("Choose where this session will run")
+            } else if !checkout.isEmpty {
                 Label(checkout, systemImage: "arrow.triangle.branch")
                     .help(workspace.info(for: pane)?.workspace ?? pane.directory)
             }
@@ -1590,6 +1605,15 @@ private struct PCodeComposerProjectRow: View {
         .lineLimit(1)
         .truncationMode(.middle)
         .frame(height: 20)
+    }
+
+    private var choiceLabel: String {
+        if !checkout.isEmpty { return checkout }
+        switch session.worktreeChoice {
+        case .automatic: return "Project Default"
+        case .new: return "New Worktree"
+        case .main: return "Main Checkout"
+        }
     }
 }
 
