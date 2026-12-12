@@ -17,10 +17,13 @@ struct PCodeBrowserDiagnosticsTests {
         let success = log.receive(["kind": "xhr", "method": "GET", "ms": 0, "status": 200])
         let failure = log.receive(["kind": "fetch", "method": "POST", "ms": 0, "status": 422,
                                    "url": "secret", "message": "secret", "body": "secret"])
+        let opaque = log.receive(["kind": "fetch", "method": "GET", "ms": 0, "status": 0, "opaque": true])
+        #expect(opaque == nil)
         #expect(success == nil)
         #expect(failure == "fetch POST 422 0ms")
         let filtered = log.read("network", params: ["failed_only": true, "clear": true])["message"] as? String ?? ""
         #expect(filtered.contains("fetch POST 422 0ms (after #1 click)"))
+        #expect(!filtered.contains("opaque"))
         #expect(!filtered.contains("xhr"))
         #expect(!filtered.contains("validation"))
         let empty = log.read("network", params: [:])["message"] as? String ?? ""
@@ -28,6 +31,7 @@ struct PCodeBrowserDiagnosticsTests {
         let timeline = log.read("timeline", params: ["preview": true, "clear": true])["message"] as? String ?? ""
         #expect(timeline.contains("check request validation"))
         #expect(timeline.contains("valueMissing"))
+        #expect(timeline.contains("fetch GET opaque"))
         #expect(timeline.contains("xhr GET 200"))
         #expect(timeline.contains("console error"))
         #expect(!timeline.contains("secret"))

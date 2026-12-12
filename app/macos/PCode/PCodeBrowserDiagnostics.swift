@@ -52,10 +52,12 @@ struct PCodeBrowserDiagnostics {
                   ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "OTHER"].contains(method),
                   let status = data["status"] as? Int, status == 0 || (100...599).contains(status),
                   let elapsed = data["ms"] as? Int, (0...3_600_000).contains(elapsed) else { return nil }
-            let summary = "\(kind) \(method) \(status) \(elapsed)ms"
+            let opaque = kind == "fetch" && status == 0 && data["opaque"] as? Bool == true
+            let outcome = opaque ? "opaque" : String(status)
+            let summary = "\(kind) \(method) \(outcome) \(elapsed)ms"
             let hint: String?
             switch status {
-            case 0: hint = "no visible HTTP status (opaque, aborted or failed)"
+            case 0: hint = opaque ? nil : "request aborted or failed"
             case 400, 422: hint = "check request validation"
             case 401, 403: hint = "check authentication or permissions"
             case 429: hint = "rate limited"

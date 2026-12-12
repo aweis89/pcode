@@ -1703,8 +1703,8 @@ extension PCodeInspectorBrowserStore {
         var name = method.toUpperCase();
         return /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(name) ? name : 'OTHER';
       }
-      function completed(kind, method, status, start) {
-        diagnostic({kind: kind, method: method, status: status,
+      function completed(kind, method, status, start, opaque) {
+        diagnostic({kind: kind, method: method, status: status, opaque: !!opaque,
                     ms: Math.min(3600000, Math.max(0, Math.round(performance.now() - start)))});
       }
       if (typeof window.fetch === 'function') {
@@ -1717,7 +1717,7 @@ extension PCodeInspectorBrowserStore {
             method = methodName((init && init.method) || (input instanceof Request && input.method) || 'GET');
           } catch (_) {}
           return result.then(function(resp) {
-            completed('fetch', method, resp.status, start);
+            completed('fetch', method, resp.status, start, resp.status === 0);
             return resp;
           }, function(err) {
             completed('fetch', method, 0, start);
