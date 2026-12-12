@@ -5,7 +5,9 @@ import base64
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import ValidationError
 from pydantic_ai import BinaryContent, ToolReturn
+from pydantic_ai.models.test import TestModel as BrowserTestModel
 
 import pcode.browser as browser_state
 from pcode.browser import BrowserState, pane_browser_capability
@@ -66,6 +68,22 @@ def test_browser_pane_command_enables_pane_tools_without_playwright(tmp_path, fr
         "browser_screenshot",
         "browser_click",
         "browser_type",
+        "browser_find",
+        "browser_press",
+        "browser_select",
+        "browser_check",
+        "browser_hover",
+        "browser_drag",
+        "browser_scroll_to",
+        "browser_fill_form",
+        "browser_click_at",
+        "browser_history",
+        "browser_wait_for",
+        "browser_downloads",
+        "browser_upload",
+        "browser_network",
+        "browser_timeline",
+        "browser_workflow",
         "browser_scroll",
         "browser_console_logs",
         "browser_request_human",
@@ -77,6 +95,9 @@ def test_browser_pane_command_enables_pane_tools_without_playwright(tmp_path, fr
     assert set(toolset.tools) == expected
     assert len(loaded.subagents) == 1
     assert loaded.subagents[0].resolved_name == "browser"
+    model = BrowserTestModel(call_tools=[])
+    loaded.subagents[0].agent.run_sync("Check available tools", model=model)
+    assert {t.name for t in model.last_model_request_parameters.function_tools} == expected
 
     command.handler("off")
     assert fresh_state.enabled is False
@@ -334,6 +355,127 @@ def _pinning_tools(responses):
     ui = ExtensionUI(browser_action=fake_action)
     tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
     return tools, fake_action
+
+
+def test_pane_snapshot_filters_find_and_annotated_screenshot():
+    page = {"ok": True, "tab_id": "A", "elements": "@e1 Save", "text": "Save"}
+    tools, rpc = _pinning_tools([page, page, {"ok": True, "png_base64": "cG5n"}])
+    filters = dict(scope="dialog", ref="@e2", query="Save", changes_only=True, offset=120)
+    assert "@e1 Save" in asyncio.run(tools["browser_snapshot"].function(**filters))
+    assert "@e1 Save" in asyncio.run(tools["browser_find"].function("Save"))
+    screenshot = asyncio.run(tools["browser_screenshot"].function(annotate=True))
+    assert screenshot.content[0].data == b"png"
+    assert [c.args for c in rpc.await_args_list] == [
+        ("snapshot", filters),
+        ("snapshot", {"query": "Save", "tab_id": "A"}),
+        ("screenshot", {"annotate": True, "tab_id": "A"}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "action, params",
+    [
+        ("press", {"ref": "@e1", "key": "Enter"}),
+        ("select", {"ref": "@e1", "value": "one"}),
+        ("check", {"ref": "@e1", "checked": False}),
+        ("hover", {"ref": "@e1"}),
+        ("drag", {"ref": "@e1", "target": "@e2"}),
+        ("scroll_to", {"ref": "@e1"}),
+        ("fill_form", {"fields": [{"ref": "@e1", "value": "x"}, {"ref": "@e2", "value": True}]}),
+        ("click_at", {"x": 12.5, "y": 35}),
+        ("history", {"direction": "back"}),
+        ("downloads", {}),
+        ("upload", {"ref": "@e1", "paths": ["example.txt"]}),
+        ("network", {"failed_only": True, "clear": False, "preview": True}),
+        ("timeline", {"clear": True}),
+        ("wait_for", {"ref": "@e1", "state": "enabled", "dialog": False, "timeout_ms": 20_000}),
+        ("click", {"ref": "@e1", "wait_for": {"download": True}, "return_snapshot": True}),
+    ],
+)
+def test_pane_actions_use_pinned_tab_and_report_results(action, params):
+    tools, rpc = _pinning_tools(
+        [
+            {"ok": True, "tab_id": "A"},
+            {"ok": True, "message": "Page updated", "auth_wall": {"host": "example.org"}},
+            {"ok": False, "error": "Refused"},
+        ]
+    )
+    asyncio.run(tools["browser_snapshot"].function())
+    tool = tools[f"browser_{action}"]
+    validated = tool.function_schema.validator.validate_python(params)
+    result = asyncio.run(tool.function(**validated))
+    assert result.startswith("Page updated") and "has resumed you" in result
+    rpc.assert_awaited_with(action, dict(params, tab_id="A"))
+    assert asyncio.run(tool.function(**validated)) == "Error: Refused"
+
+
+def test_wait_conditions_omit_nulls_and_limit_timeout():
+    tools, rpc = _pinning_tools([{"ok": True}, {"ok": True}])
+    wait = tools["browser_wait_for"]
+    click = tools["browser_click"]
+    asyncio.run(wait.function(text="Saved", gone=None))
+    rpc.assert_awaited_with("wait_for", {"text": "Saved", "timeout_ms": 5000})
+    asyncio.run(click.function("@e1", wait_for={"text": None, "dialog": False}))
+    rpc.assert_awaited_with("click", {"ref": "@e1", "wait_for": {"dialog": False}})
+    for bad in [{"timeout_ms": 20001}, {"state": "unknown"}, {"typo": True}]:
+        with pytest.raises(ValidationError):
+            wait.function_schema.validator.validate_python(bad)
+        with pytest.raises(ValidationError):
+            click.function_schema.validator.validate_python({"ref": "@e1", "wait_for": bad})
+
+
+def test_background_tabs_target_handoffs_without_claiming_foreground():
+    tab = {"id": "B", "status": "waiting_for_human", "handoff_kind": "login"}
+    tools, rpc = _pinning_tools(
+        [
+            {"ok": True, "tab_id": "A"},
+            {"ok": True},
+            {"ok": True, "tab": tab},
+            {"ok": True},
+            {"ok": True, "tabs": [tab, {"id": "A", "status": "paused"}]},
+        ]
+    )
+    handoff = dict(
+        reason="Sign in",
+        kind="login",
+        ref="@e1",
+        resume_on_navigation=True,
+        next_step="Read dashboard",
+    )
+    opened = asyncio.run(tools["browser_new_tab"].function(background=True))
+    assert "background" in opened and "active" not in opened
+    asyncio.run(tools["browser_request_human"].function(**handoff))
+    asyncio.run(tools["browser_switch_tab"].function("B", background=True))
+    asyncio.run(
+        tools["browser_request_human"].function(
+            "Confirm", kind="approval", resume_on_navigation=True
+        )
+    )
+    listing = asyncio.run(tools["browser_tabs"].function())
+    assert "B (your tab) (waiting_for_human: login)" in listing and "A (paused)" in listing
+    assert [c.args for c in rpc.await_args_list] == [
+        ("new_tab", {"background": True}),
+        ("request_human", dict(handoff, tab_id="A")),
+        ("switch_tab", {"tab_id": "B", "background": True}),
+        ("request_human", {"reason": "Confirm", "kind": "approval", "tab_id": "B"}),
+        ("tabs", {}),
+    ]
+
+
+def test_workflow_observes_pane_actions_and_respects_disable(fresh_state):
+    page = {"ok": True, "tab_id": "A", "url": "https://example.org", "elements": "@e1 Next"}
+    tools, rpc = _pinning_tools([page, {"ok": True}])
+    workflow = tools["browser_workflow"].function
+    asyncio.run(workflow("start", "next"))
+    asyncio.run(tools["browser_click"].function("@e1"))
+    asyncio.run(workflow("stop"))
+    assert "next: 1 steps" in asyncio.run(workflow("list"))
+    fresh_state.enabled = False
+    assert asyncio.run(workflow("replay", "next")) == "Replay cancelled."
+    assert [c.args for c in rpc.await_args_list] == [
+        ("snapshot", {}),
+        ("click", {"ref": "@e1", "tab_id": "A"}),
+    ]
 
 
 def test_pane_browser_pins_the_first_tab_it_acts_on():
