@@ -186,8 +186,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 guard let id = note.userInfo?["profileID"] as? UUID else { return }
                 MainActor.assumeIsolated { self?.closeTabs(inProfile: id) }
             }
-        // A site blocked (or untrusted) in Settings takes effect at once, even on a page the
-        // user allowed once.
         // Production profiles live in a separate store. Their changes are forwarded
         // via objectWillChange, not $settings. Read after the setter finishes.
         profileAccessSubscription = settings.objectWillChange.sink { [weak self] _ in
@@ -199,6 +197,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 self.objectWillChange.send()
             }
         }
+        // A site blocked in Settings takes effect even on a page the user allowed once.
         trustSettingsSubscription = settings.$settings
             .map(\.trust)
             .removeDuplicates()
@@ -436,9 +435,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 shouldInvalidateFill = true
             }
             agentScopes[tab.id] = nil
-            agentPageApproved[tab.id] = nil
             closedTabIDs.insert(tab.id)
-            withdrawTrustPrompts(for: tab.id)
         }
 
         tabs.removeAll { idSet.contains($0.id) }
@@ -577,9 +574,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             let profileID = tab.profileID ?? PCodeBrowserProfile.defaultID
             guard self.profileForNewTab(profileID).id == profileID else { return nil }
             let newTab = self.newTab(profileID: profileID, activate: self.activeTabID == tab.id)
-            if self.requiresTabConsent && self.isAgentAllowed(tab) && !tab.agentActionRevoked {
-                self.setAgentAllowed(true, for: newTab)
-            }
             guard let view = newTab.makeOpenedWebView(configuration) else {
                 self.closeTab(newTab.id)
                 return nil
