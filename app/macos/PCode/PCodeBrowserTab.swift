@@ -37,10 +37,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published private(set) var isAgentDriving: Bool = false
     /// Per-tab human-handoff and user-pause state, isolating auth walls to this tab.
     @Published var isWaitingForHuman: Bool = false {
-        didSet { if oldValue != isWaitingForHuman { refreshAgentControl() } }
+        didSet {
+            if !isWaitingForHuman { handoff = nil }
+            if oldValue != isWaitingForHuman { refreshAgentControl() }
+        }
     }
     @Published var isPausedByUser: Bool = false {
-        didSet { if oldValue != isPausedByUser { refreshAgentControl() } }
+        didSet {
+            if isPausedByUser { handoff?.armed = false }
+            if oldValue != isPausedByUser { refreshAgentControl() }
+        }
     }
     /// What the page overlay draws around the web view: unlike `isAgentDriving`, it stays
     /// `.driving` for a short linger between actions, and shows a pause.
@@ -48,6 +54,34 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// The agent's current or just-finished element/page action, for the overlay's ring and caption.
     @Published private(set) var agentMark: PCodeBrowserAgentMark?
     @Published var humanHandoffReason: String?
+    @Published private(set) var handoff: Handoff?
+
+    struct Handoff {
+        enum Kind: String { case manual, login, approval }
+        let kind: Kind
+        let nextStep: String?
+        let highlighted: Bool
+        let resumeOnNavigation: Bool
+        var stillAllowed: @MainActor () -> Bool = { false }
+        // The agent may offer this option. Only the user can arm it, once per request.
+        fileprivate var armed = false
+        fileprivate var destination: URL?
+        fileprivate var committedNavigation: WKNavigation?
+
+        init(kind: Kind = .manual, nextStep: String? = nil, highlighted: Bool = false, resumeOnNavigation: Bool = false) {
+            self.kind = kind
+            self.nextStep = nextStep
+            self.highlighted = highlighted
+            self.resumeOnNavigation = kind == .manual && resumeOnNavigation
+        }
+
+        static func matchesTransition(from source: URL, to target: URL) -> Bool {
+            guard let scheme = source.scheme, ["https", "http"].contains(scheme),
+                  let host = source.host else { return false }
+            return target.scheme == scheme && target.host == host && target.port == source.port
+                && target.user == nil && target.password == nil && target.path != source.path
+        }
+    }
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
     @Published var pageHasLoginForm = false
 
@@ -674,7 +708,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Suspends until the user resumes (`"resumed"`), cancels (`"cancelled"`), or another
     /// handoff supersedes this one (`"superseded"`).
-    func requestHumanHandoff(reason: String, ownerID: UUID? = nil) async -> String {
+    func requestHumanHandoff(reason: String, ownerID: UUID? = nil, details: Handoff = Handoff()) async -> String {
         guard !isClosed else { return "cancelled" }
         _ = webView
         if let existing = humanContinuation {
@@ -682,12 +716,41 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             humanHandoffOwnerID = nil
             existing.resume(returning: "superseded")
         }
+        handoff = details
         isWaitingForHuman = true
         humanHandoffOwnerID = ownerID
         humanHandoffReason = reason
         return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
             self.humanContinuation = cont
         }
+    }
+
+    var canOfferNavigationResume: Bool {
+        isWaitingForHuman && !isPausedByUser && !pageHasLoginForm && handoff?.resumeOnNavigation == true
+    }
+
+    var resumeOnNavigation: Bool {
+        get { canOfferNavigationResume && handoff?.armed == true }
+        set {
+            let arm = canOfferNavigationResume && newValue && !webView.isLoading
+            handoff?.armed = arm
+            handoff?.destination = nil
+            handoff?.committedNavigation = nil
+        }
+    }
+
+    // Only a direct main-frame link or submission to a different path on this origin.
+    // Ignore reloads, script navigations, redirects and anything already loading at opt-in.
+    private func expectHandoffNavigation(_ action: WKNavigationAction) {
+        guard resumeOnNavigation else { return }
+        guard action.sourceFrame.isMainFrame, action.targetFrame?.isMainFrame == true,
+              action.navigationType == .linkActivated || action.navigationType == .formSubmitted,
+              !action.shouldPerformDownload, let source = committedURL, let target = action.request.url,
+              Handoff.matchesTransition(from: source, to: target) else {
+            resumeOnNavigation = false
+            return
+        }
+        handoff?.destination = target
     }
 
     // MARK: - Agent Actions
@@ -1628,6 +1691,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             let url = navigationAction.request.url
             let isExternal = url.map(Self.isExternalAppURL) ?? false
             if isMainFrame {
+                self.expectHandoffNavigation(navigationAction)
                 let byUser = self.takeUserLoad(navigationAction)
                     || (self.userLoadInFlight && navigationAction.navigationType == .other)
                 self.mainFrameNavigationByUser = byUser
@@ -1805,6 +1869,13 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.suppressedDialogViews.remove(ObjectIdentifier(webView))
             self.userLoadInFlight = false
             self.committedURL = webView.url
+            if self.resumeOnNavigation {
+                if let url = webView.url, url == self.handoff?.destination {
+                    self.handoff?.committedNavigation = navigation
+                } else {
+                    self.resumeOnNavigation = false
+                }
+            }
             let byAgent = self.mainFrameNavigationByAgent
                 || (self.agentIsActing && !self.mainFrameNavigationByUser)
             return (webView.url, byAgent)
@@ -1829,7 +1900,12 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             // The title may match the previous page's, in which case it never changed.
             self.updateRecordedTitle()
             self.resolveNavigation(.success(()), matching: navigation)
-            if self.detectsLoginForms() {
+            if self.resumeOnNavigation, let navigation, navigation === self.handoff?.committedNavigation,
+               let url = webView.url, url == self.handoff?.destination, !webView.isLoading,
+               self.handoff?.stillAllowed() == true {
+                self.resumeAgent()
+            }
+            if !self.isPausedOrWaiting && self.detectsLoginForms() {
                 await self.refreshLoginFormState()
             }
         }
