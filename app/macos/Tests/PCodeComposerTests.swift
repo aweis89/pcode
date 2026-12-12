@@ -18,7 +18,8 @@ struct PCodeComposerTests {
         var replies: [String] = []
         let message = String(repeating: "**literal**\n", count: 200) + "end"
         func request() throws -> UUID {
-            PCodeHostRequests.mcpConfirm(args: ["test\nserver", message + "\u{202e}"], session: session) {
+            let args = ["test\nserver", message + "\u{202e}", UUID().uuidString]
+            PCodeHostRequests.mcpConfirm(args: args, session: session) {
                 replies.append($0)
             }
             let card = try #require(session.pendingApproval)
@@ -37,8 +38,39 @@ struct PCodeComposerTests {
         session.cancel()
         #expect(session.pendingApproval == nil)
         #expect(replies == ["cancel", "decline", "accept", "cancel"])
-        PCodeHostRequests.mcpConfirm(args: ["missing message"], session: session) { replies.append($0) }
+        PCodeHostRequests.mcpConfirm(args: ["server", "missing token"], session: session) { replies.append($0) }
         #expect(replies == ["cancel", "decline", "accept", "cancel", "cancel"])
+    }
+
+    @Test @MainActor func mcpDismissCancelsOnlyTheMatchingRequest() throws {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path, resumeSessionID: nil,
+            launchHostID: "deadbeef", history: PCodePromptHistory(drafts: nil))
+        defer { session.stop() }
+        let client = PCodeHostRPCClient()
+        func dismiss(_ token: String) {
+            PCodeHostRequests.handle(id: 1, method: "mcp_dismiss", args: [token], kwargs: [:],
+                                     session: session, client: client)
+        }
+        var replies: [String] = []
+        for token in ["old", "current"] {
+            PCodeHostRequests.mcpConfirm(args: ["server", "message", token], session: session) {
+                replies.append($0)
+            }
+        }
+        let current = try #require(session.pendingApproval).id
+        dismiss("old")
+        #expect(session.pendingApproval?.id == current)
+        #expect(replies == ["cancel"])
+        dismiss("current")
+        #expect(session.pendingApproval == nil)
+        session.resolveApproval(.accept, id: current)
+        #expect(replies == ["cancel", "cancel"])
+
+        PCodeHostRequests.handle(id: 2, method: "confirm", args: [], kwargs: [:], session: session, client: client)
+        let ordinary = try #require(session.pendingApproval).id
+        dismiss("current")
+        #expect(session.pendingApproval?.id == ordinary)
     }
 
     // MARK: Framing

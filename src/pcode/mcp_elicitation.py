@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 
 from fastmcp.client.elicitation import ElicitResult
 from mcp_types import ElicitRequestFormParams
@@ -54,17 +54,17 @@ class Confirmation:
     def __init__(self, server: str, ask: Callable[[str, str], Awaitable[str]]) -> None:
         self.server = server
         self.ask = ask
-        self.calls = 0
+        self.call_lock = asyncio.Lock()
         self.pending: set[asyncio.Task] = set()
 
-    @contextmanager
-    def calling(self):
-        self.calls += 1
-        try:
-            yield
-        finally:
-            self.calls -= 1
-            if not self.calls:
+    @asynccontextmanager
+    async def calling(self):
+        # MCP reverse requests have no reliable parent call ID. Serialize on
+        # this client so one call can never inherit another's pending prompt.
+        async with self.call_lock:
+            try:
+                yield
+            finally:
                 for task in self.pending:
                     task.cancel()
                 self.pending.clear()
@@ -73,7 +73,11 @@ class Confirmation:
         # FastMCP treats a bare value (even None) as acceptance. Always return an
         # explicit result, and inspect the original schema, not the inferred type.
         cancel = ElicitResult(action="cancel")
-        if not self.calls or not isinstance(params, ElicitRequestFormParams) or not message.strip():
+        if (
+            not self.call_lock.locked()
+            or not isinstance(params, ElicitRequestFormParams)
+            or not message.strip()
+        ):
             return cancel
         form = _confirmation(params.requested_schema)
         if form is None:
@@ -96,7 +100,7 @@ class Confirmation:
             return cancel
         finally:
             self.pending.discard(task)
-        if self.calls and action == "accept":
+        if action == "accept":
             return ElicitResult(action="accept", content=content)
         if action == "decline":
             return ElicitResult(action="decline")

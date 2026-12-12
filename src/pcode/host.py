@@ -30,6 +30,7 @@ import itertools
 import json
 import os
 import re
+import secrets
 import signal
 import sys
 import time
@@ -824,9 +825,16 @@ class HostView:
         client = self._host.latest_client()
         if remote_profile.active() is not None or client is None or client.headless:
             return "cancel"
+        token = secrets.token_hex(16)
         with self._host.awaiting_user():
             try:
-                answer = await client.peer.request("mcp_confirm", server, message)
+                answer = await client.peer.request("mcp_confirm", server, message, token)
+            except asyncio.CancelledError:
+                # Dropping an RPC future doesn't dismiss the remote popup.
+                with contextlib.suppress(ConnectionError, RemoteError, TimeoutError):
+                    async with asyncio.timeout(1):
+                        await client.peer.request("mcp_dismiss", token)
+                raise
             except ConnectionError, RemoteError:
                 # Don't re-prompt a different terminal on disconnect or an old client.
                 return "cancel"

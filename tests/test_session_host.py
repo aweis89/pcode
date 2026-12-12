@@ -360,6 +360,45 @@ def text_of(events) -> str:
     return "".join(event.text for event in events if isinstance(event, TextDelta))
 
 
+def test_mcp_confirmation_over_socket_cancels_on_disconnect(tmp_path, host_dir):
+    async def run():
+        host = await start_host("aaaabbbb", tmp_path, Script())
+        try:
+            terminal, view, _ = await attach(host)
+            view.answers["mcp_confirm"] = "decline"
+            assert await host.view.mcp_confirm("sample", "Read A1?") == "decline"
+            assert any(
+                name == "mcp_confirm" and args[:2] == ("sample", "Read A1?")
+                for name, args, _ in view.calls
+            )
+
+            started = asyncio.Event()
+            tokens = []
+
+            async def wait_for_user(server, message, token):
+                tokens.append(token)
+                started.set()
+                await asyncio.Future()
+
+            view.mcp_confirm = wait_for_user
+            abandoned = asyncio.create_task(host.view.mcp_confirm("sample", "Read B1?"))
+            await asyncio.wait_for(started.wait(), 5)
+            abandoned.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await abandoned
+            assert ("mcp_dismiss", (tokens[0],), {}) in view.calls
+            assert not host.entry.waiting_for_user
+            pending = asyncio.create_task(host.view.mcp_confirm("sample", "Read B2?"))
+            await until(lambda: host.entry.waiting_for_user)
+            terminal.close()
+            assert await asyncio.wait_for(pending, 5) == "cancel"
+            assert not host.entry.waiting_for_user
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
 def test_terminal_sees_a_turn_the_host_runs(tmp_path, host_dir):
     async def run():
         host = await start_host("aaaa1111", tmp_path, Script())

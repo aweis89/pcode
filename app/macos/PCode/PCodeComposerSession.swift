@@ -115,6 +115,7 @@ struct PCodePendingApproval: Identifiable {
     enum Choice: String { case accept, decline, cancel }
 
     var mcpServer: String? = nil
+    var mcpToken: String? = nil
     let id = UUID()
     let title: String
     let message: String

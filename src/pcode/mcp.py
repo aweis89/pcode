@@ -619,7 +619,9 @@ def _named_toolset() -> type:
 
             auth = getattr(mcp_transport(self.wrapped), "auth", None)
             try:
-                with self.confirmation.calling() if self.confirmation else contextlib.nullcontext():
+                async with (
+                    self.confirmation.calling() if self.confirmation else contextlib.nullcontext()
+                ):
                     return await super().call_tool(name, tool_args, ctx, tool)
             except ModelRetry as error:
                 # A server that lists tools without sign-in can demand it on the

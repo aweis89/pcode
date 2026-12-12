@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import pytest
 from mcp_types import ElicitRequestFormParams, ElicitRequestURLParams
@@ -12,7 +12,6 @@ from pcode.app import PreviewApp
 from pcode.controller import VIEW_CALLS
 from pcode.host import HostView
 from pcode.mcp_elicitation import Confirmation
-from pcode.pick_ui import Picked
 
 
 def form(**schema):
@@ -27,7 +26,7 @@ def test_only_supported_forms_reach_the_user():
             mode="url", message="Open?", url="https://example.org", elicitationId="e"
         )
         assert (await handler("Unsolicited", None, form(), None)).action == "cancel"
-        with handler.calling():
+        async with handler.calling():
             for params in [
                 url,
                 form(properties={"password": {"type": "string"}}),
@@ -63,19 +62,82 @@ def test_cancel_pending_elicitation():
             await asyncio.Future()
 
         handler = Confirmation("sample", wait)
-        with handler.calling():
+        async with handler.calling():
             pending = asyncio.create_task(handler("Read?", None, form(), None))
             await started.wait()
         assert (await pending).action == "cancel"
         assert not handler.pending
         started.clear()
-        with handler.calling():
+        async with handler.calling():
             pending = asyncio.create_task(handler("Read?", None, form(), None))
             await started.wait()
             pending.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await pending
         assert not handler.pending
+
+    asyncio.run(run())
+
+
+def test_overlapping_call_cannot_inherit_a_cancelled_prompt():
+    async def run():
+        started = asyncio.Event()
+        entered = asyncio.Event()
+
+        async def ask(server, message):
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                await entered.wait()
+                return "accept"  # A late reply, while another call is active.
+
+        handler = Confirmation("sample", ask)
+
+        async def second():
+            async with handler.calling():
+                entered.set()
+                assert (await pending).action == "cancel"
+
+        async with handler.calling():
+            pending = asyncio.create_task(handler("Read?", None, form(), None))
+            await started.wait()
+            other = asyncio.create_task(second())
+            await asyncio.sleep(0)
+            assert not entered.is_set()
+        await asyncio.wait_for(other, 5)
+
+    asyncio.run(run())
+
+
+def test_terminal_dismiss_only_matches_current_token(monkeypatch):
+    started = asyncio.Event()
+
+    async def confirm(*args):
+        started.set()
+        await asyncio.Future()
+
+    @asynccontextmanager
+    async def popup(*args, **kwargs):
+        yield SimpleNamespace()
+
+    monkeypatch.setattr("pcode.mcp_ui.confirm", confirm)
+    app = PreviewApp()
+    app.output = object()
+    app.prompt_session = SimpleNamespace(app=SimpleNamespace(style=None))
+    app.popup = popup
+
+    async def run():
+        pending = asyncio.create_task(app.mcp_confirm("sample", "Read?", "current"))
+        await started.wait()
+        app.mcp_dismiss("stale")
+        assert not pending.cancelling()
+        app.mcp_dismiss("current")
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert not app._mcp_prompts
+        app.prompt_session = None
+        assert await app.mcp_confirm("sample", "Read?") == "cancel"
 
     asyncio.run(run())
 
@@ -92,36 +154,12 @@ def test_host_requires_attached_interactive_client():
         request.assert_not_called()
         client.headless = False
         assert await view.mcp_confirm("sample", "Read?") == "decline"
-        request.assert_awaited_once_with("mcp_confirm", "sample", "Read?")
+        request.assert_awaited_once_with("mcp_confirm", "sample", "Read?", ANY)
         request.return_value = True
         assert await view.mcp_confirm("sample", "Read?") == "cancel"
         request.side_effect = ConnectionError()
         assert await view.mcp_confirm("sample", "Read?") == "cancel"
         host.latest_client = lambda: None
         assert await view.mcp_confirm("sample", "Read?") == "cancel"
-
-    asyncio.run(run())
-
-
-def test_terminal_confirmation_is_cancel_first():
-    pick = AsyncMock(side_effect=[None, Picked("deny"), Picked("allow")])
-
-    @asynccontextmanager
-    async def popup(*args, **kwargs):
-        yield SimpleNamespace(pick=pick)
-
-    app = object.__new__(PreviewApp)
-    app.output = object()
-    app.prompt_session = SimpleNamespace(app=SimpleNamespace(style=None))
-    app.popup = popup
-
-    async def run():
-        for expected in ("cancel", "decline", "accept"):
-            assert await app.mcp_confirm("sample", "Read A1?") == expected
-        assert pick.call_args.kwargs["title"] == "MCP request: sample"
-        assert pick.call_args.kwargs["header"] == "Read A1?"
-        assert [item.label for item in pick.call_args.args[0]] == ["Cancel", "Decline", "Accept"]
-        app.prompt_session = None
-        assert await app.mcp_confirm("sample", "Read A1?") == "cancel"
 
     asyncio.run(run())

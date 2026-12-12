@@ -403,6 +403,7 @@ class PreviewApp:
         # Popups open one at a time, overlay or full screen; overlays
         # (`pcode.popup_surface`) stop being tried once two failed to open.
         self._popup_lock = asyncio.Lock()
+        self._mcp_prompts: dict[str, asyncio.Task] = {}
         self._overlay_failures = 0
         # A native pick list failed once: the terminal and pcode disagree on it.
         self._native_pick_off = False
@@ -969,6 +970,28 @@ class PreviewApp:
         except _PopupSuperseded:
             return None
 
+    async def mcp_confirm(self, server: str, message: str, token: str = "") -> str:
+        from pcode.mcp_ui import confirm
+
+        output, session = self.output, self.prompt_session
+        if output is None or session is None:
+            return "cancel"
+        title = f"MCP request: {server}"
+        if token:
+            self._mcp_prompts[token] = asyncio.current_task()
+        try:
+            async with self.popup(output, session, title=title) as surface:
+                return await confirm(title, message, surface, session.app.style)
+        except _PopupSuperseded:
+            return "cancel"
+        finally:
+            if token:
+                self._mcp_prompts.pop(token, None)
+
+    def mcp_dismiss(self, token: str) -> None:
+        if task := self._mcp_prompts.get(token):
+            task.cancel()
+
     async def confirm(
         self,
         title: str,
@@ -978,27 +1001,17 @@ class PreviewApp:
         deny_label: str = "Deny",
     ) -> bool:
         """Two-choice confirmation sheet; returns False when dismissed or non-interactive."""
-        header = "\n".join(part for part in (message, detail) if part)
-        return await self._confirmation_sheet(title, header, deny_label, allow_label) == "allow"
-
-    async def mcp_confirm(self, server: str, message: str) -> str:
-        choice = await self._confirmation_sheet(
-            f"MCP request: {server}", message, "Decline", "Accept", cancel=True
-        )
-        return {"allow": "accept", "deny": "decline"}.get(choice, "cancel")
-
-    async def _confirmation_sheet(
-        self, title: str, header: str, deny_label: str, allow_label: str, *, cancel: bool = False
-    ) -> str:
         output, session = self.output, self.prompt_session
         if output is None or session is None:
-            return "cancel"
+            return False
         from pcode.pick_ui import PickItem
 
-        # An accidental Enter must never approve a request.
-        items = [PickItem(id="deny", label=deny_label), PickItem(id="allow", label=allow_label)]
-        if cancel:
-            items.insert(0, PickItem(id="cancel", label="Cancel"))
+        header = "\n".join(part for part in (message, detail) if part)
+        # Put Deny first so an accidental Enter never approves an unsandboxed command.
+        items = [
+            PickItem(id="deny", label=deny_label),
+            PickItem(id="allow", label=allow_label),
+        ]
         try:
             async with self.popup(
                 output, session, layout="sheet", title=title, pick=True
@@ -1010,8 +1023,8 @@ class PreviewApp:
                     style=session.app.style,
                 )
         except _PopupSuperseded:
-            return "cancel"
-        return picked.id if picked is not None else "cancel"
+            return False
+        return picked is not None and picked.id == "allow"
 
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "error": "The side-pane browser requires Pcode.app."}

@@ -16,7 +16,7 @@ import Foundation
 enum PCodeHostRequests {
     static func mcpConfirm(args: [Any], session: PCodeComposerSession, reply: @escaping (String) -> Void) {
         session.resolveApproval(.cancel)
-        guard let values = args as? [String], values.count == 2,
+        guard let values = args as? [String], values.count == 3,
               values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             reply("cancel")
             return
@@ -37,7 +37,8 @@ enum PCodeHostRequests {
             return result
         }
         session.pendingApproval = PCodePendingApproval(
-            mcpServer: visible(values[0], multiline: false), title: "MCP request",
+            mcpServer: visible(values[0], multiline: false), mcpToken: values[2],
+            title: "MCP request",
             message: visible(values[1], multiline: true), detail: "",
             allowLabel: "Accept", denyLabel: "Decline"
         ) { reply($0.rawValue) }
@@ -86,6 +87,12 @@ enum PCodeHostRequests {
             }
         case "mcp_confirm":
             mcpConfirm(args: args, session: session) { client.reply(id: id, result: $0) }
+        case "mcp_dismiss":
+            // A late cancellation must not close a newer or non-MCP approval.
+            if args.count == 1, let token = args.first as? String, session.pendingApproval?.mcpToken == token {
+                session.resolveApproval(.cancel)
+            }
+            client.reply(id: id, result: nil)
         case "confirm":
             let title = (args.first as? String) ?? "Confirm action?"
             let message = (args.count > 1 ? args[1] as? String : nil) ?? ""

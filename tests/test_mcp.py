@@ -443,11 +443,14 @@ async def assert_closed_with_session(runtime, log):
 
 
 @pytest.mark.parametrize(
-    ("direct", "action"), [(True, "accept"), (False, "decline"), (False, "cancel")]
+    ("route", "action"),
+    [("direct", "accept"), ("proxy", "decline"), ("proxy", "cancel"), ("native", "decline")],
 )
-def test_mcp_elicitation(stdio_server, tmp_path, direct, action):
+def test_mcp_elicitation(stdio_server, tmp_path, route, action):
     servers = configured_servers()
-    servers["local"]["direct"] = direct
+    servers["local"]["direct"] = route == "direct"
+    if route == "native":
+        servers["local"]["env"] = {"PCODE_TEST_MCP_SPARE_TOOLS": "8"}
     write_config(servers)
     prompts = []
     replies = []
@@ -457,22 +460,36 @@ def test_mcp_elicitation(stdio_server, tmp_path, direct, action):
         return action
 
     async def model(messages, info):
-        if isinstance(part := messages[-1].parts[0], ToolReturnPart):
+        if (
+            route == "native"
+            and "mcp_local_echo" not in info.model_request_parameters.revealed_tool_names
+        ):
+            yield {
+                0: DeltaToolCall(
+                    name="search_tools", json_args='{"queries":["echo"]}', tool_call_id="search-1"
+                )
+            }
+            return
+        if (
+            isinstance(part := messages[-1].parts[0], ToolReturnPart)
+            and part.tool_call_id == "echo-1"
+        ):
             replies.append(part.content)
             yield "done"
             return
         args = {"value": "request-confirmation"}
-        if not direct:
+        if route == "proxy":
             args = {"server": "local", "tool": "echo", "arguments": args}
         yield {
             0: DeltaToolCall(
-                name="mcp_local_echo" if direct else "mcp_call",
+                name="mcp_call" if route == "proxy" else "mcp_local_echo",
                 json_args=json.dumps(args),
                 tool_call_id="echo-1",
             )
         }
 
-    runtime = AgentRuntime(Agent(local_search_model(model)))
+    model_factory = native_deferral_model if route == "native" else local_search_model
+    runtime = AgentRuntime(Agent(model_factory(model)))
     app = PreviewApp(model="test", runtime=runtime, workspace=tmp_path)
     app.controller.interactive = True
     app.mcp_confirm = confirm

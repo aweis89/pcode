@@ -17,7 +17,8 @@ from pcode.commands import Command
 app = PreviewApp()
 
 async def confirm(_):
-    answer = await app.mcp_confirm("sample", "Read sample A1?")
+    message = "Read sample A1?" + "\nmore context" * 50 + "\nAccept sends confirm = true"
+    answer = await app.mcp_confirm("sample", message)
     app.transcript.note("MCP answer: " + answer)
 
 app.registry.register(Command(
@@ -40,8 +41,15 @@ def test_mcp_confirmation_defaults_to_cancel(pane):
     screen = modal(pane, "Read sample A1?")
     for text in ("MCP request: sample", "Cancel", "Decline", "Accept"):
         assert text in screen
+    assert "Accept sends confirm = true" not in screen
+    pane("send-keys", "-t", "preview:0.0", "C-End")
+    modal(pane, "Accept sends confirm = true")
     pane("send-keys", "-t", "preview:0.0", "Enter")
     capture(pane, "MCP answer: cancel")
+    pane("send-keys", "-t", "preview:0.0", "/ask-mcp", "Enter")
+    modal(pane, "Read sample A1?")
+    pane("send-keys", "-t", "preview:0.0", "Tab", "Tab", "Enter")
+    capture(pane, "MCP answer: decline")
 
 
 @pytest.mark.parametrize("pane", [SCRIPT], indirect=True)
