@@ -603,6 +603,12 @@ struct PCodeHostClientState: Equatable {
     var userCommand = false
     var jobCount = 0
     var notice = ""
+    var reasoningDeadline = ""
+
+    @MainActor var activeReasoningDeadline: Date? {
+        guard busy, effort == "persistent", !reasoningDeadline.isEmpty else { return nil }
+        return PCodeWorkspace.parseISO8601(reasoningDeadline)
+    }
 
     // session_state
     var model = ""
@@ -632,6 +638,7 @@ struct PCodeHostClientState: Equatable {
         for (key, value) in fields {
             switch key {
             case "busy": busy = (value as? Bool) ?? busy
+            case "reasoning_deadline": reasoningDeadline = (value as? String) ?? ""
             case "status": status = (value as? String) ?? ""
             case "queued_prompts": queuedPrompts = (value as? [String]) ?? []
             case "queued_modes": queuedModes = (value as? [String]) ?? []
@@ -646,6 +653,7 @@ struct PCodeHostClientState: Equatable {
             default: break
             }
         }
+        if fields["busy"] as? Bool == false { reasoningDeadline = "" }
     }
 
     /// Take the scalars of a `session_state` (the welcome's `session`, or a push).

@@ -1703,7 +1703,7 @@ final class PCodeComposerSession: ObservableObject {
         PCodeHostRequests.runTerminalCommand("/show-thinking", session: self, client: client)
     }
 
-    /// Valid thinking effort levels accepted by `/effort`.
+    /// Ordinary effort levels shared with saved preferences and `/btw` targets.
     static let effortLevels = ["default", "low", "medium", "high", "xhigh"]
     /// Ordered levels stepped by `adjustEffort` (mirrors `controller.adjust_effort`:
     /// `"default"` steps from index 1 / `"medium"` and clamps at the ends without wrapping).
@@ -1714,8 +1714,12 @@ final class PCodeComposerSession: ObservableObject {
     /// `/effort <level>`; once attached and booted, sends immediately and reconciles from `session_state`.
     func setEffort(_ level: String) {
         let normalized = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard Self.effortLevels.contains(normalized) else { return }
-        if isConductor {
+        if normalized == "persistent" {
+            // Session-only, even in the conductor. Never write it as a default.
+            guard PCodeSessionSeed.supportsPersistentEffort(model: state.model) else { return }
+        } else if !Self.effortLevels.contains(normalized) {
+            return
+        } else if isConductor {
             PCodeConductor.saveEffort(normalized)
         }
         if let client, connection == .attached, !state.startupPending {
@@ -1749,6 +1753,11 @@ final class PCodeComposerSession: ObservableObject {
             client.notify("adjust_effort", [step])
         } else {
             guard let current = PCodeSessionMetadataDisplay.normalizedEffort(state.effort)?.lowercased() else { return }
+            // Persistent requires explicit opt-in. Stepping down leaves it at XHigh.
+            if current == "persistent" {
+                if step < 0 { setEffort("xhigh") }
+                return
+            }
             let idx = Self.steppedEffortLevels.firstIndex(of: current) ?? 1
             let nextIdx = min(max(idx + step, 0), Self.steppedEffortLevels.count - 1)
             let target = Self.steppedEffortLevels[nextIdx]
