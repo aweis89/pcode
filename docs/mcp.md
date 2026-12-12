@@ -86,6 +86,8 @@ When an MCP server requests confirmation during a tool call, the terminal or Pco
 
 Pcode supports empty confirmation forms and a single boolean field (Accept sends `true`, as shown in the prompt). It won't fill in other forms, open elicitation URLs, or approve a request without an interactive client. The message comes from the server, not from Pcode.
 
+A chat reply doesn't answer the prompt. Only **Decline** sends a refusal. Unsupported requests, a lost client connection, and prompts left unanswered for two minutes cancel instead. A server may describe all of these as a decline. When the tool result includes `pcode_confirmation`, check it for Pcode's local outcome before interpreting the server's message. If the action's status is uncertain, verify it separately rather than repeating the call.
+
 ## Default-on servers
 
 Set `"enabled": true` (or run `/mcp enable NAME --save`) to enable a server automatically at launch, after `/new`, and on resume. `/mcp disable NAME --save` clears it.

@@ -26,29 +26,67 @@ def test_only_supported_forms_reach_the_user():
             mode="url", message="Open?", url="https://example.org", elicitationId="e"
         )
         assert (await handler("Unsolicited", None, form(), None)).action == "cancel"
-        async with handler.calling():
-            for params in [
-                url,
-                form(properties={"password": {"type": "string"}}),
-                form(required=["missing"]),
-                form(oneOf=[]),
-                form(properties={"a": {"type": "boolean"}, "b": {"type": "boolean"}}),
-            ]:
+        for params in [
+            url,
+            form(properties={"password": {"type": "string"}}),
+            form(required=["missing"]),
+            form(oneOf=[]),
+            form(properties={"a": {"type": "boolean"}, "b": {"type": "boolean"}}),
+        ]:
+            async with handler.calling():
                 result = await handler(params.message, None, params, None)
                 assert result.action == "cancel" and result.content is None
+        async with handler.calling():
             assert (await handler("\x1b[2J", None, form(), None)).action == "cancel"
             ask.assert_not_called()
+        async with handler.calling():
             checkbox = form(
                 properties={"confirm": {"type": "boolean", "default": True}}, required=["confirm"]
             )
             result = await handler(checkbox.message, None, checkbox, None)
             ask.assert_awaited_once_with("sample", "Read A1?\nAccept sends confirm = true")
             assert result.action == "accept" and result.content == {"confirm": True}
-            for value in [True, None, "allow", "", ConnectionError()]:
+        for value in [True, None, "allow", "", ConnectionError()]:
+            async with handler.calling():
                 ask.return_value = value
                 if isinstance(value, Exception):
                     ask.side_effect = value
                 assert (await handler(checkbox.message, None, checkbox, None)).action == "cancel"
+
+    asyncio.run(run())
+
+
+def test_no_reprompt_after_decline_or_dismissal():
+    async def run():
+        ask = AsyncMock(side_effect=["decline", "cancel", "accept"])
+        handler = Confirmation("sample", ask)
+        for action in ("decline", "cancel", "accept"):
+            async with handler.calling():
+                assert (await handler("Read?", None, form(), None)).action == action
+                if action != "accept":
+                    assert (await handler("Again?", None, form(), None)).action == "cancel"
+        assert ask.await_count == 3
+
+    asyncio.run(run())
+
+
+def test_overlapping_requests_cancel_both():
+    async def run():
+        started = asyncio.Event()
+
+        async def ask(server, message):
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return "accept"
+
+        handler = Confirmation("sample", ask)
+        async with handler.calling():
+            pending = asyncio.create_task(handler("Read?", None, form(), None))
+            await started.wait()
+            assert (await handler("Again?", None, form(), None)).action == "cancel"
+            assert (await pending).action == "cancel"
 
     asyncio.run(run())
 

@@ -640,9 +640,7 @@ def _named_toolset() -> type:
             else:
                 if not outcomes:
                     return result
-                if all(answer == "explicitly accepted" for answer in outcomes) and not (
-                    isinstance(result, dict) and "error" in result
-                ):
+                if not outcomes.blocked and not (isinstance(result, dict) and "error" in result):
                     return result
             # Some servers describe every cancellation as a user decline.
             return {

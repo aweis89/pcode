@@ -51,6 +51,16 @@ def _confirmation(schema: dict) -> tuple[str, dict] | None:
     return "\n".join(filter(None, labels)), content
 
 
+class ConfirmationOutcomes(list[str]):
+    """A refusal or failed prompt ends confirmation for this call only."""
+
+    ACCEPTED = "explicitly accepted"
+
+    @property
+    def blocked(self) -> bool:
+        return any(answer != self.ACCEPTED for answer in self)
+
+
 class Confirmation:
     """Bound to one client. Its receive loop can outlive the turn on held stdio."""
 
@@ -59,7 +69,7 @@ class Confirmation:
         self.ask = ask
         self.call_lock = asyncio.Lock()
         self.pending: set[asyncio.Task] = set()
-        self.outcomes: list[str] = []
+        self.outcomes = ConfirmationOutcomes()
 
     @asynccontextmanager
     async def calling(self):
@@ -67,7 +77,7 @@ class Confirmation:
         # this client so one call can never inherit another's pending prompt.
         async with self.call_lock:
             try:
-                self.outcomes = []
+                self.outcomes = ConfirmationOutcomes()
                 yield self.outcomes
             finally:
                 if self.pending:
@@ -83,6 +93,13 @@ class Confirmation:
         if not self.call_lock.locked():
             return cancel
         outcomes = self.outcomes
+        if outcomes.blocked:
+            return cancel
+        if self.pending:
+            outcomes.append("overlapping confirmation requests cancelled")
+            for task in self.pending:
+                task.cancel()
+            return cancel
         form = (
             _confirmation(params.requested_schema)
             if isinstance(params, ElicitRequestFormParams)
@@ -120,10 +137,10 @@ class Confirmation:
         finally:
             current = task in self.pending
             self.pending.discard(task)
-        if not current:  # Late answer after the call ended.
+        if not current or outcomes.blocked:  # Late or superseded answer.
             return cancel
         if action == "accept":
-            outcomes.append("explicitly accepted")
+            outcomes.append(outcomes.ACCEPTED)
             return ElicitResult(action="accept", content=content)
         if action == "decline":
             outcomes.append("explicitly declined")
