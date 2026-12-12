@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 
 @MainActor
-final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate {
+final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanelDelegate {
     // WKDownload holds its delegate weakly. Keep each transfer and its destination
     // together until WebKit finishes, even if the user switches tabs.
     @MainActor private final class Transfer {
@@ -23,12 +23,9 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate {
     var isActive: Bool { !transfers.isEmpty }
 
     var chooseDestination: (NSSavePanel, NSWindow?) async -> URL? = { panel, window in
-        let result: NSApplication.ModalResponse
-        if let window, window.attachedSheet == nil {
-            result = await panel.beginSheetModal(for: window)
-        } else {
-            result = await panel.begin()
-        }
+        // Never let a hidden tab or a burst of scripted clicks spawn standalone panels.
+        guard let window, window.isVisible, window.attachedSheet == nil else { return nil }
+        let result = await panel.beginSheetModal(for: window)
         return result == .OK ? panel.url : nil
     }
     var reportFailure: (String) -> Void = { message in
@@ -42,6 +39,14 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate {
         let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
         let type = disposition?.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines)
         return type?.lowercased() == "attachment" || !response.canShowMIMEType ? .download : .allow
+    }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        if FileManager.default.fileExists(atPath: url.path) {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: "A file already exists there. Choose a different name."
+            ])
+        }
     }
 
     func start(_ download: WKDownload) {
@@ -63,7 +68,9 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate {
         let key = ObjectIdentifier(download)
         guard let transfer = transfers[key] else { return nil }
         let panel = NSSavePanel()
+        panel.delegate = self
         panel.title = "Save Download"
+        panel.message = "Choose a new filename. Existing files won’t be replaced."
         panel.isExtensionHidden = false
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         let name = (suggestedFilename as NSString).lastPathComponent

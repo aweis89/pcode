@@ -5,6 +5,17 @@ import WebKit
 
 @MainActor
 struct PCodeBrowserDownloadTests {
+    @Test
+    func savePanelRejectsExistingPathsAndDetachedPrompts() async {
+        let downloads = PCodeBrowserDownloads()
+        let panel = NSSavePanel()
+        #expect(throws: CocoaError.self) {
+            try downloads.panel(panel, validate: FileManager.default.temporaryDirectory)
+        }
+        let choice = await downloads.chooseDestination(panel, nil)
+        #expect(choice == nil)
+    }
+
     enum Scenario: CaseIterable { case blob, attachment, popup, cancel, collision }
 
     @Test(arguments: Scenario.allCases)
