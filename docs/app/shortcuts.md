@@ -16,7 +16,8 @@ For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 | `⇧⌘U` | Open or close **Plan Usage** |
 | `⌥⌘K` | Show or hide **Conductor** |
 | `⌥⌘B` | Show or hide the **Task Board** |
-| `⌥⌘G` | Show or hide the **Global Browser** |
+| `⌥⌘G` | Show or hide **Browser** (all open tabs) |
+| `⌃⌘G` | Find an open browser tab across projects |
 | `⌘W` | Close the focused overlay, picker, shell drawer, side thread, or session |
 | `⇧⌘,` | Reload Ghostty configuration |
 

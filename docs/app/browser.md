@@ -1,11 +1,14 @@
 # The built-in browser
 
-Pcode.app embeds a real WebKit browser in each session's inspector (`⌥⌘4`). Run `/browser pane` (or click **Agent Off**) to let the agent inspect your running app, click through flows, read console errors, and take screenshots, while Pcode automatically pauses on sign-in pages, keeps password fields `[REDACTED]`, and fills from 1Password or Bitwarden without secrets ever reaching the model.
+Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
 
-![Inspector Browser tab rendering a local Acme Supply Orders page beside the session](../assets/screenshots/app/inspector-browser-light.png#only-light)
-![Inspector Browser tab rendering a local Acme Supply Orders page beside the session](../assets/screenshots/app/inspector-browser-dark.png#only-dark)
+## Projects, profiles, and sessions
 
-*The built-in Browser tab (⌥⌘4) renders local dev servers and web pages right beside your session.*
+- **Project** is where a tab appears. Drag a tab to a project or use its context menu. Pin frequently used tabs to keep them above the project groups, or switch to **Recent**. Use the plus beside a project to start a tab with its profile.
+- **Profile** determines which logins, site storage, and history a tab uses. Moving a tab between projects never switches accounts. If the destination uses a different profile, you can open a separate copy there. The original stays signed in. Unrelated tabs use the last explicitly chosen browsing profile or Default.
+- **Session** is an optional connection. Use the connection menu to connect or disconnect a tab. Viewing a page beside a session doesn't transfer control to it. Human tabs require permission for that tab as well as session browser control. A profile that blocks agent control still takes precedence.
+
+Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that session and project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, and project assignments, but without session connections or agent grants. A restart doesn't preserve unsaved page state.
 
 ## Agent control with `/browser pane` and sign-in handoff
 
@@ -60,20 +63,6 @@ To reuse a routine, ask the agent to start a named workflow, perform the steps a
 
 Before the agent opens or acts on an untrusted host, Pcode shows a confirmation sheet: **Block** (default, also auto-blocks after 5 minutes), **Allow Once** (current tab until the host changes), or **Always Allow** (adds the host and its subdomains to **Trusted**). `localhost`, `127.0.0.1`, and `[::1]` are always allowed so local dev servers work without prompts, and your own manual browsing is never gated.
 
-## Global Browser and moving live tabs
-
-Press `⌥⌘G` (or click the globe button in the title bar) to open the **Global Browser**. Unlike the per-session **Browser** tab, it belongs to no project or session, stays put while you switch sessions, and never accepts agent control. Keep it docked full-width over the workspace or click **Pop out into separate window** to move it onto another display. (When no session is selected, `⌥⌘4` toggles Global Browser too.)
-
-![Global Browser open full-width inside Pcode.app showing the Acme Supply Orders page and Attach toolbar menu](../assets/screenshots/app/global-browser-light.png#only-light)
-![Global Browser open full-width inside Pcode.app showing the Acme Supply Orders page and Attach toolbar menu](../assets/screenshots/app/global-browser-dark.png#only-dark)
-
-*Global Browser (⌥⌘G) expands across the workspace for shared browsing and lets you attach a tab to any session.*
-
-You can move live tabs between the Global Browser and any session's Browser tab without reloading pages or losing sign-in state:
-
-- From a session's **Browser** tab, use **Detach to Global** (or right-click a tab) to move the current tab or all tabs to Global Browser, or straight into a popped-out window. Detaching is disabled while the agent is mid-action on that tab.
-- From Global Browser, click **Attach** (or right-click a tab) and pick an open session to hand the current tab or all tabs over to it. Moving the last tab closes Global Browser and opens that session's **Browser** tab.
-
 ## Clean history, console debugging, and native auth
 
 Each session's tabs stay alive in the background when you switch inspector tabs or sessions (a globe icon on the sidebar row marks sessions with an active or waiting browser; see [projects and sessions](sessions.md)).
@@ -101,4 +90,4 @@ Configure link handling, trust rules, and search in **Settings > Browser** (`⌘
 | **Agent Sites** | **Ask for New Sites** (default) or **Allow All but Blocked**, plus **Trusted** and **Blocked** lists | Which hosts the agent may open without prompting. Entries match subdomains, **Blocked** overrides **Trusted**, bare public suffixes (`com`, `co.uk`) are rejected, and shared hosts (`vercel.app`, `github.io`) require an explicit `*.` wildcard |
 | **Search** | **Google** (default), **DuckDuckGo**, **Bing**, **Kagi**, or **Custom** | Search engine for non-URL address bar input (**Custom** takes an `http://` or `https://` template with `%s`) |
 
-See [keyboard shortcuts](shortcuts.md) for browser and Global Browser shortcuts.
+See [keyboard shortcuts](shortcuts.md) for browser shortcuts.
