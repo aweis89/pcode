@@ -21,12 +21,14 @@ class _Step:
 
 def _targets(page: Result) -> dict[str, bytes]:
     """Bind a target to its exact page and semantic row, never a reusable ref number."""
-    if not page.get("ok") or not page.get("url"):
+    if not page.get("ok") or not page.get("url") or "[truncated:" in page.get("elements", ""):
         return {}
     targets = {}
     for row in page.get("elements", "").splitlines():
         ref, _, label = row.partition(" ")
         if ref.startswith("@e") and label and "[REDACTED]" not in label:
+            # Focusing an otherwise identical sibling must not make it look unique.
+            label = label.removesuffix(" focused").replace(" focused ", " ")
             targets[ref] = hashlib.sha256(f"{page['url']}\0{label}".encode()).digest()
     return targets
 
@@ -107,6 +109,8 @@ class PaneWorkflows:
         if operation == "delete":
             del self.saved[name]
             return "Deleted."
+        if operation != "replay":
+            return "Error: Unknown workflow operation."
         inputs = values or []
         if len(inputs) != sum(s.action in {"type", "select"} for s in steps):
             return "Error: Provide one fresh value per type/select step."
@@ -123,8 +127,12 @@ class PaneWorkflows:
             if not approval.get("ok") or approval.get("status") != "resumed":
                 return "Replay cancelled."
             replacement = iter(inputs)
+            approved_tab = approval.get("tab_id")
             for i, step in enumerate(steps, 1):
-                targets = _targets(await self.rpc("snapshot", {}))
+                page = await self.rpc("snapshot", {})
+                if page.get("tab_id") != approved_tab:
+                    return f"Stopped before step {i}: tab changed."
+                targets = _targets(page)
                 matches = [ref for ref, digest in targets.items() if digest == step.target]
                 if len(matches) != 1:
                     return f"Stopped before step {i}: page or target changed."
