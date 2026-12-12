@@ -5100,6 +5100,12 @@ class SessionController:
     def effort_arguments(self) -> tuple[str, ...]:
         return (*EFFORTS, "persistent") if supports_persistent(self.model) else EFFORTS
 
+    def restart_effort(self) -> str | None:
+        """Carry a session's fixed effort across host restart, never the opt-in."""
+        if self.session_effort == "persistent":
+            return self._effort_before_persistent
+        return self.session_effort
+
     def persistent(self, argument: str) -> None:
         if not supports_persistent(self.model):
             self.view.flash("Persistent mode requires GPT-6.3 Astra on OpenAI or Codex.")
@@ -5108,11 +5114,13 @@ class SessionController:
         if agent is None or self._pending_failover_model is not None:
             self.view.flash("Persistent mode is unavailable until the agent has started.")
             return
-        active = self.current_effort() == "persistent"
+        current = self.current_effort()
+        active = current == "persistent"
         enable = argument == "on" if argument else not active
         if enable != active:
             if enable:
-                self._effort_before_persistent = self.session_effort
+                # Another session can change the saved effort while this one runs.
+                self._effort_before_persistent = current
                 self.session_effort = "persistent"
             else:
                 self.session_effort = self._effort_before_persistent

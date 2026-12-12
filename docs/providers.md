@@ -138,7 +138,8 @@ On `openai:gpt-6.3-astra` and `openai-codex:gpt-6.3-astra`, run
 against a clock instead of choosing a fixed effort. `/persistent` toggles the
 mode; `/persistent off` returns to the previous effort. This choice is only
 for the current session. Picking a fixed effort, running `/effort default`,
-switching models, or starting a new conversation also ends persistent mode.
+switching models, restarting the session host, or starting a new conversation
+also ends persistent mode.
 The Codex endpoint may reject the clock parameter. If it does, pcode reports
 the error rather than silently retrying at a different effort. Run
 `/persistent off` and try again.

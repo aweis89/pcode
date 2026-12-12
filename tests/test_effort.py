@@ -118,6 +118,18 @@ def test_persistent_rejects_unsupported_models(model):
     assert app.controller.session_effort is None
 
 
+def test_persistent_restores_this_sessions_effort_not_another_sessions_default():
+    model = "openai:gpt-6.3-astra"
+    app, _ = make_app(model)
+    app.handle("/effort high")
+    app.handle("/persistent")
+    make_app(model)[0].handle("/effort low")
+    assert app.controller.restart_effort() == "high"
+    app.handle("/persistent")
+    assert app.current_effort() == "high"
+    assert make_app(model)[0].current_effort() == "low"
+
+
 def test_persistent_ends_with_the_conversation_or_model(monkeypatch):
     model = "openai-codex:gpt-6.3-astra"
     monkeypatch.setattr("pcode.agent.create_agent", lambda *args: Agent("test"))
