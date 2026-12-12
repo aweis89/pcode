@@ -1495,7 +1495,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                         completion(["ok": false, "error": "Side-pane browser control is off."])
                         return
                     }
-                    if ["open", "navigate", "request_human", "screenshot", "new_tab", "switch_tab"].contains(action) {
+                    let background = ["new_tab", "switch_tab"].contains(action) && params["background"] as? Bool == true
+                    if !background && ["open", "navigate", "request_human", "screenshot", "upload", "new_tab", "switch_tab"].contains(action) {
                         self.inspectorState.openBrowser()
                     }
                     let result = await self.browserStore.performRPCAction(action, params: params)

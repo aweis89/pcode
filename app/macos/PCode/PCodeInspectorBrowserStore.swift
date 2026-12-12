@@ -715,7 +715,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             )
         } else {
             // Only the shown tab's WebView is in the window; a background one can't be captured.
-            if action == "screenshot" && tab.id != activeTabID {
+            if (action == "screenshot" || action == "upload") && tab.id != activeTabID {
                 selectTab(tab.id)
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -781,10 +781,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 return ["ok": false, "error": error]
             }
             let before = observing ? await probe(tab)["summary"] as? String : nil
-            var completed = 0
-            if observing && conditions["download"] as? Bool == true {
-                completed = await tab.transferAction("downloads", params: [:])["completed"] as? Int ?? 0
-            }
+            let transfers = tab.downloads.status()
+            let completed = transfers["completed"] as? Int ?? 0
             guard !tab.isPausedOrWaiting, !tab.isClosed, agentBlockedError(for: tab) == nil else {
                 endAgentScope(tab.id)
                 return ["ok": false, "error": "Tab is no longer available for agent control."]
@@ -807,6 +805,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             if (observing || action == "wait_for"), result["ok"] as? Bool == true {
                 result = await observe(tab, conditions: conditions, before: before, completed: completed,
                                        includeSnapshot: params["return_snapshot"] as? Bool == true, result: result)
+                if observing, let status = tab.downloads.status()["message"] as? String,
+                   status != transfers["message"] as? String, let message = result["message"] as? String {
+                    result["message"] = message + "\nDownloads: " + status
+                }
             }
             let scope = endAgentScope(tab.id)
             if let host = scope.blocked {
