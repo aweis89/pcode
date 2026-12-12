@@ -69,6 +69,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     let downloads = PCodeBrowserDownloads()
+    private var pendingUpload: UploadRequest?
 
     /// Set by `teardown()`. A closed tab refuses page work instead of rebuilding its WebView.
     private(set) var isClosed = false
@@ -383,6 +384,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Cancel a pending navigation, resolve any handoff/pause waiters, close popups, and drop WebKit handlers.
     func teardown() {
         resolveNavigation(.failure(BrowserError.cancelled))
+        cancelUpload()
         dismissDialogs()
         suppressedDialogViews.removeAll()
         if let cont = humanContinuation {
@@ -1795,6 +1797,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         // frame belonged to the old page), and before another navigation can commit (so the
         // URL and agent flag recorded in history are this navigation's).
         let (url, byAgent) = MainActor.assumeIsolated {
+            self.cancelUpload()
             self.clearFrameRegistry()
             // "Don't allow more dialogs" lasts for that page only.
             self.suppressedDialogViews.remove(ObjectIdentifier(webView))
@@ -2177,6 +2180,58 @@ extension PCodeBrowserTab: WKUIDelegate {
         }
     }
 
+    /// A single main-frame file picker may bypass automatic dialog dismissal.
+    /// Only the user's Open selection ever goes back to WebKit, never a suggested path.
+    @MainActor private final class UploadRequest {
+        let suggestions: String
+        var panel: NSOpenPanel?
+        var selectedCount: Int?
+
+        init(paths: [String]) {
+            suggestions = paths.prefix(8).map { path in
+                let name = (path as NSString).lastPathComponent
+                return String(name.components(separatedBy: .controlCharacters.union(.newlines)).joined().prefix(80))
+            }.joined(separator: ", ")
+        }
+    }
+
+    private func cancelUpload() {
+        let request = pendingUpload
+        pendingUpload = nil
+        if request?.selectedCount == nil { request?.panel?.cancel(nil) }
+    }
+
+    func transferAction(_ action: String, params: [String: Any]) async -> [String: Any] {
+        guard !isClosed else { return Self.closedResult }
+        if action == "downloads" { return downloads.status() }
+        guard action == "upload", let ref = params["ref"] as? String, !ref.isEmpty,
+              pendingUpload == nil, !isPausedOrWaiting, let window = webView.window,
+              window.isVisible, window.attachedSheet == nil,
+              !suppressedDialogViews.contains(ObjectIdentifier(webView)) else {
+            return ["ok": false, "error": "Upload requires a file input in the visible tab with dialogs enabled."]
+        }
+        let request = UploadRequest(paths: params["paths"] as? [String] ?? [])
+        pendingUpload = request
+        defer { if pendingUpload === request { cancelUpload() } }
+        let result = await evalBridge("window.__pcodeBrowser.upload(ref)", arguments: ["ref": ref])
+        guard result["ok"] as? Bool == true else {
+            return ["ok": false, "error": "Choose an enabled file input from a fresh snapshot."]
+        }
+        // WebKit may deliver the delegate callback after the click returns. Expire
+        // an unclaimed request quickly, but let the user take time in the sheet.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while pendingUpload === request, request.selectedCount == nil, !Task.isCancelled, !isPausedOrWaiting {
+            if request.panel == nil && ContinuousClock.now >= deadline {
+                return ["ok": false, "error": "The page did not open a file picker."]
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard let count = request.selectedCount, count > 0 else {
+            return ["ok": false, "error": "File selection cancelled."]
+        }
+        return ["ok": true, "message": "User selected \(count) file(s) for the page. Check the page for upload status."]
+    }
+
     nonisolated func webView(
         _ webView: WKWebView,
         runOpenPanelWith parameters: WKOpenPanelParameters,
@@ -2184,7 +2239,22 @@ extension PCodeBrowserTab: WKUIDelegate {
         completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
     ) {
         MainActor.assumeIsolated {
-            guard let window = self.dialogWindow(for: webView, kind: "file picker", message: "") else {
+            let request = webView === self._webView ? self.pendingUpload : nil
+            let window: NSWindow
+            if let request {
+                let origin = frame.securityOrigin
+                guard request.panel == nil, frame.isMainFrame, !parameters.allowsDirectories,
+                      !self.isClosed, !self.isPausedOrWaiting,
+                      Self.originString(scheme: origin.protocol, host: origin.host, port: origin.port) != nil,
+                      !self.suppressedDialogViews.contains(ObjectIdentifier(webView)),
+                      let parent = webView.window, parent.isVisible, parent.attachedSheet == nil else {
+                    completionHandler(nil)
+                    return
+                }
+                window = parent
+            } else if let parent = self.dialogWindow(for: webView, kind: "file picker", message: "") {
+                window = parent
+            } else {
                 completionHandler(nil)
                 return
             }
@@ -2194,11 +2264,22 @@ extension PCodeBrowserTab: WKUIDelegate {
             panel.allowsMultipleSelection = parameters.allowsMultipleSelection
             panel.message = "\(Self.dialogSource(frame)) wants to upload"
                 + (parameters.allowsMultipleSelection ? " files" : " a file")
+            if let request {
+                request.panel = panel
+                panel.prompt = "Upload"
+                if !request.suggestions.isEmpty {
+                    panel.message += "\nSuggested by agent: \(request.suggestions)"
+                }
+            }
             self.trackDialog(panel, on: window, for: webView)
             panel.beginSheetModal(for: window) { response in
                 MainActor.assumeIsolated {
                     self.untrackDialog(panel)
-                    completionHandler(response == .OK ? panel.urls : nil)
+                    let valid = request == nil || (self.pendingUpload === request && !self.isPausedOrWaiting
+                        && !self.isClosed && webView.window === window && window.isVisible)
+                    let urls = response == .OK && valid ? panel.urls : nil
+                    request?.selectedCount = urls?.count ?? 0
+                    completionHandler(urls)
                 }
             }
         }

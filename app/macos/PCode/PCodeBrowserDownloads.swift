@@ -6,6 +6,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
     // WKDownload holds its delegate weakly. Keep each transfer and its destination
     // together until WebKit finishes, even if the user switches tabs.
     @MainActor private final class Transfer {
+        let id = UUID().uuidString
         let download: WKDownload
         var panel: NSSavePanel?
         var destination: URL?
@@ -21,6 +22,30 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
 
     private var transfers: [ObjectIdentifier: Transfer] = [:]
     var isActive: Bool { !transfers.isEmpty }
+
+    // This ledger belongs to the tab, including its popups. Keep no file paths,
+    // suggested names, response URLs or WebKit objects after a transfer ends.
+    private enum Outcome: String { case completed, cancelled, failed }
+    private var recent: [String] = []
+    private var completed = 0
+
+    private func record(_ transfer: Transfer, _ outcome: Outcome) {
+        if outcome == .completed { completed += 1 }
+        recent.insert("\(transfer.id): \(outcome.rawValue)", at: 0)
+        if recent.count > 20 { recent.removeLast() }
+    }
+
+    func status() -> [String: Any] {
+        let active = transfers.values.map { transfer in
+            guard transfer.destination != nil else { return "\(transfer.id): awaiting save approval" }
+            let progress = transfer.download.progress
+            let total = progress.totalUnitCount > 0 ? " of \(progress.totalUnitCount)" : ""
+            return "\(transfer.id): downloading (\(progress.completedUnitCount)\(total) bytes)"
+        }
+        let lines = active + recent
+        return ["ok": true, "completed": completed,
+                "message": lines.isEmpty ? "No downloads in this tab." : lines.joined(separator: "\n")]
+    }
 
     var chooseDestination: (NSSavePanel, NSWindow?) async -> URL? = { panel, window in
         // Never let a hidden tab or a burst of scripted clicks spawn standalone panels.
@@ -58,6 +83,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         let pending = transfers.values
         transfers.removeAll()
         for transfer in pending {
+            record(transfer, .cancelled)
             transfer.download.cancel { _ in }
             transfer.cleanUp()
         }
@@ -81,6 +107,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         guard transfers[key] != nil else { return nil }
         guard let destination else {
             transfers[key] = nil
+            record(transfer, .cancelled)
             return nil
         }
         // WebKit requires a nonexistent file. Never delete an existing file to
@@ -88,6 +115,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         do {
             guard !FileManager.default.fileExists(atPath: destination.path) else {
                 transfers[key] = nil
+                record(transfer, .failed)
                 reportFailure("A file already exists there. Download again and choose a different name.")
                 return nil
             }
@@ -98,6 +126,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
             return directory.appendingPathComponent("download")
         } catch {
             transfers[key] = nil
+            record(transfer, .failed)
             reportFailure("Could not prepare the download. Choose another folder and try again.")
             return nil
         }
@@ -106,12 +135,17 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
     func downloadDidFinish(_ download: WKDownload) {
         guard let transfer = transfers.removeValue(forKey: ObjectIdentifier(download)) else { return }
         defer { transfer.cleanUp() }
-        guard let directory = transfer.staging, let destination = transfer.destination else { return }
+        guard let directory = transfer.staging, let destination = transfer.destination else {
+            record(transfer, .failed)
+            return
+        }
         do {
             let file = directory.appendingPathComponent("download")
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             try FileManager.default.moveItem(at: file, to: destination)
+            record(transfer, .completed)
         } catch {
+            record(transfer, .failed)
             reportFailure("Could not save the download. Choose a different name or folder and try again.")
         }
     }
@@ -119,6 +153,11 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         guard let transfer = transfers.removeValue(forKey: ObjectIdentifier(download)) else { return }
         transfer.cleanUp()
+        if (error as? URLError)?.code == .cancelled {
+            record(transfer, .cancelled)
+            return
+        }
+        record(transfer, .failed)
         // Network error descriptions can contain sensitive URLs.
         reportFailure("The transfer failed. Check your connection and try again.")
     }
