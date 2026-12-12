@@ -12,7 +12,7 @@ Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that 
 
 ## Agent control with `/browser pane` and sign-in handoff
 
-Agent browser control is off by default for every session. Enable it with `/browser pane` in [the composer](composer.md) (or click **Agent Off** in the toolbar), and turn it back off with `/browser off` (or **Ready > Turn Off Agent Control**).
+Agent browser control is off by default. Use `/browser pane` and `/browser off` in [the composer](composer.md), or toggle **Agent Control for Session** in the connection menu beside the conversation. To share an existing page, connect it to that session and turn on **Allow Agent on This Tab**. Otherwise the agent works in its own tab. Disconnecting revokes access.
 
 !!! note "Side-pane browser vs. external Chrome"
     `/browser pane` drives Pcode.app's built-in browser. If you need Chrome extensions, full file downloads and uploads via Playwright, or want the agent to join an existing Chrome or Edge window, `/browser launch` and `/browser attach` remain available; see [Browser (per conversation)](../tools.md#browser-per-conversation).
@@ -23,7 +23,7 @@ You never need to paste a password, 2FA code, or session cookie into chat:
 
 - Whenever an agent navigation, click, or form submission lands on a sign-in page it has not already handed off in that profile, Pcode switches to that tab, pauses the agent automatically, and shows an orange handoff banner.
 - When a page requires 2FA, a passkey, a CAPTCHA, or manual confirmation, the agent calls `browser_request_human` with a short explanation in the banner.
-- You can take over at any moment by clicking **Driving** in the toolbar (or **Ready > Pause on This Tab**). Incoming agent actions wait until you click **Resume Agent**, or abort if you click **Cancel**.
+- You can take over at any moment by selecting **Pause on This Tab** in the connection menu. Incoming agent actions wait until you click **Resume Agent**, or abort if you click **Cancel**.
 - Password fields, one-time-code fields, payment inputs, and any field you type into or fill from a password manager appear as `[REDACTED]` in snapshots, are masked in screenshots (along with cross-origin iframes), and are refused by `browser_type`.
 - If the 1Password CLI (`op`) or Bitwarden CLI (`bw`) is installed, a key button appears in the toolbar and inside the handoff banner on login pages. Clicking it pauses the agent on that tab, unlocks your vault (Touch ID for 1Password, or Bitwarden biometrics / master password), and fills username, password, and TOTP straight into the page without sending secrets to the agent. Multiple matching logins, cross-site embedded frames, and shared hosting domains ask you to pick and confirm the login first.
 
@@ -53,7 +53,7 @@ With `/browser pane` on, the session and its dedicated `browser` sub-agent share
 | `browser_workflow` | Record and replay short, in-memory sequences of pane actions. Replay asks for approval and needs fresh values for typing and selection. |
 | `browser_console_logs` | Reads buffered console logs, JS errors, and failed `fetch`/XHR requests |
 | `browser_request_human` | Pauses the browser with a reason banner until you resume or cancel |
-| `browser_tabs`, `browser_new_tab`, `browser_switch_tab`, `browser_close_tab` | Manages tabs in the session's browser |
+| `browser_tabs`, `browser_new_tab`, `browser_switch_tab`, `browser_close_tab` | Manages only tabs shared with this session's agent |
 
 A click reports what changed, not just that it fired. A timeout does **not** mean the action failed: check the page before submitting again. A snapshot shows up to 120 controls and 4,000 characters of text; narrow the query or use the next offset when truncated.
 

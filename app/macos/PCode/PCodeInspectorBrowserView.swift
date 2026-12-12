@@ -457,13 +457,13 @@ private struct PCodeBrowserTabControls: View {
         return Menu {
             PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
         } label: {
-            HStack(spacing: 4) {
-                PCodeBrowserProfileBadge(profile: profile)
-                Text(profile.name).lineLimit(1)
-            }
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .background(Color.primary.opacity(0.07), in: Capsule())
+            // AppKit uses the first Text as a menu's title; a badge initial here
+            // would hide the account name even with ample toolbar space.
+            Label(profile.name, systemImage: "person.crop.circle.fill")
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(PCodeBrowserProfileBadge.color(for: profile.id).opacity(0.16), in: Capsule())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -843,6 +843,8 @@ struct PCodeBrowserProfileBadge: View {
 
     private static let palette: [Color] = [.blue, .purple, .pink, .orange, .green, .teal, .indigo, .brown]
 
+    static func color(for id: UUID) -> Color { palette[colorIndex(for: id)] }
+
     /// Same id, same color, on every launch (unlike `hashValue`, which is seeded per process).
     static func colorIndex(for id: UUID) -> Int {
         let bytes = withUnsafeBytes(of: id.uuid) { Array($0) }
@@ -854,7 +856,7 @@ struct PCodeBrowserProfileBadge: View {
             .font(.system(size: 8.5, weight: .bold))
             .foregroundStyle(.white)
             .frame(width: 14, height: 14)
-            .background(Circle().fill(Self.palette[Self.colorIndex(for: profile.id)]))
+            .background(Circle().fill(Self.color(for: profile.id)))
             .help(profile.allowAgent ? "\(profile.name) profile" : "\(profile.name) profile (agent control off)")
     }
 }
