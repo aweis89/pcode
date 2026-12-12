@@ -118,6 +118,18 @@ def tool_request(content, name="read_file"):
     return ModelRequest(parts=[ToolReturnPart(tool_name=name, content=content, tool_call_id="1")])
 
 
+def test_codex_astra_keeps_prompt_images_without_catalog_metadata(monkeypatch):
+    monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
+    known(monkeypatch)
+    model = "openai-codex:gpt-6.3-astra"
+    messages = [ModelRequest(parts=[UserPromptPart(content=["look", PICTURE])])]
+    assert images.degrade_images(messages, model) is messages
+    assert images.image_support("openai-codex@work:gpt-6.3-astra") is True
+    assert images.image_support(model + "-mini") is None
+    known(monkeypatch, **{model: ("text",)})
+    assert images.image_support(model) is False
+
+
 def test_a_model_that_sees_is_sent_the_messages_untouched(monkeypatch):
     monkeypatch.delenv("PCODE_IMAGE_INPUT", raising=False)
     known(monkeypatch, **{"anthropic:sees": ("text", "image")})

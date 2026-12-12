@@ -68,6 +68,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             && !isAgentDriving
     }
 
+    let downloads = PCodeBrowserDownloads()
+
     /// Set by `teardown()`. A closed tab refuses page work instead of rebuilding its WebView.
     private(set) var isClosed = false
 
@@ -434,6 +436,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         agentMark = nil
         screenshotMaskDepth = 0
         isClosed = true
+        downloads.cancelAll()
         onDocumentCommitted = nil
         openInNewTab = nil
         pendingUserLoad = nil
@@ -1562,6 +1565,21 @@ enum PCodeLoginFrameSelector {
 // MARK: - WKNavigationDelegate
 
 extension PCodeBrowserTab: WKNavigationDelegate {
+    nonisolated func webView(
+        _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
+    ) {
+        MainActor.assumeIsolated { decisionHandler(PCodeBrowserDownloads.policy(for: navigationResponse)) }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        MainActor.assumeIsolated { self.downloads.start(download) }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        MainActor.assumeIsolated { self.downloads.start(download) }
+    }
+
     /// Trusted-sites gate for navigations the agent causes. Only the main frame is checked;
     /// subframes load freely. WebKit's own `request.url` is what gets checked, so a URL the
     /// agent wrote can't parse one way here and another way in WebKit.
@@ -1598,7 +1616,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                         return
                     }
                     self.userLoadInFlight = true
-                    decisionHandler(self.isClosed ? .cancel : .allow)
+                    decisionHandler(self.isClosed ? .cancel : (navigationAction.shouldPerformDownload ? .download : .allow))
                     return
                 }
                 self.userLoadInFlight = false
@@ -1629,14 +1647,15 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         popup: PCodeBrowserPopupWindow?,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
+        let policy: WKNavigationActionPolicy = navigationAction.shouldPerformDownload ? .download : .allow
         guard let url = navigationAction.request.url else {
-            decisionHandler(.allow)
+            decisionHandler(policy)
             return
         }
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         let isExternal = Self.isExternalAppURL(url)
         guard isMainFrame || isExternal else {
-            decisionHandler(.allow)
+            decisionHandler(policy)
             return
         }
         let initiatorOrigin = Self.initiatorOrigin(of: navigationAction)
@@ -1672,7 +1691,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                         alreadyApprovedByAgentGate: true
                     )
                 } else {
-                    decisionHandler(.allow)
+                    decisionHandler(policy)
                 }
             }
             return
@@ -1692,7 +1711,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             }
             return
         }
-        decisionHandler(.allow)
+        decisionHandler(policy)
     }
 
     nonisolated func webView(
@@ -2262,6 +2281,21 @@ extension PCodeBrowserTab: WKUIDelegate {
 /// app schemes (`slack://`, `com.okta.authenticator://`), resolves mTLS client certs, and
 /// surfaces load failures in the popup's banner instead of leaving a silent blank window.
 private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
+    nonisolated func webView(
+        _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
+    ) {
+        MainActor.assumeIsolated { decisionHandler(PCodeBrowserDownloads.policy(for: navigationResponse)) }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        MainActor.assumeIsolated { self.tab?.downloads.start(download) }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        MainActor.assumeIsolated { self.tab?.downloads.start(download) }
+    }
+
     weak var tab: PCodeBrowserTab?
     weak var popup: PCodeBrowserPopupWindow?
 
