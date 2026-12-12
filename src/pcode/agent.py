@@ -708,7 +708,14 @@ def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
     # dialect since AI 2.49.0 (pydantic/pydantic-ai#8693).
     from pcode.models import unlisted_openai_profile
 
-    return OpenAICodexModel(
+    from pcode.preferences import supports_persistent
+
+    model_type = OpenAICodexModel
+    if supports_persistent(model):
+        from pcode.persistent import AstraCodexModel
+
+        model_type = AstraCodexModel
+    return model_type(
         model_id,
         profile=OpenAIModelProfile(
             **{
@@ -731,13 +738,14 @@ def openai_model(model: str, provider_factory=None) -> Model | str:
     # Checked before importing the OpenAI SDK, which every listed model defers.
     if unlisted_openai_model(model_id) is None:
         return model
-    from pydantic_ai.models.openai import OpenAIResponsesModel
     from pydantic_ai.providers import infer_provider
     from pydantic_ai.providers.openai import OpenAIProvider
 
     from pcode.models import unlisted_openai_profile
 
-    return OpenAIResponsesModel(
+    from pcode.persistent import AstraResponsesModel
+
+    return AstraResponsesModel(
         model_id,
         provider=(provider_factory or infer_provider)("openai"),
         profile=unlisted_openai_profile(OpenAIProvider, model_id),

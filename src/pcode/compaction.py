@@ -204,6 +204,16 @@ class CompactionResult:
         )
 
 
+def reasoning_deadline(messages):
+    """Latest server-issued cutoff, even when intervening tool calls omit it."""
+    for message in reversed(messages):
+        if isinstance(message, ModelResponse):
+            for _, item in reversed((message.provider_details or {}).get("pcode_clock", ())):
+                if item["type"] == "reasoning_deadline":
+                    return item
+    return None
+
+
 def summary_index(messages) -> int | None:
     """The index of the newest message holding a non-empty compaction summary.
 
@@ -375,6 +385,15 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
     at = summary_index(candidate)
     if at is None:
         raise CompactionError("Compaction returned an empty summary; history unchanged.")
+    # A local summary can drop the response that established the turn's cutoff.
+    # Keep just that item, never an orphaned hosted call or result.
+    if (deadline := reasoning_deadline(messages)) and deadline != reasoning_deadline(candidate):
+        summary = candidate[at]
+        if isinstance(summary, ModelResponse):
+            summary.provider_details = {
+                **(summary.provider_details or {}),
+                "pcode_clock": [[0, deadline]],
+            }
     # The new summary is fresh prose the heuristic reads well; what Harness kept
     # around it (system prompts, the first request, the tail) is the same kind
     # of history `density` was measured on.

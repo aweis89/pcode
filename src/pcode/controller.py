@@ -1270,6 +1270,7 @@ class SessionController:
             # Every configured team, for a picker's `Team · NAME` rows (lead → worker).
             "teams": self._team_rows(),
             "effort": self.current_effort(),
+            "reasoning_deadline": self.reasoning_deadline(),
             "context": self.context_label(),
             "workspace": str(self.workspace),
             "session_id": saved.info.id if saved is not None else "",
@@ -5072,6 +5073,14 @@ class SessionController:
         if self.conductor_mode:
             return load_preferences().get("conductor_effort") or "default"
         return effort_for(model)
+
+    def reasoning_deadline(self) -> str:
+        if self.current_effort() != "persistent" or not self.turn_running():
+            return ""
+        from pcode.compaction import reasoning_deadline
+
+        cutoff = reasoning_deadline(self.runtime.context_history or ())
+        return cutoff["deadline"] if cutoff else ""
 
     def current_effort(self) -> str:
         if not self.model:

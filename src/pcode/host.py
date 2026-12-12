@@ -1280,6 +1280,7 @@ class SessionHost:
             "rate_limit_fallback_from": self.controller.rate_limit_fallback_from or "",
             "team": self.controller.team.as_dict() if self.controller.team else None,
             "effort": self.controller.current_effort(),
+            "reasoning_deadline": self.controller.reasoning_deadline(),
             "context": self.controller.context_label().removeprefix(" · "),
             "state": self.entry.state,
             "paced_scrollback": paced,

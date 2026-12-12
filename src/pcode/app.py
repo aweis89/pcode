@@ -3570,6 +3570,8 @@ class PreviewApp:
             model = f"{self.model} → {worker}"
         if self.model and (effort := self.current_effort()) != "n/a":
             model += f" ({effort})"
+            if effort == "persistent" and (deadline := self.controller.reasoning_deadline()):
+                model += f" until {deadline}"
         # Read left to right and cut from the right: the path leads, then send
         # mode and live activity, then metadata, with the help hint last.
         native_header = self.editor_only or native_transcript_active()

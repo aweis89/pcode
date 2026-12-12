@@ -572,6 +572,9 @@ class RemoteController:
         with self.activity.waiting("Waiting for the session host"):
             return await self.peer.request("query", name, *args)
 
+    def reasoning_deadline(self) -> str:
+        return self.state.get("reasoning_deadline", "")
+
     def current_effort(self) -> str:
         return self.state.get("effort", "n/a") if self.model else "n/a"
 

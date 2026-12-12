@@ -1,0 +1,152 @@
+import asyncio
+import json
+
+import httpx2
+import pytest
+from pydantic_ai.messages import (
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models import ModelRequestParameters
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openai_codex import OpenAICodexCredentials, OpenAICodexProvider
+
+from pcode.agent import openai_model
+from pcode.compaction import reasoning_deadline
+from pcode.models import unlisted_openai_profile
+from pcode.persistent import AstraCodexModel, PersistentError
+
+NAME = "gpt-6.3-astra"
+DEADLINE = {
+    "id": "rd_1",
+    "type": "reasoning_deadline",
+    "deadline": "2026-12-08T14:00:00Z",
+    "reason": "activated",
+}
+OUTPUT = [
+    DEADLINE,
+    {"id": "ctr_1", "type": "current_time_reminder", "current_time": "2026-12-07T14:00:00Z"},
+    {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "encrypted"},
+    {"type": "clock_call", "id": "cc_1", "call_id": "call_1"},
+    {
+        "type": "clock_call_output",
+        "id": "cco_1",
+        "call_id": "call_1",
+        "output": "2026-12-07T14:20:00Z",
+    },
+    {
+        "type": "function_call",
+        "id": "fc_2",
+        "call_id": "call_2",
+        "name": "check",
+        "arguments": "{}",
+        "status": "completed",
+    },
+]
+
+
+def reply(stream, expired=False):
+    status = "incomplete" if expired else "completed"
+    body = dict(
+        id="resp_1",
+        object="response",
+        model=NAME,
+        created_at=1796652000,
+        status=status,
+        output=[] if expired else OUTPUT,
+        store=False,
+    )
+    if expired:
+        body["incomplete_details"] = {"reason": "reasoning_deadline_exceeded"}
+    if not stream:
+        return httpx2.Response(200, json=body)
+    events = [
+        dict(type="response.created", response={**body, "status": "in_progress", "output": []})
+    ]
+    for i, item in enumerate(body["output"]):
+        for event in ("added", "done"):
+            events.append(dict(type="response.output_item." + event, output_index=i, item=item))
+    events.append(dict(type="response." + status, response=body))
+    return httpx2.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        text="".join(
+            "data: " + json.dumps(dict(event, sequence_number=i)) + "\n\n"
+            for i, event in enumerate(events)
+        ),
+    )
+
+
+@pytest.mark.parametrize("codex", [False, True])
+@pytest.mark.parametrize("failure", [None, "expired", "unsupported"])
+def test_clock_round_trip(codex, failure):
+    bodies = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        if failure == "unsupported":
+            return httpx2.Response(400, json={"detail": "Unsupported tool type: clock"})
+        return reply(body["stream"], failure == "expired")
+
+    async def run():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
+            if codex:
+                provider = OpenAICodexProvider(
+                    credentials=OpenAICodexCredentials(
+                        access_token="test", refresh_token="test", account_id="test"
+                    ),
+                    http_client=client,
+                )
+                m = AstraCodexModel(
+                    NAME,
+                    provider=provider,
+                    profile=unlisted_openai_profile(OpenAICodexProvider, NAME),
+                )
+            else:
+                m = openai_model(
+                    "openai:" + NAME, lambda _: OpenAIProvider(api_key="test", http_client=client)
+                )
+            history = [ModelRequest(parts=[UserPromptPart("check")])]
+            settings = {
+                "pcode_persistent": True,
+                "openai_reasoning_effort": "high",
+                "openai_reasoning_summary": "auto",
+                "openai_store": False,
+            }
+            params = ModelRequestParameters()
+            if failure:
+                with pytest.raises(
+                    PersistentError, match="expired" if failure == "expired" else "clock"
+                ):
+                    await m.request(history, settings, params)
+                return
+            response = await m.request(history, settings, params)
+            history.append(response)
+            history = ModelMessagesTypeAdapter.validate_json(
+                ModelMessagesTypeAdapter.dump_json(history)
+            )
+            assert reasoning_deadline(history) == DEADLINE
+            history.append(
+                ModelRequest(parts=[ToolReturnPart("check", "ok", tool_call_id="call_2")])
+            )
+            await m.request(history, settings, params)
+            await m.request(history, {"openai_reasoning_effort": "high"}, params)
+            for body in bodies[:2]:
+                assert body["reasoning"]["experimental"] == {"persistent": {"deadline": "24h"}}
+                assert body["reasoning"]["summary"] == "auto"
+                assert "effort" not in body["reasoning"]
+                assert {"type": "clock"} in body["tools"]
+                assert "reasoning.encrypted_content" in body["include"]
+            replay = bodies[1]["input"][1:]
+            assert [i["type"] for i in replay] == [i["type"] for i in OUTPUT] + [
+                "function_call_output"
+            ]
+            assert replay[2]["encrypted_content"] == "encrypted"
+            assert replay[0] == DEADLINE
+            assert "clock" not in json.dumps(bodies[2])
+            assert "reasoning_deadline" not in json.dumps(bodies[2])
+
+    asyncio.run(run())
