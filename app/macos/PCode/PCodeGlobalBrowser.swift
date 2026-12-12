@@ -3,13 +3,6 @@ import Combine
 import Foundation
 import SwiftUI
 
-/// One open session that a Browser tab (or all global tabs) can be attached to.
-struct PCodeBrowserSessionTarget: Identifiable, Equatable {
-    let id: UUID
-    let label: String
-    let isSelected: Bool
-}
-
 /// The pane describes where a tab is being viewed, not who may drive it.
 struct PCodeBrowserScopeMode {
     let workspace: PCodeWorkspace
@@ -121,8 +114,7 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
     }
 }
 
-/// Full-width Browser shown inside the main workspace window, independent of any project
-/// or session. Can pop out into its own macOS window or attach tabs directly into any open session.
+/// The full workspace and pop-out share the same tab selection and navigation.
 struct PCodeGlobalBrowserView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
@@ -390,6 +382,18 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
         } else {
             viewMenu.insertItem(item, at: 0)
         }
+        let find = NSMenuItem(title: "Find Browser Tab…", action: #selector(findBrowserTab(_:)), keyEquivalent: "g")
+        find.keyEquivalentModifierMask = [.command, .control]
+        find.target = self
+        viewMenu.insertItem(find, at: viewMenu.index(of: item) + 1)
+    }
+
+    @objc private func findBrowserTab(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
+            workspace.window?.makeKeyAndOrderFront(nil)
+            workspace.showingBrowserSwitcher = true
+        }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -398,6 +402,7 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
                 menuItem.state = .off
                 return false
             }
+            if menuItem.action == #selector(findBrowserTab(_:)) { return true }
             menuItem.state = (workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut) ? .on : .off
             return true
         }

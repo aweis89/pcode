@@ -2218,7 +2218,7 @@ final class PCodeWorkspace: ObservableObject {
         Set(panes.compactMap(\.sessionID)).union(dormant.map(\.id))
     }
     @Published var selected: UUID?
-    /// When true (and not popped out), shows the Global Browser full-width in the main window.
+    /// When true (and not popped out), shows the Browser full-width in the main window.
     @Published var showingGlobalBrowser = false {
         didSet {
             if showingGlobalBrowser { peekPromotion = nil }
@@ -3043,7 +3043,7 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Global browser & session transfer
 
-    /// True when the Global Browser is mounted full-width inside the main workspace window.
+    /// True when the Browser is mounted full-width inside the main workspace window.
     var isGlobalBrowserFullWidth: Bool {
         showingGlobalBrowser && !isGlobalBrowserPoppedOut
     }
@@ -3058,30 +3058,6 @@ final class PCodeWorkspace: ObservableObject {
         let store = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false)
         _globalBrowserStore = store
         return store
-    }
-
-    /// Open sessions ordered with the currently selected session first, for the Global Browser's Attach menu.
-    func browserSessionTargets() -> [PCodeBrowserSessionTarget] {
-        let ordered: [PCodeSessionPane]
-        if let current = selectedPane {
-            ordered = [current] + panes.filter { $0.id != current.id }
-        } else {
-            ordered = panes
-        }
-        let multiple = ordered.count > 1
-        return ordered.map { pane in
-            let project = projectName(for: pane)
-            let title = displayTitle(for: pane).trimmingCharacters(in: .whitespacesAndNewlines)
-            let base: String
-            if title.isEmpty || title == project {
-                base = project
-            } else {
-                base = "\(project) — \(title)"
-            }
-            let isCurrent = pane.id == selected
-            let label = (isCurrent && multiple) ? "\(base) (Current)" : base
-            return PCodeBrowserSessionTarget(id: pane.id, label: label, isSelected: isCurrent)
-        }
     }
 
     @MainActor
@@ -9328,7 +9304,7 @@ struct PCodeWorkspaceView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// A help string without its trailing shortcut, e.g. "Global Browser (⌥⌘G)" -> "Global Browser".
+    /// A help string without its trailing shortcut, e.g. "Browser (⌥⌘G)" -> "Browser".
     static func accessibilityLabel(fromHelp help: String) -> String {
         guard help.hasSuffix(")"), let open = help.lastIndex(of: "(") else { return help }
         return help[..<open].trimmingCharacters(in: .whitespaces)
@@ -9437,7 +9413,7 @@ private struct PCodeSidebarView: View {
             sidebarIconButton(
                 "magnifyingglass",
                 active: workspace.sessionSearchActive,
-                help: "Search sessions by title and conversation (⌘⇧O)"
+                help: "Search sessions and open tabs (⌘⇧O)"
             ) {
                 if workspace.sessionSearchActive { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
             }
@@ -13073,7 +13049,7 @@ private struct PCodeWindowTitleBar: View {
     /// Gap around the divider between the views toggles and Conductor + inspector.
     private static let dividerWidth: CGFloat = 9
 
-    /// Shell, Task Board (unless turned off) and Global Browser.
+    /// Shell, Task Board (unless turned off) and Browser.
     private var viewToggleCount: Int { taskBoard.enabled ? 3 : 2 }
 
     /// Where the trailing titlebar content (the usage pill) ends before the right toggles.
