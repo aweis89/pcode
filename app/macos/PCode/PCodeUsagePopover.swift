@@ -13,11 +13,15 @@ enum PCodeUsageStyle {
         return .onTrack
     }
 
-    static func accentColor(for window: PCodeUsageWindow, now: Date) -> Color {
+    // The excess can be only a few pixels wide. Repeat its warning on the value,
+    // using darker inks in light mode so small text stays legible over the fill.
+    static func warningInk(for window: PCodeUsageWindow, now: Date, scheme: ColorScheme) -> Color? {
         switch pace(for: window, now: now) {
-        case .wellOver: return .red.opacity(0.9)
-        case .over: return .orange.opacity(0.9)
-        case .onTrack: return .secondary
+        case .wellOver:
+            return scheme == .dark ? Color(red: 1, green: 0.55, blue: 0.52) : Color(red: 0.68, green: 0.05, blue: 0.08)
+        case .over:
+            return scheme == .dark ? .orange : Color(red: 0.55, green: 0.28, blue: 0)
+        case .onTrack: return nil
         }
     }
 
@@ -126,13 +130,17 @@ struct PCodeUsageMeter {
     let used: Double
     let tick: Double?
     let warningStart: Double
+    let warningColor: Color
 
     init(_ window: PCodeUsageWindow, now: Date) {
         used = window.fillRatio
         tick = window.evenPacePercent(now: now).map { $0 / 100 }
-        if PCodeUsageStyle.pace(for: window, now: now) == .onTrack {
+        let pace = PCodeUsageStyle.pace(for: window, now: now)
+        if pace == .onTrack {
+            warningColor = .clear
             warningStart = used
         } else {
+            warningColor = pace == .over ? .orange : .red
             warningStart = window.isAtLimit ? 0 : min(used, tick ?? 0)
         }
     }
@@ -151,9 +159,9 @@ private struct UsageTrack: View {
             let split = meter.warningStart == meter.used ? end : width * meter.warningStart
             ZStack(alignment: .leading) {
                 Color.primary.opacity(0.07)
-                Color.primary.opacity(inline ? 0.13 : 0.32).frame(width: split)
-                PCodeUsageStyle.accentColor(for: window, now: now)
-                    .opacity(inline ? 0.32 : 1)
+                Color.blue.opacity(inline ? 0.20 : 0.82).frame(width: split)
+                meter.warningColor
+                    .opacity(inline ? 0.20 : 0.90)
                     .frame(width: max(0, end - split)).offset(x: split)
             }
             .clipShape(Capsule())
@@ -177,6 +185,7 @@ struct PCodeTitleBarUsageButton: View {
     let activeModel: String
     let clock: Date
     @Binding var isPopoverPresented: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     @AppStorage(PCodeTitleBarUsageDisplayMode.storageKey)
     private var displayModeRaw = PCodeTitleBarUsageDisplayMode.compact.rawValue
@@ -270,7 +279,7 @@ struct PCodeTitleBarUsageButton: View {
                     .foregroundStyle(.primary.opacity(0.78))
             }
             Text(window.titleBarValue(verbose: verbose))
-                .foregroundStyle(window.isAtLimit && !window.hasReset(now: clock) ? Color.red : Color.primary)
+                .foregroundStyle(PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme) ?? .primary)
         }
         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
         .padding(.horizontal, 6)
@@ -844,6 +853,7 @@ struct PCodeUsagePopoverView: View {
     }
 
     private func windowRow(_ window: PCodeUsageWindow, selected: Bool, stale: Bool) -> some View {
+        let warning = PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme)
         let resetText = window.resetDescription(now: clock)
         let detailText = window.spendDescription ?? window.apiEquivalentDescription(now: clock)
 
@@ -863,7 +873,7 @@ struct PCodeUsagePopoverView: View {
                 Text("\(window.isEstimated ? "~" : "")\(window.usedPercent)% used")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .fixedSize()
-                    .foregroundStyle(window.isAtLimit && !window.hasReset(now: clock) ? Color.red : Color.primary)
+                    .foregroundStyle(warning ?? .primary)
             }
 
             UsageTrack(window: window, now: clock, inline: false).frame(height: 5)
@@ -872,18 +882,18 @@ struct PCodeUsagePopoverView: View {
                 let pace = window.paceDescription(now: clock)?.replacingOccurrences(of: "even pace", with: "pace")
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 4) {
-                        if let pace { Text(pace).foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock)) }
+                        if let pace { Text(pace).foregroundStyle(warning ?? .secondary) }
                         if let resetText { Spacer(minLength: 0); Text(resetText) }
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        if let pace { Text(pace) }
+                        if let pace { Text(pace).foregroundStyle(warning ?? .secondary) }
                         if let resetText { Text(resetText) }
                     }
                 }
                 if !stale {
                     if let budget = window.budgetDescription(now: clock) { Text(budget) }
                     if let forecast = window.forecastDescription(now: clock) {
-                        Text(forecast).foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock))
+                        Text(forecast).foregroundStyle(warning ?? .secondary)
                     }
                 }
                 if let detailText { Text(detailText) }
