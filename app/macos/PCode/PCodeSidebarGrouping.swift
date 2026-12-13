@@ -193,7 +193,7 @@ enum PCodeSidebarRowLayout {
 /// Pins the selected row in `Inbox` while the user is reading or resolving it so it
 /// does not jump out from under the cursor when dwell marks it read or an error is cleared.
 struct PCodeSidebarStickyRow: Equatable {
-    let key: String
+    var key: String
     /// Preserves the row's sub-priority inside `Inbox` if it was waiting when selected.
     let wasWaiting: Bool
     /// Preserves the row's queue arrival timestamp while sticky.

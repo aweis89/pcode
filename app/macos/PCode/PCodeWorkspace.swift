@@ -2506,6 +2506,7 @@ final class PCodeWorkspace: ObservableObject {
             if sidebarGroupMode != oldValue {
                 UserDefaults.standard.set(sidebarGroupMode.rawValue, forKey: Self.sidebarGroupModeKey)
                 statusGroupSticky = nil
+                if sidebarGroupMode == .project || oldValue == .project { publishHistory() }
             }
         }
     }
@@ -4448,8 +4449,12 @@ final class PCodeWorkspace: ObservableObject {
             .union(detachedHostStatuses.keys)
             .union(hostedOnly)
             .union(activeDisk)
+        // The project view's five-row cap must not cut a busy project's rows
+        // out of the cross-project preview. Keep paging independent of folders.
+        let folders = sidebarGroupMode == .project
         let slice = Self.sliceHistory(
-            allHistory, keep: keep, recentLimits: recentLimits, defaultLimit: Self.initialRecentLimit)
+            allHistory, keep: keep, recentLimits: folders ? recentLimits : flatRecentLimits,
+            defaultLimit: folders ? Self.initialRecentLimit : PCodeIdlePreview.limit)
         if slice.sessions != history { history = slice.sessions }
         if slice.remaining != remainingRecentCounts { remainingRecentCounts = slice.remaining }
         syncActivityTracker()
@@ -4538,6 +4543,25 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         return (sessions, remaining)
+    }
+
+    private var flatRecentLimits: [String: Int] = [:]
+
+    var hasOlderSidebarSessions: Bool {
+        remainingRecentCounts.keys.contains { !hiddenFolders.contains($0) }
+    }
+
+    /// Pull one page across projects, not a whole page per project. Preserve
+    /// each project's independent position in the Projects view.
+    func showOlderSidebarSessions() {
+        let loaded = Set(history.map(\.id))
+        let older = allHistory.lazy.filter {
+            !loaded.contains($0.id) && !self.hiddenFolders.contains($0.normalizedProjectPath)
+        }
+        for session in older.prefix(Self.recentPageSize) {
+            flatRecentLimits[session.normalizedProjectPath, default: PCodeIdlePreview.limit] += 1
+        }
+        publishHistory()
     }
 
     /// "Show more…": reveal the next page of a folder's recent sessions.
@@ -7219,10 +7243,7 @@ final class PCodeWorkspace: ObservableObject {
             if let sticky = unreadFilterSticky, sticky == oldKey {
                 unreadFilterSticky = newKey
             }
-            if let sticky = statusGroupSticky, sticky.key == oldKey {
-                statusGroupSticky = PCodeSidebarStickyRow(
-                    key: newKey, wasWaiting: sticky.wasWaiting, arrivedAt: sticky.arrivedAt)
-            }
+            if statusGroupSticky?.key == oldKey { statusGroupSticky?.key = newKey }
         } else {
             // Switching sessions in-place (`/resume`, `/new`): do not carry over old session pins.
             if unreadFilterSticky == oldKey { unreadFilterSticky = nil }
@@ -7258,9 +7279,11 @@ final class PCodeWorkspace: ObservableObject {
             waitingSince: activityTracker.waitingSince[key],
             finishedAt: responseDate(for: row)
         ) else { return }
-        if statusGroupSticky?.key != key || (pin.wasWaiting && statusGroupSticky?.wasWaiting != true) {
-            statusGroupSticky = pin
+        if let current = statusGroupSticky, current.key == key {
+            // Upgrade urgency without resetting the arrival time on every refresh.
+            guard !current.wasWaiting, pin.wasWaiting || (pin.wasFailed && !current.wasFailed) else { return }
         }
+        statusGroupSticky = pin
     }
 
     /// The window became key or came on screen: the session it shows starts being read.
@@ -7514,7 +7537,7 @@ final class PCodeWorkspace: ObservableObject {
             for row in group.visualRows where seenKeys.insert(row.key).inserted {
                 var isDraft = false
                 if case .pane(let pane) = row { isDraft = drafts.contains(pane.id) }
-                entries.append((row, group.name, isDraft, recencyDate(for: row) ?? .distantPast))
+                entries.append((row, group.name, isDraft, recentActivityDate(for: row) ?? .distantPast))
             }
         }
         // Stable: ties keep folder order.
@@ -7926,6 +7949,40 @@ final class PCodeWorkspace: ObservableObject {
         case .pane(let pane): return pane.sortDate(saved: info(for: pane))
         case .dormant(let info), .recent(let info): return info.createdDate
         case .hosted(let hosted): return hosted.info.createdDate
+        }
+    }
+
+    /// Recent follows turn boundaries, not when the workspace first noticed a running host.
+    /// `host.py` touches `updated` on turn start/finish, not streaming, attach or approval
+    /// updates. Keep the start fixed through mid-turn manifest writes (e.g. compaction).
+    static func recentActivityDate(
+        host: PCodeHostStatus?, updated: Date?, completed: Date?, created: Date?
+    ) -> Date? {
+        var finished: Date?
+        if let host, host.updated > 0 {
+            let boundary = Date(timeIntervalSince1970: host.updated)
+            if host.isWorking { return boundary }
+            if host.state == "idle" { finished = boundary }
+        }
+        return [updated, completed, finished].compactMap { $0 }.max() ?? created
+    }
+
+    private func recentActivityDate(for row: PCodeSidebarRow) -> Date? {
+        switch row {
+        case .pane(let pane):
+            guard let id = pane.sessionID else { return pane.sortDate(saved: nil) }
+            let saved = historyByID[id]
+            let host = pane.hostStatus?.sessionID == id ? pane.hostStatus : allHostStatuses[id]
+            return Self.recentActivityDate(
+                host: host, updated: saved?.updatedDate,
+                completed: pane.lastResponseDate, created: pane.sortDate(saved: saved))
+        case .dormant(let info), .recent(let info):
+            let saved = historyByID[info.id] ?? info
+            return Self.recentActivityDate(
+                host: allHostStatuses[info.id], updated: saved.updatedDate, completed: nil, created: saved.createdDate)
+        case .hosted(let hosted):
+            return Self.recentActivityDate(
+                host: hosted.host, updated: hosted.info.updatedDate, completed: nil, created: hosted.info.createdDate)
         }
     }
 
@@ -9699,6 +9756,9 @@ private struct PCodeSidebarView: View {
                             now: now,
                             rowMenu: { rowMenu($0) }
                         )
+                        if workspace.hasOlderSidebarSessions {
+                            PCodeSidebarHistoryButton(title: "Show older sessions", action: workspace.showOlderSidebarSessions)
+                        }
                     } else {
                         let layout = sidebarFolderLayoutSnapshot()
                         let activePaths = layout.activeGroups.map(\.path)
@@ -10062,10 +10122,26 @@ private struct PCodeNudge: ViewModifier {
 /// Keep drafts and pins above the history budget. A selection made via search or
 /// another view should never disappear behind Show More.
 enum PCodeIdlePreview {
+    static let limit = 12
+
     static func rows<T>(_ rows: [T], priority: (T) -> Bool, selected: (T) -> Bool) -> [T] {
-        let prefix = rows.prefix(while: priority).count + 12
+        let prefix = rows.prefix(while: priority).count + limit
         guard rows.count > prefix else { return rows }
         return Array(rows.prefix(prefix)) + rows.dropFirst(prefix).filter(selected)
+    }
+}
+
+private struct PCodeSidebarHistoryButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.leading, 24)
+            .padding(.vertical, 5)
     }
 }
 
@@ -10151,15 +10227,20 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                         )
                         .equatable()
                     }
-                    if preview.count < section.entries.count {
-                        Button(showAllIdle ? "Show fewer" : "Show \(section.entries.count - preview.count) more") {
-                            showAllIdle.toggle()
+                    if section.kind == .idle && !folded {
+                        if preview.count < section.entries.count && !showAllIdle {
+                            PCodeSidebarHistoryButton(title: "Show \(section.entries.count - preview.count) more") {
+                                showAllIdle = true
+                            }
+                        } else if workspace.hasOlderSidebarSessions {
+                            PCodeSidebarHistoryButton(title: "Show older sessions") {
+                                showAllIdle = true
+                                workspace.showOlderSidebarSessions()
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 24)
-                        .padding(.vertical, 5)
+                        if showAllIdle && preview.count < section.entries.count {
+                            PCodeSidebarHistoryButton(title: "Show fewer") { showAllIdle = false }
+                        }
                     }
                 }
             }
@@ -10273,6 +10354,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             attention: state.resolution.attention,
             traffic: state.traffic,
             now: now,
+            activitySince: state.activitySince,
             folderName: state.folderName,
             isSelected: state.isSelected,
             isPeeked: state.isPeeked,
@@ -11707,6 +11789,17 @@ private struct PCodeProjectSettingsSheet: View {
     }
 }
 
+extension PCodeWorkspace {
+    func observedSince(_ activity: PCodeSessionPane.Activity, for pane: PCodeSessionPane) -> Date? {
+        let key = PCodeSidebarRow.pane(pane).key
+        switch activity {
+        case .running: return activityTracker.runningSince[key]
+        case .waiting: return activityTracker.waitingSince[key]
+        case .idle, .failed: return nil
+        }
+    }
+}
+
 private struct PCodePaneRow<Actions: View>: View {
     @ObservedObject var pane: PCodeSessionPane
     var info: PCodeSessionInfo?
@@ -11715,6 +11808,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var attention: PCodeSessionAttention? = nil
     var traffic: PCodeSessionTraffic.Cue? = nil
     var now: Date = Date()
+    var activitySince: Date? = nil
     var folderName: String? = nil
     var isSelected = false
     var isPeeked = false
@@ -11745,12 +11839,14 @@ private struct PCodePaneRow<Actions: View>: View {
         } else {
             let title = PCodeWorkspace.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
             let responseDate = pane.lastResponseDate(saved: info)
+            let age = flatSection != nil || folderName != nil
+                ? PCodeSidebarRowProps.timing(activity: activity, since: activitySince, updated: responseDate, now: now)
+                : PCodeWorkspace.relativeTime(responseDate, now: now)
             PCodeSessionRow(
                 title: title,
-                subtitle: PCodeWorkspace.sessionSubtitle(
-                    folderName: folderName, updatedDate: responseDate, now: now),
+                subtitle: PCodeSidebarRowProps.subtitle(project: folderName, age: age),
                 folderName: folderName,
-                ageText: PCodeWorkspace.relativeTime(responseDate, now: now),
+                ageText: age,
                 activity: activity,
                 failureHelp: failureHelp,
                 attention: attention,
@@ -11810,28 +11906,7 @@ private struct PCodeHoverOverlayWidthKey: PreferenceKey {
     }
 }
 
-/// Caps a single child's width without expanding smaller children to fill `maxWidth`.
-private struct PCodeMaxWidthLayout: Layout {
-    let maxWidth: CGFloat
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let subview = subviews.first else { return .zero }
-        let capped = proposal.width.map { min($0, maxWidth) } ?? maxWidth
-        let size = subview.sizeThatFits(ProposedViewSize(width: capped, height: proposal.height))
-        return CGSize(width: min(size.width, capped), height: size.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(
-            at: bounds.origin,
-            anchor: .topLeading,
-            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
-        )
-    }
-}
-
-/// A single-line sidebar row; its actions are a click to select, pin button, right-click menu,
-/// and hover … button.
+/// Status and Recent stack project and timing below the title. Folder rows stay single-line.
 ///
 /// The leading slot is the row's one status mark: the running spinner, the waiting or
 /// failed dot, a `notify_user` kind's glyph, or the accent unread dot (`PCodeSidebarRowLayout.showsUnreadDot`). An
@@ -11842,7 +11917,7 @@ private struct PCodeMaxWidthLayout: Layout {
 private struct PCodeSessionRow<Actions: View>: View {
     var title: String
     var subtitle: String?
-    /// Folder name shown inline on the flat unread list (nil inside folder sections).
+    /// Project under the title in Status and Recent (nil inside folder sections).
     var folderName: String? = nil
     /// Short relative age shown at the trailing edge at rest (e.g. "4m", "1d").
     var ageText: String? = nil
@@ -11865,7 +11940,7 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
-    /// Non-nil when rendered in Flat sidebar mode (`Running`, `Unread`, `Idle`).
+    /// A Status section, including Needs You. Recent has no section.
     var flatSection: PCodeSidebarFlatSectionKind? = nil
     var browserPane: PCodeSessionPane? = nil
     var onSelect: () -> Void
@@ -11947,7 +12022,7 @@ private struct PCodeSessionRow<Actions: View>: View {
 
     var body: some View {
         let subtitleText = subtitle ?? ""
-        let isFlat = flatSection != nil
+        let isFlat = flatSection != nil || folderName != nil
         let isNested = !isFlat && forkEntry?.isNested == true
         let pillLeadingX = isFlat ? 0 : PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
         let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(activity: activity, unread: unread)
@@ -11958,6 +12033,7 @@ private struct PCodeSessionRow<Actions: View>: View {
         let titleColor: Color = {
             if isDraft { return Color.secondary }
             if unread || isSelected || showsPeekOutline { return Color.primary.opacity(0.94) }
+            if isFlat { return Color.primary.opacity(isActive ? 0.92 : 0.72) }
             if isNested {
                 return Color.primary.opacity(isActive ? 0.84 : 0.65)
             }
@@ -11966,13 +12042,10 @@ private struct PCodeSessionRow<Actions: View>: View {
         let titleFont: Font = isNested
             ? .system(size: 11.5)
             : .system(size: 12.5, weight: (unread || isSelected) ? .medium : .regular)
-        HStack(spacing: isFlat ? 0 : (isNested ? (hasNestedStatus ? 3.5 : 0) : PCodeSidebarLayout.rowStatusGap)) {
-            if !isFlat {
-                if !isNested {
-                    statusMark(showsUnreadDot: showsUnreadDot, compact: false)
-                } else if hasNestedStatus {
-                    statusMark(showsUnreadDot: showsUnreadDot, compact: true)
-                }
+        HStack(spacing: isNested ? (hasNestedStatus ? 3.5 : 0) : PCodeSidebarLayout.rowStatusGap) {
+            // Sticky rows can outlive their section's status. Always use the live resolution.
+            if !isNested || hasNestedStatus {
+                statusMark(showsUnreadDot: showsUnreadDot, compact: isNested)
             }
             ZStack(alignment: .trailing) {
                 let titleRow = HStack(spacing: isNested ? 3.5 : 6) {
@@ -11991,18 +12064,26 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .help(forkHelpText)
                     }
                     Group {
-                        if isFlat, let folder = folderName, !folder.isEmpty {
+                        if isFlat {
                             VStack(alignment: .leading, spacing: 1.5) {
                                 Text(title)
                                     .font(titleFont)
                                     .foregroundStyle(titleColor)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                Text(folder)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(Color.secondary.opacity(isSelected ? 0.68 : 0.55))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
+                                HStack(spacing: 5) {
+                                    Text(folderName ?? "")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(Color.secondary.opacity(isSelected ? 1 : 0.85))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if !hovering {
+                                        restingTrailingControls(compact: false)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                                .frame(minHeight: 15)
                             }
                         } else {
                             Text(title)
@@ -12057,14 +12138,9 @@ private struct PCodeSessionRow<Actions: View>: View {
                             Button("Archive", action: onArchive)
                         }
                     }
-                    if !hovering {
-                        if let flatSection {
-                            flatRestingTrailingControls(section: flatSection, showsUnreadDot: showsUnreadDot)
-                                .accessibilityHidden(true)
-                        } else {
-                            restingTrailingControls(compact: isNested)
-                                .accessibilityHidden(true)
-                        }
+                    if !isFlat, !hovering {
+                        restingTrailingControls(compact: isNested)
+                            .accessibilityHidden(true)
                     }
                 }
                 if hovering {
@@ -12191,81 +12267,7 @@ private struct PCodeSessionRow<Actions: View>: View {
         .frame(width: slot, height: slot)
     }
 
-    /// Right-aligned status mark in Flat sidebar mode: running spinner / waiting dot,
-    /// blue unread dot (or failure dot), or muted relative timestamp.
-    @ViewBuilder private func flatRestingTrailingControls(
-        section: PCodeSidebarFlatSectionKind,
-        showsUnreadDot: Bool
-    ) -> some View {
-        HStack(spacing: 5) {
-            if let browserPane, let onOpenBrowser {
-                PCodeSidebarBrowserIndicator(
-                    pane: browserPane,
-                    compact: false,
-                    action: onOpenBrowser
-                )
-            }
-            if let scheduleTitle {
-                Image(systemName: "clock")
-                    .font(.system(size: 8.5, weight: .medium))
-                    .foregroundStyle(Color.secondary.opacity(0.75))
-                    .frame(width: 13, height: 14)
-                    .help("Scheduled: \(scheduleTitle)")
-            }
-            if isPinned, onTogglePin != nil {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 8.5, weight: .medium))
-                    .foregroundStyle(Color.secondary.opacity(0.72))
-                    .frame(width: 13, height: 14)
-            }
-            switch section {
-            case .running:
-                PCodeActivityIndicator(
-                    activity: activity ?? .running,
-                    failureHelp: failureHelp,
-                    attention: attention,
-                    compact: false
-                )
-                .frame(width: 14, height: 14)
-            case .unread:
-                if activity == .failed {
-                    PCodeActivityIndicator(
-                        activity: .failed,
-                        failureHelp: failureHelp,
-                        attention: attention,
-                        compact: false
-                    )
-                    .frame(width: 14, height: 14)
-                } else if showsUnreadDot || unread {
-                    PCodeUnreadDot(size: 6.5)
-                        .frame(width: 14, height: 14)
-                        .help("Unread response")
-                } else if let age = ageText, !age.isEmpty {
-                    Text(age)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.secondary.opacity(0.68))
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-            case .idle:
-                if isDraft {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(Color.secondary.opacity(0.7))
-                        .frame(width: 14, height: 14)
-                } else if let age = ageText, !age.isEmpty {
-                    Text(age)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.secondary.opacity(0.68))
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-            }
-        }
-    }
-
-    /// Compact trailing metadata shown at rest: collapsed fork count, active browser globe,
-    /// pinned glyph, and relative age (plus folder name in the flat unread list).
+    /// At rest these sit beside a folder row's title, or below it for Status and Recent.
     @ViewBuilder private func restingTrailingControls(compact: Bool) -> some View {
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
@@ -12311,34 +12313,11 @@ private struct PCodeSessionRow<Actions: View>: View {
                 .frame(width: compact ? 13 : 14, height: compact ? 13 : 15)
                 .accessibilityHidden(true)
         }
-        restingMetaLabel(compact: compact)
-    }
-
-    @ViewBuilder private func restingMetaLabel(compact: Bool) -> some View {
-        let folder = folderName?.isEmpty == false ? folderName : nil
-        let age = ageText?.isEmpty == false ? ageText : nil
-        let font: Font = compact ? .system(size: 10) : .caption
-        let color = Color.secondary.opacity(compact ? 0.68 : 0.78)
-        if let folder {
-            HStack(spacing: 3) {
-                PCodeMaxWidthLayout(maxWidth: 84) {
-                    Text(folder)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                if let age {
-                    Text("\u{00B7} \(age)")
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-            }
-            .font(font)
-            .foregroundStyle(color)
-            .accessibilityHidden(true)
-        } else if let age {
-            Text(age)
-                .font(font)
-                .foregroundStyle(color)
+        if let ageText, !ageText.isEmpty {
+            Text(ageText)
+                .font(compact ? .system(size: 10) : .caption)
+                .monospacedDigit()
+                .foregroundStyle(Color.secondary.opacity(compact ? 0.68 : 0.85))
                 .lineLimit(1)
                 .fixedSize()
                 .accessibilityHidden(true)
