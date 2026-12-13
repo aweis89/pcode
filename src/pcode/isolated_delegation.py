@@ -71,7 +71,48 @@ _worker_model: ContextVar[Any] = ContextVar("delegation_worker_model", default=N
 def _model_label(model: Any) -> str:
     if isinstance(model, str):
         return model
-    return str(getattr(model, "model_id", "") or getattr(model, "model_name", "") or "")
+    from pydantic_ai.models import Model
+
+    seen: set[int] = set()
+    for _ in range(16):
+        if model is None or id(model) in seen:
+            break
+        seen.add(id(model))
+        wrapped = getattr(model, "wrapped", None)
+        if isinstance(wrapped, Model) and wrapped is not model:
+            model = wrapped
+            continue
+        active = getattr(model, "active_model", None)
+        if isinstance(active, Model) and active is not model:
+            candidates = getattr(model, "candidates", None)
+            idx = getattr(model, "active_index", None)
+            if (
+                isinstance(candidates, (list, tuple))
+                and isinstance(idx, int)
+                and 0 <= idx < len(candidates)
+            ):
+                spec = getattr(candidates[idx], "spec", "")
+                if isinstance(spec, str) and spec:
+                    return spec
+            model = active
+            continue
+        break
+    label = getattr(model, "model_id", "") or getattr(model, "model_name", "") or ""
+    return label if isinstance(label, str) else ""
+
+
+def _resolved_model_label(name: str, option: Any) -> str:
+    """Keep explicit provider:model specs intact; resolve bare names, chains, and `@*`."""
+    if option is None:
+        return name
+    from pcode.fallback_chains import is_chain_spec
+    from pcode.models import has_provider
+
+    if not has_provider(name) or is_chain_spec(name) or "@*:" in name:
+        candidate = _model_label(option.model)
+        if candidate and has_provider(candidate):
+            return candidate
+    return name
 
 
 # Setup hooks run with no model watching and their output discarded, so a hang
@@ -542,7 +583,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         handle.mark_started(QUEUED if slots is not None and slots.locked() else "Starting")
         unread = 0
         try:
-            await notify(handle, ctx, status="running")
+            await notify(handle, ctx, status="running", model=handle.model or None)
             isolated = handle.resume_from is None and self._isolated(agent_name, workspace_mode)
             handle.workspace_mode = "isolated" if isolated else "shared"
             if slots is not None:
@@ -604,7 +645,13 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                     handle.worker_model = None
                 self.hub.save(handle)
                 with anyio.move_on_after(NOTIFY_SECONDS, shield=True):
-                    await notify(handle, ctx, status=handle.status, tokens=handle.tokens)
+                    await notify(
+                        handle,
+                        ctx,
+                        status=handle.status,
+                        tokens=handle.tokens,
+                        model=handle.model or None,
+                    )
         result = labelled(handle, result)
         if unread:
             result += (
@@ -629,11 +676,14 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         handle = current_worker()
         if handle is not None:
             if model:
-                handle.model = model  # As run, not as typed.
+                handle.model = _resolved_model_label(
+                    model, self._models.get(model)
+                )  # As run, not as typed.
             elif not handle.model:
                 sub_agent = self._agents.get(agent_name)
                 if sub_agent is not None and sub_agent.models:
-                    handle.model = str(sub_agent.models[0])
+                    first = str(sub_agent.models[0])
+                    handle.model = _resolved_model_label(first, self._models.get(first))
                 else:
                     resolved = (
                         sub_agent.agent.model
@@ -641,7 +691,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                         else getattr(ctx, "model", None)
                     )
                     handle.model = _model_label(resolved)
-            await notify(handle, ctx, workspace=handle.workspace_mode)
+            await notify(handle, ctx, workspace=handle.workspace_mode, model=handle.model or None)
         if not isolated:
             return await super().delegate_task(ctx, agent_name, task, model)
         if not isolation_enabled():
@@ -785,6 +835,9 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         try:
             return await super()._run_delegation(ctx, agent_name, resumable, **kwargs)
         finally:
+            if handle is not None and getattr(effective, "active_model", None) is not None:
+                if updated := _model_label(effective):
+                    handle.model = updated
             _worker_model.reset(model_token)
             if override_model is not None and handle is None:
                 override_model.retire()

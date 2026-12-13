@@ -1,0 +1,164 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+/// Bare `/browser` is the app's tab picker; its host modes keep the CLI's behaviour.
+struct PCodeBrowserShareTests {
+    typealias Picker = PCodeBrowserSharePicker
+    typealias Status = PCodeBrowserShareStatus
+
+    // MARK: Routing
+
+    @Test func bareBrowserOpensThePicker() {
+        for line in ["/browser", "/browser   ", "  /browser"] {
+            #expect(PCodeNativeCommands.route(for: line) == .action(.browser), "\(line)")
+            #expect(PCodeCommandCatalog().handling(for: line.trimmingCharacters(in: .whitespaces)) == .native, "\(line)")
+        }
+    }
+
+    @Test func browserModesStillGoToTheHost() {
+        for line in ["/browser pane", "/browser launch", "/browser attach", "/browser off", "/browser status"] {
+            #expect(PCodeNativeCommands.route(for: line) == nil, "\(line)")
+            #expect(PCodeCommandCatalog().handling(for: line) == .session, "\(line)")
+        }
+    }
+
+    @Test func menuDescribesTheAppsPickerButKeepsModes() {
+        let host = PCodeCommand(
+            "/browser", "A real browser the model can drive", arguments: ["pane", "launch", "attach", "off", "status"])
+        let catalog = PCodeCommandCatalog(snapshot: .init(commands: [host]))
+        let shown = catalog.find("/browser")
+        #expect(shown?.description == PCodeCommandCatalog.browserDescription)
+        #expect(shown?.arguments == host.arguments)
+        #expect(shown?.handling == .session)
+    }
+
+    // MARK: Status
+
+    @Test func statusFollowsTheHost() {
+        #expect(Status.resolve(hostEnabled: false, pending: nil, failure: nil) == .off)
+        #expect(Status.resolve(hostEnabled: true, pending: nil, failure: nil) == .on)
+        #expect(Status.resolve(hostEnabled: false, pending: nil, failure: "nope") == .failed("nope"))
+        // A later push that turned it on beats a stale refusal.
+        #expect(Status.resolve(hostEnabled: true, pending: nil, failure: "nope") == .on)
+        #expect(Status.resolve(hostEnabled: true, pending: false, failure: nil) == .pending(enabling: false))
+    }
+
+    @Test func replyDecidesFailure() {
+        #expect(Status.failure(result: ["ok": true, "enabled": true], error: nil, wanted: true) == nil)
+        #expect(Status.failure(result: ["ok": true], error: nil, wanted: false) == nil)
+        #expect(Status.failure(result: ["ok": false, "enabled": false, "error": "Another browser is already open"],
+                               error: nil, wanted: true) == "Another browser is already open")
+        // `ok` without the state asked for is still a failure.
+        #expect(Status.failure(result: ["ok": true, "enabled": false], error: nil, wanted: true) != nil)
+        #expect(Status.failure(result: nil, error: "closed", wanted: true) == "closed")
+        #expect(Status.failure(result: nil, error: nil, wanted: true) != nil)
+    }
+
+    // MARK: Picker
+
+    private func candidate(
+        _ title: String, here: Bool = false, active: Bool = false, session: String? = nil, priority: Int = 2
+    ) -> Picker.Candidate {
+        Picker.Candidate(
+            id: UUID(), title: title, url: "https://\(title.lowercased()).example/", profileName: "Work",
+            sessionName: session, isHere: here, isShared: active, priority: priority)
+    }
+
+    private func items(_ list: [String: Any]) -> [[String: Any]] { list["items"] as? [[String: Any]] ?? [] }
+
+    @Test func thisSessionsTabsComeFirstAndSharedIsMarked() {
+        let other = candidate("Other", session: "Fix login", priority: 2)
+        let project = candidate("Project", priority: 1)
+        let shared = candidate("Shared", here: true, active: true, priority: 0)
+        let list = Picker.list([other, project, shared], status: .on)
+        let rows = items(list)
+        #expect(rows.compactMap { $0["label"] as? String } == ["Shared", "Project", "Other", "New tab", "Stop sharing"])
+        #expect(rows[0]["marker"] as? String == "current")
+        #expect((rows[0]["detail"] as? String)?.hasPrefix("Shared") == true)
+        #expect((rows[2]["detail"] as? String)?.hasPrefix("In Fix login") == true)
+        #expect(list["selected"] as? String == shared.id.uuidString)
+        #expect((list["header"] as? String)?.contains("Shared") == true)
+    }
+
+    @Test func offMarksNothingAndOffersNoStop() {
+        let here = candidate("Here", here: true, active: true, priority: 0)
+        let list = Picker.list([here], status: .off)
+        let rows = items(list)
+        #expect(rows.allSatisfy { ($0["marker"] as? String) == "" })
+        #expect(!rows.contains { $0["id"] as? String == Picker.stopID })
+        #expect((rows[0]["detail"] as? String)?.hasPrefix("In this session") == true)
+        #expect((list["header"] as? String)?.hasPrefix("Not shared") == true)
+    }
+
+    @Test func failureShowsInTheHeader() {
+        let list = Picker.list([], status: .failed("Side-pane browser is unavailable on remote hosts."))
+        #expect(list["header"] as? String == "Sharing failed: Side-pane browser is unavailable on remote hosts.")
+        #expect(items(list).compactMap { $0["id"] as? String } == [Picker.newTabID])
+    }
+
+    @Test func choicesDecode() {
+        let id = UUID()
+        #expect(Picker.choice(for: id.uuidString) == .share(id))
+        #expect(Picker.choice(for: Picker.newTabID) == .shareNewTab)
+        #expect(Picker.choice(for: Picker.stopID) == .stop)
+        #expect(Picker.choice(for: nil) == nil)
+        #expect(Picker.choice(for: "garbage") == nil)
+    }
+
+    @Test func outcomeMessages() {
+        #expect(Picker.outcomeMessage(nil, title: "Docs", enabling: true) == "Shared Docs with this session.")
+        #expect(Picker.outcomeMessage("busy", title: "Docs", enabling: true) == "Couldn't share Docs: busy")
+        #expect(Picker.outcomeMessage(nil, title: "", enabling: false) == "Stopped sharing the browser.")
+        #expect(Picker.outcomeMessage(nil, title: "Docs", enabling: true, alreadyShared: true)
+            == "Docs is already shared with this session.")
+        #expect(Picker.header(.on, shared: []).contains("no tab is shared"))
+    }
+
+    @Test func multipleSharedTabsAreAllMarkedInPicker() {
+        let first = candidate("Docs", here: true, active: true, priority: 0)
+        let second = candidate("App", here: true, active: true, priority: 0)
+        let unshared = candidate("Notes", here: true, active: false, priority: 0)
+        let list = Picker.list([first, second, unshared], status: .on)
+        let rows = items(list)
+        #expect(rows[0]["marker"] as? String == "current")
+        #expect(rows[1]["marker"] as? String == "current")
+        #expect(rows[2]["marker"] as? String == "")
+        #expect((rows[0]["detail"] as? String)?.hasPrefix("Shared") == true)
+        #expect((rows[1]["detail"] as? String)?.hasPrefix("Shared") == true)
+        #expect((rows[2]["detail"] as? String)?.hasPrefix("In this session") == true)
+        #expect((list["header"] as? String)?.contains("2 tabs") == true)
+        #expect((list["header"] as? String)?.contains("Docs and 1 other") == true)
+    }
+
+    @Test @MainActor func shareCandidatesMarkEveryAllowedTabEvenWhenInactive() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", requiresTabConsent: true, settings: settings)
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        defer { session.teardown(); global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        let paneID = UUID()
+        registry.sync(global: global, sessions: [(paneID, { "Work" }, session)])
+
+        let first = session.newTab()
+        let second = session.newTab()
+        let third = session.newTab()
+        first.pageTitle = "First"
+        second.pageTitle = "Second"
+        third.pageTitle = "Third"
+        session.setAgentAllowed(true, for: first)
+        session.setAgentAllowed(true, for: second)
+        session.selectTab(third.id)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        let candidates = registry.shareCandidates(for: session, sessionID: paneID, projectPath: "/tmp/demo")
+        let sharedIDs = Set(candidates.filter(\.isShared).map(\.id))
+        #expect(sharedIDs == [first.id, second.id])
+
+        let list = Picker.list(candidates, status: .on)
+        let markedIDs = Set(items(list).filter { ($0["marker"] as? String) == "current" }.compactMap { $0["id"] as? String })
+        #expect(markedIDs == [first.id.uuidString, second.id.uuidString])
+    }
+}

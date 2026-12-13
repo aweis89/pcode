@@ -8,6 +8,17 @@ final class PCodeImplementationRouting: ObservableObject {
 
     nonisolated static let preferredWorkers = ["antigravity:gemini-4-neon", "claude:claude-opus-5-5"]
     nonisolated static let alternateWorkers = ["antigravity:gemini-4-hydrogen", "claude:claude-sonnet-5"]
+    /// Schema version written to `implementation-routing.json`.
+    nonisolated static let schemaVersion = 1
+    /// Maximum age of a quota sync before Auto routing treats it as stale.
+    /// Mirrored in `src/pcode/implementation_routing.py` (Python); keep in sync.
+    nonisolated static let freshnessWindow: TimeInterval = 900
+    /// Percentage points below `100 - reserve` required before dropping an active route.
+    nonisolated static let clearReserveMargin = 5
+    /// Percentage points below `PCodeUsagePace.overMargin` required before dropping an active route.
+    nonisolated static let clearPaceMargin = 3
+    /// Headroom score advantage another candidate needs to replace the previous worker.
+    nonisolated static let workerSwitchMargin: Double = 10
 
     struct Decision: Codable, Equatable {
         var routes: [String: String]
@@ -15,11 +26,38 @@ final class PCodeImplementationRouting: ObservableObject {
     }
 
     private struct Configuration: Codable, Equatable {
+        var version = PCodeImplementationRouting.schemaVersion
         var mode = "off"
         var models = PCodeImplementationRouting.preferredWorkers
         var reserve = 20
         var expiresAt: TimeInterval?
         var profiles: [String: Decision] = [:]
+
+        init(
+            version: Int = PCodeImplementationRouting.schemaVersion,
+            mode: String = "off",
+            models: [String] = PCodeImplementationRouting.preferredWorkers,
+            reserve: Int = 20,
+            expiresAt: TimeInterval? = nil,
+            profiles: [String: Decision] = [:]
+        ) {
+            self.version = version
+            self.mode = mode
+            self.models = models
+            self.reserve = reserve
+            self.expiresAt = expiresAt
+            self.profiles = profiles
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            version = try container.decodeIfPresent(Int.self, forKey: .version) ?? PCodeImplementationRouting.schemaVersion
+            mode = try container.decode(String.self, forKey: .mode)
+            models = try container.decode([String].self, forKey: .models)
+            reserve = try container.decode(Int.self, forKey: .reserve)
+            expiresAt = try container.decodeIfPresent(TimeInterval.self, forKey: .expiresAt)
+            profiles = try container.decode([String: Decision].self, forKey: .profiles)
+        }
     }
 
     @Published private var config: Configuration
@@ -90,8 +128,18 @@ final class PCodeImplementationRouting: ObservableObject {
         if mode == "auto" { update(config, now: now) }
     }
 
+    /// Periodic tick: recompute routes for resets/expiry and, in Auto mode, sync
+    /// stale providers across all tracked profiles regardless of window visibility.
+    func tick(now: Date = Date()) {
+        update(config, now: now)
+        if config.mode == "auto", let usage {
+            usage.refreshForRouting(models: config.models, now: now)
+        }
+    }
+
     private func update(_ preferences: Configuration, now: Date = Date()) {
         var next = preferences
+        next.version = Self.schemaVersion
         var seen = Set<String>()
         next.models = next.models.filter { Self.validModel($0) && seen.insert($0).inserted }
         next.reserve = min(100, max(0, next.reserve))
@@ -113,8 +161,17 @@ final class PCodeImplementationRouting: ObservableObject {
             label = "Auto: no active routes"
             if let usage {
                 for id in usage.routingProfileIDs {
-                    next.profiles[id.uuidString.lowercased()] = Self.decide(
-                        usage: usage, models: next.models, reserve: next.reserve, now: now, profile: id)
+                    let key = id.uuidString.lowercased()
+                    let previous = next.profiles[key].flatMap {
+                        (0..<Self.freshnessWindow).contains(now.timeIntervalSince1970 - $0.updatedAt) ? $0 : nil
+                    }
+                    next.profiles[key] = Self.decide(
+                        usage: usage,
+                        models: next.models,
+                        reserve: next.reserve,
+                        now: now,
+                        profile: id,
+                        previous: previous)
                 }
                 let key = usage.activeProfileID.uuidString.lowercased()
                 if let routes = next.profiles[key]?.routes, !routes.isEmpty {
@@ -139,22 +196,30 @@ final class PCodeImplementationRouting: ObservableObject {
             }
         }
         if next.mode == "auto" || next.expiresAt != nil {
-            // Recover on reset or expiry even while idle. A timer tick is never a quota sync.
+            // Keep auto routing fresh unattended (hidden windows and background profiles) and
+            // recover on reset or expiry; the store enforces its 300 s TTL per profile.
             if timer == nil {
                 timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect().sink { [weak self] now in
                     guard let self else { return }
-                    self.update(self.config, now: now)
+                    self.tick(now: now)
                 }
             }
         } else { timer = nil }
         if summary != label { summary = label }
     }
 
-    static func decide(usage: PCodeUsageStore, models: [String], reserve: Int, now: Date, profile: UUID? = nil) -> Decision? {
+    static func decide(
+        usage: PCodeUsageStore,
+        models: [String],
+        reserve: Int,
+        now: Date,
+        profile: UUID? = nil,
+        previous: Decision? = nil
+    ) -> Decision? {
         let bucket = usage.routingBucket(for: profile ?? usage.activeProfileID)
         func freshSync(_ provider: String) -> Date? {
             guard let date = bucket.lastUpdatedByProvider[provider],
-                  (0..<900).contains(now.timeIntervalSince(date)) else { return nil }
+                  (0..<Self.freshnessWindow).contains(now.timeIntervalSince(date)) else { return nil }
             return date
         }
         func pressured(_ window: PCodeUsageWindow) -> Bool {
@@ -162,44 +227,104 @@ final class PCodeImplementationRouting: ObservableObject {
             let pace = window.pace(now: now)
             return window.isAtLimit || window.usedPercent >= 100 - reserve || pace == .over || pace == .wellOver
         }
+        func isClearlyClear(_ window: PCodeUsageWindow) -> Bool {
+            guard !window.hasReset(now: now) else { return true }
+            if window.isAtLimit || window.usedPercent >= 100 - reserve - Self.clearReserveMargin {
+                return false
+            }
+            // Same rounded pace signal `pace()` uses, so the two thresholds can't drift apart.
+            if window.usedPercent >= PCodeUsagePace.minimumUsed,
+               let ahead = window.pointsOverPace(now: now),
+               ahead > PCodeUsagePace.overMargin - Self.clearPaceMargin {
+                return false
+            }
+            return true
+        }
+        func headroom(_ window: PCodeUsageWindow) -> Double {
+            let used = Double(window.usedPercent)
+            return min((window.evenPacePercent(now: now) ?? 100) - used, 100 - used)
+        }
         var routes: [String: String] = [:]
         var oldest = now
         for lead in PCodeUsageStore.orderedProviders {
             guard let synced = freshSync(lead), let limits = bucket.usageByProvider[lead] else { continue }
             // Antigravity's Gemini and Claude/GPT pools can be under different pressure.
             // Never decide for all sessions based on the last model shown in the title bar.
-            let keys: [String]
+            // The `antigravity:gemini` / `antigravity:claude` claude/gpt-vs-gemini family mapping
+            // is mirrored in `src/pcode/implementation_routing.py` (Python); keep in sync.
+            let pools: [(key: String, windows: [PCodeUsageWindow])]
             if lead == "antigravity", let groups = limits.groups, !groups.isEmpty {
-                keys = ["gemini", "claude"].compactMap { family in
+                pools = ["gemini", "claude"].compactMap { family in
                     let key = "antigravity:\(family)"
-                    let group = limits.group(forModel: key, fallback: false)
-                    return group?.windows.contains(where: pressured) == true ? key : nil
+                    guard let group = limits.group(forModel: key, fallback: false) else { return nil }
+                    return (key, group.windows)
                 }
             } else {
-                keys = limits.windows.contains(where: pressured) ? [lead] : []
+                pools = [(lead, limits.windows)]
             }
-            guard !keys.isEmpty else { continue }
-            var fallback: String?
-            var best: (model: String, surplus: Double, measured: Date)?
-            for model in models {
-                guard let provider = PCodeSessionMetadataDisplay.splitModel(model).provider, provider != lead,
-                      !PCodeUsageStore.isLoggedOutError(bucket.errorByProvider[provider]) else { continue }
-                let windows = (bucket.usageByProvider[provider]?.windows(forModel: model) ?? [])
-                    .filter { !$0.hasReset(now: now) }
-                guard !windows.contains(where: pressured) else { continue }
-                guard !windows.isEmpty, let measured = freshSync(provider) else {
-                    if fallback == nil { fallback = model }
+            for (key, leadWindows) in pools {
+                let activeLeadWindows = leadWindows.filter { !$0.hasReset(now: now) }
+                guard !activeLeadWindows.isEmpty else { continue }
+                let previousWorker = previous?.routes[key]
+                let shouldRoute = previousWorker != nil
+                    ? !activeLeadWindows.allSatisfy(isClearlyClear)
+                    : activeLeadWindows.contains(where: pressured)
+                guard shouldRoute, let leadScore = activeLeadWindows.map(headroom).min() else { continue }
+
+                var fallbacks: [String] = []
+                var eligibleMeasured: [(model: String, score: Double, measured: Date)] = []
+                for model in models {
+                    guard let provider = PCodeSessionMetadataDisplay.splitModel(model).provider,
+                          provider != lead,
+                          !PCodeUsageStore.isLoggedOutError(bucket.errorByProvider[provider]) else { continue }
+                    let windows = (bucket.usageByProvider[provider]?.windows(forModel: model) ?? [])
+                        .filter { !$0.hasReset(now: now) }
+                    guard !windows.isEmpty, let measured = freshSync(provider) else {
+                        fallbacks.append(model)
+                        continue
+                    }
+                    // The reserve protects workers too: never spend a worker's last `reserve` percent.
+                    guard !windows.contains(where: { $0.isAtLimit || $0.usedPercent >= 100 - reserve }) else { continue }
+                    // The tightest window determines headroom. An undated window has
+                    // no pace signal, so rank it by remaining quota alone.
+                    let score = windows.map(headroom).min()!
+                    guard score > leadScore else { continue }
+                    eligibleMeasured.append((model, score, measured))
+                }
+
+                let chosenModel: String
+                let chosenMeasured: Date?
+                if let best = eligibleMeasured.reduce(
+                    into: (model: String, score: Double, measured: Date)?.none,
+                    { current, candidate in
+                        if current == nil || candidate.score > current!.score {
+                            current = candidate
+                        }
+                    }
+                ) {
+                    if let previousWorker,
+                       let sticky = eligibleMeasured.first(where: { $0.model == previousWorker }),
+                       best.score - sticky.score < Self.workerSwitchMargin - 1e-9 {
+                        chosenModel = sticky.model
+                        chosenMeasured = sticky.measured
+                    } else {
+                        chosenModel = best.model
+                        chosenMeasured = best.measured
+                    }
+                } else if let previousWorker, fallbacks.contains(previousWorker) {
+                    chosenModel = previousWorker
+                    chosenMeasured = nil
+                } else if let firstFallback = fallbacks.first {
+                    chosenModel = firstFallback
+                    chosenMeasured = nil
+                } else {
                     continue
                 }
-                // The tightest window determines headroom. An undated window has
-                // no pace signal, so rank it by remaining quota alone.
-                let surplus = windows.map { ($0.evenPacePercent(now: now) ?? 100) - Double($0.usedPercent) }.min()!
-                if surplus > (best?.surplus ?? -.infinity) { best = (model, surplus, measured) }
+
+                routes[key] = chosenModel
+                if let chosenMeasured { oldest = min(oldest, chosenMeasured) }
+                oldest = min(oldest, synced)
             }
-            guard let worker = best?.model ?? fallback else { continue }
-            for key in keys { routes[key] = worker }
-            if let best { oldest = min(oldest, best.measured) }
-            oldest = min(oldest, synced)
         }
         // Never renew a recommendation by re-reading cached usage or a local estimate.
         return routes.isEmpty ? nil : Decision(routes: routes, updatedAt: oldest.timeIntervalSince1970)
@@ -228,8 +353,6 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     let usedAmount: Double?
     let limitAmount: Double?
     let currency: String?
-    let apiEquivalentUSD: Double?
-    let apiEquivalentPartial: Bool?
     /// The last synced percentage when `usedPercent` is projected from local spend since then.
     /// Never encoded: estimates are recomputed from the ledger, not persisted.
     var syncedPercent: Int? = nil
@@ -238,9 +361,8 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
 
     var isEstimated: Bool { syncedPercent != nil }
 
-    /// This window with `usedPercent` projected to `percent`, and the API value brought up to
-    /// the ledger's current `cost` for the window.
-    func estimated(percent: Int, cost: Double) -> PCodeUsageWindow {
+    /// This window with `usedPercent` projected to `percent`.
+    func estimated(percent: Int) -> PCodeUsageWindow {
         var copy = PCodeUsageWindow(
             key: key,
             label: label,
@@ -248,9 +370,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
             resetAt: resetAt,
             usedAmount: usedAmount,
             limitAmount: limitAmount,
-            currency: currency,
-            apiEquivalentUSD: max(apiEquivalentUSD ?? 0, cost) > 0 ? max(apiEquivalentUSD ?? 0, cost) : nil,
-            apiEquivalentPartial: apiEquivalentPartial)
+            currency: currency)
         copy.syncedPercent = syncedPercent ?? usedPercent
         return copy
     }
@@ -262,9 +382,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         resetAt: Double? = nil,
         usedAmount: Double? = nil,
         limitAmount: Double? = nil,
-        currency: String? = nil,
-        apiEquivalentUSD: Double? = nil,
-        apiEquivalentPartial: Bool? = nil
+        currency: String? = nil
     ) {
         self.key = key
         self.label = label
@@ -273,8 +391,6 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         self.usedAmount = usedAmount
         self.limitAmount = limitAmount
         self.currency = currency
-        self.apiEquivalentUSD = apiEquivalentUSD
-        self.apiEquivalentPartial = apiEquivalentPartial
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -285,8 +401,6 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         case usedAmount = "used_amount"
         case limitAmount = "limit_amount"
         case currency
-        case apiEquivalentUSD = "api_equivalent_usd"
-        case apiEquivalentPartial = "api_equivalent_partial"
     }
 
     /// True when this window represents a currency-denominated spend limit (e.g. Enterprise monthly cap).
@@ -350,17 +464,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         return "\(usedText) of \(limitText)"
     }
 
-    /// Estimated standard API credit cost for pcode usage inside this subscription window
-    /// (e.g. `Est. API value $142.30`), shown below the bar in the usage card.
-    func apiEquivalentDescription(now: Date = Date()) -> String? {
-        guard !isSpendLimit, !hasReset(now: now) else { return nil }
-        guard let amount = apiEquivalentUSD, amount.isFinite, amount > 0 else { return nil }
-        let suffix = (apiEquivalentPartial == true) ? "+" : ""
-        let value = amount < 0.01 ? "<$0.01" : Self.formatMoney(amount, currency: "USD")
-        return "Est. API value \(value)\(suffix)"
-    }
-
-    /// Combined hover tooltip for a window row (pace plus API-value provenance when shown).
+    /// Combined hover tooltip for a window row (sync estimate plus pace when shown).
     func rowTooltip(now: Date = Date()) -> String {
         var parts: [String] = []
         if let syncedPercent {
@@ -368,13 +472,6 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         }
         if let pace = paceDescription(now: now) {
             parts.append(pace)
-        }
-        if apiEquivalentDescription(now: now) != nil {
-            if apiEquivalentPartial == true {
-                parts.append("Estimated standard API cost for pcode usage in this window (some models unpriced)")
-            } else {
-                parts.append("Estimated standard API cost for pcode usage in this window")
-            }
         }
         return parts.joined(separator: " · ")
     }
@@ -449,7 +546,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
 
     /// Whole percentage points used beyond even pace (negative when under it). The level
     /// and the tooltip both read this, so they cannot disagree at a threshold.
-    private func pointsOverPace(now: Date) -> Int? {
+    fileprivate func pointsOverPace(now: Date) -> Int? {
         evenPacePercent(now: now).map { Int((Double(usedPercent) - $0).rounded()) }
     }
 
@@ -672,6 +769,8 @@ struct PCodeProviderUsage: Equatable, Codable {
 
     func group(forModel model: String, fallback: Bool = true) -> PCodeUsageGroup? {
         if provider == "antigravity", let groups, !groups.isEmpty {
+            // Antigravity claude/gpt-vs-gemini family mapping is mirrored in
+            // `src/pcode/implementation_routing.py` (Python); keep in sync.
             let modelName = PCodeSessionMetadataDisplay.splitModel(model).name.lowercased()
             if modelName.contains("claude") || modelName.contains("gpt") {
                 if let match = groups.first(where: {
@@ -698,117 +797,6 @@ struct PCodeProviderUsage: Equatable, Codable {
         let all = windows(forModel: model)
         let primary = all.filter { $0.key != "extra_usage" }
         return primary.isEmpty ? all : primary
-    }
-}
-
-/// All-time estimated standard API credit value across subscription providers for one profile.
-struct PCodeUsageTotal: Equatable, Codable, Sendable {
-    let apiEquivalentUSD: Double
-    let apiEquivalentPartial: Bool?
-    let since: Double?
-    let byProvider: [String: Double]?
-
-    init(
-        apiEquivalentUSD: Double,
-        apiEquivalentPartial: Bool? = nil,
-        since: Double? = nil,
-        byProvider: [String: Double]? = nil
-    ) {
-        self.apiEquivalentUSD = apiEquivalentUSD
-        self.apiEquivalentPartial = apiEquivalentPartial
-        self.since = since
-        self.byProvider = byProvider
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case apiEquivalentUSD = "api_equivalent_usd"
-        case apiEquivalentPartial = "api_equivalent_partial"
-        case since
-        case byProvider = "by_provider"
-    }
-
-    var hasCost: Bool {
-        apiEquivalentUSD.isFinite && apiEquivalentUSD > 0
-    }
-
-    /// Headline amount shown on the right of the usage card footer (e.g. `~$1,622.69`, `~$1,622.69+`, `<$0.01`).
-    var formattedAmount: String? {
-        guard hasCost else { return nil }
-        let suffix = (apiEquivalentPartial == true) ? "+" : ""
-        if apiEquivalentUSD < 0.01 {
-            return "<$0.01\(suffix)"
-        }
-        return "~\(PCodeUsageWindow.formatMoney(apiEquivalentUSD, currency: "USD"))\(suffix)"
-    }
-
-    /// Compact per-provider summary when 2+ providers contributed (e.g. `Claude ~$902 · AGY ~$557`).
-    var providerBreakdownDescription: String? {
-        guard let byProvider else { return nil }
-        let parts: [String] = PCodeUsageStore.orderedProviders.compactMap { provider in
-            guard let amount = byProvider[provider], amount.isFinite, amount > 0 else { return nil }
-            return "\(PCodeUsageStore.shortName(for: provider)) \(Self.formatCompactUSD(amount))"
-        }
-        return parts.count >= 2 ? parts.joined(separator: " · ") : nil
-    }
-
-    /// Human-readable start date of recorded usage (e.g. `Sep 15, 2026`).
-    func sinceDescription(timeZone: TimeZone = .current) -> String? {
-        guard let since, since.isFinite, since > 0 else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let style = Date.FormatStyle(
-            locale: Locale(identifier: "en_US_POSIX"),
-            calendar: calendar,
-            timeZone: timeZone
-        ).month(.abbreviated).day(.defaultDigits).year(.defaultDigits)
-        return Date(timeIntervalSince1970: since).formatted(style)
-    }
-
-    /// Subtitle shown below the footer headline: provider breakdown when multiple providers
-    /// contributed, otherwise `Since <date>`.
-    func subtitle(timeZone: TimeZone = .current) -> String? {
-        if let breakdown = providerBreakdownDescription {
-            return breakdown
-        }
-        if let dateText = sinceDescription(timeZone: timeZone) {
-            return "Since \(dateText)"
-        }
-        return nil
-    }
-
-    /// Hover tooltip with provenance, start date, and exact per-provider amounts.
-    func tooltip(timeZone: TimeZone = .current) -> String {
-        var base = "Estimated standard API cost for all pcode subscription usage"
-        if let dateText = sinceDescription(timeZone: timeZone) {
-            base += " since \(dateText)"
-        }
-        if apiEquivalentPartial == true {
-            base += " (some models unpriced)"
-        }
-        if let byProvider {
-            let detailParts: [String] = PCodeUsageStore.orderedProviders.compactMap { provider in
-                guard let amount = byProvider[provider], amount.isFinite, amount > 0 else { return nil }
-                let formatted = amount < 0.01
-                    ? "<$0.01"
-                    : "~\(PCodeUsageWindow.formatMoney(amount, currency: "USD"))"
-                return "\(PCodeUsageStore.displayName(for: provider)) \(formatted)"
-            }
-            if !detailParts.isEmpty {
-                base += " · " + detailParts.joined(separator: " · ")
-            }
-        }
-        return base
-    }
-
-    private static func formatCompactUSD(_ amount: Double) -> String {
-        if amount < 0.01 { return "<$0.01" }
-        if amount >= 100 {
-            let style = FloatingPointFormatStyle<Double>(locale: Locale(identifier: "en_US"))
-                .precision(.fractionLength(0))
-                .grouping(.automatic)
-            return "~$\(amount.rounded().formatted(style))"
-        }
-        return "~\(PCodeUsageWindow.formatMoney(amount, currency: "USD"))"
     }
 }
 
@@ -902,7 +890,6 @@ final class PCodeUsageStore: ObservableObject {
         var lastUsedByProvider: [String: Date]
         var lastModelByProvider: [String: String]
         var hiddenProviders: Set<String>?
-        var totalUsage: PCodeUsageTotal?
         var baselines: [String: PCodeUsageBaseline]?
     }
 
@@ -913,8 +900,6 @@ final class PCodeUsageStore: ObservableObject {
     @Published private(set) var lastUpdatedByProvider: [String: Date]
     @Published private(set) var lastUsedByProvider: [String: Date]
     @Published private(set) var hiddenProviders: Set<String>
-    @Published private(set) var totalUsage: PCodeUsageTotal?
-    @Published private(set) var isLoadingTotal: Bool = false
     /// `usageByProvider` with windows projected from local ledger spend since their last sync;
     /// only providers with a window that moved appear here.
     @Published private(set) var estimatedUsageByProvider: [String: PCodeProviderUsage] = [:]
@@ -946,24 +931,19 @@ final class PCodeUsageStore: ObservableObject {
         var lastUpdatedByProvider: [String: Date] = [:]
         var errorByProvider: [String: String] = [:]
         var lastAttempt: [String: Date] = [:]
-        var totalUsage: PCodeUsageTotal?
-        var lastTotalUpdated: Date?
-        var lastTotalAttempt: Date?
     }
 
     @Published private(set) var activeProfileID: UUID = PCodeProfile.defaultID
     private var bucketsByProfile: [UUID: ProfileBucket] = [:]
+    private var directoryByProfile: [UUID: String] = [:]
+    private var lastUsedByProviderByProfile: [UUID: [String: Date]] = [:]
     private var loadingKeys: Set<String> = []
-    private var loadingTotalProfiles: Set<UUID> = []
 
     private var lastModelByProvider: [String: String]
     private var lastAttempt: [String: Date] = [:]
-    private var lastTotalUpdated: Date?
-    private var lastTotalAttempt: Date?
     private let ttl: TimeInterval
     private let syncCooldown: TimeInterval
     private let failureBackoff: TimeInterval
-    private let totalCooldown: TimeInterval = 15
     private let routingSource: @MainActor @Sendable () -> PCodeImplementationRouting?
     private var routing: PCodeImplementationRouting? { routingSource() }
     private let recentWindowSeconds: TimeInterval
@@ -971,13 +951,9 @@ final class PCodeUsageStore: ObservableObject {
     private let cacheKey: String
     private let profileResolver: @MainActor (String) -> UUID
     private let fetcher: (String, String, UUID, @escaping @Sendable (FetchResult) -> Void) -> Void
-    private let totalFetcher: ((String, UUID, @escaping @Sendable (PCodeUsageTotal?) -> Void) -> Void)?
-    private let usesCustomTotalFetcher: Bool
     private let ledger: PCodeUsageLedger?
     /// Last sync per `profile|provider|group|window`, the starting point for estimates.
     private var baselines: [String: PCodeUsageBaseline] = [:]
-    /// Last `MAX(usage_events.id)` folded into `totalUsage` per profile, to skip idle rescans.
-    private var lastTotalLedgerMaxIDByProfile: [UUID: Int64] = [:]
     /// Load keys whose `fetcher` call is currently on the stack (distinguishes sync tests from async CLI runs).
     private var dispatchingSyncKeys: Set<String> = []
 
@@ -993,7 +969,7 @@ final class PCodeUsageStore: ObservableObject {
     ///     last sync, forces a refresh.
     ///   - ledger: Usage ledger to project from; defaults to pcode's own ledger unless a test
     ///     `fetcher` is injected.
-    nonisolated init(
+    nonisolated convenience init(
         routing: @escaping @MainActor @Sendable () -> PCodeImplementationRouting? = { nil },
         ttl: TimeInterval = 300,
         syncCooldown: TimeInterval = 60,
@@ -1002,28 +978,76 @@ final class PCodeUsageStore: ObservableObject {
         cacheDefaults: UserDefaults? = .standard,
         cacheKey: String = PCodeUsageStore.defaultCacheKey,
         profileResolver: (@MainActor (String) -> UUID)? = nil,
-        totalFetcher: ((String, UUID, @escaping @Sendable (PCodeUsageTotal?) -> Void) -> Void)? = nil,
         ledger: PCodeUsageLedger? = nil,
         fetcher: ((String, String, @escaping @Sendable (FetchResult) -> Void) -> Void)? = nil
+    ) {
+        self.init(
+            routing: routing,
+            ttl: ttl,
+            syncCooldown: syncCooldown,
+            failureBackoff: failureBackoff,
+            recentWindowDays: recentWindowDays,
+            cacheDefaults: cacheDefaults,
+            cacheKey: cacheKey,
+            profileResolver: profileResolver,
+            ledger: ledger,
+            resolvedFetcher: fetcher.map { custom in
+                { provider, directory, _, completion in
+                    custom(provider, directory, completion)
+                }
+            })
+    }
+
+    nonisolated convenience init(
+        routing: @escaping @MainActor @Sendable () -> PCodeImplementationRouting? = { nil },
+        ttl: TimeInterval = 300,
+        syncCooldown: TimeInterval = 60,
+        failureBackoff: TimeInterval = 120,
+        recentWindowDays: Int = PCodeUsageStore.defaultRecentWindowDays,
+        cacheDefaults: UserDefaults? = .standard,
+        cacheKey: String = PCodeUsageStore.defaultCacheKey,
+        profileResolver: (@MainActor (String) -> UUID)? = nil,
+        ledger: PCodeUsageLedger? = nil,
+        profileFetcher: @escaping (String, String, UUID, @escaping @Sendable (FetchResult) -> Void) -> Void
+    ) {
+        self.init(
+            routing: routing,
+            ttl: ttl,
+            syncCooldown: syncCooldown,
+            failureBackoff: failureBackoff,
+            recentWindowDays: recentWindowDays,
+            cacheDefaults: cacheDefaults,
+            cacheKey: cacheKey,
+            profileResolver: profileResolver,
+            ledger: ledger,
+            resolvedFetcher: profileFetcher)
+    }
+
+    private nonisolated init(
+        routing: @escaping @MainActor @Sendable () -> PCodeImplementationRouting?,
+        ttl: TimeInterval,
+        syncCooldown: TimeInterval,
+        failureBackoff: TimeInterval,
+        recentWindowDays: Int,
+        cacheDefaults: UserDefaults?,
+        cacheKey: String,
+        profileResolver: (@MainActor (String) -> UUID)?,
+        ledger: PCodeUsageLedger?,
+        resolvedFetcher: ((String, String, UUID, @escaping @Sendable (FetchResult) -> Void) -> Void)?
     ) {
         self.routingSource = routing
         self.ttl = ttl
         self.syncCooldown = syncCooldown
-        self.ledger = ledger ?? (fetcher == nil ? PCodeUsageLedger(path: PCodeUsageLedger.defaultPath()) : nil)
+        self.ledger = ledger ?? (resolvedFetcher == nil ? PCodeUsageLedger(path: PCodeUsageLedger.defaultPath()) : nil)
         self.failureBackoff = failureBackoff
         self.recentWindowSeconds = TimeInterval(max(1, recentWindowDays)) * 86_400
         self.cacheDefaults = cacheDefaults
         self.cacheKey = cacheKey
         self.profileResolver = profileResolver ?? { PCodeProfileStore.shared.profile(forProject: $0).id }
-        self.usesCustomTotalFetcher = totalFetcher != nil
-        if let fetcher {
-            self.fetcher = { provider, directory, _, completion in
-                fetcher(provider, directory, completion)
-            }
-            self.totalFetcher = totalFetcher
+        if let resolvedFetcher {
+            self.fetcher = resolvedFetcher
         } else {
             self.fetcher = Self.fetchFromCLI
-            self.totalFetcher = totalFetcher ?? Self.fetchTotalFromCLI
         }
         let decoded = Self.loadPersistedCache(defaults: cacheDefaults, key: cacheKey)
         let initialUsage = decoded?.usageByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
@@ -1035,13 +1059,14 @@ final class PCodeUsageStore: ObservableObject {
                 initialEmails[provider] = email
             }
         }
+        let initialLastUsed = decoded?.lastUsedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
         self._usageByProvider = Published(initialValue: initialUsage)
         self._emailByProvider = Published(initialValue: initialEmails)
         self._lastUpdatedByProvider = Published(initialValue: decoded?.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
-        self._lastUsedByProvider = Published(initialValue: decoded?.lastUsedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
+        // Not seeded into `lastUsedByProviderByProfile`: the persisted map mixes every profile.
+        self._lastUsedByProvider = Published(initialValue: initialLastUsed)
         self.lastModelByProvider = decoded?.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
         self._hiddenProviders = Published(initialValue: (decoded?.hiddenProviders ?? []).filter { Self.supportedProviders.contains($0) })
-        self._totalUsage = Published(initialValue: decoded?.totalUsage)
         if let savedBaselines = decoded?.baselines {
             let prefix = "\(PCodeProfile.defaultID.uuidString)|"
             self.baselines = savedBaselines.filter { $0.key.hasPrefix(prefix) }
@@ -1077,6 +1102,10 @@ final class PCodeUsageStore: ObservableObject {
     /// included in the multi-provider titlebar pill for `recentWindowDays`.
     func recordUsage(forModel model: String, now: Date = Date()) {
         guard let provider = Self.provider(forModel: model) else { return }
+        let previousProfileUsed = lastUsedByProviderByProfile[activeProfileID]?[provider]
+        if previousProfileUsed.map({ abs(now.timeIntervalSince($0)) >= 60 }) ?? true {
+            lastUsedByProviderByProfile[activeProfileID, default: [:]][provider] = now
+        }
         let previousUsed = lastUsedByProvider[provider]
         let previousModel = lastModelByProvider[provider]
         let usedChanged = previousUsed.map { abs(now.timeIntervalSince($0)) >= 60 } ?? true
@@ -1186,12 +1215,15 @@ final class PCodeUsageStore: ObservableObject {
     }
 
     var isRefreshingAny: Bool {
-        !loadingProviders.isEmpty || isLoadingTotal
+        !loadingProviders.isEmpty
     }
 
     /// Switch the displayed usage state to the profile for `directory` if it changed.
     func switchProfileIfNeeded(forDirectory directory: String) {
         let targetID = profileResolver(directory)
+        if !directory.isEmpty {
+            directoryByProfile[targetID] = directory
+        }
         guard targetID != activeProfileID else { return }
         bucketsByProfile[activeProfileID] = ProfileBucket(
             projections: estimatedUsageByProvider,
@@ -1199,10 +1231,7 @@ final class PCodeUsageStore: ObservableObject {
             emailByProvider: emailByProvider,
             lastUpdatedByProvider: lastUpdatedByProvider,
             errorByProvider: errorByProvider,
-            lastAttempt: lastAttempt,
-            totalUsage: totalUsage,
-            lastTotalUpdated: lastTotalUpdated,
-            lastTotalAttempt: lastTotalAttempt
+            lastAttempt: lastAttempt
         )
         activeProfileID = targetID
         // The caller's refresh recomputes these for the new profile.
@@ -1213,20 +1242,15 @@ final class PCodeUsageStore: ObservableObject {
         lastUpdatedByProvider = bucket.lastUpdatedByProvider
         errorByProvider = bucket.errorByProvider
         lastAttempt = bucket.lastAttempt
-        totalUsage = bucket.totalUsage
-        lastTotalUpdated = bucket.lastTotalUpdated
-        lastTotalAttempt = bucket.lastTotalAttempt
         loadingProviders = Set(
             Self.orderedProviders.filter { loadingKeys.contains("\(targetID.uuidString):\($0)") }
         )
-        isLoadingTotal = loadingTotalProfiles.contains(targetID)
     }
 
     /// Refresh the active model's provider in the background when the cache is missing or stale.
     func refreshIfNeeded(
         forModel model: String,
         directory: String,
-        afterTurn: Bool = false,
         now: Date = Date()
     ) {
         switchProfileIfNeeded(forDirectory: directory)
@@ -1236,18 +1260,13 @@ final class PCodeUsageStore: ObservableObject {
             return
         }
         refreshProvider(provider, directory: directory, force: false, now: now)
-        let connection = ledger?.open()
-        if afterTurn || totalUsage == nil {
-            refreshTotal(directory: directory, force: false, now: now, ledgerConnection: connection)
-        }
-        updateEstimates(directory: directory, syncProviders: [provider], now: now, ledgerConnection: connection)
+        updateEstimates(directory: directory, syncProviders: [provider], now: now)
     }
 
     /// Refresh the active provider and all recently-used providers when missing or stale.
     func refreshRecentIfNeeded(
         activeModel: String,
         directory: String,
-        afterTurn: Bool = false,
         now: Date = Date()
     ) {
         switchProfileIfNeeded(forDirectory: directory)
@@ -1261,102 +1280,42 @@ final class PCodeUsageStore: ObservableObject {
         for provider in recent {
             refreshProvider(provider, directory: directory, force: false, now: now)
         }
-        let connection = ledger?.open()
-        if afterTurn || totalUsage == nil {
-            refreshTotal(directory: directory, force: false, now: now, ledgerConnection: connection)
-        }
-        updateEstimates(directory: directory, syncProviders: Set(recent), now: now, ledgerConnection: connection)
+        updateEstimates(directory: directory, syncProviders: Set(recent), now: now)
     }
 
-    /// Refresh all supported providers and the local all-time API total (used when opening the popover or clicking Refresh).
+    /// Refresh all supported providers (used when opening the popover or clicking Refresh).
     func refreshAll(directory: String, force: Bool = false, now: Date = Date()) {
         switchProfileIfNeeded(forDirectory: directory)
         for provider in Self.orderedProviders {
             refreshProvider(provider, directory: directory, force: force, now: now)
         }
-        let connection = ledger?.open()
-        refreshTotal(directory: directory, force: force, now: now, ledgerConnection: connection)
         updateEstimates(
             directory: directory,
             syncProviders: Set(Self.orderedProviders),
-            now: now,
-            ledgerConnection: connection)
+            now: now)
     }
 
-    private func refreshTotal(
-        directory: String,
-        force: Bool,
-        now: Date,
-        ledgerConnection: PCodeUsageLedger.Connection? = nil
-    ) {
-        let requestProfileID = activeProfileID
-        if !usesCustomTotalFetcher,
-           let connection = ledgerConnection ?? ledger?.open() {
-            if !force,
-               let maxID = connection.maxEventID(),
-               totalUsage != nil,
-               lastTotalLedgerMaxIDByProfile[requestProfileID] == maxID {
-                return
-            }
-            if let localTotal = connection.totalCost(profileID: requestProfileID) {
-                if let maxID = connection.maxEventID() {
-                    lastTotalLedgerMaxIDByProfile[requestProfileID] = maxID
-                }
-                let changed = totalUsage != localTotal
-                if changed {
-                    totalUsage = localTotal
-                }
-                lastTotalUpdated = now
-                lastTotalAttempt = now
-                if changed && requestProfileID == PCodeProfile.defaultID {
-                    saveCache()
-                }
-                return
-            }
-        }
-        guard let totalFetcher else { return }
-        guard !loadingTotalProfiles.contains(requestProfileID) else { return }
-        if !force {
-            if let attempt = lastTotalAttempt,
-               lastTotalUpdated.map({ attempt > $0 }) ?? true {
-                if now.timeIntervalSince(attempt) < failureBackoff { return }
-            } else if let success = lastTotalUpdated {
-                if now.timeIntervalSince(success) < totalCooldown { return }
-            }
-        }
+    /// How recently a lead provider must have been used in a profile for Auto routing to keep
+    /// syncing that profile unattended. Bounds background CLI syncs to profiles still in use.
+    static let routingActivityWindow: TimeInterval = 3600
 
-        loadingTotalProfiles.insert(requestProfileID)
-        isLoadingTotal = true
-        lastTotalAttempt = now
-        totalFetcher(directory, requestProfileID) { [weak self] fetched in
-            let apply: @MainActor () -> Void = {
-                guard let self else { return }
-                self.loadingTotalProfiles.remove(requestProfileID)
-                let isCurrent = self.activeProfileID == requestProfileID
-                if isCurrent {
-                    self.isLoadingTotal = false
-                }
-                guard let fetched else { return }
-                if isCurrent {
-                    self.totalUsage = fetched
-                    self.lastTotalUpdated = now
-                    if requestProfileID == PCodeProfile.defaultID {
-                        self.saveCache()
-                    }
-                } else {
-                    var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
-                    bucket.totalUsage = fetched
-                    bucket.lastTotalUpdated = now
-                    self.bucketsByProfile[requestProfileID] = bucket
-                    if requestProfileID == PCodeProfile.defaultID {
-                        self.saveCache()
-                    }
-                }
+    /// Sync the providers Auto implementation routing needs for every profile with a recently
+    /// used lead, without changing `activeProfileID`, respecting each profile's TTL and backoff.
+    func refreshForRouting(models: [String], now: Date = Date()) {
+        let workerProviders = models.compactMap(Self.provider(forModel:))
+        for profileID in routingProfileIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard let directory = directoryByProfile[profileID] else { continue }
+            var providers = Self.orderedProviders.filter { provider in
+                guard let lastUsed = lastUsedByProviderByProfile[profileID]?[provider] else { return false }
+                return (0...Self.routingActivityWindow).contains(now.timeIntervalSince(lastUsed))
             }
-            if Thread.isMainThread {
-                MainActor.assumeIsolated(apply)
-            } else {
-                Task { @MainActor in apply() }
+            // No lead in use here: nothing to route, so don't spend syncs on its workers.
+            guard !providers.isEmpty else { continue }
+            for provider in workerProviders where !providers.contains(provider) {
+                providers.append(provider)
+            }
+            for provider in providers {
+                refreshProvider(provider, directory: directory, profileID: profileID, force: false, now: now)
             }
         }
     }
@@ -1364,26 +1323,40 @@ final class PCodeUsageStore: ObservableObject {
     private func refreshProvider(
         _ provider: String,
         directory: String,
+        profileID: UUID? = nil,
         minAge: TimeInterval? = nil,
         force: Bool,
         now: Date
     ) {
         guard Self.supportedProviders.contains(provider) else { return }
-        let requestProfileID = activeProfileID
+        let requestProfileID = profileID ?? activeProfileID
+        let isCurrentAtStart = requestProfileID == activeProfileID
         let loadKey = "\(requestProfileID.uuidString):\(provider)"
         guard !loadingKeys.contains(loadKey) else { return }
+        let existingAttempt = isCurrentAtStart
+            ? lastAttempt[provider]
+            : bucketsByProfile[requestProfileID]?.lastAttempt[provider]
+        let existingUpdated = isCurrentAtStart
+            ? lastUpdatedByProvider[provider]
+            : bucketsByProfile[requestProfileID]?.lastUpdatedByProvider[provider]
         if !force {
-            if let attempt = lastAttempt[provider],
-               lastUpdatedByProvider[provider].map({ attempt > $0 }) ?? true {
+            if let attempt = existingAttempt,
+               existingUpdated.map({ attempt > $0 }) ?? true {
                 if now.timeIntervalSince(attempt) < failureBackoff { return }
-            } else if let success = lastUpdatedByProvider[provider] {
+            } else if let success = existingUpdated {
                 if now.timeIntervalSince(success) < (minAge ?? ttl) { return }
             }
         }
 
         loadingKeys.insert(loadKey)
-        loadingProviders.insert(provider)
-        lastAttempt[provider] = now
+        if isCurrentAtStart {
+            loadingProviders.insert(provider)
+            lastAttempt[provider] = now
+        } else {
+            var bucket = bucketsByProfile[requestProfileID] ?? ProfileBucket()
+            bucket.lastAttempt[provider] = now
+            bucketsByProfile[requestProfileID] = bucket
+        }
         let startedAt = Date()
         dispatchingSyncKeys.insert(loadKey)
         defer { dispatchingSyncKeys.remove(loadKey) }
@@ -1447,12 +1420,16 @@ final class PCodeUsageStore: ObservableObject {
                             self.errorByProvider[provider] = noLimitsMessage
                         } else {
                             var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
+                            bucket.projections.removeValue(forKey: provider)
                             bucket.usageByProvider.removeValue(forKey: provider)
                             bucket.lastUpdatedByProvider.removeValue(forKey: provider)
                             bucket.emailByProvider[provider] = email
                             bucket.errorByProvider[provider] = noLimitsMessage
                             self.bucketsByProfile[requestProfileID] = bucket
                             self.clearBaselines(profileID: requestProfileID, provider: provider)
+                            if self.lastUsedByProviderByProfile[requestProfileID]?[provider].map({ $0 <= now }) ?? false {
+                                self.lastUsedByProviderByProfile[requestProfileID]?.removeValue(forKey: provider)
+                            }
                             if requestProfileID == PCodeProfile.defaultID {
                                 self.saveCache()
                             }
@@ -1495,9 +1472,13 @@ final class PCodeUsageStore: ObservableObject {
                             return existing.caseInsensitiveCompare(email) != .orderedSame
                         }()
                         if loggedOut || accountChanged {
+                            bucket.projections.removeValue(forKey: provider)
                             bucket.usageByProvider.removeValue(forKey: provider)
                             bucket.lastUpdatedByProvider.removeValue(forKey: provider)
                             self.clearBaselines(profileID: requestProfileID, provider: provider)
+                            if self.lastUsedByProviderByProfile[requestProfileID]?[provider].map({ $0 <= now }) ?? false {
+                                self.lastUsedByProviderByProfile[requestProfileID]?.removeValue(forKey: provider)
+                            }
                             if let email {
                                 bucket.emailByProvider[provider] = email
                             } else if loggedOut {
@@ -1553,24 +1534,38 @@ final class PCodeUsageStore: ObservableObject {
     }
 
     /// Antigravity tracks Gemini separately from Claude / GPT in `groups`, matching
-    /// `PCodeProviderUsage.windows(forModel:)` and `pcode.usage.attach_api_equivalents`.
+    /// `PCodeProviderUsage.windows(forModel:)`.
     private static func usesGroups(_ usage: PCodeProviderUsage) -> Bool {
         usage.provider == "antigravity" && !(usage.groups ?? []).isEmpty
     }
 
     /// Remember each window's percentage and ledger cost at this sync.
     private func recordBaselines(for usage: PCodeProviderUsage, profileID: UUID, now: Date) {
-        guard let connection = ledger?.open() else { return }
+        guard let ledger else { return }
+        let connection = ledger.open()
+        if connection == nil && FileManager.default.fileExists(atPath: ledger.path) {
+            // The ledger exists but could not be opened; avoid recording a bogus zero cost.
+            return
+        }
         let nowTS = now.timeIntervalSince1970
         let tracked: [(group: String?, window: PCodeUsageWindow)] = Self.usesGroups(usage)
             ? (usage.groups ?? []).flatMap { group in group.windows.map { (group.name, $0) } }
             : usage.windows.map { (nil, $0) }
         for (group, window) in tracked {
             guard let start = Self.estimateWindowStart(window, now: nowTS),
-                  let resetAt = window.resetAt,
-                  let cost = connection.cost(
-                      profileID: profileID, provider: usage.provider, from: start, to: nowTS, group: group)
+                  let resetAt = window.resetAt
             else { continue }
+            let cost: Double
+            if let connection {
+                guard let measured = connection.cost(
+                    profileID: profileID, provider: usage.provider, from: start, to: nowTS, group: group)
+                else { continue }
+                cost = measured
+            } else {
+                // Before the first local turn creates the ledger file, pcode spend is 0;
+                // recording that baseline keeps prior external usage out of the next sync's rate.
+                cost = 0
+            }
             let key = Self.baselineKey(profileID: profileID, provider: usage.provider, group: group, window: window.key)
             baselines[key] = .synced(percent: window.usedPercent, resetAt: resetAt, cost: cost, previous: baselines[key])
         }
@@ -1582,12 +1577,11 @@ final class PCodeUsageStore: ObservableObject {
     private func updateEstimates(
         directory: String?,
         syncProviders: Set<String>,
-        now: Date,
-        ledgerConnection: PCodeUsageLedger.Connection? = nil
+        now: Date
     ) {
         defer { routing?.refresh(from: self, now: now) }
         guard let ledger else { return }
-        let connection = ledgerConnection ?? ledger.open()
+        let connection = ledger.open()
         let nowTS = now.timeIntervalSince1970
         let profileID = activeProfileID
         var estimated: [String: PCodeProviderUsage] = [:]
@@ -1615,7 +1609,7 @@ final class PCodeUsageStore: ObservableObject {
                       let percent = baseline.estimate(cost: cost),
                       percent > window.usedPercent
                 else { return window }
-                let projected = window.estimated(percent: percent, cost: cost)
+                let projected = window.estimated(percent: percent)
                 let projectedPace = projected.pace(now: now)
                 if percent >= Self.estimateSyncPercent
                     || percent - window.usedPercent >= Self.estimateSyncDrift
@@ -1665,6 +1659,9 @@ final class PCodeUsageStore: ObservableObject {
         estimatedUsageByProvider.removeValue(forKey: provider)
         lastUpdatedByProvider.removeValue(forKey: provider)
         clearBaselines(profileID: activeProfileID, provider: provider)
+        if lastUsedByProviderByProfile[activeProfileID]?[provider].map({ $0 <= cutoff }) ?? false {
+            lastUsedByProviderByProfile[activeProfileID]?.removeValue(forKey: provider)
+        }
         if lastUsedByProvider[provider].map({ $0 <= cutoff }) ?? true {
             lastUsedByProvider.removeValue(forKey: provider)
             lastModelByProvider.removeValue(forKey: provider)
@@ -1687,18 +1684,15 @@ final class PCodeUsageStore: ObservableObject {
         let defaultUsage: [String: PCodeProviderUsage]
         let defaultEmails: [String: String]
         let defaultUpdated: [String: Date]
-        let defaultTotal: PCodeUsageTotal?
         if activeProfileID == PCodeProfile.defaultID {
             defaultUsage = usageByProvider
             defaultEmails = emailByProvider
             defaultUpdated = lastUpdatedByProvider
-            defaultTotal = totalUsage
         } else {
             let bucket = bucketsByProfile[PCodeProfile.defaultID]
             defaultUsage = bucket?.usageByProvider ?? [:]
             defaultEmails = bucket?.emailByProvider ?? [:]
             defaultUpdated = bucket?.lastUpdatedByProvider ?? [:]
-            defaultTotal = bucket?.totalUsage
         }
         let defaultPrefix = "\(PCodeProfile.defaultID.uuidString)|"
         let defaultBaselines = baselines.filter { $0.key.hasPrefix(defaultPrefix) }
@@ -1709,7 +1703,6 @@ final class PCodeUsageStore: ObservableObject {
             lastUsedByProvider: lastUsedByProvider,
             lastModelByProvider: lastModelByProvider,
             hiddenProviders: hiddenProviders,
-            totalUsage: defaultTotal,
             baselines: defaultBaselines.isEmpty ? nil : defaultBaselines)
         if let data = try? JSONEncoder().encode(payload) {
             defaults.set(data, forKey: cacheKey)
@@ -1729,9 +1722,9 @@ final class PCodeUsageStore: ObservableObject {
     nonisolated private static func runUsageJSONProcess(
         args: [String],
         directory: String,
-        timeoutSeconds: TimeInterval = 35.0,
         completion: @escaping @Sendable (CLIProcessResult) -> Void
     ) {
+        let timeoutSeconds: TimeInterval = 35.0
         DispatchQueue.global(qos: .utility).async {
             var isDir: ObjCBool = false
             let dir = (FileManager.default.fileExists(atPath: directory, isDirectory: &isDir) && isDir.boolValue)
@@ -1836,28 +1829,6 @@ final class PCodeUsageStore: ObservableObject {
                 .first(where: { !$0.isEmpty })
             let failureEmail = (try? JSONDecoder().decode(PCodeProviderUsage.self, from: result.stdout))?.displayEmail
             completion(.failure(errText, email: failureEmail))
-        }
-    }
-
-    nonisolated private static func fetchTotalFromCLI(
-        directory: String,
-        profileID: UUID,
-        completion: @escaping @Sendable (PCodeUsageTotal?) -> Void
-    ) {
-        runUsageJSONProcess(
-            args: ["--usage-json", "total", "--profile", profileID.uuidString],
-            directory: directory,
-            timeoutSeconds: 60.0
-        ) { result in
-            guard !result.timedOut,
-                  !result.spawnFailed,
-                  result.exitCode == 0,
-                  let decoded = try? JSONDecoder().decode(PCodeUsageTotal.self, from: result.stdout)
-            else {
-                completion(nil)
-                return
-            }
-            completion(decoded)
         }
     }
 }

@@ -108,7 +108,7 @@ def test_real_parallel_children_are_correlated_streamed_and_inspectable(tmp_path
 DROPPED = "API Error: Connection dropped (ECONNRESET) secret-body"
 
 
-def worker_runtime(tmp_path, child):
+def worker_runtime(tmp_path, child, session=None):
     """A real coder whose delegated workers answer from `child(messages, info)`."""
 
     async def model(messages, info):
@@ -122,8 +122,36 @@ def worker_runtime(tmp_path, child):
             yield chunk
 
     return AgentRuntime(
-        Agent(FunctionModel(stream_function=model), capabilities=[create_coder(tmp_path)])
+        Agent(FunctionModel(stream_function=model), capabilities=[create_coder(tmp_path)]), session
     )
+
+
+def test_worker_identity_is_live_and_replayable_without_worker_telemetry(tmp_path):
+    from pcode.runtime import WorkerStatus
+    from pcode.sessions import SavedSession
+
+    async def child(messages, info):
+        yield "done"
+
+    async def run(session):
+        runtime = worker_runtime(tmp_path, child, session)
+        return [e async for e in runtime.stream("Explore") if isinstance(e, WorkerStatus)]
+
+    saved = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    try:
+        events = asyncio.run(run(saved))
+        live = {e.call_id: e for e in events if e.workspace and e.model}
+        assert set(live) == {"parent-0", "parent-1"}
+        records = [r for r in saved.active_records() if r["kind"] == "WorkerStatus"]
+        assert len(records) == 2
+        for record in records:
+            event = live[record["call_id"]]
+            assert record["lead"] == event.lead and event.lead
+            assert record["model"] == event.model
+            assert record["reason"] == event.reason == "Default worker model"
+            assert not any(record.get(k) for k in ("tokens", "question", "status", "fallback"))
+    finally:
+        saved.close()
 
 
 def delegations(events):
@@ -158,7 +186,8 @@ def test_a_dropped_child_request_is_resent_without_rerunning_its_tools(tmp_path,
         ended = delegations(events)
         assert ended["parent-0"].outcome == "ok"
         assert ended["parent-0"].result == (
-            "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nChild answer"
+            "---\nworker_id: w1\nworkspace_mode: shared\n"
+            "model: function:function::model\n---\n\nChild answer"
         )
         reads = [e for e in events if isinstance(e, ToolSummary) and e.name == "read_file"]
         assert len(reads) == 1
@@ -1261,7 +1290,8 @@ def test_resumable_agent_resets_retry_budgets_after_progress(tmp_path, monkeypat
         ended = delegations(events)
         assert ended["parent-0"].outcome == "ok"
         assert ended["parent-0"].result == (
-            "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nChild answer"
+            "---\nworker_id: w1\nworkspace_mode: shared\n"
+            "model: function:function::model\n---\n\nChild answer"
         )
         activities = {
             e.activity

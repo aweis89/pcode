@@ -1532,6 +1532,13 @@ class SessionHost:
         if method == "conversation_reset":
             self._observer_metadata = {}
             self.update(session_id="", forked_from="", title="", last_prompt="", outcome="")
+            if self.entry.conductor:
+                from pcode.conductor_start import record_conductor_reset
+
+                record_conductor_reset(
+                    self.entry.profile_id,
+                    workspace=Path(self.entry.workspace) if self.entry.workspace else None,
+                )
             self.own_jobs()
         for client in list(self.clients.values()):
             client_kwargs = _client_kwargs(method, kwargs, prompt_source=client.prompt_source)
@@ -1753,6 +1760,14 @@ class SessionHost:
                 updated=_activity_time(session.info.updated),
                 touch=False,
             )
+            if self.entry.conductor:
+                from pcode.conductor_start import record_conductor_session
+
+                record_conductor_session(
+                    self.entry.profile_id,
+                    session.info.id,
+                    workspace=Path(self.entry.workspace) if self.entry.workspace else None,
+                )
             forget_stopped(session.info.id, self.directory)
             self.own_jobs()
         # /attach lists the session by its name once it has one, not its first prompt.
@@ -1992,6 +2007,15 @@ class SessionHost:
             if not self.idle():
                 self.active_at = time.monotonic()
             elif time.monotonic() - self.active_at >= limit:
+                if self.entry.conductor and self.controller.startup_error is None:
+                    from pcode.coordination import has_open_requests
+
+                    if await asyncio.to_thread(has_open_requests, self.entry.profile_id):
+                        self.active_at = time.monotonic()
+                        continue
+                    # A client or request may have arrived during the database read.
+                    if not self.idle() or time.monotonic() - self.active_at < limit:
+                        continue
                 print(f"idle for {limit:g} s; stopping", file=sys.stderr, flush=True)
                 self.idle_stopped = True
                 self.stop()
@@ -2130,6 +2154,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--task")
     # Global Conductor host (file/shell tools for investigation; workspace control RPCs).
     parser.add_argument("--conductor", action="store_true")
+    # Explicit account profile ID for a Conductor host; overrides `conductor_profile` preference.
+    parser.add_argument("--conductor-profile", default="")
     return parser
 
 
@@ -2273,8 +2299,14 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         from pcode.conductor_tools import conductor_state_dir
         from pcode.profiles import DEFAULT_PROFILE_ID, apply_profile_env
 
-        chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
-        resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
+        explicit_profile = (getattr(args, "conductor_profile", "") or "").strip()
+        chosen_profile = (
+            explicit_profile or (load_preferences().get("conductor_profile") or "").strip()
+        )
+        resolved_profile = apply_profile_env(
+            profile_id=chosen_profile or DEFAULT_PROFILE_ID,
+            strict=bool(explicit_profile),
+        )
         active_profile_id = resolved_profile.profile.id
         expected_workspace = conductor_state_dir(active_profile_id).resolve()
         if args.workspace:
@@ -2356,6 +2388,10 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 first = "" if prompt.startswith("(") else prompt
                 entry.title = saved.info.name or saved.info.title or first
                 entry.updated = _activity_time(saved.info.updated)
+                if conductor_mode:
+                    from pcode.conductor_start import record_conductor_session
+
+                    record_conductor_session(active_profile_id, saved.info.id, workspace=workspace)
         elif profile is not None:
             # Never the shared checkout, even from inside a linked worktree.
             workspace, session_id = _enter_worktree(
@@ -2491,6 +2527,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         "sandbox": None if profile is not None else sandbox.is_enabled(),
         "no_worktree": True if conductor_mode else False,
         "conductor": conductor_mode,
+        "conductor_profile": active_profile_id if conductor_mode and active_profile_id else None,
         "profile": profile,
         "carry": (
             {**(host.carry or {}), "effort": restart_effort}

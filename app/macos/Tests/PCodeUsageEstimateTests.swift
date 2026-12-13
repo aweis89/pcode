@@ -12,7 +12,7 @@ struct PCodeUsageEstimateTests {
         #expect(weekly.budgetDescription(now: now) == "28% left · 8.7%/day available")
         let session = PCodeUsageWindow(
             key: "5h", label: "5h", usedPercent: 30, resetAt: now.timeIntervalSince1970 + 2 * 3_600)
-        let projected = session.estimated(percent: 80, cost: 5)
+        let projected = session.estimated(percent: 80)
         #expect(projected.budgetDescription(now: now) == "~20% left · 10.0%/hour available")
         #expect(projected.forecastDescription(now: now) == "May run out 1h 15m early")
         #expect(session.forecastDescription(now: now) == nil)
@@ -75,10 +75,6 @@ struct PCodeUsageEstimateTests {
                     api_cost_usd REAL, source_hash TEXT UNIQUE);
                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 """)
-        }
-
-        func markBackfilled() {
-            exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('backfill_v2_all', '1700000000');")
         }
 
         deinit {
@@ -219,55 +215,31 @@ struct PCodeUsageEstimateTests {
 
         // $2 more pcode spend at 2 points per dollar: the pill moves to ~24% with no fetch.
         scratch.add(ts: t0.timeIntervalSince1970 + 30, cost: 2)
-        store.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(40))
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(40))
         #expect(fetches == 1)
         let window = try #require(store.windows(forModel: model).first)
         #expect(window.usedPercent == 24)
         #expect(window.syncedPercent == 20)
         #expect(window.titleBarValue(verbose: true) == "~24%")
-        #expect(window.apiEquivalentUSD == 12)
         #expect(window.rowTooltip(now: t0.addingTimeInterval(40)).contains("last sync (20%)"))
         #expect(store.usageByProvider["claude"]?.windows.first?.usedPercent == 20)
         #expect(store.usageByProvider["claude"]?.windows.first?.titleBarValue(verbose: true) == "20%")
 
         // Drifting 10+ points from the sync asks for a real one, but only after syncCooldown.
         scratch.add(ts: t0.timeIntervalSince1970 + 45, cost: 3)
-        store.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(50))
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(50))
         #expect(store.windows(forModel: model).first?.usedPercent == 30)
         #expect(fetches == 1)
         percent = 27
-        store.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(70))
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(70))
         #expect(fetches == 2)
         // The real value replaces the estimate until more spend arrives.
         #expect(store.windows(forModel: model).map(\.usedPercent) == [27])
         #expect(store.windows(forModel: model).first?.isEstimated == false)
     }
 
-    @Test func ledgerReadsAllTimeTotalOnceBackfilled() throws {
-        let scratch = ScratchLedger()
-        scratch.add(ts: 1_700_000_100, cost: 12.5, provider: "claude")
-        scratch.add(ts: 1_700_000_200, cost: nil, provider: "claude")
-        scratch.add(ts: 1_700_000_300, cost: 3.25, provider: "openai-codex")
-        let connection = try #require(scratch.ledger.open())
-        // Without backfill_v2_all, returns nil so the store falls back to Python.
-        #expect(connection.totalCost(profileID: PCodeProfile.defaultID) == nil)
-
-        scratch.markBackfilled()
-        let total = try #require(connection.totalCost(profileID: PCodeProfile.defaultID))
-        #expect(total.apiEquivalentUSD == 15.75)
-        #expect(total.apiEquivalentPartial == true)
-        #expect(total.since == 1_700_000_100)
-        #expect(total.byProvider == ["claude": 12.5, "openai-codex": 3.25])
-
-        // Profile with no rows returns zero rather than nil.
-        let empty = try #require(connection.totalCost(profileID: UUID()))
-        #expect(empty.apiEquivalentUSD == 0)
-        #expect(empty.hasCost == false)
-    }
-
     @Test @MainActor func baselinesSurviveReloadAndClearOnAccountSwitch() throws {
         let scratch = ScratchLedger()
-        scratch.markBackfilled()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         let reset = t0.timeIntervalSince1970 + 3 * 3600
         let windowStart = reset - 5 * 3600
@@ -296,23 +268,20 @@ struct PCodeUsageEstimateTests {
         let model = "claude:claude-sonnet"
         let first = makeStore()
         first.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0)
-        // All-time total was also read directly from SQLite.
-        #expect(first.totalUsage?.apiEquivalentUSD == 10)
 
         // Reloaded store immediately projects from persisted baseline without refetching.
         scratch.add(ts: t0.timeIntervalSince1970 + 30, cost: 2)
         let reloaded = makeStore()
-        reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(40))
+        reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(40))
         #expect(reloaded.windows(forModel: model).first?.usedPercent == 24)
         #expect(reloaded.windows(forModel: model).first?.isEstimated == true)
-        #expect(reloaded.totalUsage?.apiEquivalentUSD == 12)
 
         // Switching accounts clears the old baseline so the old rate doesn't carry over.
         email = "b@example.com"
         percent = 1
         reloaded.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(100))
         scratch.add(ts: t0.timeIntervalSince1970 + 110, cost: 2)
-        reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(120))
+        reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(120))
         // percent=1 is below minimumPercent (3) and old baseline was cleared, so no estimate.
         #expect(reloaded.windows(forModel: model).first?.usedPercent == 1)
         #expect(reloaded.windows(forModel: model).first?.isEstimated == false)
@@ -349,7 +318,7 @@ struct PCodeUsageEstimateTests {
         // Even though drift is only 4 pts (< 10) and well below 80%, crossing into `.over` triggers a sync.
         scratch.add(ts: t0.timeIntervalSince1970 + 65, cost: 2)
         percent = 28
-        store.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(70))
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(70))
         #expect(fetches == 2)
 
         // When the window's reset time passes before TTL expires, it triggers a sync once past cooldown.
@@ -397,7 +366,7 @@ struct PCodeUsageEstimateTests {
         // +$1 pushes claude from 78% -> 80% (only +2 pts drift, still onTrack), hitting estimateSyncPercent.
         scratch.add(ts: t0.timeIntervalSince1970 + 65, cost: 1)
         claudePercent = 80
-        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(70))
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(70))
         #expect(fetchedProviders == ["claude"])
 
         // Once reset passes, refreshRecentIfNeeded must NOT sync hidden openai-codex.
@@ -444,7 +413,6 @@ struct PCodeUsageEstimateTests {
         store.refreshIfNeeded(
             forModel: "antigravity:claude-opus-4-6",
             directory: "/tmp",
-            afterTurn: true,
             now: t0.addingTimeInterval(30))
 
         let geminiWin = try #require(store.windows(forModel: "antigravity:gemini-3-pro").first)
@@ -495,7 +463,7 @@ struct PCodeUsageEstimateTests {
         scratch.add(ts: t0.timeIntervalSince1970 + 20, cost: 1, profile: PCodeProfile.defaultID)
         scratch.add(ts: t0.timeIntervalSince1970 + 20, cost: 1, profile: workProfile)
 
-        store.refreshIfNeeded(forModel: model, directory: "/work", afterTurn: true, now: t0.addingTimeInterval(30))
+        store.refreshIfNeeded(forModel: model, directory: "/work", now: t0.addingTimeInterval(30))
         #expect(store.windows(forModel: model).first?.usedPercent == 24)
         // Switching to default on a non-subscription model still recomputes default's estimates.
         store.refreshIfNeeded(forModel: "anthropic:claude-sonnet", directory: "/default", now: t0.addingTimeInterval(31))
@@ -524,6 +492,63 @@ struct PCodeUsageEstimateTests {
         let reader = try #require(scratch.ledger.open())
         #expect(reader.cost(profileID: PCodeProfile.defaultID, provider: "claude", from: 0, to: 2000) == 3.5)
     }
+
+    @Test @MainActor func recordsZeroCostBaselineBeforeLedgerFileExists() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-fresh-ledger-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbPath = dir.appendingPathComponent("usage_ledger.sqlite3").path
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let reset = t0.timeIntervalSince1970 + 3 * 3600
+        var percent = 20
+        let store = PCodeUsageStore(
+            ttl: 300,
+            syncCooldown: 60,
+            cacheDefaults: nil,
+            ledger: PCodeUsageLedger(path: dbPath)
+        ) { provider, _, done in
+            done(.success(PCodeProviderUsage(
+                provider: provider,
+                windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: percent, resetAt: reset)])))
+        }
+        let model = "claude:claude-sonnet"
+
+        // First sync runs before the ledger file exists (external spend already at 20%).
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0)
+        #expect(store.windows(forModel: model).first?.usedPercent == 20)
+
+        // First pcode turn creates the ledger DB and records $2 of spend, then the next sync reads 24%.
+        var db: OpaquePointer?
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        let sql = """
+            CREATE TABLE usage_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, profile_id TEXT NOT NULL,
+                provider TEXT NOT NULL, model TEXT NOT NULL, api_cost_usd REAL);
+            INSERT INTO usage_events (ts, profile_id, provider, model, api_cost_usd)
+            VALUES (\(t0.timeIntervalSince1970 + 60), '\(PCodeProfile.defaultID.uuidString)', 'claude', 'claude-sonnet', 2.0);
+            """
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+
+        percent = 24
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(310))
+
+        // Delta rate is (24 - 20) / (2 - 0) = 2 pts/$ (not windowRate 24 / 2 = 12 pts/$).
+        // Another $2 of local spend should project 24 + 4 = 28%, not 48%.
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        let sql2 = """
+            INSERT INTO usage_events (ts, profile_id, provider, model, api_cost_usd)
+            VALUES (\(t0.timeIntervalSince1970 + 320), '\(PCodeProfile.defaultID.uuidString)', 'claude', 'claude-sonnet', 2.0);
+            """
+        #expect(sqlite3_exec(db, sql2, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(330))
+        #expect(store.windows(forModel: model).first?.usedPercent == 28)
+        #expect(store.windows(forModel: model).first?.isEstimated == true)
+    }
 }
 
 struct PCodeImplementationRoutingTests {
@@ -550,6 +575,7 @@ struct PCodeImplementationRoutingTests {
         #expect(decision(30, models: pool)?.updatedAt == now.timeIntervalSince1970)
         #expect(decision(120, models: pool)?.routes == ["openai-codex": "antigravity:d"])
         #expect(decision(900, models: pool) == nil)
+        // Claude (90% used) is past its own 15% reserve, so it can't take Codex's work either.
         #expect(decision(0, models: ["claude:a", "openai-codex:c"]) == nil)
         #expect(decision(0, models: ["google:b", "openai:x"])?.routes["claude"] == "google:b")
     }
@@ -630,9 +656,251 @@ struct PCodeImplementationRoutingTests {
         #expect(broken.saveError != nil)
         #expect(!broken.canEnable)
         let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(root["version"] as? Int == PCodeImplementationRouting.schemaVersion)
         let profiles = try #require(root["profiles"] as? [String: [String: Any]])
         #expect(profiles[PCodeProfile.defaultID.uuidString.lowercased()]?["routes"] as? [String: String] == ["claude": "google:b"])
         #expect(profiles[other.uuidString.lowercased()]?["routes"] as? [String: String] == ["openai-codex": "google:b"])
         #expect(profiles[other.uuidString.lowercased()]?["updated_at"] as? Double == now.timeIntervalSince1970)
+    }
+
+    @Test @MainActor func olderConfigWithoutVersionDecodesAndWritesVersionOne() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("implementation-routing.json")
+        let legacyJSON = #"{"mode":"manual","models":["google:b","claude:a"],"profiles":{},"reserve":15}"#
+        try Data(legacyJSON.utf8).write(to: file)
+
+        let routing = PCodeImplementationRouting(directory: dir)
+        #expect(routing.saveError == nil)
+        #expect(routing.mode == "manual")
+        #expect(routing.models == ["google:b", "claude:a"])
+        #expect(routing.reserve == 15)
+
+        routing.reserve = 20
+        let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        #expect(root["version"] as? Int == 1)
+    }
+
+    @Test @MainActor func autoGradedPressureRoutesAmongOverPaceAlternativesAndSkipsAtLimit() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let halfFiveHour = now.timeIntervalSince1970 + 9_000 // evenPace = 50%
+        var usedByProvider: [String: Int] = ["claude": 100, "openai-codex": 60, "antigravity": 56]
+        var resetByProvider: [String: Double] = [
+            "claude": halfFiveHour,
+            "openai-codex": halfFiveHour,
+            "antigravity": halfFiveHour,
+        ]
+        let store = PCodeUsageStore(cacheDefaults: nil, profileResolver: { _ in PCodeProfile.defaultID }) { provider, _, done in
+            let window = PCodeUsageWindow(
+                key: "5h", label: "5h",
+                usedPercent: usedByProvider[provider] ?? 0,
+                resetAt: resetByProvider[provider])
+            done(.success(PCodeProviderUsage(provider: provider, windows: [window], groups: nil)))
+        }
+
+        // Lead at 100%, both alternatives mildly over pace (60% -> -10, 56% -> -6): pick best (-6).
+        store.refreshAll(directory: "/tmp", force: true, now: now)
+        let first = PCodeImplementationRouting.decide(
+            usage: store, models: ["openai-codex:c", "antigravity:d"], reserve: 20, now: now)
+        #expect(first?.routes == ["claude": "antigravity:d", "openai-codex": "antigravity:d"])
+
+        // Candidate at limit/100% is never chosen even if its evenPace gives a higher score than lead.
+        usedByProvider = ["claude": 100, "openai-codex": 100, "antigravity": 100]
+        resetByProvider = [
+            "claude": now.timeIntervalSince1970 + 14_400, // evenPace = 20% -> score -80
+            "openai-codex": now.timeIntervalSince1970 + 1_800, // evenPace = 90% -> score -10
+            "antigravity": now.timeIntervalSince1970 + 1_800, // evenPace = 90% -> score -10
+        ]
+        store.refreshAll(directory: "/tmp", force: true, now: now)
+        let allFull = PCodeImplementationRouting.decide(
+            usage: store, models: ["openai-codex:c", "antigravity:d"], reserve: 20, now: now)
+        #expect(allFull == nil)
+        // Falls back to an unmeasured candidate only when no measured candidate is eligible.
+        let withFallback = PCodeImplementationRouting.decide(
+            usage: store, models: ["openai-codex:c", "google:b"], reserve: 20, now: now)
+        #expect(withFallback?.routes["claude"] == "google:b")
+
+        // The reserve protects workers too: a worker with more headroom than the lead but
+        // inside its own reserve (85% used, reserve 20) is never chosen.
+        usedByProvider = ["claude": 100, "openai-codex": 85, "antigravity": 85]
+        resetByProvider = [
+            "claude": halfFiveHour,
+            "openai-codex": now.timeIntervalSince1970 + 600, // evenPace ≈ 97% -> score ≈ 12
+            "antigravity": now.timeIntervalSince1970 + 600,
+        ]
+        store.refreshAll(directory: "/tmp", force: true, now: now)
+        let inReserve = PCodeImplementationRouting.decide(
+            usage: store, models: ["openai-codex:c", "antigravity:d"], reserve: 20, now: now)
+        #expect(inReserve?.routes["claude"] == nil)
+    }
+
+    @Test @MainActor func autoHysteresisHoldsRouteUntilClearlyClear() throws {
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        var claudeUsed = 80
+        var claudeReset: Double? = nil
+        let store = PCodeUsageStore(cacheDefaults: nil, profileResolver: { _ in PCodeProfile.defaultID }) { provider, _, done in
+            let window: PCodeUsageWindow
+            if provider == "claude" {
+                window = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: claudeUsed, resetAt: claudeReset)
+            } else {
+                window = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 10)
+            }
+            done(.success(PCodeProviderUsage(provider: provider, windows: [window], groups: nil)))
+        }
+        let models = ["antigravity:d"]
+
+        // Reserve hysteresis (reserve = 20 -> trigger at 80, clear strictly under 75).
+        store.refreshAll(directory: "/tmp", force: true, now: t0)
+        let initial = try #require(PCodeImplementationRouting.decide(
+            usage: store, models: models, reserve: 20, now: t0))
+        #expect(initial.routes == ["claude": "antigravity:d"])
+        #expect(initial.updatedAt == t0.timeIntervalSince1970)
+
+        // Just below trigger (79% and boundary 75%): stays routed with previous, nil without it.
+        for heldUsed in [79, 75] {
+            claudeUsed = heldUsed
+            store.refreshAll(directory: "/tmp", force: true, now: t0)
+            #expect(PCodeImplementationRouting.decide(usage: store, models: models, reserve: 20, now: t0) == nil)
+            let held = PCodeImplementationRouting.decide(
+                usage: store, models: models, reserve: 20, now: t0.addingTimeInterval(60), previous: initial)
+            #expect(held?.routes == ["claude": "antigravity:d"])
+            // Re-reading cached usage never renews updatedAt.
+            #expect(held?.updatedAt == t0.timeIntervalSince1970)
+        }
+
+        // Clearly clear (74% < 100 - 20 - 5): drops route.
+        claudeUsed = 74
+        store.refreshAll(directory: "/tmp", force: true, now: t0)
+        #expect(PCodeImplementationRouting.decide(
+            usage: store, models: models, reserve: 20, now: t0, previous: initial) == nil)
+
+        // Pace hysteresis (evenPace = 50%, overMargin = 5 -> trigger at 55%, clear at <= 52%).
+        claudeReset = t0.timeIntervalSince1970 + 9_000
+        claudeUsed = 55
+        store.refreshAll(directory: "/tmp", force: true, now: t0)
+        let paceInitial = try #require(PCodeImplementationRouting.decide(
+            usage: store, models: models, reserve: 20, now: t0))
+        #expect(paceInitial.routes == ["claude": "antigravity:d"])
+
+        for heldUsed in [54, 53] {
+            claudeUsed = heldUsed
+            store.refreshAll(directory: "/tmp", force: true, now: t0)
+            #expect(PCodeImplementationRouting.decide(usage: store, models: models, reserve: 20, now: t0) == nil)
+            let held = PCodeImplementationRouting.decide(
+                usage: store, models: models, reserve: 20, now: t0, previous: paceInitial)
+            #expect(held?.routes == ["claude": "antigravity:d"])
+        }
+
+        claudeUsed = 52
+        store.refreshAll(directory: "/tmp", force: true, now: t0)
+        #expect(PCodeImplementationRouting.decide(
+            usage: store, models: models, reserve: 20, now: t0, previous: paceInitial) == nil)
+    }
+
+    @Test @MainActor func autoWorkerStickinessRespectsTenPointMargin() throws {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let halfFiveHour = now.timeIntervalSince1970 + 9_000 // evenPace = 50%
+        var usedByProvider: [String: Int] = ["claude": 90, "openai-codex": 30, "antigravity": 21]
+        let store = PCodeUsageStore(cacheDefaults: nil, profileResolver: { _ in PCodeProfile.defaultID }) { provider, _, done in
+            let window = PCodeUsageWindow(
+                key: "5h", label: "5h", usedPercent: usedByProvider[provider] ?? 0, resetAt: halfFiveHour)
+            done(.success(PCodeProviderUsage(provider: provider, windows: [window], groups: nil)))
+        }
+        let models = ["openai-codex:c", "antigravity:d"]
+        let previous = PCodeImplementationRouting.Decision(
+            routes: ["claude": "openai-codex:c"], updatedAt: now.timeIntervalSince1970)
+
+        // Challenger beats previous by 9 points (+29 vs +20): previous stays sticky.
+        store.refreshAll(directory: "/tmp", force: true, now: now)
+        #expect(PCodeImplementationRouting.decide(
+            usage: store, models: models, reserve: 20, now: now)?.routes == ["claude": "antigravity:d"])
+        #expect(PCodeImplementationRouting.decide(
+            usage: store, models: models, reserve: 20, now: now, previous: previous)?.routes == ["claude": "openai-codex:c"])
+
+        // Challenger beats previous by 10 points (+30 vs +20): switches to challenger.
+        usedByProvider["antigravity"] = 20
+        store.refreshAll(directory: "/tmp", force: true, now: now)
+        #expect(PCodeImplementationRouting.decide(
+            usage: store, models: models, reserve: 20, now: now, previous: previous)?.routes == ["claude": "antigravity:d"])
+
+        // Previous worker hitting limit stops being eligible and switches immediately.
+        usedByProvider["openai-codex"] = 100
+        // Antigravity at 70% stays outside its reserve (score -20 vs the lead's -40).
+        usedByProvider["antigravity"] = 70
+        store.refreshAll(directory: "/tmp", force: true, now: now)
+        #expect(PCodeImplementationRouting.decide(
+            usage: store, models: models, reserve: 20, now: now, previous: previous)?.routes["claude"] == "antigravity:d")
+    }
+
+    @Test @MainActor func backgroundProfileSyncRefreshesInactiveProfilesWithoutSwitchingActiveProfile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let routing = PCodeImplementationRouting(directory: dir)
+        routing.models = ["antigravity:d", "claude:a"]
+        routing.mode = "auto"
+
+        let other = UUID()
+        var calls: [(provider: String, directory: String, profile: UUID)] = []
+        let store = PCodeUsageStore(
+            routing: { routing },
+            ttl: 300,
+            cacheDefaults: nil,
+            profileResolver: { $0 == "/other" ? other : PCodeProfile.defaultID },
+            profileFetcher: { provider, directory, profileID, done in
+                calls.append((provider, directory, profileID))
+                let used = (profileID == other && provider == "openai-codex") ? 100 : 10
+                done(.success(PCodeProviderUsage(
+                    provider: provider,
+                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: used)],
+                    groups: nil)))
+            }
+        )
+
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        // Use claude in default, openai-codex in other, then focus back on default.
+        store.refreshIfNeeded(forModel: "claude:a", directory: "/default", now: t0)
+        store.refreshIfNeeded(forModel: "openai-codex:c", directory: "/other", now: t0)
+        store.refreshIfNeeded(forModel: "claude:a", directory: "/default", now: t0.addingTimeInterval(1))
+        #expect(store.activeProfileID == PCodeProfile.defaultID)
+        calls.removeAll()
+
+        // First routing tick within TTL: fetches missing worker providers for both profiles,
+        // skips already-fresh lead providers, and never changes activeProfileID.
+        let t1 = t0.addingTimeInterval(100)
+        routing.tick(now: t1)
+        #expect(store.activeProfileID == PCodeProfile.defaultID)
+        #expect(calls.contains { $0.provider == "antigravity" && $0.directory == "/default" && $0.profile == PCodeProfile.defaultID })
+        #expect(!calls.contains { $0.provider == "claude" && $0.profile == PCodeProfile.defaultID })
+        #expect(calls.contains { $0.provider == "antigravity" && $0.directory == "/other" && $0.profile == other })
+        #expect(calls.contains { $0.provider == "claude" && $0.directory == "/other" && $0.profile == other })
+        #expect(!calls.contains { $0.provider == "openai-codex" && $0.profile == other })
+        calls.removeAll()
+
+        // Tick while all providers are still within 300 s TTL performs zero fetches.
+        routing.tick(now: t0.addingTimeInterval(200))
+        #expect(calls.isEmpty)
+
+        // Tick past t0 + 300 refreshes the expired lead providers for both active and background profiles.
+        let t2 = t0.addingTimeInterval(301)
+        routing.tick(now: t2)
+        #expect(store.activeProfileID == PCodeProfile.defaultID)
+        #expect(calls.contains { $0.provider == "claude" && $0.directory == "/default" && $0.profile == PCodeProfile.defaultID })
+        #expect(calls.contains { $0.provider == "openai-codex" && $0.directory == "/other" && $0.profile == other })
+        #expect(!calls.contains { $0.provider == "antigravity" })
+
+        // Background profile's routing decision was recomputed from the refreshed syncs.
+        let file = dir.appendingPathComponent("implementation-routing.json")
+        let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let profiles = try #require(root["profiles"] as? [String: [String: Any]])
+        let otherDecision = try #require(profiles[other.uuidString.lowercased()])
+        #expect(otherDecision["routes"] as? [String: String] == ["openai-codex": "antigravity:d"])
+        // Oldest underlying sync for other's route is antigravity (t1) vs openai-codex (t2) -> t1.
+        #expect(otherDecision["updated_at"] as? Double == t1.timeIntervalSince1970)
+        calls.removeAll()
+
+        // An hour after any lead was used, unattended routing stops syncing those profiles.
+        routing.tick(now: t0.addingTimeInterval(PCodeUsageStore.routingActivityWindow + 400))
+        #expect(calls.isEmpty)
     }
 }

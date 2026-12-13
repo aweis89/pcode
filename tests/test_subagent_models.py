@@ -103,7 +103,8 @@ def test_a_delegation_runs_on_the_model_it_picks(tmp_path, monkeypatch):
         if isinstance(part, ToolReturnPart)
     ]
     assert returned == [
-        "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nfrom the other provider"
+        "---\nworker_id: w1\nworkspace_mode: shared\nmodel: other:big\n---\n\n"
+        "from the other provider"
     ]
 
 
@@ -390,7 +391,10 @@ def test_a_bare_delegation_model_resolves_under_the_sessions_provider(tmp_path, 
 
     asyncio.run(run())
     assert resolved == ["claude:claude-fable-5-2"]
-    assert seen["returned"] == ["---\nworker_id: w1\nworkspace_mode: shared\n---\n\nfrom fable"]
+    assert seen["returned"] == [
+        "---\nworker_id: w1\nworkspace_mode: shared\nmodel: claude:claude-fable-5-2\n---\n\n"
+        "from fable"
+    ]
 
 
 def test_a_bare_menu_key_is_used_as_configured(tmp_path, monkeypatch):
@@ -438,7 +442,9 @@ def test_a_bare_menu_key_is_used_as_configured(tmp_path, monkeypatch):
     asyncio.run(run())
     # Resolved once, for the menu, and never again under `claude:`.
     assert resolved == ["claude-fable-5-2"]
-    assert seen["returned"] == ["---\nworker_id: w1\nworkspace_mode: shared\n---\n\nfrom fable"]
+    assert seen["returned"] == [
+        "---\nworker_id: w1\nworkspace_mode: shared\nmodel: claude-fable-5-2\n---\n\nfrom fable"
+    ]
 
 
 def test_unconfigured_delegate_schema_lists_offered_models_and_stays_stable(tmp_path, monkeypatch):
@@ -526,3 +532,73 @@ def test_configured_subagents_omit_offered_models_from_delegate_schema(tmp_path,
     asyncio.run(run())
     assert "claude:claude-opus-5-5" not in seen["description"]
     assert "openai-codex:gpt-6.2-sol" not in seen["description"]
+
+
+def test_dynamic_routing_emits_worker_status_model_and_frontmatter(tmp_path, monkeypatch):
+    """When dynamic routing picks a worker model, live WorkerStatus and frontmatter carry it."""
+    from pcode.runtime import ToolSummary, WorkerStatus
+    from pcode.worker_channel import parse_frontmatter
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "implementation-routing.json").write_text(
+        json.dumps({"mode": "manual", "models": ["antigravity:gemini-4-neon"]}),
+        encoding="utf-8",
+    )
+
+    async def child(messages, info):
+        yield "Implemented."
+
+    monkeypatch.setattr(
+        agent_module,
+        "side_model",
+        fake_side_model({"antigravity:gemini-4-neon": FunctionModel(stream_function=child)}),
+    )
+
+    async def parent(messages, info):
+        if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "All set."
+            return
+        # Lead intentionally omits `model` as instructed under dynamic routing.
+        yield {
+            0: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps({"agent_name": "worker", "task": "Implement feature"}),
+                tool_call_id="call-routed",
+            )
+        }
+
+    session = FunctionModel(stream_function=parent, model_name="claude-opus-5-5")
+    session._system = "claude"
+    runtime = AgentRuntime(Agent(session, capabilities=[create_coder(tmp_path)]))
+
+    async def run():
+        return [event async for event in runtime.stream("Build it")]
+
+    events = asyncio.run(run())
+    statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == "call-routed"]
+    assert any(s.model == "antigravity:gemini-4-neon" for s in statuses)
+
+    summary = next(e for e in events if isinstance(e, ToolSummary) and e.call_id == "call-routed")
+    parsed = parse_frontmatter(summary.result or "")
+    assert parsed is not None
+    assert parsed[0]["model"] == "antigravity:gemini-4-neon"
+
+
+def test_model_label_unwraps_wrapper_and_failover_models():
+    from pcode.antigravity import AntigravityModel
+    from pcode.fallback_chains import FailoverCandidate, FailoverModel
+    from pcode.isolated_delegation import _model_label
+    from pcode.stream_timeout import _IdleTimeoutModel
+
+    inner = AntigravityModel("gemini-4-neon", worker=True)
+    wrapped = _IdleTimeoutModel(inner, timeout=60)
+    assert _model_label(wrapped) == "antigravity:gemini-4-neon"
+
+    candidate = FailoverCandidate(spec="claude@work:claude-opus-5-5", group=0)
+    failover = FailoverModel("chain:fast", [candidate], [inner])
+    assert _model_label(_IdleTimeoutModel(failover, timeout=60)) == "claude@work:claude-opus-5-5"
+
+    # Guard against recursive MagicMock attributes hanging the unwrapper.
+    from unittest.mock import MagicMock
+
+    assert _model_label(MagicMock()) == ""

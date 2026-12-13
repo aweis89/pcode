@@ -330,6 +330,41 @@ extension PCodeTranscriptTests {
         #expect(doc.indexOfItem(id: "call-c2") != nil)
     }
 
+    @Test @MainActor func delegateModelsSurviveReplayWithoutRestartingActivity() throws {
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot,
+            theme: .make(background: .black, foreground: .white))
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        var active: [PCodeWorkerActivity] = []
+        reducer.onWorkerActivity = { active = $0 }
+        func start(_ id: String) -> PCodeHostEvent {
+            .toolStarted(callID: id, parentCallID: "", name: "delegate_task",
+                         detail: "worker", command: "", purpose: "Editing tests")
+        }
+        func identity(_ id: String, _ model: String) throws -> PCodeHostEvent {
+            try #require(PCodeHostEventDecoder.decodeJournalRecord([
+                "kind": "WorkerStatus", "call_id": id, "worker_id": id, "model": model,
+                "lead": "openai-codex:gpt-6.3-astra", "reason": "Automatic routing",
+            ]))
+        }
+        let neon = try identity("a", "antigravity:gemini-4-neon")
+        let opus = try identity("b", "claude:claude-opus-5-5")
+        for event in [start("a"), neon, start("a"), start("b"), opus] {
+            reducer.apply(event, reveal: false, isLive: true)
+        }
+        #expect(PCodeWorkerActivity.label(active, lead: "") == "Astra 6.3 → Neon 4 + Opus 5.5 · 2 workers active")
+        reducer.apply(.workerStatus(callID: "b", workerID: "b", question: nil, answered: nil,
+                                    status: "done"), reveal: false, isLive: true)
+        #expect(PCodeWorkerActivity.label(active, lead: "") == "Astra 6.3 → Neon 4 · Editing tests")
+        reducer.apply(.turnEnded(status: .cancelled), reveal: false, isLive: true)
+        #expect(active.isEmpty)
+        reducer.loadHistory([start("a"), neon, .turnEnded(status: .cancelled)])
+        #expect(active.isEmpty)
+        guard case .tool(let call, _) = doc.items.first?.payload else { Issue.record("Missing delegate"); return }
+        #expect(call.workerIdentity?.shortName == "Neon 4")
+        #expect(call.workerIdentity?.help.contains("Automatic routing") == true)
+        #expect(call.withFrozenClock(elapsedSeconds: 5).workerIdentity == call.workerIdentity)
+    }
+
     @Test @MainActor func liveAgentCountFollowsRowsAndMissingSummariesNeverShowSuccess() {
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot,
             theme: .make(background: .black, foreground: .white))

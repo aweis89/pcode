@@ -48,10 +48,10 @@ Each profile also owns a separate WebKit cookie store, site storage, and browsin
 To conserve Codex while keeping Astra as your lead, open **Plan Usage** (`⇧⌘U`) and choose **Auto**. Routing starts off, with Antigravity's Gemini 4 Neon and Claude Code's Opus 5.5 ready to use. Click **Configure…** or open **Settings → Routing** to switch to Hydrogen and Sonnet 5 or build your own list. You can also switch modes from the branching icon beside the title-bar meters. This setting applies to **all existing and new sessions**, not just the focused pane.
 
 - **Manual** uses the first model in your list for new worker delegations. Set an end time to turn routing off automatically.
-- **Auto** conserves the lead's subscription when usage is ahead of pace or remaining quota reaches your reserve. It prefers another provider with quota to spare, then falls back to your list order for unknown usage. Each profile uses its own quota data. Without recent usage for the lead, normal session defaults apply.
+- **Auto** conserves the lead's subscription when usage is ahead of pace or remaining quota reaches your reserve. It picks the worker with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order only breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line, so it doesn't flip back and forth. Each profile uses its own quota data, and the app keeps syncing it while the window is hidden, for up to an hour after you last used that profile. Without recent usage for the lead, normal session defaults apply.
 - **Off** restores normal delegation immediately, including any [model team](../model-teams.md) or manager worker default.
 
-Routing never switches the lead or changes workers already running. On the next turn, the lead gets a reminder to delegate implementation and broad exploration, then check the result. It can still make small edits. An explicit model on a delegation wins; specialized agents, nested workers and side questions are unaffected. Choose only providers you trust with work from every project.
+Routing never switches the lead or changes workers already running, and it doesn't change how much the lead delegates. On the next turn, the lead is told which model its workers default to, and that it can still pick a stronger one for work like code reviews. An explicit model on a delegation wins; specialized agents, nested workers and side questions are unaffected. If the routed model can't be used (for example, you're logged out), delegations fall back to the normal default. Choose only providers you trust with work from every project.
 
 ## Live Plan Usage meters (`⇧⌘U`)
 
@@ -64,12 +64,12 @@ Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Ant
 
 The title-bar pill keeps providers in a fixed order (**Claude**, **Codex**, **AGY**) so numbers never jump around as you switch sessions, bolding the active session's provider with its window labels (`5h`, `wk`, reset countdown, or dollar spend on spend-capped plans). Colors reflect **spending pace** against the reset window rather than raw percentage alone: neutral while on track (or below 25%), orange at 5+ points ahead of even pace, and red at 15+ points ahead or at the limit (falling back to 75% and 90% if no reset time is available). Between 5-minute syncs, pcode projects usage locally with a `~` prefix and triggers a fresh sync if usage crosses 80% or drifts 10 points.
 
-![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, reset timers, and all-time API value](../assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
-![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, reset timers, and all-time API value](../assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
+![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, and reset timers](../assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
+![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, and reset timers](../assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
 
-*Click the title-bar pill or press ⇧⌘U to open Plan Usage with even-pace ticks, reset countdowns, and estimated API value.*
+*Click the title-bar pill or press ⇧⌘U to open Plan Usage with even-pace ticks and reset countdowns.*
 
-Each window bar in the **Plan Usage** panel carries a vertical tick mark showing where even spending would sit right now: fill to the left means headroom, and fill past it means you are burning ahead of pace. Below each bar sit the reset countdown and the estimated standard API value of your usage in that window, with an **All-time API value** total at the bottom. You can hide individual providers from the title bar per card; switching to a project on a non-default profile automatically switches the panel to that profile's limits and accounts.
+Each window bar in the **Plan Usage** panel carries a vertical tick mark showing where even spending would sit right now: fill to the left means headroom, and fill past it means you are burning ahead of pace. Below each bar sit the pace summary and reset countdown. You can hide individual providers from the title bar per card; switching to a project on a non-default profile automatically switches the panel to that profile's limits and accounts.
 
 ## General, Browser, and Advanced
 

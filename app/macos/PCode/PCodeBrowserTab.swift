@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import PDFKit
 import Security
 import WebKit
 
@@ -97,6 +98,22 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
+    /// The committed main-frame PDF, shown natively in PDFKit over the web view; nil otherwise.
+    @Published private(set) var pdfDocument: PDFDocument?
+    /// Reader mode's article for the committed page; nil when reader mode is off.
+    @Published private(set) var readerArticle: PCodeBrowserReaderArticle?
+    /// Set by the views showing `pdfDocument` and `readerArticle`, for selection reads.
+    weak var pdfView: PDFView?
+    weak var readerWebView: WKWebView?
+    /// Set by the pane: hands selected text to the agent. Nil where no agent can be asked.
+    var onAskAgent: ((String) -> Void)?
+    /// Bumped on every main-frame commit, so page reads that finish late are dropped.
+    private var documentSerial = 0
+    /// Byte cap for native PDF viewing (overridable in tests).
+    var pdfMaxBytes = PCodeBrowserPDF.maxBytes
+    /// Main-frame response facts from `decidePolicyFor navigationResponse`, moved on commit.
+    private var pendingMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
+    private var committedMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
     private var activity = PCodeBrowserDiagnostics()
     @Published var pageHasLoginForm = false
 
@@ -252,7 +269,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private struct OpenDialog {
         let sheet: NSWindow
         let parent: NSWindow
-        let webView: ObjectIdentifier
+        let webView: ObjectIdentifier?
     }
 
     /// JS dialogs and file pickers showing now, so they can be ended with a default answer.
@@ -430,9 +447,18 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         )
         controller.addUserScript(bridgeScript)
 
+        // The user's page tools (link peek) get their own world, apart from the agent's.
+        controller.addUserScript(WKUserScript(
+            source: PCodeBrowserSelection.contextLinkTrackerJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: PCodeBrowserSelection.world
+        ))
+
         config.userContentController = controller
 
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = PCodeBrowserWebView(frame: .zero, configuration: config)
+        view.browserTab = self
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
@@ -480,6 +506,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             view.stopLoading()
             view.navigationDelegate = nil
             view.uiDelegate = nil
+            (view as? PCodeBrowserWebView)?.browserTab = nil
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
             view.configuration.userContentController.removeScriptMessageHandler(
                 forName: Self.frameHandlerName,
@@ -508,6 +535,102 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         openInNewTab = nil
         pendingUserLoad = nil
         recordedURL = nil
+        onAskAgent = nil
+        pendingMainFrameResponse = nil
+        committedMainFrameResponse = nil
+        resetPageTools()
+    }
+
+    // MARK: - PDF, Reader Mode and Ask Agent
+
+    /// Whether "Ask Agent About Selection" can go anywhere from this tab.
+    var canAskAgent: Bool { !isClosed && onAskAgent != nil }
+
+    /// Whether reader mode can be offered: a committed web page, not a PDF.
+    var canUseReaderMode: Bool {
+        !isClosed && pdfDocument == nil
+            && (readerArticle != nil || URL(string: currentURLString).map(PCodeBrowserLinkTarget.isWebLink) == true)
+    }
+
+    /// A new document (or a closed tab): the PDF overlay and reader article belong to the old one.
+    private func resetPageTools() {
+        documentSerial += 1
+        if pdfDocument != nil { pdfDocument = nil }
+        if pdfView != nil { pdfView = nil }
+        if readerArticle != nil { readerArticle = nil }
+    }
+
+    /// The text the user selected on screen: in the PDF, the reader article, or the page.
+    func selectedText() async -> String? {
+        guard !isClosed else { return nil }
+        if pdfDocument != nil {
+            return PCodeBrowserSelection.normalized(pdfView?.currentSelection?.string)
+        }
+        guard let view = readerArticle != nil ? readerWebView : _webView else { return nil }
+        let raw = await PCodeBrowserSelection.run(PCodeBrowserSelection.selectedTextJS, in: view)
+        return PCodeBrowserSelection.normalized(raw as? String)
+    }
+
+    /// Sends the current selection to the agent. False when there is none or no agent to ask.
+    @discardableResult
+    func askAgentAboutSelection() async -> Bool {
+        guard canAskAgent else { return false }
+        return askAgent(about: await selectedText())
+    }
+
+    /// Sends `text` (already selected by the caller) to the agent.
+    @discardableResult
+    func askAgent(about text: String?) -> Bool {
+        guard canAskAgent, let onAskAgent, let text = PCodeBrowserSelection.normalized(text) else { return false }
+        onAskAgent(text)
+        return true
+    }
+
+    /// Turns reader mode off, or on when the page has an article. False when it has none.
+    @discardableResult
+    func toggleReaderMode() async -> Bool {
+        if readerArticle != nil {
+            exitReaderMode()
+            return true
+        }
+        guard canUseReaderMode, let view = _webView, let url = view.url, PCodeBrowserLinkTarget.isWebLink(url)
+        else { return false }
+        let serial = documentSerial
+        let raw = await PCodeBrowserSelection.run(PCodeBrowserReaderArticle.extractJS, in: view)
+        guard serial == documentSerial, !isClosed, let result = raw as? [String: Any],
+              let article = PCodeBrowserReaderArticle(result, url: url)
+        else { return false }
+        readerArticle = article
+        return true
+    }
+
+    func exitReaderMode() {
+        readerArticle = nil
+    }
+
+    /// After a main-frame load: when it is a PDF, read its cached bytes and show them in PDFKit.
+    /// Anything that can't be shown natively (too large, uncached, locked, unreadable) stays in WebKit.
+    private func loadNativePDFIfNeeded(_ view: WKWebView) async {
+        guard !isClosed, pdfDocument == nil, view === _webView, let url = view.url else { return }
+        let maxBytes = pdfMaxBytes
+        if let response = committedMainFrameResponse {
+            guard response.isPDF else { return }
+            if response.expectedContentLength > Int64(maxBytes) { return }
+        }
+        let serial = documentSerial
+        let data: Data?
+        if url.isFileURL {
+            data = await PCodeBrowserPDF.localData(at: url, maxBytes: maxBytes)
+        } else {
+            let raw = await PCodeBrowserSelection.run(
+                PCodeBrowserPDF.loadJS, in: view, arguments: ["maxBytes": maxBytes])
+            data = (raw as? String).flatMap { PCodeBrowserPDF.decodeBase64($0, maxBytes: maxBytes) }
+        }
+        guard serial == documentSerial, !isClosed, view.url == url, let data,
+              let document = PCodeBrowserPDF.document(from: data, maxBytes: maxBytes)
+        else { return }
+        readerArticle = nil
+        pdfDocument = document
     }
 
     // MARK: - User Chrome Controls
@@ -1738,7 +1861,15 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
     ) {
-        MainActor.assumeIsolated { decisionHandler(PCodeBrowserDownloads.policy(for: navigationResponse)) }
+        MainActor.assumeIsolated {
+            let policy = PCodeBrowserDownloads.policy(for: navigationResponse)
+            if webView === self._webView, navigationResponse.isForMainFrame {
+                self.pendingMainFrameResponse = policy == .allow
+                    ? PCodeBrowserPDF.ResponseInfo(response: navigationResponse.response)
+                    : nil
+            }
+            decisionHandler(policy)
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -1925,7 +2056,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        MainActor.assumeIsolated { self.markUsed() }
+        MainActor.assumeIsolated {
+            if webView === self._webView { self.pendingMainFrameResponse = nil }
+            self.markUsed()
+        }
         Task { @MainActor in
             self.syncNavigationState()
         }
@@ -1948,6 +2082,11 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.suppressedDialogViews.remove(ObjectIdentifier(webView))
             self.userLoadInFlight = false
             self.committedURL = webView.url
+            if webView === self._webView {
+                self.committedMainFrameResponse = self.pendingMainFrameResponse
+                self.pendingMainFrameResponse = nil
+            }
+            self.resetPageTools()
             if self.resumeOnNavigation {
                 if let url = webView.url, url == self.handoff?.destination {
                     self.handoff?.committedNavigation = navigation
@@ -1994,6 +2133,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             if !self.isPausedOrWaiting && self.detectsLoginForms() {
                 await self.refreshLoginFormState()
             }
+            await self.loadNativePDFIfNeeded(webView)
         }
     }
 
@@ -2010,7 +2150,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        MainActor.assumeIsolated { self.userLoadInFlight = false }
+        MainActor.assumeIsolated {
+            if webView === self._webView { self.pendingMainFrameResponse = nil }
+            self.userLoadInFlight = false
+        }
         Task { @MainActor in
             self.syncNavigationState()
             let nsError = error as NSError
@@ -2129,6 +2272,10 @@ extension PCodeBrowserTab: WKUIDelegate {
         } else {
             originURL = webView.url
         }
+        return externalAppSource(for: originURL)
+    }
+
+    private func externalAppSource(for originURL: URL?) -> (key: String?, display: String) {
         if let originURL,
            let scheme = originURL.scheme?.lowercased(),
            scheme == "http" || scheme == "https",
@@ -2142,6 +2289,21 @@ extension PCodeBrowserTab: WKUIDelegate {
         return (nil, "This page")
     }
 
+    /// Hands a non-WebKit URL clicked in a native overlay (such as the PDF viewer) to macOS
+    /// through the same external-app confirmation sheet used for WebKit navigations.
+    func handleExternalAppURL(_ url: URL, from window: NSWindow? = nil) {
+        guard !isClosed, Self.isExternalAppURL(url) else { return }
+        handleExternalAppURL(
+            url,
+            source: externalAppSource(for: committedURL ?? _webView?.url),
+            webView: _webView,
+            sourceWindow: window,
+            popup: nil,
+            isMainTabMainFrame: false,
+            alreadyApprovedByAgentGate: false
+        )
+    }
+
     /// Hands a non-WebKit URL (`slack://`, `com.okta.authenticator://`, `mailto:`, etc.) to macOS
     /// after confirming with the user (or immediately if already approved for this site & scheme
     /// or via the agent's trusted-sites gate). Closes a redirect-only popup that never committed
@@ -2151,6 +2313,28 @@ extension PCodeBrowserTab: WKUIDelegate {
         navigationAction: WKNavigationAction,
         in webView: WKWebView,
         popup: PCodeBrowserPopupWindow?,
+        alreadyApprovedByAgentGate: Bool
+    ) {
+        let source = externalAppSource(for: navigationAction, in: webView)
+        let isMainTabMainFrame = popup == nil && webView === _webView && (navigationAction.targetFrame?.isMainFrame ?? false)
+        handleExternalAppURL(
+            url,
+            source: source,
+            webView: webView,
+            sourceWindow: nil,
+            popup: popup,
+            isMainTabMainFrame: isMainTabMainFrame,
+            alreadyApprovedByAgentGate: alreadyApprovedByAgentGate
+        )
+    }
+
+    private func handleExternalAppURL(
+        _ url: URL,
+        source: (key: String?, display: String),
+        webView: WKWebView?,
+        sourceWindow: NSWindow?,
+        popup: PCodeBrowserPopupWindow?,
+        isMainTabMainFrame: Bool,
         alreadyApprovedByAgentGate: Bool
     ) {
         let scheme = url.scheme?.lowercased() ?? "unknown"
@@ -2164,10 +2348,8 @@ extension PCodeBrowserTab: WKUIDelegate {
             return
         }
         let appName = externalAppName(for: appURL)
-        let source = externalAppSource(for: navigationAction, in: webView)
         let allowKey = source.key.map { "\($0)|\(scheme)" }
         let dedupeKey = "\(source.key ?? "opaque")|\(scheme)"
-        let isMainTabMainFrame = popup == nil && webView === _webView && (navigationAction.targetFrame?.isMainFrame ?? false)
 
         if alreadyApprovedByAgentGate || (allowKey.map { allowedExternalApps.contains($0) } ?? false) {
             _ = externalURLOpener(url)
@@ -2188,7 +2370,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         }
 
         let previous = lastExternalAppTask
-        let task = Task { @MainActor [weak self, weak webView, weak popup] in
+        let task = Task { @MainActor [weak self, weak webView, weak sourceWindow, weak popup] in
             if let previous {
                 _ = await previous.value
             }
@@ -2209,22 +2391,24 @@ extension PCodeBrowserTab: WKUIDelegate {
             }
 
             let targetWindow: NSWindow? = {
+                if let w = sourceWindow, w.isVisible { return w }
                 if let w = webView?.window, w.isVisible { return w }
                 if let w = self._webView?.window, w.isVisible { return w }
+                if let w = self.pdfView?.window, w.isVisible { return w }
                 return nil
             }()
 
             let choice: ExternalAppChoice
             if let customPrompt = self.externalAppPrompt {
                 choice = await customPrompt(url, appName, source.display, targetWindow)
-            } else if let targetWindow, let webView {
+            } else if let targetWindow {
                 choice = await self.presentExternalAppSheet(
                     appName: appName,
                     scheme: scheme,
                     source: source.display,
                     canAlwaysAllow: allowKey != nil,
                     on: targetWindow,
-                    for: webView
+                    for: webView ?? self._webView
                 )
             } else {
                 choice = ExternalAppChoice(allow: false)
@@ -2250,7 +2434,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         source: String,
         canAlwaysAllow: Bool,
         on window: NSWindow,
-        for webView: WKWebView
+        for webView: WKWebView?
     ) async -> ExternalAppChoice {
         await withCheckedContinuation { cont in
             let alert = NSAlert()
@@ -2516,8 +2700,8 @@ extension PCodeBrowserTab: WKUIDelegate {
         return true
     }
 
-    private func trackDialog(_ sheet: NSWindow, on parent: NSWindow, for webView: WKWebView) {
-        openDialogs.append(OpenDialog(sheet: sheet, parent: parent, webView: ObjectIdentifier(webView)))
+    private func trackDialog(_ sheet: NSWindow, on parent: NSWindow, for webView: WKWebView?) {
+        openDialogs.append(OpenDialog(sheet: sheet, parent: parent, webView: webView.map(ObjectIdentifier.init)))
     }
 
     private func untrackDialog(_ sheet: NSWindow) {

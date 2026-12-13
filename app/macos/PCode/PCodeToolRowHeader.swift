@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 /// Shared geometry and styling for the transcript's collapsible rows: single tool calls,
 /// tool groups, sub-agents, edits, background jobs and collapsed notes.
@@ -25,7 +26,9 @@ enum PCodeToolRowHeader {
     static let allCorners: CACornerMask = [
         .layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
     ]
-    /// Gap between the text and the inline duration.
+    /// Gap between the header text and an inline trailing badge (e.g. a delegate's model badge).
+    static let badgeGap: CGFloat = 8
+    /// Gap between the text (or trailing badge) and the inline duration.
     static let durationGap: CGFloat = 8
     static let durationHeight: CGFloat = 15
     /// Hover-only controls (copy, open in inspector) right after the highlight.
@@ -103,14 +106,22 @@ enum PCodeToolRowHeader {
     }
 
     /// The most room a row's header text gets: whatever is left of `rowWidth` once the
-    /// duration, the highlight's padding and the controls fit after it. Text truncates only
-    /// at this edge.
-    static func maxTextWidth(rowWidth: CGFloat, durationWidth: CGFloat?, controlsWidth: CGFloat) -> CGFloat {
+    /// optional inline badge, the duration, the highlight's padding and the controls fit
+    /// after it. Text truncates only at this edge.
+    static func maxTextWidth(
+        rowWidth: CGFloat,
+        badgeWidth: CGFloat? = nil,
+        durationWidth: CGFloat?,
+        controlsWidth: CGFloat
+    ) -> CGFloat {
+        let badge = badgeWidth.map { $0 + badgeGap } ?? 0
         let duration = durationWidth.map { $0 + durationGap } ?? 0
-        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - duration)
+        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - badge - duration)
     }
 
     struct Layout: Equatable {
+        /// The inline badge's frame, when the row shows one (ahead of any duration).
+        var badgeFrame: CGRect? = nil
         /// The inline duration's frame, when the row shows one.
         var durationFrame: CGRect?
         /// The hover highlight and click target: chevron through duration, and through
@@ -160,6 +171,7 @@ enum PCodeToolRowHeader {
     /// block's bottom `blockMaxY`, so the highlight covers all of it.
     @MainActor static func layout(
         usedTextWidth: CGFloat,
+        badgeSize: CGSize? = nil,
         durationWidth: CGFloat?,
         baseline: CGFloat? = nil,
         headerHeight: CGFloat,
@@ -167,6 +179,17 @@ enum PCodeToolRowHeader {
         blockMaxY: CGFloat? = nil
     ) -> Layout {
         var contentMaxX = textX + max(0, ceil(usedTextWidth))
+        var badgeFrame: CGRect?
+        if let badgeSize, badgeSize.width > 0, badgeSize.height > 0 {
+            let y = floor((headerHeight - badgeSize.height) * 0.5)
+            let frame = CGRect(
+                x: contentMaxX + badgeGap,
+                y: y,
+                width: badgeSize.width,
+                height: badgeSize.height)
+            badgeFrame = frame
+            contentMaxX = frame.maxX
+        }
         var durationFrame: CGRect?
         if let durationWidth {
             let y = baseline.map { round($0 - durationBaselineOffset) }
@@ -189,6 +212,7 @@ enum PCodeToolRowHeader {
             width: contentMaxX + hugTrailingPad - hugMinX,
             height: max(1, bottom - 1))
         return Layout(
+            badgeFrame: badgeFrame,
             durationFrame: durationFrame,
             hugRect: hug,
             controlsX: hug.maxX + controlGap,
@@ -367,5 +391,188 @@ final class PCodeRowDisclosureGlyph: NSView {
         CATransaction.setDisableActions(true)
         chevLayer.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
         CATransaction.commit()
+    }
+}
+
+/// Compact, restrained provider + model badge shown inline on a delegated sub-agent's header
+/// line (collapsed and expanded, while running and after completion).
+///
+/// Subclassing `NSButton` keeps the badge in `PCodeTranscriptDocumentView.hitTest(_:)`'s
+/// pass-through list so AppKit delivers its `toolTip` even when the row is not yet expandable,
+/// while mouse presses and drags forward seamlessly to the row's disclosure header or document.
+final class PCodeDelegateModelBadgeView: NSButton {
+    private var presentation: PCodeAgentModelPresentation?
+    private var symbol: String {
+        switch presentation?.palette {
+        case .claude, .anthropic: return "asterisk"
+        case .google, .googleCloud, .antigravity: return "sparkle"
+        case .openai: return "hexagon"
+        default: return "cpu"
+        }
+    }
+
+    static let height: CGFloat = 16
+    static let leadingPad: CGFloat = 5
+    static let trailingPad: CGFloat = 5.5
+    static let iconSize: CGFloat = 11
+    static let iconGap: CGFloat = 3.5
+    static let labelHeight: CGFloat = 13
+    static let cornerRadius: CGFloat = 4.5
+    static let minimumWidth: CGFloat = 36
+    static let maxWidth: CGFloat = 160
+
+    static var labelFont: NSFont {
+        NSFont.systemFont(ofSize: 10.5, weight: .medium)
+    }
+
+    private static let iconSymbolConfig = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
+
+    let iconView = NSImageView()
+    let labelView = NSTextField(labelWithString: "")
+    weak var forwardingHeaderButton: PCodeDisclosureHeaderButton?
+
+    private weak var activeMouseTarget: NSView?
+    private var lastTheme: PCodeTranscriptTheme?
+    private var lastRunning = false
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        title = ""
+        focusRingType = .none
+        refusesFirstResponder = true
+        if let buttonCell = cell as? NSButtonCell {
+            buttonCell.highlightsBy = []
+            buttonCell.showsStateBy = []
+        }
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.cornerRadius = Self.cornerRadius
+        layer?.borderWidth = 0.5
+
+        iconView.imageScaling = .scaleNone
+        addSubview(iconView)
+
+        labelView.isEditable = false
+        labelView.isSelectable = false
+        labelView.drawsBackground = false
+        labelView.isBezeled = false
+        labelView.font = Self.labelFont
+        labelView.lineBreakMode = .byTruncatingTail
+        labelView.maximumNumberOfLines = 1
+        labelView.usesSingleLineMode = true
+        labelView.cell?.truncatesLastVisibleLine = true
+        addSubview(labelView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    static func intrinsicWidth(for label: String) -> CGFloat {
+        let textWidth = ceil((label as NSString).size(withAttributes: [.font: labelFont]).width)
+        let raw = leadingPad + iconSize + iconGap + textWidth + trailingPad + 1
+        return min(maxWidth, max(minimumWidth, raw))
+    }
+
+    func configure(identity: PCodeWorkerIdentity, running: Bool, theme: PCodeTranscriptTheme) {
+        presentation = PCodeAgentModelPresentation.parse(identity.model)
+        lastTheme = theme
+        lastRunning = running
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: presentation?.providerLabel)?
+            .withSymbolConfiguration(Self.iconSymbolConfig)
+        labelView.stringValue = identity.shortName
+        toolTip = identity.help
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(identity.model)
+        setAccessibilityHelp(identity.help)
+        layoutContent()
+        applyAppearance()
+    }
+
+    func applyAppearance() {
+        guard let theme = lastTheme, let presentation else { return }
+        let tint = NSColor(presentation.palette.tint(isDark: theme.isDark))
+        iconView.contentTintColor = tint
+        labelView.textColor = lastRunning ? theme.foreground : theme.secondaryForeground
+        layer?.backgroundColor = tint.withAlphaComponent(lastRunning ? 0.14 : 0.08).cgColor
+        layer?.borderColor = tint.withAlphaComponent(0.22).cgColor
+    }
+
+    func reset() {
+        isHidden = true
+        activeMouseTarget = nil
+        toolTip = nil
+        presentation = nil
+        lastTheme = nil
+        lastRunning = false
+        iconView.image = nil
+        labelView.stringValue = ""
+        setAccessibilityLabel(nil)
+        setAccessibilityHelp(nil)
+    }
+
+    override func layout() {
+        super.layout()
+        layoutContent()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func layoutContent() {
+        let h = bounds.height
+        let iconY = floor((h - Self.iconSize) * 0.5)
+        iconView.frame = CGRect(x: Self.leadingPad, y: iconY, width: Self.iconSize, height: Self.iconSize)
+        let labelX = Self.leadingPad + Self.iconSize + Self.iconGap
+        let labelWidth = max(1, bounds.width - labelX - Self.trailingPad)
+        let labelY = floor((h - Self.labelHeight) * 0.5)
+        labelView.frame = CGRect(x: labelX, y: labelY, width: labelWidth, height: Self.labelHeight)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, frame.contains(point) else { return nil }
+        return self
+    }
+
+    private var transcriptDocumentView: PCodeTranscriptDocumentView? {
+        var ancestor = superview
+        while let current = ancestor {
+            if let doc = current as? PCodeTranscriptDocumentView { return doc }
+            ancestor = current.superview
+        }
+        return nil
+    }
+
+    private func resolveMouseTarget() -> NSView? {
+        if let header = forwardingHeaderButton, !header.isHidden {
+            return header
+        }
+        return transcriptDocumentView
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let target = resolveMouseTarget()
+        activeMouseTarget = transcriptDocumentView != nil ? target : nil
+        target?.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        activeMouseTarget?.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let target = activeMouseTarget
+        activeMouseTarget = nil
+        target?.mouseUp(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        resolveMouseTarget()?.menu(for: event) ?? super.menu(for: event)
     }
 }

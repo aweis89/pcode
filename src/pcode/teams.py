@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,12 +27,14 @@ from filelock import FileLock
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 
+from pcode import implementation_routing as routing
 from pcode.fallback_chains import _CHAIN_NAME_RE, validate_model_member
 from pcode.preferences import config_dir
 
 TEAM_PREFIX = "team:"
 DELEGATE = "delegate_task"
 REMINDER_TAG = "<model-team>"
+_REMINDER_TAGS = (REMINDER_TAG, routing.REMINDER_TAG)
 REMINDER = """\
 <model-team>
 {role}
@@ -239,48 +240,6 @@ def _explicit_model(call, args: dict) -> bool:
     return bool(str(raw.get("model") or "").strip())
 
 
-def _implementation_worker(ctx) -> str | None:
-    """Read the app's live overlay, never baking it into a session or team.
-
-    The app owns quota sampling. Never reuse a different profile's decision or
-    keep routing on an old snapshot after the app stops refreshing it.
-    """
-    from pcode.models import session_provider
-    from pcode.profiles import active_profile_id
-
-    try:
-        policy = json.loads((config_dir() / "implementation-routing.json").read_text())
-        if not isinstance(policy, dict) or not isinstance(models := policy.get("models"), list):
-            return None
-        now = time.time()
-        match policy.get("mode"):
-            case "manual" if models:
-                expiry = policy.get("expires_at")
-                if expiry is not None and not now < float(expiry):
-                    return None
-                worker = models[0]
-            case "auto":
-                model = getattr(ctx, "model", None)
-                provider = session_provider(model)
-                snapshot = policy["profiles"][active_profile_id().lower()]
-                if not provider or not 0 <= now - float(snapshot["updated_at"]) < 900:
-                    return None
-                routes = snapshot["routes"]
-                if provider == "antigravity" and provider not in routes:
-                    name = str(getattr(model, "model_name", model)).lower()
-                    family = "claude" if "claude" in name or "gpt" in name else "gemini"
-                    provider = f"antigravity:{family}"
-                worker = routes[provider]
-            case _:
-                return None
-        if isinstance(worker, str) and worker in models:
-            return validate_model_member(worker)
-    except OSError, ValueError, TypeError, KeyError, OverflowError:
-        # A missing or malformed optional setting must not break a turn.
-        pass
-    return None
-
-
 def _current_team(team: Team | Callable[[], Team | None]) -> Team | None:
     return team() if callable(team) else team
 
@@ -295,18 +254,30 @@ class TeamCapability(AbstractCapability):
     """
 
     team: Team | Callable[[], Team | None]
+    sources: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
     # The run that already got this turn's reminder; shared by copies.
     _reminded: dict = field(default_factory=dict, repr=False)
 
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
         if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
             return args
-        if str(args.get("agent_name") or "worker") != "worker":
-            return args
+        from pcode.isolated_delegation import _model_label
+
+        worker = None
         if _explicit_model(call, args):
-            return args
-        team = _current_team(self.team)
-        worker = _implementation_worker(ctx) or (team.worker if team else None)
+            reason = "Model specified on this delegation"
+        elif str(args.get("agent_name") or "worker") != "worker":
+            reason = "Specialized agent"
+        elif route := await routing.resolve_worker(ctx):
+            worker = route.worker
+            reason = "Automatic routing" if route.mode == "auto" else "Manual routing"
+        elif team := _current_team(self.team):
+            worker = team.worker
+            reason = f"Model team: {team.name}"
+        else:
+            reason = "Default worker model"
+        if call_id := getattr(call, "tool_call_id", None):
+            self.sources[call_id] = (_model_label(getattr(ctx, "model", None)), reason)
         return {**args, "model": worker} if worker else args
 
     async def before_model_request(self, ctx, request_context):
@@ -327,23 +298,23 @@ class TeamCapability(AbstractCapability):
         if (
             prompts
             and not any(isinstance(p, ToolReturnPart) for p in parts)
-            and not any(str(p.content).startswith(REMINDER_TAG) for p in prompts)
+            and not any(str(p.content).startswith(_REMINDER_TAGS) for p in prompts)
         ):
-            if worker := _implementation_worker(ctx):
-                role = (
-                    f"Global implementation routing currently defaults to {worker}. "
-                    "The policy is checked at each delegation; omit `model` unless the user "
-                    "requests a specific model."
-                )
-                parts.append(UserPromptPart(REMINDER.format(role=role)))
-            elif team := _current_team(self.team):
-                parts.append(UserPromptPart(reminder(team)))
+            decision = routing.select_route(ctx)
+            routed = decision.worker if decision is not None else None
+            if routed and routing.known_unusable(routed, getattr(ctx, "model", None)):
+                routed = None
+            if team := _current_team(self.team):
+                parts.append(UserPromptPart(reminder(team, worker=routed)))
+            elif routed is not None:
+                parts.append(UserPromptPart(routing.reminder(routed)))
         return request_context
 
 
-def reminder(team: Team) -> str:
+def reminder(team: Team, *, worker: str | None = None) -> str:
     """The `<model-team>` block the lead gets once per user turn."""
+    effective_worker = worker or team.worker
     return REMINDER.format(
-        role=f"You lead the model team {team.spec}; workers run on {team.worker} "
+        role=f"You lead the model team {team.spec}; workers run on {effective_worker} "
         "unless you pass another model."
     )
