@@ -10478,13 +10478,16 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         .onChange(of: requests) { [requests] current in
             if !current.isSubset(of: requests) { attentionCollapsed = false }
         }
-        // Restoring selection or finishing a turn shouldn't reopen folded pins.
-        .onAppear { if let selectedKind, selectedKind != .pinned { collapsed(selectedKind).wrappedValue = false } }
-        .onChange(of: selectedKind) { kind in
-            if let kind, kind != .pinned { collapsed(kind).wrappedValue = false }
+        .onAppear {
+            if let selectedKind, selectedKind.shouldRevealSelection() { collapsed(selectedKind).wrappedValue = false }
         }
-        .onChange(of: selectedKey) { _ in
-            if let selectedKind { collapsed(selectedKind).wrappedValue = false }
+        .onChange(of: selectedKind) { kind in
+            if let kind, kind.shouldRevealSelection() { collapsed(kind).wrappedValue = false }
+        }
+        .onChange(of: selectedKey) { [selectedKey] _ in
+            if let selectedKind, selectedKind.shouldRevealSelection(previousKey: selectedKey) {
+                collapsed(selectedKind).wrappedValue = false
+            }
         }
     }
 }

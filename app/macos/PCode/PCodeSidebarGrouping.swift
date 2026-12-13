@@ -38,6 +38,11 @@ enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
     case pinned
     case idle
 
+    /// Keep folded pins closed on restore and passive status changes.
+    func shouldRevealSelection(previousKey: String? = nil) -> Bool {
+        self != .pinned || previousKey != nil
+    }
+
     var title: String {
         switch self {
         case .needsYou: return "Needs You"

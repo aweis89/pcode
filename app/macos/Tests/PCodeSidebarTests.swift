@@ -2243,6 +2243,14 @@ extension PCodeSidebarTests {
         ])
     }
 
+    @Test func foldedPinsStayClosedDuringSelectionRestore() {
+        let pins = PCodeSidebarFlatSectionKind.pinned
+        #expect(!pins.shouldRevealSelection())
+        #expect(!pins.shouldRevealSelection(previousKey: nil))
+        #expect(pins.shouldRevealSelection(previousKey: "s:another"))
+        #expect(PCodeSidebarFlatSectionKind.running.shouldRevealSelection())
+    }
+
     @Test func flatSectionsOmitEmptyBuckets() {
         let candidates: [PCodeSidebarGrouping.Candidate<String>] = [
             .init(
