@@ -6,7 +6,7 @@ import SwiftUI
 /// Raw values predate the Sidebar View menu (`folders` was "Project Folders", `flat` was
 /// "Flat List") and stay so saved preferences keep working.
 enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
-    /// Needs You, Unread, Running, and Idle sections across all projects.
+    /// Needs You, Unread, Running, Pinned, and Idle sections across all projects.
     case status = "flat"
     /// Project folder sections, each ordered by `PCodeSidebarSortMode`.
     case project = "folders"
@@ -24,7 +24,7 @@ enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
     var shortHelp: String {
         switch self {
         case .project: return "Sessions grouped inside project folders"
-        case .status: return "All sessions grouped into Needs You, Unread, Running, and Idle"
+        case .status: return "All sessions grouped into Needs You, Unread, Running, Pinned, and Idle"
         case .none: return "All sessions in one list, most recent first"
         }
     }
@@ -35,6 +35,7 @@ enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
     case needsYou
     case unread
     case running
+    case pinned
     case idle
 
     var title: String {
@@ -42,6 +43,7 @@ enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
         case .needsYou: return "Needs You"
         case .running: return "Running"
         case .unread: return "Unread"
+        case .pinned: return "Pinned"
         case .idle: return "Idle"
         }
     }
@@ -581,8 +583,8 @@ enum PCodeSidebarGrouping {
         let ids: [ID]
     }
 
-    /// Active status takes precedence over pins. Idle rows put drafts first, then pins,
-    /// then the remaining sessions by recency.
+    /// Active status takes precedence over pins. Pinned and Idle each sort by recency,
+    /// with drafts first in Idle.
     static func flatSections<ID: Hashable>(
         _ candidates: [Candidate<ID>],
         sticky: PCodeSidebarStickyRow? = nil
@@ -625,11 +627,9 @@ enum PCodeSidebarGrouping {
             }
         }
 
-
-        // Idle: drafts first (newest/input order), then pinned, then newest activity first.
+        // Sort once before splitting out pins.
         idleEntries.sort { lhs, rhs in
             if lhs.isDraft != rhs.isDraft { return lhs.isDraft }
-            if lhs.isStarred != rhs.isStarred { return lhs.isStarred }
             switch (lhs.date, rhs.date) {
             case let (l?, r?) where l != r: return l > r
             case (.some, nil): return true
@@ -650,8 +650,13 @@ enum PCodeSidebarGrouping {
         if !runningEntries.isEmpty {
             result.append(FlatSection(kind: .running, ids: runningEntries.map(\.id)))
         }
-        if !idleEntries.isEmpty {
-            result.append(FlatSection(kind: .idle, ids: idleEntries.map(\.id)))
+        let pinned = idleEntries.filter(\.isStarred).map(\.id)
+        let idle = idleEntries.filter { !$0.isStarred }.map(\.id)
+        if !pinned.isEmpty {
+            result.append(FlatSection(kind: .pinned, ids: pinned))
+        }
+        if !idle.isEmpty {
+            result.append(FlatSection(kind: .idle, ids: idle))
         }
         return result
     }

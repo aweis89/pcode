@@ -16,7 +16,8 @@ Use the options button above the session list to switch views. Pcode remembers y
 1. **Needs You** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. A new request reopens the section. You can clear or restore a failure from its row menu.
 2. **Unread** shows finished replies, newest first. Opening a reply keeps it in place while you read.
 3. **Running** shows active turns, longest-running first.
-4. **Idle** shows drafts and pinned sessions, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
+4. **Pinned** shows idle pinned sessions, newest first. Collapse it to get straight to recent work. Pcode remembers that choice. Pins that need attention, have unread replies or are running still appear above.
+5. **Idle** shows drafts, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
 
 **Projects** gives each project a folder. Collapse a folder to see activity counts, or drag it to reorder it within its section. Under **Sort Within Projects**, choose **Status** to keep pinned sessions near the top and bring work needing attention above running and idle sessions. Forks stay with their parent. Choose **Recent** for open sessions followed by recent history. **View > Sort Sessions by Status** also switches between these orders.
 
