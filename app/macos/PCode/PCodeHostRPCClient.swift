@@ -781,12 +781,29 @@ struct PCodeHostClientState: Equatable {
         return tips.isEmpty || !promptState.isEmpty ? .empty : .tips(tips)
     }
 
-    /// The status strip's model, from socket state alone.
-    func composerStatus(sendMode: String, sendModeOnce: Bool) -> PCodeComposerStatus {
+    /// Only replace generic model phases. A command prompt, retry, failure or more
+    /// specific tool phase should still explain what the parent is doing.
+    func activityPhase(activeAgents: Int, needsApproval: Bool) -> String {
+        let base = phase
+        guard !startupPending, promptState == "running", promptKind == "user" else { return base }
+        if needsApproval, !PCodeActivityState.isAttention(base), !base.lowercased().contains("error") {
+            return "Waiting for approval"
+        }
+        guard activeAgents > 0 else { return base }
+        let waitingOnAgents = base.hasPrefix("Waiting for ")
+            && (base.hasSuffix(" sub-agent") || base.hasSuffix(" sub-agents"))
+        guard waitingOnAgents || ["Waiting for model", "Thinking", "Working", "Delegating"].contains(base)
+        else { return base }
+        return "Working with \(activeAgents) agent\(activeAgents == 1 ? "" : "s")"
+    }
+
+    func composerStatus(
+        sendMode: String, sendModeOnce: Bool, activeAgents: Int = 0, needsApproval: Bool = false
+    ) -> PCodeComposerStatus {
         let counts = pendingCounts
         return PCodeComposerStatus(
             busy: hasActiveWork,
-            phase: phase,
+            phase: activityPhase(activeAgents: activeAgents, needsApproval: needsApproval),
             sendMode: sendMode,
             sendModeOnce: sendModeOnce,
             starting: startupPending && busy,

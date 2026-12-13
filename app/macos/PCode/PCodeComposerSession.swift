@@ -344,7 +344,13 @@ final class PCodeComposerSession: ObservableObject {
     /// The `@` file picker while it is open.
     @Published var filePicker: PCodePicker?
     /// An inline approval card above the composer (e.g. unsandboxed command request).
-    @Published var pendingApproval: PCodePendingApproval?
+    @Published var pendingApproval: PCodePendingApproval? {
+        didSet { updatePhaseClock() }
+    }
+    /// Feed the count through the same debounce and elapsed clock as socket phases.
+    var activeAgentCount = 0 {
+        didSet { if oldValue != activeAgentCount { updatePhaseClock() } }
+    }
     /// The plan's checklist is pinned beside the composer (`PCodePlanCard.swift`). It shows
     /// wherever the pane has room for the card, so it survives a narrow spell.
     @Published var planCardPinned = false
@@ -1882,7 +1888,9 @@ final class PCodeComposerSession: ObservableObject {
     // MARK: Status strip
 
     private var rawComposerStatus: PCodeComposerStatus {
-        let base = state.composerStatus(sendMode: nextSendMode, sendModeOnce: sendModeOnce != nil)
+        let base = state.composerStatus(
+            sendMode: nextSendMode, sendModeOnce: sendModeOnce != nil,
+            activeAgents: activeAgentCount, needsApproval: pendingApproval != nil)
         guard connection != .attached else { return base }
         // Starting or reconnecting shows nothing until a message waits on it: then it is
         // that message's "Starting" phase, and only later ones count as queued.

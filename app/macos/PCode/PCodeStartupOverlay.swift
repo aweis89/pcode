@@ -981,43 +981,56 @@ struct PCodeStripActivityIndicator: View {
 
     private var helpText: String {
         if style.morphs {
-            return "\(style.label) (\(activityState.label)) — click to switch spinner style"
+            let label = PCodeActivityState.needsInput(phase) ? "Needs input"
+                : PCodeActivityState.isParallel(phase) ? "Parallel work" : activityState.label
+            return "\(style.label) (\(label)) — click to switch spinner style"
         }
         return "\(style.label) — click to switch spinner style"
     }
 
+    @ViewBuilder private var spinner: some View {
+        if let draw = style.canvasDraw {
+            PCodeCanvasMorphSpinner(
+                draw: draw,
+                phase: phase,
+                primary: primary,
+                secondary: secondary,
+                isLight: isLight,
+                phaseStabilized: phaseStabilized
+            )
+            // Each style keeps its own engine and integrated phases.
+            .id(style)
+            .frame(width: 28, height: 22)
+        } else if style == .adaptive {
+            PCodeMorphSpinner(
+                phase: phase,
+                primary: primary,
+                secondary: secondary,
+                isLight: isLight,
+                phaseStabilized: phaseStabilized
+            )
+            .frame(width: 28, height: 22)
+        } else {
+            PCodeMinimalArcSpinner(primary: primary, secondary: secondary)
+                .frame(width: 12, height: 12)
+        }
+    }
+
     var body: some View {
         HStack(spacing: style.morphs ? 5 : 6) {
-            if let draw = style.canvasDraw {
-                PCodeCanvasMorphSpinner(
-                    draw: draw,
-                    phase: phase,
-                    primary: primary,
-                    secondary: secondary,
-                    isLight: isLight,
-                    phaseStabilized: phaseStabilized
-                )
-                // Each style keeps its own engine and integrated phases.
-                .id(style)
-                .frame(width: 28, height: 22)
-            } else if style == .adaptive {
-                PCodeMorphSpinner(
-                    phase: phase,
-                    primary: primary,
-                    secondary: secondary,
-                    isLight: isLight,
-                    phaseStabilized: phaseStabilized
-                )
-                .frame(width: 28, height: 22)
-            } else {
-                PCodeMinimalArcSpinner(primary: primary, secondary: secondary)
-                    .frame(width: 12, height: 12)
+            spinner.overlay(alignment: .bottomTrailing) {
+                if style.morphs && PCodeActivityState.isParallel(phase) {
+                    HStack(spacing: 1) {
+                        Circle().fill(primary).frame(width: 3, height: 3)
+                        Circle().fill(secondary).frame(width: 3, height: 3)
+                    }
+                    .accessibilityHidden(true)
+                }
             }
-
             PCodePhaseText(
                 text: phase.isEmpty ? "Working" : phase,
                 primary: primary,
-                shimmer: !style.morphs || activityState == .waiting,
+                shimmer: !isAttention && (!style.morphs || activityState == .waiting),
                 isLight: isLight,
                 attention: style.morphs && isAttention
             )

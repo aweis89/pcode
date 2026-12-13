@@ -72,6 +72,18 @@ enum PCodeActivityState: Int, CaseIterable, Equatable {
         return .thinking
     }
 
+    /// Parallel work shares the executing motion, with a pair of satellites in the strip.
+    static func isParallel(_ phase: String) -> Bool {
+        phase.hasPrefix("Working with ") && (phase.hasSuffix(" agent") || phase.hasSuffix(" agents"))
+            || phase.hasPrefix("Running ") && phase.hasSuffix(" tools")
+    }
+
+    static func needsInput(_ phase: String) -> Bool {
+        let lower = phase.lowercased()
+        return lower.hasPrefix("waiting for trust") || lower.hasPrefix("waiting for approval")
+            || lower.hasPrefix("waiting for input") || lower.hasPrefix("waiting for user")
+    }
+
     /// Whether the phase signals a stall, retry, or user-attention condition
     /// that benefits from a warm amber accent shift.
     static func isAttention(_ rawPhase: String) -> Bool {
@@ -79,7 +91,7 @@ enum PCodeActivityState: Int, CaseIterable, Equatable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         return phase.hasPrefix("retrying")
-            || phase.hasPrefix("waiting for trust")
+            || needsInput(phase)
             || phase.hasPrefix("session host failed")
             || phase.contains("failed")
     }
