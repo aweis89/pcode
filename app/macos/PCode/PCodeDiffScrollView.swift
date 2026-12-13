@@ -1117,12 +1117,34 @@ final class PCodeDiffFileHeaderRowView: NSView, PCodeDiffReusableRowView {
         return min(x, max(47, rightCursor - 12))
     }
 
+    private var pressedFileID: String?
+
+    override func pressureChange(with event: NSEvent) {
+        if event.stage == 2 && pressedFileID != nil { quickLook(with: event) }
+        else { super.pressureChange(with: event) }
+    }
+
+    override func quickLook(with event: NSEvent) {
+        guard let diff, let path = diff.absolutePath ?? (diff.path.hasPrefix("/") ? diff.path : nil),
+              PCodeWorkspacePreview.quickLook(URL(fileURLWithPath: path), from: self)
+        else { return super.quickLook(with: event) }
+        pressedFileID = nil
+    }
+
     override func mouseDown(with event: NSEvent) {
+        pressedFileID = nil
         guard let diff else { return }
         let pt = convert(event.locationInWindow, from: nil)
         // Ignore clicks on the trailing action buttons.
         let actionMinX = editButton.isHidden ? openButton.frame.minX : editButton.frame.minX
         if pt.x >= actionMinX - 4 { return }
+        pressedFileID = diff.id
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressedFileID = nil }
+        guard let diff, pressedFileID == diff.id,
+              bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onToggleCollapse?(diff.id, diff.path)
     }
 
@@ -2589,6 +2611,16 @@ final class PCodeDiffDocumentView: NSView, PCodeVirtualizedDocumentView {
         }
     }
 
+    func showMagnifiedDiff(headerIndex: Int) {
+        guard snapshot.rows.indices.contains(headerIndex),
+              case .fileHeader(let diff, _, _, _, _) = snapshot.rows[headerIndex],
+              !diff.rawPatch.isEmpty else { return }
+        let palette = PCodeTranscriptTheme.make(background: theme.background, foreground: theme.foreground)
+        let patch = PCodeDiffCardView.attributedPatch(
+            diff.rawPatch, maxLines: .max, typography: PCodeTypography.shared.snapshot, theme: palette)
+        PCodeWorkspacePreview.show(patch, background: theme.background, from: self)
+    }
+
     func configureStickyHeader(_ headerView: PCodeDiffFileHeaderRowView, rowIndex: Int) {
         guard rowIndex < snapshot.rows.count,
               case .fileHeader(let diff, let isCollapsed, let isFocused, let hasUnseen, let isCopied) = snapshot.rows[rowIndex]
@@ -2739,6 +2771,20 @@ final class PCodeDiffScrollView: PCodeVirtualizedScrollView {
             lastStickyRowIndex = state.rowIndex
             diffDocumentView.configureStickyHeader(stickyHeaderView, rowIndex: state.rowIndex)
         }
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        // The pinned header is a sibling of the clip view, not a document row.
+        let point = convert(event.locationInWindow, from: nil)
+        if !stickyHeaderView.isHidden, stickyHeaderView.frame.contains(point), let lastStickyRowIndex {
+            diffDocumentView.showMagnifiedDiff(headerIndex: lastStickyRowIndex)
+            return
+        }
+        let y = diffDocumentView.convert(event.locationInWindow, from: nil).y
+        let snapshot = diffDocumentView.snapshot
+        guard y < snapshot.totalHeight, let state = snapshot.stickyHeaderState(for: y)
+        else { return super.smartMagnify(with: event) }
+        diffDocumentView.showMagnifiedDiff(headerIndex: state.rowIndex)
     }
 
     // MARK: - Axis-Latched Horizontal / Vertical Scroll Routing
