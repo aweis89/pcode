@@ -172,7 +172,9 @@ final class PCodeBrowserRegistry: ObservableObject {
                 self.refresh()
             }.store(in: &subscriptions)
             store.$tabs.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
-            store.$activeTabID.dropFirst().sink { [weak self] id in
+            store.$activeTabID.dropFirst().sink { [weak self, weak store] id in
+                // Published fires before the change: the tab being left was in use until now.
+                if let self, let store { self.metadata[store.activeTabID]?.lastActive = self.now() }
                 self?.markRecent(id)
                 self?.scheduleRefresh()
             }.store(in: &subscriptions)
@@ -336,10 +338,9 @@ final class PCodeBrowserRegistry: ObservableObject {
                                                     spaceID: activeSpaceID, lastActive: time)
                     }
                 }
-                if let rank = activations[tab.id] {
-                    metadata[tab.id]?.recency = rank
-                    metadata[tab.id]?.lastActive = time
-                }
+                // The tab on screen is in use, however long it sits there.
+                if let rank = activations[tab.id] { metadata[tab.id]?.recency = rank }
+                if activations[tab.id] != nil || store.activeTabID == tab.id { metadata[tab.id]?.lastActive = time }
                 metadata[tab.id]?.profileID = tab.historyProfileID
                 if let url = Self.safeURL(tab.currentURLString) { metadata[tab.id]?.lastURL = url }
                 if !tab.pageTitle.isEmpty { metadata[tab.id]?.lastTitle = tab.pageTitle }
@@ -472,6 +473,11 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// Stop observing before stores replace their live pages with teardown blanks.
     func stop() {
         flush()
+        // A later start() restores from the file; stale ids here would duplicate closed pins.
+        metadata.removeAll()
+        dormant.removeAll()
+        activations.removeAll()
+        snapshot.removeAll()
         archiveTimer?.invalidate()
         archiveTimer = nil
         subscriptions.removeAll()

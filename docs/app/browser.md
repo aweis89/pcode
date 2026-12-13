@@ -40,15 +40,15 @@ Spaces keep separate sets of tabs, so work, research and personal browsing don't
 
 A space can pick a **Profile for New Tabs**, so new tabs there sign in as that profile. It can also name a **Project**, which files its new tabs under that project. Neither is required. Spaces don't change your coding projects or sessions.
 
-Favourites are the icon grid at the top of the sidebar, shared by every space. Choose **Add to Favourites** from a tab's menu, or drop a tab or link onto the grid. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
+Favourites are the icon grid at the top of the sidebar, shared by every space. Choose **Add to Favourites** from a tab's menu. Once the grid is showing, you can also drop tabs or links onto it. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
 
 Pinned tabs stay put. Closing a pinned tab only unloads its page. The row stays in **Pinned**, dimmed, and clicking it reopens the saved address. Pinned tabs, open or closed, come back after a restart.
 
 Double-click a tab's title to rename it, or choose **Rename Tab…**. Clear the name to use the page's title again. Custom names are kept across restarts.
 
-Tabs you haven't used for a while close into the Archive on their own. Click the archive box at the bottom of the sidebar to search the space's archived tabs and reopen one where it was. You can also archive tabs by hand from their menu. Pinned tabs, favourites, and the tab on screen are never archived. Neither are tabs a session owns, tabs an agent is using, or tabs waiting for you to finish a sign-in or approval. Set the delay, or turn it off, under **Settings > Browser > Archive Tabs**.
+Tabs you haven't used for a while close into the Archive on their own. Click the archive box at the bottom of the sidebar to search the space's archived tabs and reopen one where it was. You can also archive tabs by hand from their menu. Pinned tabs, favourites, and the tab on screen are never archived. Neither are tabs a session owns, tabs an agent is using, or tabs waiting for you to finish a sign-in or approval. Idle time counts across restarts, so after a long break tabs may be archived when Browser opens. Set the delay, or turn it off, under **Settings > Browser > Archive Tabs**.
 
-Drag a link out of a page onto a sidebar folder to open it there as a background tab. Dropping it on **Tabs** or **Pinned** works the same way.
+In the **Tabs** view, drag a link out of a page onto a sidebar folder to open it there as a background tab. Dropping it on **Tabs** or **Pinned** works the same way.
 
 ## Projects, profiles, and sessions
 

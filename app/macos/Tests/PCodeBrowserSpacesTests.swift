@@ -262,6 +262,51 @@ struct PCodeBrowserSpacesTests {
         #expect(!registry.entries.contains { $0.url.hasSuffix("/archived") })
     }
 
+    @Test func reopeningTheBrowserDoesNotDuplicateClosedPins() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        let open = tab(global, "https://example.org/open")
+        let closed = tab(global, "https://example.org/closed")
+        await settle()
+        registry.setPinned([open.id, closed.id], true)
+        global.closeTab(closed.id)
+        await settle()
+        registry.stop()
+        // The window closes and reopens with the same registry.
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+        await settle()
+        #expect(registry.dormant.map(\.url) == [PCodeBrowserRegistry.safeURL("https://example.org/closed")])
+    }
+
+    @Test func leavingATabStartsItsIdleTime() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let other = tab(global, "https://example.org/other")
+        let reading = tab(global, "https://example.org/reading")
+        await settle()
+        // Read for 13 hours, then switch away: that tab isn't idle yet.
+        let start = Date()
+        registry.now = { start.addingTimeInterval(13 * 3600) }
+        registry.setLastActive(reading.id, start)
+        registry.setLastActive(other.id, start)
+        global.selectTab(other.id)
+        await settle()
+        #expect(registry.archiveInactiveTabs() == 0)
+        #expect(registry.entries.contains { $0.id == reading.id })
+    }
+
     @Test func tabFilesFromBeforeSpacesLoadIntoTheFirstSpace() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
         defer { try? FileManager.default.removeItem(at: file) }

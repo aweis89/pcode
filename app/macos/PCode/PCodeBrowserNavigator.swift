@@ -269,7 +269,8 @@ struct PCodeBrowserNavigator: View {
         .onExitCommand { selection.clear() }
         .onChange(of: registry.entries.map(\.id)) { _, ids in selection.prune(keeping: Set(ids)) }
         // Opening a tab from another space (search, the switcher) brings its space along.
-        .onChange(of: [selected?.id, selected?.spaceID]) { _, _ in
+        // Only a newly opened tab: moving the current tab to another space leaves you here.
+        .onChange(of: selected?.id) { _, _ in
             guard let selected, selected.sessionID == nil, selected.favoriteID == nil,
                   let owner = selected.spaceID, owner != registry.activeSpaceID else { return }
             registry.selectSpace(owner)
