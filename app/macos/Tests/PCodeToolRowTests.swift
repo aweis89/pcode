@@ -638,4 +638,169 @@ extension PCodeTranscriptTests {
             #expect(fg != theme.linkColor)
         }
     }
+
+    private static func workerIdentity(
+        model: String,
+        lead: String = "antigravity:gemini-4-neon",
+        reason: String = "auto"
+    ) -> PCodeWorkerIdentity {
+        PCodeWorkerIdentity(model: model, lead: lead, reason: reason)
+    }
+
+    @Test func delegateModelBadgeResolvesProvidersSymbolsAndTints() {
+        typealias Kind = PCodeDelegateModelBadgeView.ProviderKind
+        #expect(Kind.resolve(provider: "claude", model: "claude:claude-opus-4-6") == .claude)
+        #expect(Kind.resolve(provider: "anthropic@work", model: "anthropic:claude-sonnet-4-6") == .claude)
+        #expect(Kind.resolve(provider: "antigravity", model: "antigravity:gemini-4-neon") == .google)
+        #expect(Kind.resolve(provider: "google-cloud", model: "google-cloud:gemini-2.5-pro") == .google)
+        #expect(Kind.resolve(provider: "openai-codex", model: "openai-codex:gpt-5.4") == .openai)
+        #expect(Kind.resolve(provider: "openai", model: "openai:o3") == .openai)
+        #expect(Kind.resolve(provider: "bedrock", model: "bedrock:anthropic.claude-opus-4-6") == .claude)
+        #expect(Kind.resolve(provider: "openrouter", model: "openrouter:google/gemini-2.5-pro") == .google)
+        #expect(Kind.resolve(provider: "", model: "gpt-5.4") == .openai)
+        #expect(Kind.resolve(provider: "ollama", model: "ollama:llama3.3") == .other)
+
+        let dark = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let light = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        for kind in [Kind.claude, .google, .openai, .other] {
+            #expect(NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil) != nil)
+            #expect(kind.tint(dark) != kind.tint(light))
+        }
+        #expect(Kind.claude.tint(dark) != Kind.google.tint(dark))
+        #expect(Kind.google.tint(dark) != Kind.openai.tint(dark))
+        #expect(Kind.claude.tint(dark) != Kind.openai.tint(dark))
+    }
+
+    @Test @MainActor func delegateModelBadgeShowsCollapsedExpandedRetainedAfterCompletionAndTooltip() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let identity = Self.workerIdentity(model: "claude:claude-opus-4-6")
+        let card = PCodeToolCardView()
+
+        // Running, collapsed, not yet expandable (headerTapButton hidden): badge still renders and hit-tests for tooltip.
+        let running = PCodePeekToolCall(
+            id: 1, name: "delegate_task", detail: "worker · Audit settings", failed: false,
+            elapsedSeconds: nil, command: "", isRunning: true, startedAt: Date(timeIntervalSinceNow: -4),
+            workerIdentity: identity)
+        let runningAttr = PCodeToolCardView.attributedText(for: running, isExpanded: false, typography: snap, theme: theme)
+        let runningH = card.configure(
+            call: running, isExpanded: false, attributedText: runningAttr, width: 480,
+            theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
+        #expect(runningH == PCodeToolRowHeader.height)
+        #expect(!card.modelBadgeView.isHidden)
+        #expect(card.modelBadgeView.providerKind == .claude)
+        #expect(card.modelBadgeView.symbolName == "asterisk")
+        #expect(card.modelBadgeView.iconView.image != nil)
+        #expect(card.modelBadgeView.iconView.contentTintColor != nil)
+        #expect(card.modelBadgeView.labelText == PCodeDelegateModelBadgeView.displayLabel(for: identity))
+        #expect(card.modelBadgeView.labelView.stringValue == card.modelBadgeView.labelText)
+        #expect(card.modelBadgeView.toolTip == PCodeDelegateModelBadgeView.resolvedHelp(for: identity))
+        #expect(card.modelBadgeView.frame.height == PCodeDelegateModelBadgeView.height)
+        #expect(card.hugRect.contains(card.modelBadgeView.frame))
+        #expect(card.modelBadgeView.frame.minX > card.textView.frame.maxX)
+        #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
+        card.frame = CGRect(x: 0, y: 0, width: 480, height: runningH)
+        let badgeCenter = CGPoint(x: card.modelBadgeView.frame.midX, y: card.modelBadgeView.frame.midY)
+        #expect(card.hitTest(badgeCenter) === card.modelBadgeView)
+
+        // Completed, collapsed: badge is retained with identical row height and tooltip.
+        let settled = PCodePeekToolCall(
+            id: 1, name: "delegate_task", detail: "worker · Audit settings → Completed", failed: false,
+            elapsedSeconds: 4.2, command: "", output: "All clean.", isRunning: false,
+            nestedSummary: .init(totalCount: 3, failedCount: 0, runningCount: 0, activeTicker: nil),
+            workerIdentity: identity)
+        let settledAttr = PCodeToolCardView.attributedText(for: settled, isExpanded: false, typography: snap, theme: theme)
+        let settledH = card.configure(
+            call: settled, isExpanded: false, attributedText: settledAttr, width: 480,
+            theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
+        #expect(settledH == runningH)
+        #expect(!card.modelBadgeView.isHidden)
+        #expect(card.modelBadgeView.labelText == PCodeDelegateModelBadgeView.displayLabel(for: identity))
+        #expect(card.modelBadgeView.toolTip == PCodeDelegateModelBadgeView.resolvedHelp(for: identity))
+        #expect(card.hitTest(CGPoint(x: card.modelBadgeView.frame.midX, y: card.modelBadgeView.frame.midY)) === card.modelBadgeView)
+
+        // Expanded, settled: badge stays on header line without adding height.
+        let expandedAttr = PCodeToolCardView.attributedText(for: settled, isExpanded: true, typography: snap, theme: theme)
+        let expandedH = card.configure(
+            call: settled, isExpanded: true, attributedText: expandedAttr, width: 480,
+            theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
+        #expect(!card.modelBadgeView.isHidden)
+        #expect(card.modelBadgeView.frame.maxY <= PCodeToolRowHeader.height)
+        #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
+        #expect(card.hugRect.contains(card.modelBadgeView.frame))
+        #expect(card.modelBadgeView.toolTip == PCodeDelegateModelBadgeView.resolvedHelp(for: identity))
+
+        let plainSettled = PCodePeekToolCall(
+            id: 2, name: "delegate_task", detail: "worker · Audit settings → Completed", failed: false,
+            elapsedSeconds: 4.2, command: "", output: "All clean.", isRunning: false,
+            nestedSummary: .init(totalCount: 3, failedCount: 0, runningCount: 0, activeTicker: nil))
+        let plainCard = PCodeToolCardView()
+        let plainExpandedAttr = PCodeToolCardView.attributedText(for: plainSettled, isExpanded: true, typography: snap, theme: theme)
+        let plainExpandedH = plainCard.configure(
+            call: plainSettled, isExpanded: true, attributedText: plainExpandedAttr, width: 480,
+            theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
+        #expect(plainCard.modelBadgeView.isHidden)
+        #expect(abs(expandedH - plainExpandedH) < 0.5)
+
+        // Reuse clears the badge, and non-delegate tools never show one.
+        card.resetForTranscriptReuse()
+        #expect(card.modelBadgeView.isHidden)
+        #expect(card.modelBadgeView.toolTip == nil)
+        #expect(card.modelBadgeView.providerKind == nil)
+
+        let shell = PCodePeekToolCall(
+            id: 3, name: "shell", detail: "echo hi", failed: false, elapsedSeconds: 0.2,
+            command: "echo hi", workerIdentity: identity)
+        let shellAttr = PCodeToolCardView.attributedText(for: shell, isExpanded: false, typography: snap, theme: theme)
+        _ = card.configure(
+            call: shell, isExpanded: false, attributedText: shellAttr, width: 480,
+            theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
+        #expect(card.modelBadgeView.isHidden)
+    }
+
+    @Test @MainActor func delegateModelBadgeKeepsTickerClockAndHoverSteadyWithoutOverflow() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let identity = Self.workerIdentity(model: "antigravity:gemini-4-neon", lead: "claude:claude-opus-4-6")
+        let card = PCodeToolCardView()
+
+        func render(_ ticker: String, width: CGFloat = 340) -> CGFloat {
+            let call = PCodePeekToolCall(
+                id: 10, name: "delegate_task", detail: "worker · Audit", failed: false,
+                elapsedSeconds: nil, command: "", isRunning: true, startedAt: Date(timeIntervalSinceNow: -3),
+                nestedSummary: .init(totalCount: 1, failedCount: 0, runningCount: 1, activeTicker: ticker),
+                workerIdentity: identity)
+            let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
+            return card.configure(
+                call: call, isExpanded: false, attributedText: text, width: width,
+                theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
+        }
+
+        let height = render("Reading a")
+        let badgeFrame = card.modelBadgeView.frame
+        let clockEdge = card.elapsedLabel.frame.maxX
+        #expect(height == PCodeToolRowHeader.height)
+        #expect(!card.modelBadgeView.isHidden)
+        #expect(card.modelBadgeView.providerKind == .google)
+        #expect(badgeFrame.maxX < card.elapsedLabel.frame.minX)
+
+        let nextHeight = render(String(repeating: "Reading long_file_name.swift ", count: 10))
+        #expect(nextHeight == height)
+        #expect(card.modelBadgeView.frame == badgeFrame)
+        #expect(card.elapsedLabel.frame.maxX == clockEdge)
+
+        card.setHovered(true)
+        #expect(card.modelBadgeView.frame == badgeFrame)
+        #expect(card.elapsedLabel.frame.maxX == clockEdge)
+        #expect(card.inspectButton.frame.minX > clockEdge)
+        #expect(card.inspectButton.frame.maxX <= 340)
+
+        // Narrow row clamps without overflowing or changing row height.
+        let narrowHeight = render("Reading a", width: 210)
+        #expect(narrowHeight == PCodeToolRowHeader.height)
+        #expect(card.elapsedLabel.frame.maxX <= 210)
+        if !card.modelBadgeView.isHidden {
+            #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
+        }
+    }
 }

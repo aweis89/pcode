@@ -25,7 +25,9 @@ enum PCodeToolRowHeader {
     static let allCorners: CACornerMask = [
         .layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner,
     ]
-    /// Gap between the text and the inline duration.
+    /// Gap between the header text and an inline trailing badge (e.g. a delegate's model badge).
+    static let badgeGap: CGFloat = 8
+    /// Gap between the text (or trailing badge) and the inline duration.
     static let durationGap: CGFloat = 8
     static let durationHeight: CGFloat = 15
     /// Hover-only controls (copy, open in inspector) right after the highlight.
@@ -103,14 +105,22 @@ enum PCodeToolRowHeader {
     }
 
     /// The most room a row's header text gets: whatever is left of `rowWidth` once the
-    /// duration, the highlight's padding and the controls fit after it. Text truncates only
-    /// at this edge.
-    static func maxTextWidth(rowWidth: CGFloat, durationWidth: CGFloat?, controlsWidth: CGFloat) -> CGFloat {
+    /// optional inline badge, the duration, the highlight's padding and the controls fit
+    /// after it. Text truncates only at this edge.
+    static func maxTextWidth(
+        rowWidth: CGFloat,
+        badgeWidth: CGFloat? = nil,
+        durationWidth: CGFloat?,
+        controlsWidth: CGFloat
+    ) -> CGFloat {
+        let badge = badgeWidth.map { $0 + badgeGap } ?? 0
         let duration = durationWidth.map { $0 + durationGap } ?? 0
-        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - duration)
+        return max(1, rowWidth - textX - trailingInset - controlsWidth - hugTrailingPad - badge - duration)
     }
 
     struct Layout: Equatable {
+        /// The inline badge's frame, when the row shows one (ahead of any duration).
+        var badgeFrame: CGRect? = nil
         /// The inline duration's frame, when the row shows one.
         var durationFrame: CGRect?
         /// The hover highlight and click target: chevron through duration, and through
@@ -160,6 +170,7 @@ enum PCodeToolRowHeader {
     /// block's bottom `blockMaxY`, so the highlight covers all of it.
     @MainActor static func layout(
         usedTextWidth: CGFloat,
+        badgeSize: CGSize? = nil,
         durationWidth: CGFloat?,
         baseline: CGFloat? = nil,
         headerHeight: CGFloat,
@@ -167,6 +178,17 @@ enum PCodeToolRowHeader {
         blockMaxY: CGFloat? = nil
     ) -> Layout {
         var contentMaxX = textX + max(0, ceil(usedTextWidth))
+        var badgeFrame: CGRect?
+        if let badgeSize, badgeSize.width > 0, badgeSize.height > 0 {
+            let y = floor((headerHeight - badgeSize.height) * 0.5)
+            let frame = CGRect(
+                x: contentMaxX + badgeGap,
+                y: y,
+                width: badgeSize.width,
+                height: badgeSize.height)
+            badgeFrame = frame
+            contentMaxX = frame.maxX
+        }
         var durationFrame: CGRect?
         if let durationWidth {
             let y = baseline.map { round($0 - durationBaselineOffset) }
@@ -189,6 +211,7 @@ enum PCodeToolRowHeader {
             width: contentMaxX + hugTrailingPad - hugMinX,
             height: max(1, bottom - 1))
         return Layout(
+            badgeFrame: badgeFrame,
             durationFrame: durationFrame,
             hugRect: hug,
             controlsX: hug.maxX + controlGap,
@@ -367,5 +390,318 @@ final class PCodeRowDisclosureGlyph: NSView {
         CATransaction.setDisableActions(true)
         chevLayer.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
         CATransaction.commit()
+    }
+}
+
+/// Compact, restrained provider + model badge shown inline on a delegated sub-agent's header
+/// line (collapsed and expanded, while running and after completion).
+///
+/// Subclassing `NSButton` keeps the badge in `PCodeTranscriptDocumentView.hitTest(_:)`'s
+/// pass-through list so AppKit delivers its `toolTip` even when the row is not yet expandable,
+/// while mouse presses and drags forward seamlessly to the row's disclosure header or document.
+final class PCodeDelegateModelBadgeView: NSButton {
+    enum ProviderKind: Equatable, Sendable {
+        case claude
+        case google
+        case openai
+        case other
+
+        static func resolve(provider: String, model: String) -> ProviderKind {
+            let trimmedProvider = provider
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let baseProvider = trimmedProvider.split(separator: "@", maxSplits: 1).first.map(String.init) ?? trimmedProvider
+            switch baseProvider {
+            case "claude", "anthropic":
+                return .claude
+            case "antigravity", "google", "google-cloud", "google-gla", "google-vertex", "gemini":
+                return .google
+            case "openai", "openai-codex", "openai-chat", "openai-responses", "azure", "codex":
+                return .openai
+            default:
+                break
+            }
+            let rawModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let modelTail: String
+            if let colon = rawModel.firstIndex(of: ":") {
+                let prefix = String(rawModel[..<colon]).split(separator: "@", maxSplits: 1).first.map(String.init) ?? ""
+                switch prefix {
+                case "claude", "anthropic": return .claude
+                case "antigravity", "google", "google-cloud", "google-gla", "google-vertex", "gemini": return .google
+                case "openai", "openai-codex", "openai-chat", "openai-responses", "azure", "codex": return .openai
+                default: break
+                }
+                modelTail = String(rawModel[rawModel.index(after: colon)...])
+            } else {
+                modelTail = rawModel
+            }
+            let leaf = modelTail.split(separator: "/").last.map(String.init) ?? modelTail
+            if leaf.contains("claude") { return .claude }
+            if leaf.contains("gemini") { return .google }
+            if leaf.hasPrefix("gpt") || leaf.hasPrefix("codex")
+                || leaf.hasPrefix("o1") || leaf.hasPrefix("o3") || leaf.hasPrefix("o4")
+            {
+                return .openai
+            }
+            return .other
+        }
+
+        var symbolName: String {
+            switch self {
+            case .claude: return "asterisk"
+            case .google: return "sparkle"
+            case .openai: return "hexagon"
+            case .other: return "cpu"
+            }
+        }
+
+        var accessibilityProviderName: String {
+            switch self {
+            case .claude: return "Claude"
+            case .google: return "Gemini"
+            case .openai: return "OpenAI"
+            case .other: return "Model"
+            }
+        }
+
+        func tint(_ theme: PCodeTranscriptTheme) -> NSColor {
+            switch self {
+            case .claude:
+                return theme.isDark
+                    ? NSColor(srgbRed: 0.88, green: 0.62, blue: 0.45, alpha: 1)
+                    : NSColor(srgbRed: 0.68, green: 0.37, blue: 0.19, alpha: 1)
+            case .google:
+                return theme.isDark
+                    ? NSColor(srgbRed: 0.56, green: 0.74, blue: 0.98, alpha: 1)
+                    : NSColor(srgbRed: 0.21, green: 0.44, blue: 0.78, alpha: 1)
+            case .openai:
+                return theme.isDark
+                    ? NSColor(srgbRed: 0.48, green: 0.80, blue: 0.68, alpha: 1)
+                    : NSColor(srgbRed: 0.14, green: 0.52, blue: 0.40, alpha: 1)
+            case .other:
+                return PCodeToolRowHeader.delegateAccent(theme)
+            }
+        }
+    }
+
+    static let height: CGFloat = 16
+    static let leadingPad: CGFloat = 5
+    static let trailingPad: CGFloat = 5.5
+    static let iconSize: CGFloat = 11
+    static let iconGap: CGFloat = 3.5
+    static let labelHeight: CGFloat = 13
+    static let cornerRadius: CGFloat = 4.5
+    static let minimumWidth: CGFloat = 36
+    static let maxWidth: CGFloat = 160
+
+    static var labelFont: NSFont {
+        NSFont.systemFont(ofSize: 10.5, weight: .medium)
+    }
+
+    private static let iconSymbolConfig = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .semibold)
+
+    let iconView = NSImageView()
+    let labelView = NSTextField(labelWithString: "")
+    weak var forwardingHeaderButton: PCodeDisclosureHeaderButton?
+
+    private weak var activeMouseTarget: NSView?
+    private var lastTheme: PCodeTranscriptTheme?
+    private var lastRunning = false
+    private(set) var providerKind: ProviderKind?
+    private(set) var labelText: String = ""
+    private(set) var helpText: String?
+
+    var symbolName: String? { providerKind?.symbolName }
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        title = ""
+        focusRingType = .none
+        refusesFirstResponder = true
+        if let buttonCell = cell as? NSButtonCell {
+            buttonCell.highlightsBy = []
+            buttonCell.showsStateBy = []
+        }
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.cornerRadius = Self.cornerRadius
+        layer?.borderWidth = 0.5
+
+        iconView.imageScaling = .scaleNone
+        addSubview(iconView)
+
+        labelView.isEditable = false
+        labelView.isSelectable = false
+        labelView.drawsBackground = false
+        labelView.isBezeled = false
+        labelView.font = Self.labelFont
+        labelView.lineBreakMode = .byTruncatingTail
+        labelView.maximumNumberOfLines = 1
+        labelView.usesSingleLineMode = true
+        labelView.cell?.truncatesLastVisibleLine = true
+        addSubview(labelView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    static func displayLabel(for identity: PCodeWorkerIdentity) -> String? {
+        let short = identity.shortName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !short.isEmpty { return short }
+        let rawModel = identity.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawModel.isEmpty else { return nil }
+        if let colon = rawModel.firstIndex(of: ":") {
+            let tail = rawModel[rawModel.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { return tail }
+        }
+        return rawModel
+    }
+
+    static func resolvedHelp(for identity: PCodeWorkerIdentity) -> String? {
+        let trimmed = identity.help.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let model = identity.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.isEmpty ? nil : model
+    }
+
+    static func intrinsicWidth(for label: String) -> CGFloat {
+        let textWidth = ceil((label as NSString).size(withAttributes: [.font: labelFont]).width)
+        let raw = leadingPad + iconSize + iconGap + textWidth + trailingPad + 1
+        return min(maxWidth, max(minimumWidth, raw))
+    }
+
+    func configure(identity: PCodeWorkerIdentity, running: Bool, theme: PCodeTranscriptTheme) {
+        guard let label = Self.displayLabel(for: identity) else {
+            reset()
+            return
+        }
+        let kind = ProviderKind.resolve(provider: identity.provider, model: identity.model)
+        let help = Self.resolvedHelp(for: identity)
+
+        providerKind = kind
+        labelText = label
+        helpText = help
+        lastTheme = theme
+        lastRunning = running
+
+        iconView.image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: kind.accessibilityProviderName)?
+            .withSymbolConfiguration(Self.iconSymbolConfig)
+        labelView.stringValue = label
+        toolTip = help
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(label)
+        setAccessibilityHelp(help)
+
+        layoutContent()
+        applyAppearance()
+    }
+
+    func applyAppearance() {
+        guard let theme = lastTheme, let kind = providerKind else { return }
+        let tint = kind.tint(theme)
+        let iconAlpha: CGFloat = lastRunning ? 0.92 : 0.74
+        let labelColor: NSColor = lastRunning
+            ? theme.foreground.withAlphaComponent(theme.isDark ? 0.86 : 0.84)
+            : theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.74 : 0.78)
+        let fillAlpha: CGFloat = lastRunning
+            ? (theme.isDark ? 0.14 : 0.10)
+            : (theme.isDark ? 0.09 : 0.065)
+        let borderAlpha: CGFloat = lastRunning
+            ? (theme.isDark ? 0.28 : 0.22)
+            : (theme.isDark ? 0.18 : 0.14)
+
+        iconView.contentTintColor = tint.withAlphaComponent(iconAlpha)
+        labelView.textColor = labelColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer?.backgroundColor = tint.withAlphaComponent(fillAlpha).cgColor
+            layer?.borderColor = tint.withAlphaComponent(borderAlpha).cgColor
+            layer?.borderWidth = 0.5
+            layer?.cornerRadius = Self.cornerRadius
+            CATransaction.commit()
+        }
+    }
+
+    func reset() {
+        isHidden = true
+        activeMouseTarget = nil
+        toolTip = nil
+        providerKind = nil
+        labelText = ""
+        helpText = nil
+        lastTheme = nil
+        lastRunning = false
+        iconView.image = nil
+        labelView.stringValue = ""
+        setAccessibilityLabel(nil)
+        setAccessibilityHelp(nil)
+    }
+
+    override func layout() {
+        super.layout()
+        layoutContent()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearance()
+    }
+
+    private func layoutContent() {
+        let h = bounds.height
+        let iconY = floor((h - Self.iconSize) * 0.5)
+        iconView.frame = CGRect(x: Self.leadingPad, y: iconY, width: Self.iconSize, height: Self.iconSize)
+        let labelX = Self.leadingPad + Self.iconSize + Self.iconGap
+        let labelWidth = max(1, bounds.width - labelX - Self.trailingPad)
+        let labelY = floor((h - Self.labelHeight) * 0.5)
+        labelView.frame = CGRect(x: labelX, y: labelY, width: labelWidth, height: Self.labelHeight)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, frame.contains(point) else { return nil }
+        return self
+    }
+
+    private var transcriptDocumentView: PCodeTranscriptDocumentView? {
+        var ancestor = superview
+        while let current = ancestor {
+            if let doc = current as? PCodeTranscriptDocumentView { return doc }
+            ancestor = current.superview
+        }
+        return nil
+    }
+
+    private func resolveMouseTarget() -> NSView? {
+        if let header = forwardingHeaderButton, !header.isHidden {
+            return header
+        }
+        return transcriptDocumentView
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let target = resolveMouseTarget()
+        activeMouseTarget = transcriptDocumentView != nil ? target : nil
+        target?.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        activeMouseTarget?.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let target = activeMouseTarget
+        activeMouseTarget = nil
+        target?.mouseUp(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        resolveMouseTarget()?.menu(for: event) ?? super.menu(for: event)
     }
 }
