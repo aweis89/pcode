@@ -41,6 +41,19 @@ struct PCodeChromeTests {
         }
     }
 
+    @Test func usagePillDistinguishesWindowFromTimeLeft() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let weekly = PCodeUsageWindow(key: "weekly", label: "7d", usedPercent: 42,
+                                      resetAt: now.timeIntervalSince1970 + 84 * 3600)
+        #expect(weekly.titleBarLabel == "Weekly")
+        #expect(weekly.titleBarTimeLeft(now: now) == "3d 12h left")
+        #expect(weekly.titleBarTimeLeft(now: now.addingTimeInterval(83 * 3600)) == "1h left")
+        #expect(weekly.titleBarTimeLeft(now: now.addingTimeInterval(84 * 3600)) == nil)
+        let session = makeWindow(key: "5h", label: "5h", usedPercent: 20)
+        #expect(session.titleBarLabel == "Session")
+        #expect(session.titleBarTimeLeft(now: now) == nil)
+    }
+
     @Test func compactUsageSkipsExpiredWindow() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let expired = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 100, resetAt: now.timeIntervalSince1970)
