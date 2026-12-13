@@ -17,7 +17,7 @@ struct PCodeBrowserExtensionTests {
             .appendingPathComponent("pcode-fake-vault-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let manifest = """
-        {"manifest_version": 3, "name": "Fake Vault", "version": "1.0",
+        {"manifest_version": 3, "name": "Fake Vault", "version": "1.0", "description": "Test filler.",
          "host_permissions": ["http://localhost/*"],
          "content_scripts": [{"matches": ["http://localhost/*"], "js": ["fill.js"],
                               "run_at": "document_idle", "all_frames": true}]}
@@ -51,7 +51,8 @@ struct PCodeBrowserExtensionTests {
         let tab = store.activeTab
         let controller = try #require(host.controller(for: tab.historyProfileID, dataStore: tab.dataStore))
         let context = try await host.load(Self.makeFakeVault(), into: controller)
-        #expect(context.errors.isEmpty, "\(context.errors)")
+        let loadErrors = context.errors.map(\.localizedDescription) + context.webExtension.errors.map(\.localizedDescription)
+        #expect(loadErrors.isEmpty, "\(loadErrors)")
         #expect(tab.webView.configuration.webExtensionController === controller)
 
         try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
@@ -101,12 +102,17 @@ struct PCodeBrowserExtensionTests {
 
     /// Manual compatibility probe for a real extension build: run with
     /// `TEST_RUNNER_PCODE_EXTENSION_PROBE=/path/to/unpacked make app-test ONLY=PCodeBrowserExtensionTests`.
-    /// Loads a copy (never the original folder), starts its background content, and prints what
-    /// WebKit reports. Does nothing without the variable.
+    /// Loads a copy (never the original folder), starts its background content, and writes what
+    /// WebKit reports to /tmp/pcode-extension-probe.out. Does nothing without the variable.
     @Test func probeRealExtension() async throws {
         guard #available(macOS 15.4, *),
               let source = ProcessInfo.processInfo.environment["PCODE_EXTENSION_PROBE"], !source.isEmpty
         else { return }
+        var lines: [String] = []
+        func log(_ line: String) {
+            lines.append(line)
+            try? lines.joined(separator: "\n").write(toFile: "/tmp/pcode-extension-probe.out", atomically: true, encoding: .utf8)
+        }
         let copy = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-extension-probe-\(UUID().uuidString)")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: copy)
@@ -116,27 +122,45 @@ struct PCodeBrowserExtensionTests {
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
         let tab = store.activeTab
         let controller = try #require(host.controller(for: tab.historyProfileID, dataStore: tab.dataStore))
+        log("loading \(copy.path)")
         let context = try await host.load(copy, into: controller)
         let ext = context.webExtension
-        print("PROBE name=\(ext.displayName ?? "?") version=\(ext.version ?? "?") mv=\(ext.manifestVersion)")
-        print("PROBE extension errors=\(ext.errors.map(\.localizedDescription))")
+        log("name=\(ext.displayName ?? "?") version=\(ext.version ?? "?") mv=\(ext.manifestVersion)")
+        log("extension errors=\(ext.errors.map(\.localizedDescription))")
+        log("loaded; starting background")
         let background: String = await withCheckedContinuation { done in
-            context.loadBackgroundContent { error in done.resume(returning: error.map { "\($0)" } ?? "ok") }
+            let once = ResumeOnce(done)
+            context.loadBackgroundContent { error in once.finish(error.map { "\($0)" } ?? "ok") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { once.finish("no answer after 15s") }
         }
-        print("PROBE background=\(background)")
+        log("background=\(background)")
         try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
         <form><label>Email <input id="user" type="email" autocomplete="username"></label>
         <label>Password <input id="pass" type="password" autocomplete="current-password"></label>
         <button>Sign in</button></form>
         """, base: "https://example.com/login")
         try await Task.sleep(nanoseconds: 3_000_000_000)
-        print("PROBE context errors=\(context.errors.map(\.localizedDescription))")
-        print("PROBE action=\(context.action(for: nil)?.label ?? "none") popup=\(context.action(for: nil)?.presentsPopup ?? false)")
+        log("context errors=\(context.errors.map(\.localizedDescription))")
+        log("action=\(context.action(for: nil)?.label ?? "none") popup=\(context.action(for: nil)?.presentsPopup ?? false)")
         let injected = try await tab.webView.callAsyncJavaScript(
             "return Array.from(document.documentElement.querySelectorAll('*')).filter(e => !/^(HTML|HEAD|BODY|FORM|LABEL|INPUT|BUTTON|META|TITLE)$/.test(e.tagName)).map(e => e.tagName.toLowerCase()).join(',');",
             contentWorld: .page
         ) as? String
-        print("PROBE injected-elements=\(injected ?? "")")
+        log("injected-elements=\(injected ?? "")")
+    }
+
+    /// Resumes a continuation exactly once, whichever of a callback or a timeout comes first.
+    private final class ResumeOnce: @unchecked Sendable {
+        private var continuation: CheckedContinuation<String, Never>?
+        private let lock = NSLock()
+        init(_ continuation: CheckedContinuation<String, Never>) { self.continuation = continuation }
+        func finish(_ value: String) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(returning: value)
+        }
     }
 
     @Test func extensionsStayOffUnlessOptedIn() async throws {
