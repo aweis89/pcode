@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -699,6 +700,8 @@ def spawn_host(
     identity: str | None = None,
     carry: dict | None = None,
     conductor: bool = False,
+    conductor_profile: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[str, subprocess.Popen | spare_host.AdoptedProcess, Path]:
     """Start a host from this process, so it inherits this terminal's environment.
 
@@ -763,15 +766,18 @@ def spawn_host(
         argv.append("--sandbox" if sandbox else "--no-sandbox")
     if conductor:
         argv.append("--conductor")
-    inherited = os.environ if profile is None else scrubbed_env(os.environ)
-    env = {
+        if conductor_profile:
+            argv += ["--conductor-profile", conductor_profile]
+    base_env = os.environ if env is None else env
+    inherited = base_env if profile is None else scrubbed_env(base_env)
+    child_env = {
         **{key: value for key, value in inherited.items() if key not in TERMINAL_ONLY_ENV},
         "PCODE_HOST_LOG": str(log),
         "PCODE_HOST_DIR": str(directory),
     }
     if profile is None:
         host_argv = argv[len(spare_host.HOST_COMMAND) :]
-        adopted = spare_host.claim(host_argv, env, workspace, log, directory)
+        adopted = spare_host.claim(host_argv, child_env, workspace, log, directory)
         spare_host.start(directory)
         if adopted is not None:
             return identity, adopted, log
@@ -784,7 +790,7 @@ def spawn_host(
                 stdout=output,
                 stderr=output,
                 cwd=workspace,
-                env=env,
+                env=child_env,
                 # Its own session: closing this terminal's tab does not signal it.
                 start_new_session=True,
             )

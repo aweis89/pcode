@@ -49,11 +49,6 @@ ANTIGRAVITY_WINDOW_LABELS = {"5h": "5h", "weekly": "Weekly"}
 CLAUDE_BREAKDOWN_HEADING = "What's contributing"
 CODEX_WINDOW_LABELS = {5 * 3600: "Session (5h)", 7 * 86400: "Weekly"}
 USAGE_PROVIDERS = ("claude", "openai-codex", "antigravity")
-_PROVIDER_TITLES = {
-    "claude": "Claude Code",
-    "openai-codex": "Codex",
-    "antigravity": "Antigravity",
-}
 
 
 class UsageUnavailable(Exception):
@@ -92,22 +87,6 @@ def usage_report(provider: str | None = None) -> list[str]:
             body = [str(error)]
         lines.append(title)
         lines.extend(f"  {line}" for line in body)
-    if provider is None or provider == "all":
-        total = total_usage_summary()
-        if (usd := total.get("api_equivalent_usd")) and usd > 0:
-            headline = _format_api_equivalent(
-                float(usd), partial=bool(total.get("api_equivalent_partial"))
-            )
-            by_provider = total.get("by_provider") or {}
-            breakdown_parts = [
-                f"{_PROVIDER_TITLES[key]} {_format_api_amount(float(amount))}"
-                for key in USAGE_PROVIDERS
-                if (amount := by_provider.get(key)) and amount > 0
-            ]
-            if len(breakdown_parts) >= 2:
-                headline += f" ({' · '.join(breakdown_parts)})"
-            lines.append("All-time total")
-            lines.append(f"  {headline}")
     return lines
 
 
@@ -563,113 +542,6 @@ def _parse_claude_text_windows(report: str, now: float | None = None) -> list[di
     return windows
 
 
-def _format_api_amount(usd: float, *, partial: bool = False) -> str:
-    suffix = "+" if partial else ""
-    if usd < 0.01:
-        return f"<$0.01{suffix}"
-    return f"~{_format_money(usd, 'USD')}{suffix}"
-
-
-def _format_api_equivalent(usd: float, *, partial: bool = False) -> str:
-    return f"{_format_api_amount(usd, partial=partial)} API value"
-
-
-def attach_api_equivalents(
-    summary: dict,
-    *,
-    now: float | None = None,
-    ledger_path=None,
-    profile_id: str | None = None,
-    backfill: bool = True,
-) -> dict:
-    """Attach `api_equivalent_usd` (from pcode's local ledger) to 5h & weekly windows."""
-    provider = summary.get("provider")
-    if provider not in USAGE_PROVIDERS:
-        return summary
-
-    from pcode.usage_ledger import WINDOW_LENGTHS, ensure_backfilled, query_window_cost
-
-    if backfill:
-        ensure_backfilled(path=ledger_path, require_full=False)
-
-    now_ts = time.time() if now is None else now
-
-    def enrich(windows: list[dict], *, group_name: str | None = None) -> None:
-        for window in windows:
-            if not isinstance(window, dict):
-                continue
-            key = window.get("key")
-            if key not in WINDOW_LENGTHS or "used_amount" in window:
-                continue
-            if "api_equivalent_usd" in window:
-                continue
-            cost = query_window_cost(
-                provider=provider,
-                window_key=key,
-                reset_at=window.get("reset_at"),
-                now=now_ts,
-                profile_id=profile_id,
-                group_name=group_name,
-                path=ledger_path,
-                backfill=False,
-            )
-            if cost is not None and cost.has_cost:
-                # Preserve a positive floor so tiny sub-0.0001 non-zero usage renders
-                # consistently as `<$0.01 API value` in both Python and Swift.
-                window["api_equivalent_usd"] = max(0.0001, round(cost.usd, 4))
-                if cost.partial:
-                    window["api_equivalent_partial"] = True
-
-    groups = summary.get("groups")
-    if provider == "antigravity" and isinstance(groups, list) and groups:
-        for group in groups:
-            if isinstance(group, dict) and isinstance(group.get("windows"), list):
-                enrich(group["windows"], group_name=str(group.get("name") or ""))
-        if isinstance(groups[0], dict) and isinstance(groups[0].get("windows"), list):
-            summary["windows"] = groups[0]["windows"]
-    elif isinstance(summary.get("windows"), list):
-        enrich(summary["windows"])
-
-    return summary
-
-
-def _annotate_claude_lines(lines: list[str], summary: dict) -> list[str]:
-    by_key = {
-        w.get("key"): w
-        for w in summary.get("windows") or ()
-        if isinstance(w, dict) and w.get("api_equivalent_usd") is not None
-    }
-    if not by_key:
-        return lines
-    annotated: list[str] = []
-    seen: set[str] = set()
-    has_weekly_all = any(_CLAUDE_WEEKLY_ALL_RE.match(line) for line in lines)
-    for line in lines:
-        key: str | None = None
-        if "5h" in by_key and "5h" not in seen and _CLAUDE_SESSION_RE.match(line):
-            key = "5h"
-        elif "weekly" in by_key and "weekly" not in seen and _CLAUDE_WEEKLY_ALL_RE.match(line):
-            key = "weekly"
-        elif (
-            not has_weekly_all
-            and "weekly" in by_key
-            and "weekly" not in seen
-            and _CLAUDE_WEEKLY_ANY_RE.match(line)
-        ):
-            key = "weekly"
-        if key is not None:
-            seen.add(key)
-            win = by_key[key]
-            note = _format_api_equivalent(
-                float(win["api_equivalent_usd"]),
-                partial=bool(win.get("api_equivalent_partial")),
-            )
-            annotated.append(f"{line} ({note})")
-        else:
-            annotated.append(line)
-    return annotated
-
-
 def claude_usage() -> list[str]:
     """The plan limits Claude Code's own `/usage` reports, run headless.
 
@@ -677,12 +549,7 @@ def claude_usage() -> list[str]:
     turn, so pcode never reads Claude Code's token.
     """
     report, usage_report = _fetch_claude_report()
-    now_ts = time.time()
-    lines = claude_lines(report, usage_report=usage_report, now=now_ts)
-    summary = attach_api_equivalents(
-        claude_summary(report, now=now_ts, usage_report=usage_report), now=now_ts
-    )
-    return _annotate_claude_lines(lines, summary)
+    return claude_lines(report, usage_report=usage_report)
 
 
 def claude_summary(
@@ -749,9 +616,7 @@ def claude_usage_summary() -> dict:
                     ) from None
             raise
         email = _read_claude_email(auth_proc) if auth_proc is not None else None
-        return attach_api_equivalents(
-            claude_summary(report, email=email, usage_report=usage_report)
-        )
+        return claude_summary(report, email=email, usage_report=usage_report)
     finally:
         _reap_process(auth_proc)
 
@@ -799,10 +664,7 @@ def claude_lines(
 
 
 def codex_usage() -> list[str]:
-    data = _fetch_codex_sync()
-    now_ts = time.time()
-    summary = attach_api_equivalents(codex_summary(data), now=now_ts)
-    return codex_lines(data, now=now_ts, api_equivalents=summary)
+    return codex_lines(_fetch_codex_sync())
 
 
 def _fetch_codex_sync() -> dict:
@@ -866,7 +728,7 @@ def codex_summary(data: dict) -> dict:
 
 
 def codex_usage_summary() -> dict:
-    return attach_api_equivalents(codex_summary(_fetch_codex_sync()))
+    return codex_summary(_fetch_codex_sync())
 
 
 async def _fetch_codex() -> dict:
@@ -900,19 +762,12 @@ async def _fetch_codex() -> dict:
     return response.json()
 
 
-def codex_lines(
-    data: dict, now: float | None = None, *, api_equivalents: dict | None = None
-) -> list[str]:
+def codex_lines(data: dict, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     lines = []
     if data.get("plan_type"):
         lines.append(f"Plan: {data['plan_type']}")
-    by_key = {
-        w.get("key"): w
-        for w in (api_equivalents or {}).get("windows") or ()
-        if isinstance(w, dict) and w.get("api_equivalent_usd") is not None
-    }
-    lines.extend(codex_window_lines(data.get("rate_limit"), "", now, api_by_key=by_key))
+    lines.extend(codex_window_lines(data.get("rate_limit"), "", now))
     for extra in data.get("additional_rate_limits") or ():
         name = extra.get("limit_name") or extra.get("metered_feature") or "Other"
         lines.extend(codex_window_lines(extra.get("rate_limit"), f"{name} ", now))
@@ -929,13 +784,7 @@ def codex_lines(
     return lines or ["No limits reported for this login."]
 
 
-def codex_window_lines(
-    details: dict | None,
-    prefix: str,
-    now: float,
-    *,
-    api_by_key: dict[str, dict] | None = None,
-) -> list[str]:
+def codex_window_lines(details: dict | None, prefix: str, now: float) -> list[str]:
     lines = []
     for key in ("primary_window", "secondary_window"):
         window = (details or {}).get(key)
@@ -943,24 +792,9 @@ def codex_window_lines(
             continue
         seconds = window.get("limit_window_seconds") or 0
         label = CODEX_WINDOW_LABELS.get(seconds) or f"{duration(seconds)} window"
-        line = percent_line(prefix + label, window.get("used_percent"), window.get("reset_at"), now)
-        if api_by_key:
-            win_key = (
-                "5h"
-                if seconds == 5 * 3600
-                else "weekly"
-                if seconds == 7 * 86400
-                else ("5h" if key == "primary_window" else "weekly")
-                if not seconds
-                else None
-            )
-            if win_key and (win := api_by_key.get(win_key)):
-                note = _format_api_equivalent(
-                    float(win["api_equivalent_usd"]),
-                    partial=bool(win.get("api_equivalent_partial")),
-                )
-                line += f" ({note})"
-        lines.append(line)
+        lines.append(
+            percent_line(prefix + label, window.get("used_percent"), window.get("reset_at"), now)
+        )
     return lines
 
 
@@ -1062,10 +896,7 @@ def _fetch_antigravity_data() -> dict:
 
 def antigravity_usage() -> list[str]:
     """The quota limits `agy -p /usage --output-format json` reports."""
-    data = _fetch_antigravity_data()
-    now_ts = time.time()
-    summary = attach_api_equivalents(antigravity_summary(data), now=now_ts)
-    return antigravity_lines(data, now=now_ts, api_equivalents=summary)
+    return antigravity_lines(_fetch_antigravity_data())
 
 
 _WINDOW_ORDER = {"5h": 0, "weekly": 1}
@@ -1126,7 +957,7 @@ def antigravity_summary(data: dict) -> dict:
 
 
 def antigravity_usage_summary() -> dict:
-    return attach_api_equivalents(antigravity_summary(_fetch_antigravity_data()))
+    return antigravity_summary(_fetch_antigravity_data())
 
 
 def _iso_timestamp(value: object) -> float | None:
@@ -1138,9 +969,7 @@ def _iso_timestamp(value: object) -> float | None:
         return None
 
 
-def antigravity_lines(
-    data: dict, now: float | None = None, *, api_equivalents: dict | None = None
-) -> list[str]:
+def antigravity_lines(data: dict, now: float | None = None) -> list[str]:
     """Format the quota groups from `agy -p /usage --output-format json`."""
     now = time.time() if now is None else now
     command = data.get("command")
@@ -1149,14 +978,6 @@ def antigravity_lines(
         if isinstance(command, dict) and isinstance(command.get("data"), dict)
         else None
     )
-    api_by_group: dict[tuple[str, str], dict] = {}
-    for g in (api_equivalents or {}).get("groups") or ():
-        if not isinstance(g, dict):
-            continue
-        g_name = str(g.get("name") or "Models")
-        for w in g.get("windows") or ():
-            if isinstance(w, dict) and w.get("api_equivalent_usd") is not None:
-                api_by_group[(g_name, str(w.get("key") or ""))] = w
     lines: list[str] = []
     if isinstance(groups, list):
         for group in groups:
@@ -1183,14 +1004,7 @@ def antigravity_lines(
                     else None
                 )
                 resets = _iso_timestamp(bucket.get("reset_time"))
-                line = percent_line(f"{group_name} ({window_label})", used, resets, now)
-                if window_str and (win := api_by_group.get((str(group_name), window_str))):
-                    note = _format_api_equivalent(
-                        float(win["api_equivalent_usd"]),
-                        partial=bool(win.get("api_equivalent_partial")),
-                    )
-                    line += f" ({note})"
-                lines.append(line)
+                lines.append(percent_line(f"{group_name} ({window_label})", used, resets, now))
     if lines:
         return lines
     response = data.get("response")
@@ -1218,43 +1032,15 @@ def usage_summary(provider: str) -> dict:
     return fetch()
 
 
-def total_usage_summary(
-    *,
-    ledger_path=None,
-    profile_id: str | None = None,
-    backfill: bool = True,
-) -> dict:
-    """All-time estimated API value across subscription providers for the active profile."""
-    from pcode.usage_ledger import query_total_cost
-
-    total = query_total_cost(profile_id=profile_id, path=ledger_path, backfill=backfill)
-    if total is None or not total.has_cost:
-        return {"api_equivalent_usd": 0.0}
-    payload: dict = {"api_equivalent_usd": max(0.0001, round(total.usd, 4))}
-    if total.partial:
-        payload["api_equivalent_partial"] = True
-    if total.since_ts is not None:
-        payload["since"] = round(total.since_ts, 3)
-    by_provider = {
-        provider: max(0.0001, round(amount, 4))
-        for provider in USAGE_PROVIDERS
-        if (amount := total.by_provider.get(provider, 0.0)) > 0.0
-    }
-    if by_provider:
-        payload["by_provider"] = by_provider
-    return payload
-
-
 def print_usage_json(argv: list[str]) -> int:
-    """Fast-path CLI entry for `pcode --usage-json <provider|total> [--profile <id>]`."""
+    """Fast-path CLI entry for `pcode --usage-json <provider> [--profile <id>]`."""
     from pcode.profiles import ProfileNotFoundError, _parse_profile_flag, apply_profile_env
 
     profile_id, rest = _parse_profile_flag(argv)
     target = rest[0].strip() if len(rest) == 1 else ""
-    allowed = (*USAGE_PROVIDERS, "total")
-    if target not in allowed:
+    if target not in USAGE_PROVIDERS:
         print(
-            f"Usage: pcode {USAGE_JSON_COMMAND} [{'|'.join(allowed)}] [--profile <id>]",
+            f"Usage: pcode {USAGE_JSON_COMMAND} [{'|'.join(USAGE_PROVIDERS)}] [--profile <id>]",
             file=sys.stderr,
         )
         return 2
@@ -1263,9 +1049,6 @@ def print_usage_json(argv: list[str]) -> int:
     except ProfileNotFoundError as error:
         print(str(error), file=sys.stderr)
         return 2
-    if target == "total":
-        print(json.dumps(total_usage_summary(), separators=(",", ":")))
-        return 0
     try:
         payload = usage_summary(target)
     except UsageUnavailable as error:

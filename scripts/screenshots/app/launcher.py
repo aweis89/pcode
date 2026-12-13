@@ -96,7 +96,7 @@ def usage_json(argv: list[str]) -> int:
         return 2
 
     def stamp(value):
-        """`reset_in`/`since_ago` seconds become the absolute times the app reads."""
+        """`reset_in` seconds become the absolute times the app reads."""
         if isinstance(value, list):
             return [stamp(item) for item in value]
         if not isinstance(value, dict):
@@ -104,8 +104,6 @@ def usage_json(argv: list[str]) -> int:
         out = {key: stamp(item) for key, item in value.items()}
         if "reset_in" in out:
             out["reset_at"] = time.time() + out.pop("reset_in")
-        if "since_ago" in out:
-            out["since"] = time.time() - out.pop("since_ago")
         return out
 
     print(json.dumps(stamp(USAGE[target]), separators=(",", ":")))

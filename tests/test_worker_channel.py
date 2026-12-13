@@ -190,9 +190,18 @@ def test_reports_feed_later_briefs_and_a_finished_worker_can_be_continued(tmp_pa
             yield "REPORT ONE"
 
     run(runtime(tmp_path, parent, child))
-    assert "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nREPORT ONE" in seen[1]
-    assert "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nREPORT TWO" in seen[2]
-    assert "---\nworker_id: w2\nworkspace_mode: shared\n---\n\nREPORT THREE" in seen[3]
+    assert (
+        "---\nworker_id: w1\nworkspace_mode: shared\n"
+        "model: function:function::model\n---\n\nREPORT ONE" in seen[1]
+    )
+    assert (
+        "---\nworker_id: w1\nworkspace_mode: shared\n"
+        "model: function:function::model\n---\n\nREPORT TWO" in seen[2]
+    )
+    assert (
+        "---\nworker_id: w2\nworkspace_mode: shared\n"
+        "model: function:function::model\n---\n\nREPORT THREE" in seen[3]
+    )
 
 
 def test_a_background_worker_can_be_stopped(tmp_path):
@@ -575,7 +584,10 @@ def test_a_worker_that_fails_partway_keeps_its_history_and_can_be_resumed(tmp_pa
     events = run(runtime(tmp_path, parent, child))
     failure = next(text for text in seen if "continue_worker='w1'" in text)
     assert "Worker w1 kept its history" in failure
-    assert "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nREPORT RESUMED" in seen[-1]
+    assert (
+        "---\nworker_id: w1\nworkspace_mode: shared\n"
+        "model: function:function::model\n---\n\nREPORT RESUMED" in seen[-1]
+    )
     failed = [e for e in events if isinstance(e, WorkerStatus) and e.status == "failed"]
     # The failed run's one answered request still counts.
     assert failed and failed[-1].tokens and failed[-1].tokens > 0
@@ -797,6 +809,18 @@ def test_labelled_formats_shared_and_isolated_results_as_markdown_with_frontmatt
         "## Summary\n\nAll green.",
     )
     assert report_text(shared_out) == "## Summary\n\nAll green."
+
+    routed_shared = WorkerHandle(
+        id="w1", call_id="c1", workspace_mode="shared", model="antigravity:gemini-4-neon"
+    )
+    assert parse_frontmatter(labelled(routed_shared, "Done")) == (
+        {
+            "worker_id": "w1",
+            "workspace_mode": "shared",
+            "model": "antigravity:gemini-4-neon",
+        },
+        "Done",
+    )
 
     isolated = WorkerHandle(id="w2", call_id="c2", workspace_mode="isolated")
     isolated_out = labelled(

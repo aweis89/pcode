@@ -64,12 +64,12 @@ Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Ant
 
 The title-bar pill keeps providers in a fixed order (**Claude**, **Codex**, **AGY**) so numbers never jump around as you switch sessions, bolding the active session's provider with its window labels (`5h`, `wk`, reset countdown, or dollar spend on spend-capped plans). Colors reflect **spending pace** against the reset window rather than raw percentage alone: neutral while on track (or below 25%), orange at 5+ points ahead of even pace, and red at 15+ points ahead or at the limit (falling back to 75% and 90% if no reset time is available). Between 5-minute syncs, pcode projects usage locally with a `~` prefix and triggers a fresh sync if usage crosses 80% or drifts 10 points.
 
-![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, reset timers, and all-time API value](../assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
-![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, reset timers, and all-time API value](../assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
+![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, and reset timers](../assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
+![Plan Usage panel showing Claude Code, Codex, and Antigravity progress bars, even-pace markers, and reset timers](../assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
 
-*Click the title-bar pill or press ⇧⌘U to open Plan Usage with even-pace ticks, reset countdowns, and estimated API value.*
+*Click the title-bar pill or press ⇧⌘U to open Plan Usage with even-pace ticks and reset countdowns.*
 
-Each window bar in the **Plan Usage** panel carries a vertical tick mark showing where even spending would sit right now: fill to the left means headroom, and fill past it means you are burning ahead of pace. Below each bar sit the reset countdown and the estimated standard API value of your usage in that window, with an **All-time API value** total at the bottom. You can hide individual providers from the title bar per card; switching to a project on a non-default profile automatically switches the panel to that profile's limits and accounts.
+Each window bar in the **Plan Usage** panel carries a vertical tick mark showing where even spending would sit right now: fill to the left means headroom, and fill past it means you are burning ahead of pace. Below each bar sit the pace summary and reset countdown. You can hide individual providers from the title bar per card; switching to a project on a non-default profile automatically switches the panel to that profile's limits and accounts.
 
 ## General, Browser, and Advanced
 

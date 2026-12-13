@@ -253,6 +253,8 @@ class WorkerStatus:
     status: str | None = None
     # "isolated" or "shared", once delegation has decided.
     workspace: str | None = None
+    # Resolved `provider:model` spec once delegation has picked or qualified it.
+    model: str | None = None
 
 
 Event = (

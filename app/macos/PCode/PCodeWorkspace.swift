@@ -14667,8 +14667,7 @@ private struct PCodeActiveSessionTitleContent: View {
                 usageClock = Date()
                 usageStore.refreshRecentIfNeeded(
                     activeModel: pane.modelName,
-                    directory: pane.projectPath,
-                    afterTurn: true)
+                    directory: pane.projectPath)
             }
             wasRunning = activity == .running
         }
