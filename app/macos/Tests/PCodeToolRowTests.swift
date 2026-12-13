@@ -647,30 +647,6 @@ extension PCodeTranscriptTests {
         PCodeWorkerIdentity(model: model, lead: lead, reason: reason)
     }
 
-    @Test func delegateModelBadgeResolvesProvidersSymbolsAndTints() {
-        typealias Kind = PCodeDelegateModelBadgeView.ProviderKind
-        #expect(Kind.resolve(provider: "claude", model: "claude:claude-opus-4-6") == .claude)
-        #expect(Kind.resolve(provider: "anthropic@work", model: "anthropic:claude-sonnet-4-6") == .claude)
-        #expect(Kind.resolve(provider: "antigravity", model: "antigravity:gemini-4-neon") == .google)
-        #expect(Kind.resolve(provider: "google-cloud", model: "google-cloud:gemini-2.5-pro") == .google)
-        #expect(Kind.resolve(provider: "openai-codex", model: "openai-codex:gpt-5.4") == .openai)
-        #expect(Kind.resolve(provider: "openai", model: "openai:o3") == .openai)
-        #expect(Kind.resolve(provider: "bedrock", model: "bedrock:anthropic.claude-opus-4-6") == .claude)
-        #expect(Kind.resolve(provider: "openrouter", model: "openrouter:google/gemini-2.5-pro") == .google)
-        #expect(Kind.resolve(provider: "", model: "gpt-5.4") == .openai)
-        #expect(Kind.resolve(provider: "ollama", model: "ollama:llama3.3") == .other)
-
-        let dark = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let light = PCodeTranscriptTheme.make(background: .white, foreground: .black)
-        for kind in [Kind.claude, .google, .openai, .other] {
-            #expect(NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: nil) != nil)
-            #expect(kind.tint(dark) != kind.tint(light))
-        }
-        #expect(Kind.claude.tint(dark) != Kind.google.tint(dark))
-        #expect(Kind.google.tint(dark) != Kind.openai.tint(dark))
-        #expect(Kind.claude.tint(dark) != Kind.openai.tint(dark))
-    }
-
     @Test @MainActor func delegateModelBadgeShowsCollapsedExpandedRetainedAfterCompletionAndTooltip() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
@@ -688,13 +664,10 @@ extension PCodeTranscriptTests {
             theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
         #expect(runningH == PCodeToolRowHeader.height)
         #expect(!card.modelBadgeView.isHidden)
-        #expect(card.modelBadgeView.providerKind == .claude)
-        #expect(card.modelBadgeView.symbolName == "asterisk")
         #expect(card.modelBadgeView.iconView.image != nil)
         #expect(card.modelBadgeView.iconView.contentTintColor != nil)
-        #expect(card.modelBadgeView.labelText == PCodeDelegateModelBadgeView.displayLabel(for: identity))
-        #expect(card.modelBadgeView.labelView.stringValue == card.modelBadgeView.labelText)
-        #expect(card.modelBadgeView.toolTip == PCodeDelegateModelBadgeView.resolvedHelp(for: identity))
+        #expect(card.modelBadgeView.labelView.stringValue == identity.shortName)
+        #expect(card.modelBadgeView.toolTip == identity.help)
         #expect(card.modelBadgeView.frame.height == PCodeDelegateModelBadgeView.height)
         #expect(card.hugRect.contains(card.modelBadgeView.frame))
         #expect(card.modelBadgeView.frame.minX > card.textView.frame.maxX)
@@ -715,8 +688,8 @@ extension PCodeTranscriptTests {
             theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
         #expect(settledH == runningH)
         #expect(!card.modelBadgeView.isHidden)
-        #expect(card.modelBadgeView.labelText == PCodeDelegateModelBadgeView.displayLabel(for: identity))
-        #expect(card.modelBadgeView.toolTip == PCodeDelegateModelBadgeView.resolvedHelp(for: identity))
+        #expect(card.modelBadgeView.labelView.stringValue == identity.shortName)
+        #expect(card.modelBadgeView.toolTip == identity.help)
         #expect(card.hitTest(CGPoint(x: card.modelBadgeView.frame.midX, y: card.modelBadgeView.frame.midY)) === card.modelBadgeView)
 
         // Expanded, settled: badge stays on header line without adding height.
@@ -728,7 +701,7 @@ extension PCodeTranscriptTests {
         #expect(card.modelBadgeView.frame.maxY <= PCodeToolRowHeader.height)
         #expect(card.modelBadgeView.frame.maxX < card.elapsedLabel.frame.minX)
         #expect(card.hugRect.contains(card.modelBadgeView.frame))
-        #expect(card.modelBadgeView.toolTip == PCodeDelegateModelBadgeView.resolvedHelp(for: identity))
+        #expect(card.modelBadgeView.toolTip == identity.help)
 
         let plainSettled = PCodePeekToolCall(
             id: 2, name: "delegate_task", detail: "worker · Audit settings → Completed", failed: false,
@@ -746,7 +719,6 @@ extension PCodeTranscriptTests {
         card.resetForTranscriptReuse()
         #expect(card.modelBadgeView.isHidden)
         #expect(card.modelBadgeView.toolTip == nil)
-        #expect(card.modelBadgeView.providerKind == nil)
 
         let shell = PCodePeekToolCall(
             id: 3, name: "shell", detail: "echo hi", failed: false, elapsedSeconds: 0.2,
@@ -781,7 +753,6 @@ extension PCodeTranscriptTests {
         let clockEdge = card.elapsedLabel.frame.maxX
         #expect(height == PCodeToolRowHeader.height)
         #expect(!card.modelBadgeView.isHidden)
-        #expect(card.modelBadgeView.providerKind == .google)
         #expect(badgeFrame.maxX < card.elapsedLabel.frame.minX)
 
         let nextHeight = render(String(repeating: "Reading long_file_name.swift ", count: 10))

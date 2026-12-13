@@ -3714,7 +3714,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let indent: CGFloat = compactDelegate ? 8 : 0
         let textX = header.textX + indent
         let badgeIdentity: PCodeWorkerIdentity? = call.isDelegate ? call.workerIdentity : nil
-        let badgeLabel: String? = badgeIdentity.flatMap(PCodeDelegateModelBadgeView.displayLabel(for:))
+        let badgeLabel: String? = badgeIdentity?.shortName
         let intrinsicBadgeWidth: CGFloat? = badgeLabel.map(PCodeDelegateModelBadgeView.intrinsicWidth(for:))
         // Reserve controls on timed or badged rows so hovering never moves a badge or clock.
         let reserveControls: CGFloat = (lastHovered || durationWidth != nil || intrinsicBadgeWidth != nil)

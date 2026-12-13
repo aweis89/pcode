@@ -113,6 +113,8 @@ Register a standing list of models the agent can pick from on its own with
 ❯ /subagents openai-codex:gpt-5.6-sol antigravity:gemini-4-neon
 ```
 
+In Pcode.app, the activity strip above the composer shows which models are working while a delegation runs. Each worker's transcript row keeps its model badge after completion. Hover over the badge for the full provider and model, the lead, and how the worker was selected. Older sessions without recorded model information don't show a badge.
+
 For a standing pairing of a stronger model with a faster or cheaper one, see
 [model teams and `/advisor`](../model-teams.md).
 

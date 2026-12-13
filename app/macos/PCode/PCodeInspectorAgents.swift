@@ -555,7 +555,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let tokens,
             let review,
             let workspace,
-            let model
+            let model, _, _
         ):
             let mappedStatus: PCodeInspectorAgentItem.Status? = {
                 guard let status else { return nil }

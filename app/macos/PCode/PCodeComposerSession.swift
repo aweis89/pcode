@@ -346,6 +346,7 @@ final class PCodeComposerSession: ObservableObject {
     @Published var pendingApproval: PCodePendingApproval? {
         didSet { updatePhaseClock() }
     }
+    @Published private(set) var workerActivity: [PCodeWorkerActivity] = []
     /// Feed the count through the same debounce and elapsed clock as socket phases.
     private var activeAgentCount = 0 {
         didSet { if oldValue != activeAgentCount { updatePhaseClock() } }
@@ -499,6 +500,7 @@ final class PCodeComposerSession: ObservableObject {
         }
         state = initialState
         transcript.onActiveAgentCount = { [weak self] count in self?.activeAgentCount = count }
+        transcript.onWorkerActivity = { [weak self] workers in self?.workerActivity = workers }
         transcript.onPlanPreloaded = { [weak self] items in
             guard let self, self.connection != .attached, self.state.plan.isEmpty, !items.isEmpty else { return }
             var next = self.state

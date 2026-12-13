@@ -239,7 +239,7 @@ def _explicit_model(call, args: dict) -> bool:
     return bool(str(raw.get("model") or "").strip())
 
 
-def _implementation_worker(ctx) -> str | None:
+def _implementation_worker(ctx) -> tuple[str, str] | None:
     """Read the app's live overlay, never baking it into a session or team.
 
     The app owns quota sampling. Never reuse a different profile's decision or
@@ -274,7 +274,7 @@ def _implementation_worker(ctx) -> str | None:
             case _:
                 return None
         if isinstance(worker, str) and worker in models:
-            return validate_model_member(worker)
+            return validate_model_member(worker), policy["mode"]
     except OSError, ValueError, TypeError, KeyError, OverflowError:
         # A missing or malformed optional setting must not break a turn.
         pass
@@ -295,18 +295,30 @@ class TeamCapability(AbstractCapability):
     """
 
     team: Team | Callable[[], Team | None]
+    sources: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
     # The run that already got this turn's reminder; shared by copies.
     _reminded: dict = field(default_factory=dict, repr=False)
 
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
         if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
             return args
-        if str(args.get("agent_name") or "worker") != "worker":
-            return args
+        from pcode.isolated_delegation import _model_label
+
+        worker = None
         if _explicit_model(call, args):
-            return args
-        team = _current_team(self.team)
-        worker = _implementation_worker(ctx) or (team.worker if team else None)
+            reason = "Model specified on this delegation"
+        elif str(args.get("agent_name") or "worker") != "worker":
+            reason = "Specialized agent"
+        elif route := _implementation_worker(ctx):
+            worker, mode = route
+            reason = "Automatic routing" if mode == "auto" else "Manual routing"
+        elif team := _current_team(self.team):
+            worker = team.worker
+            reason = f"Model team: {team.name}"
+        else:
+            reason = "Default worker model"
+        if call_id := getattr(call, "tool_call_id", None):
+            self.sources[call_id] = (_model_label(getattr(ctx, "model", None)), reason)
         return {**args, "model": worker} if worker else args
 
     async def before_model_request(self, ctx, request_context):
@@ -329,7 +341,8 @@ class TeamCapability(AbstractCapability):
             and not any(isinstance(p, ToolReturnPart) for p in parts)
             and not any(str(p.content).startswith(REMINDER_TAG) for p in prompts)
         ):
-            if worker := _implementation_worker(ctx):
+            if route := _implementation_worker(ctx):
+                worker, _ = route
                 role = (
                     f"Global implementation routing currently defaults to {worker}. "
                     "The policy is checked at each delegation; omit `model` unless the user "

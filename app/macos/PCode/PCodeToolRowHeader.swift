@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 /// Shared geometry and styling for the transcript's collapsible rows: single tool calls,
 /// tool groups, sub-agents, edits, background jobs and collapsed notes.
@@ -400,87 +401,13 @@ final class PCodeRowDisclosureGlyph: NSView {
 /// pass-through list so AppKit delivers its `toolTip` even when the row is not yet expandable,
 /// while mouse presses and drags forward seamlessly to the row's disclosure header or document.
 final class PCodeDelegateModelBadgeView: NSButton {
-    enum ProviderKind: Equatable, Sendable {
-        case claude
-        case google
-        case openai
-        case other
-
-        static func resolve(provider: String, model: String) -> ProviderKind {
-            let trimmedProvider = provider
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            let baseProvider = trimmedProvider.split(separator: "@", maxSplits: 1).first.map(String.init) ?? trimmedProvider
-            switch baseProvider {
-            case "claude", "anthropic":
-                return .claude
-            case "antigravity", "google", "google-cloud", "google-gla", "google-vertex", "gemini":
-                return .google
-            case "openai", "openai-codex", "openai-chat", "openai-responses", "azure", "codex":
-                return .openai
-            default:
-                break
-            }
-            let rawModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let modelTail: String
-            if let colon = rawModel.firstIndex(of: ":") {
-                let prefix = String(rawModel[..<colon]).split(separator: "@", maxSplits: 1).first.map(String.init) ?? ""
-                switch prefix {
-                case "claude", "anthropic": return .claude
-                case "antigravity", "google", "google-cloud", "google-gla", "google-vertex", "gemini": return .google
-                case "openai", "openai-codex", "openai-chat", "openai-responses", "azure", "codex": return .openai
-                default: break
-                }
-                modelTail = String(rawModel[rawModel.index(after: colon)...])
-            } else {
-                modelTail = rawModel
-            }
-            let leaf = modelTail.split(separator: "/").last.map(String.init) ?? modelTail
-            if leaf.contains("claude") { return .claude }
-            if leaf.contains("gemini") { return .google }
-            if leaf.hasPrefix("gpt") || leaf.hasPrefix("codex")
-                || leaf.hasPrefix("o1") || leaf.hasPrefix("o3") || leaf.hasPrefix("o4")
-            {
-                return .openai
-            }
-            return .other
-        }
-
-        var symbolName: String {
-            switch self {
-            case .claude: return "asterisk"
-            case .google: return "sparkle"
-            case .openai: return "hexagon"
-            case .other: return "cpu"
-            }
-        }
-
-        var accessibilityProviderName: String {
-            switch self {
-            case .claude: return "Claude"
-            case .google: return "Gemini"
-            case .openai: return "OpenAI"
-            case .other: return "Model"
-            }
-        }
-
-        func tint(_ theme: PCodeTranscriptTheme) -> NSColor {
-            switch self {
-            case .claude:
-                return theme.isDark
-                    ? NSColor(srgbRed: 0.88, green: 0.62, blue: 0.45, alpha: 1)
-                    : NSColor(srgbRed: 0.68, green: 0.37, blue: 0.19, alpha: 1)
-            case .google:
-                return theme.isDark
-                    ? NSColor(srgbRed: 0.56, green: 0.74, blue: 0.98, alpha: 1)
-                    : NSColor(srgbRed: 0.21, green: 0.44, blue: 0.78, alpha: 1)
-            case .openai:
-                return theme.isDark
-                    ? NSColor(srgbRed: 0.48, green: 0.80, blue: 0.68, alpha: 1)
-                    : NSColor(srgbRed: 0.14, green: 0.52, blue: 0.40, alpha: 1)
-            case .other:
-                return PCodeToolRowHeader.delegateAccent(theme)
-            }
+    private var presentation: PCodeAgentModelPresentation?
+    private var symbol: String {
+        switch presentation?.palette {
+        case .claude, .anthropic: return "asterisk"
+        case .google, .googleCloud, .antigravity: return "sparkle"
+        case .openai: return "hexagon"
+        default: return "cpu"
         }
     }
 
@@ -507,11 +434,6 @@ final class PCodeDelegateModelBadgeView: NSButton {
     private weak var activeMouseTarget: NSView?
     private var lastTheme: PCodeTranscriptTheme?
     private var lastRunning = false
-    private(set) var providerKind: ProviderKind?
-    private(set) var labelText: String = ""
-    private(set) var helpText: String?
-
-    var symbolName: String? { providerKind?.symbolName }
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -549,25 +471,6 @@ final class PCodeDelegateModelBadgeView: NSButton {
         fatalError("init(coder:) has not been implemented")
     }
 
-    static func displayLabel(for identity: PCodeWorkerIdentity) -> String? {
-        let short = identity.shortName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !short.isEmpty { return short }
-        let rawModel = identity.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawModel.isEmpty else { return nil }
-        if let colon = rawModel.firstIndex(of: ":") {
-            let tail = rawModel[rawModel.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !tail.isEmpty { return tail }
-        }
-        return rawModel
-    }
-
-    static func resolvedHelp(for identity: PCodeWorkerIdentity) -> String? {
-        let trimmed = identity.help.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        let model = identity.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.isEmpty ? nil : model
-    }
-
     static func intrinsicWidth(for label: String) -> CGFloat {
         let textWidth = ceil((label as NSString).size(withAttributes: [.font: labelFont]).width)
         let raw = leadingPad + iconSize + iconGap + textWidth + trailingPad + 1
@@ -575,67 +478,35 @@ final class PCodeDelegateModelBadgeView: NSButton {
     }
 
     func configure(identity: PCodeWorkerIdentity, running: Bool, theme: PCodeTranscriptTheme) {
-        guard let label = Self.displayLabel(for: identity) else {
-            reset()
-            return
-        }
-        let kind = ProviderKind.resolve(provider: identity.provider, model: identity.model)
-        let help = Self.resolvedHelp(for: identity)
-
-        providerKind = kind
-        labelText = label
-        helpText = help
+        presentation = PCodeAgentModelPresentation.parse(identity.model)
         lastTheme = theme
         lastRunning = running
-
-        iconView.image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: kind.accessibilityProviderName)?
+        iconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: presentation?.providerLabel)?
             .withSymbolConfiguration(Self.iconSymbolConfig)
-        labelView.stringValue = label
-        toolTip = help
-
+        labelView.stringValue = identity.shortName
+        toolTip = identity.help
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel(label)
-        setAccessibilityHelp(help)
-
+        setAccessibilityLabel(identity.model)
+        setAccessibilityHelp(identity.help)
         layoutContent()
         applyAppearance()
     }
 
     func applyAppearance() {
-        guard let theme = lastTheme, let kind = providerKind else { return }
-        let tint = kind.tint(theme)
-        let iconAlpha: CGFloat = lastRunning ? 0.92 : 0.74
-        let labelColor: NSColor = lastRunning
-            ? theme.foreground.withAlphaComponent(theme.isDark ? 0.86 : 0.84)
-            : theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.74 : 0.78)
-        let fillAlpha: CGFloat = lastRunning
-            ? (theme.isDark ? 0.14 : 0.10)
-            : (theme.isDark ? 0.09 : 0.065)
-        let borderAlpha: CGFloat = lastRunning
-            ? (theme.isDark ? 0.28 : 0.22)
-            : (theme.isDark ? 0.18 : 0.14)
-
-        iconView.contentTintColor = tint.withAlphaComponent(iconAlpha)
-        labelView.textColor = labelColor
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer?.backgroundColor = tint.withAlphaComponent(fillAlpha).cgColor
-            layer?.borderColor = tint.withAlphaComponent(borderAlpha).cgColor
-            layer?.borderWidth = 0.5
-            layer?.cornerRadius = Self.cornerRadius
-            CATransaction.commit()
-        }
+        guard let theme = lastTheme, let presentation else { return }
+        let tint = NSColor(presentation.palette.tint(isDark: theme.isDark))
+        iconView.contentTintColor = tint
+        labelView.textColor = lastRunning ? theme.foreground : theme.secondaryForeground
+        layer?.backgroundColor = tint.withAlphaComponent(lastRunning ? 0.14 : 0.08).cgColor
+        layer?.borderColor = tint.withAlphaComponent(0.22).cgColor
     }
 
     func reset() {
         isHidden = true
         activeMouseTarget = nil
         toolTip = nil
-        providerKind = nil
-        labelText = ""
-        helpText = nil
+        presentation = nil
         lastTheme = nil
         lastRunning = false
         iconView.image = nil

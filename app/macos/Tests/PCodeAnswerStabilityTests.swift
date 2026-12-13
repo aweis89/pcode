@@ -985,7 +985,7 @@ extension PCodeTranscriptTests {
             }
             if let card = doc.mountedRow(forItemID: "agent-\(id)") as? PCodeToolCardView {
                 #expect(!card.modelBadgeView.isHidden)
-                #expect(card.modelBadgeView.toolTip == PCodeDelegateModelBadgeView.resolvedHelp(for: identity))
+                #expect(card.modelBadgeView.toolTip == identity.help)
             }
         }
     }

@@ -170,7 +170,9 @@ enum PCodeHostEvent: Equatable {
         tokens: Int? = nil,
         review: String? = nil,
         workspace: String? = nil,
-        model: String? = nil)
+        model: String? = nil,
+        lead: String? = nil,
+        reason: String? = nil)
     case childText(callID: String, text: String, thinking: Bool, start: Bool)
     case childPlan(callID: String, items: [PCodePlanItem])
     case turnEnded(status: PCodePeekTurn.Status, error: String? = nil)
@@ -754,7 +756,9 @@ enum PCodeHostEventDecoder {
                 tokens: tokens,
                 review: review,
                 workspace: workspace,
-                model: model)
+                model: model,
+                lead: fields["lead"] as? String,
+                reason: fields["reason"] as? String)
         case "ChildText":
             let callID = (fields["call_id"] as? String) ?? ""
             guard !callID.isEmpty else { return nil }
@@ -812,6 +816,14 @@ final class PCodeTranscriptEventReducer {
     // Count the same live calls as the transcript. A worker status can arrive
     // before its final tool summary; the Inspector has its own lifecycle.
     var onActiveAgentCount: ((Int) -> Void)?
+    var onWorkerActivity: (([PCodeWorkerActivity]) -> Void)?
+    private var activeWorkers: [String: PCodeWorkerActivity] = [:] {
+        didSet {
+            guard oldValue != activeWorkers else { return }
+            let ordered = activeWorkers.keys.sorted { (toolCallsByID[$0]?.id ?? 0) < (toolCallsByID[$1]?.id ?? 0) }
+            onWorkerActivity?(ordered.compactMap { activeWorkers[$0] })
+        }
+    }
     private var liveDelegates: Set<String> = [] {
         didSet {
             if oldValue.count != liveDelegates.count { onActiveAgentCount?(liveDelegates.count) }
@@ -861,6 +873,7 @@ final class PCodeTranscriptEventReducer {
         activeThinkingStartedAt = nil
         activeShellModeCallID = nil
         toolCallsByID.removeAll()
+        activeWorkers.removeAll()
         liveDelegates.removeAll()
         diffsByCallID.removeAll()
         toolDepthByID.removeAll()
@@ -1059,7 +1072,8 @@ final class PCodeTranscriptEventReducer {
                 isBackgroundJob: resolvedBackground,
                 purpose: resolvedPurpose,
                 toolKind: toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind,
-                streamsOutput: existing?.streamsOutput ?? false)
+                streamsOutput: existing?.streamsOutput ?? false,
+                workerIdentity: existing?.workerIdentity)
             toolCallsByID[callID] = call
             if liveClock && call.isDelegate { liveDelegates.insert(callID) }
             let depth = parentCallID.isEmpty ? 0 : 1
@@ -1254,9 +1268,13 @@ final class PCodeTranscriptEventReducer {
                 isJobFinished: false,
                 exitCode: stillRunningBackgroundJob ? nil : resolvedExitCode,
                 purpose: resolvedSummaryPurpose,
-                toolKind: resolvedToolKind)
+                toolKind: resolvedToolKind,
+                workerIdentity: existing?.workerIdentity)
             toolCallsByID[key] = call
-            if call.isDelegate { liveDelegates.remove(key) }
+            if call.isDelegate {
+                liveDelegates.remove(key)
+                activeWorkers.removeValue(forKey: key)
+            }
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
             let item = PCodeTranscriptItem(
                 id: itemID,
@@ -1414,9 +1432,31 @@ final class PCodeTranscriptEventReducer {
                 depth: depth)
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
 
-        case .workerStatus:
-            // Display-only for the Inspector Activity tab; does not create a transcript item.
-            break
+        case .workerStatus(let callID, _, _, _, let status, _, _, _, let workspace, let model, let lead, let reason):
+            guard var call = toolCallsByID[callID], call.isDelegate else { return }
+            // The initial running notice can still carry an unresolved menu key.
+            // Workspace selection is emitted after resolution, before the first request.
+            if status == "running", workspace == nil { return }
+            if let model, !model.isEmpty {
+                let identity = PCodeWorkerIdentity(
+                    model: model, lead: lead ?? call.workerIdentity?.lead ?? "",
+                    reason: reason ?? call.workerIdentity?.reason ?? "")
+                if identity != call.workerIdentity {
+                    call.workerIdentity = identity
+                    toolCallsByID[callID] = call
+                    let id = "call-\(callID)"
+                    let item = PCodeTranscriptItem(
+                        id: id, payload: .tool(call, isExpanded: doc.isItemExpanded(id: id)),
+                        spacingAfter: 5, depth: toolDepthByID[callID] ?? 0)
+                    doc.upsertItem(item, reveal: false)
+                }
+            }
+            guard liveClock, liveDelegates.contains(callID) else { return }
+            if let status, !["running", "waiting"].contains(status) {
+                activeWorkers.removeValue(forKey: callID)
+            } else if let identity = call.workerIdentity, model != nil || status == "running" {
+                activeWorkers[callID] = PCodeWorkerActivity(identity: identity, purpose: call.purpose)
+            }
 
         case .turnEnded(let reportedStatus, let errorText):
             let status: PCodePeekTurn.Status =
@@ -1703,6 +1743,7 @@ final class PCodeTranscriptEventReducer {
         in doc: PCodeTranscriptDocumentView
     ) {
         liveDelegates.removeAll()
+        activeWorkers.removeAll()
         // A wait cannot outlive its turn, even one cancelled before the wait's own result.
         let folded = Set(jobWaitTargetByCallID.values.map { $0.target })
         jobWaitTargetByCallID.removeAll()
@@ -1729,7 +1770,8 @@ final class PCodeTranscriptEventReducer {
                 isJobFinished: call.isJobFinished,
                 exitCode: call.exitCode,
                 purpose: call.purpose,
-                toolKind: call.toolKind)
+                toolKind: call.toolKind,
+                workerIdentity: call.workerIdentity)
             toolCallsByID[callID] = settled
             let itemID = "call-\(callID)"
             let item = PCodeTranscriptItem(
