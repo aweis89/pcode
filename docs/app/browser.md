@@ -22,7 +22,7 @@ Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that 
 
 ## Agent control with `/browser pane` and sign-in handoff
 
-Agent browser control is off by default. Use `/browser pane` and `/browser off` in [the composer](composer.md), or toggle **Agent Control for Session** in the connection menu beside the conversation. To share an existing page, connect it to that session and turn on **Allow Agent on This Tab**. Otherwise the agent works in its own tab. Disconnecting revokes access.
+Agent browser control is off by default. In Pcode.app, bare `/browser` lists your open tabs, this session's first: pick one and it moves beside the session and is shared with the agent in one step. The picker shows whether sharing is on, off or failed (with the reason), and offers **Stop sharing**. You can also use `/browser pane` and `/browser off` in [the composer](composer.md), or toggle **Agent Control for Session** in the connection menu beside the conversation. To share an existing page, connect it to that session and turn on **Allow Agent on This Tab**. Otherwise the agent works in its own tab. Disconnecting revokes access.
 
 !!! note "Side-pane browser vs. external Chrome"
     `/browser pane` drives Pcode.app's built-in browser. If you need Chrome extensions, full file downloads and uploads via Playwright, or want the agent to join an existing Chrome or Edge window, `/browser launch` and `/browser attach` remain available; see [Browser (per conversation)](../tools.md#browser-per-conversation).

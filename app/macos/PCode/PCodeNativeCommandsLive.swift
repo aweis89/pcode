@@ -199,6 +199,14 @@ extension PCodeNativeCommands {
                     ))
                 })
             }
+        case .browser:
+            guard let workspace, let pane, pane.composer === session, !session.isConductor else {
+                // No pane browser to share into: the host explains its own modes.
+                return session.sendSessionCommand("/browser status")
+            }
+            MainActor.assumeIsolated {
+                workspace.presentBrowserSharePicker(for: pane, present: present, toast: toast)
+            }
         }
     }
 
