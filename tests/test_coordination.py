@@ -1,4 +1,5 @@
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
@@ -11,6 +12,31 @@ from pcode.coordination import Coordination
 @pytest.fixture
 def store(tmp_path: Path) -> Coordination:
     return Coordination(tmp_path / "state" / "requests.sqlite3")
+
+
+def test_opening_another_client_preserves_process_locks(store):
+    # Only a different process can tell whether POSIX dropped our SQLite lock.
+    with store._db(write=True):
+        Coordination(store.path)
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                """
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=0) as db:
+    try:
+        db.execute('BEGIN IMMEDIATE')
+    except sqlite3.OperationalError as exc:
+        assert exc.sqlite_errorcode == sqlite3.SQLITE_BUSY
+    else:
+        raise AssertionError('lost transaction lock')
+""",
+                str(store.path),
+            ],
+            check=True,
+            timeout=10,
+        )
 
 
 def test_open_deduplication_ownership_and_history(store, tmp_path):

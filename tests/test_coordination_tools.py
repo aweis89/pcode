@@ -45,8 +45,19 @@ async def test_leave_active_deploy_alone_then_batch_pending(inbox, tmp_path):
     tools, hosts, send, notices, summary = inbox
     for profile in ("other", active_profile_id()):
         hosts.append(HostEntry(profile, 1, "m", "global", conductor=True, profile_id=profile))
+    hosts.append(HostEntry("wrong", 1, "m", str(tmp_path), session_id="a", profile_id="other"))
     for name in "abcd":
-        hosts.append(HostEntry(name, 1, "m", str(tmp_path), session_id=name))
+        # A resumed session can move between worktrees while a request is active.
+        hosts.append(
+            HostEntry(
+                name,
+                1,
+                "m",
+                str(tmp_path / "linked"),
+                session_id=name,
+                profile_id=active_profile_id(),
+            )
+        )
     ctx = context("global")
 
     async def submit(name):
@@ -67,7 +78,7 @@ async def test_leave_active_deploy_alone_then_batch_pending(inbox, tmp_path):
     summary("")
     assert notices[-1].count("pending") == 3 and "active" in notices[-1]
     await finish(ctx, active["batch_id"], True, "rollout healthy", "a")
-    assert send.call_args.args[0].session_id == "a"
+    assert send.call_args.args[0].id == "a"
     batch = await claim(ctx, ids, "d", "approval D", coverage)
     send.reset_mock()
     with pytest.raises(ModelRetry, match="observed"):

@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from pcode.sessions import private_file
 from pcode.trust import resolve_scope
 
 _SCHEMA = """
@@ -42,7 +41,13 @@ class Coordination:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        private_file(path)
+        # Never open and close an existing DB outside SQLite: on POSIX that can
+        # release another connection's transaction locks in the same process.
+        try:
+            path.touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("expected a regular coordination database") from None
         with self._db() as db:
             db.execute(_SCHEMA)
 
