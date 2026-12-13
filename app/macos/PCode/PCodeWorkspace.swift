@@ -13245,7 +13245,7 @@ private struct PCodeWindowTitleBar: View {
                     PaneToggles(
                         pane: pane,
                         inspector: pane.inspectorState,
-                        drawer: pane.composer?.btwDrawer ?? pane.surface?.pcodeDrawer ?? .empty,
+                        drawer: pane.composer?.btwDrawer ?? .empty,
                         content: trailingToggles
                     )
                 } else {
