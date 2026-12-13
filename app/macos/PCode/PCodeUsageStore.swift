@@ -102,7 +102,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         return min(1.0, max(0.0, Double(usedPercent) / 100.0))
     }
 
-    /// Label shown in the titlebar pill. For the weekly window, replaces the static `wk`
+    /// Compact window label. For the weekly window, replaces the static `wk`
     /// with the compact time remaining until reset (e.g. `6d5h`) when `resetAt` is in the future.
     func displayLabel(now: Date = Date()) -> String {
         countdownLabel(now: now) ?? label
@@ -110,9 +110,19 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
 
     /// Prefix label shown before `titleBarValue` in the titlebar pill (omitted for spend limits,
     /// where `$5.23/$800` is already self-explanatory).
-    func titleBarLabel(verbose: Bool, now: Date = Date()) -> String? {
+    var titleBarLabel: String? {
         if isSpendLimit { return nil }
-        return verbose ? displayLabel(now: now) : countdownLabel(now: now)
+        switch key {
+        case "weekly": return "Weekly"
+        case "5h": return "Session"
+        default: return label
+        }
+    }
+
+    func titleBarTimeLeft(now: Date) -> String? {
+        guard !isSpendLimit, let resetAt,
+              let duration = Self.readableDuration(resetAt - now.timeIntervalSince1970) else { return nil }
+        return "\(duration) left"
     }
 
     /// Primary value shown in the titlebar pill (`$5.23/$800` / `$5/$800` for spend limits, else `N%` or `~N%`).
