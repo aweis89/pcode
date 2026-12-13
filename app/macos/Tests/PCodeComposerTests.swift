@@ -288,8 +288,8 @@ struct PCodeComposerTests {
     }
 
     @Test func tipsSetTheirCommandsApart() {
-        let parts = PCodeStripIdle.tipParts("Run `/browser attach` to let me drive `Chrome`")
-        #expect(parts.map(\.text) == ["Run ", "/browser attach", " to let me drive ", "Chrome"])
+        let parts = PCodeStripIdle.tipParts("Run `/extensions on conductor` to let me steer `Tab`")
+        #expect(parts.map(\.text) == ["Run ", "/extensions on conductor", " to let me steer ", "Tab"])
         #expect(parts.map(\.isCode) == [false, true, false, true])
         #expect(PCodeStripIdle.tipParts("`/btw` asks").map(\.isCode) == [true, false])
         #expect(String(PCodeStripIdleLabel.tipText("Run `/mcp` now").characters) == "Run /mcp now")

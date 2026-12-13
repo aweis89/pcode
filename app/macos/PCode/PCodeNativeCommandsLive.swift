@@ -201,8 +201,9 @@ extension PCodeNativeCommands {
             }
         case .browser:
             guard let workspace, let pane, pane.composer === session, !session.isConductor else {
-                // No pane browser to share into: the host explains its own modes.
-                return session.sendSessionCommand("/browser status")
+                // No pane browser to share into (Conductor, a detached composer). The host's
+                // `/browser status` would advertise its legacy modes, so explain here instead.
+                return toast(PCodeBrowserSharePicker.noPaneMessage)
             }
             MainActor.assumeIsolated {
                 workspace.presentBrowserSharePicker(for: pane, present: present, toast: toast)

@@ -1632,7 +1632,7 @@ class SessionController:
                 self.view.session_changed()
                 return {"ok": False, "enabled": False, "error": msg}
             if state.enabled or state.session is not None:
-                msg = "Another browser is already open; run /browser off first."
+                msg = "Disconnect this session's external browser before sharing a tab."
                 self.view.warning(msg)
                 self.view.session_changed()
                 return {"ok": False, "enabled": False, "error": msg}

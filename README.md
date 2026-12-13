@@ -63,7 +63,7 @@ Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web 
 - **Side threads that debate and hand off.** Press `Ctrl+Q` or type `/side` to run a side thread beside an active turn without pausing or cluttering main. Fan one question out to up to four models at once, debate main's live plan, or hand off side work to a brand-new session while main keeps coding, then click **Summarize** or **Merge** when you want the result back.
 - **Pre-disk live diffs and a native source editor.** **Files** (`⌥⌘1`) renders diffs from streaming tool arguments before edits hit disk, switches to a native source editor with [language servers](https://aweis89.github.io/pcode/language-servers/), and drops `@path:Lstart-Lend` references into your prompt with `⌘L`.
 - **Backlog & Task Board.** Agents file unrelated bugs and follow-ups straight into Backlog (tagged with the session that found them) instead of derailing your diff. Manage Backlog, Running, Inbox, and Done on the **Task Board** (`⌥⌘B`).
-- **Built-in browser with private login handoff.** Find all tabs in **Browser** (`⌥⌘G`) or view one beside a conversation. Enable `/browser pane` for agent work on permitted tabs. Sign-in prompts pause control for you.
+- **Built-in browser with private login handoff.** Find all tabs in **Browser** (`⌥⌘G`) or view one beside a conversation. Choose **Ask agent** without opening a project, or run `/browser` in a coding session to share a tab. Sign-in prompts pause control for you.
 
 <details>
 <summary>See cross-provider sub-agents in Activity and Conductor's Summarize Inbox</summary>
@@ -105,7 +105,7 @@ Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web 
 - [The transcript](https://aweis89.github.io/pcode/app/transcript/) — native rendering, smooth reveal, stable scrolling, tool groups, and Conversation Tree
 - [Files and changes](https://aweis89.github.io/pcode/app/files/) — live diffs, branch review, native source editor, and language servers
 - [Activity and sub-agents](https://aweis89.github.io/pcode/app/activity/) — plans, cross-provider workers, shell commands, and background jobs
-- [The built-in browser](https://aweis89.github.io/pcode/app/browser/) — side-pane browser, `/browser pane`, human handoff, and tab search
+- [The built-in browser](https://aweis89.github.io/pcode/app/browser/) — Ask agent, split view, tab sharing, and sign-in handoff
 - [Conductor](https://aweis89.github.io/pcode/app/conductor/) — per-project and all-project coordination, Summarize Inbox
 - [Task Board](https://aweis89.github.io/pcode/app/board/) — Kanban board and agent-filed Backlog items
 - [Settings, profiles and usage](https://aweis89.github.io/pcode/app/settings/) — General, Profiles, AI Logins, Plan Usage meters, and Ghostty config

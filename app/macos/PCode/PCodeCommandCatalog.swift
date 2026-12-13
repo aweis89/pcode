@@ -203,13 +203,19 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         }.map(Self.nativeDescription)
     }
 
-    /// Bare `/browser` is the app's tab picker; its host modes stay as arguments.
-    static let browserDescription = "Share a browser tab with this session, or pick a mode"
+    /// Bare `/browser` is the app's tab picker, which both shares and stops sharing.
+    /// The host's modes (`/browser pane|launch|attach|off|status`) still run when typed,
+    /// but the app never offers them: no arguments, completions or help text name them.
+    static let browserDescription = "Share a browser tab with this session, or stop sharing"
 
     private static func nativeDescription(_ command: PCodeCommand) -> PCodeCommand {
         guard command.name == "/browser" else { return command }
         var shown = command
         shown.description = browserDescription
+        shown.arguments = []
+        shown.argumentDescriptions = [:]
+        shown.freeArguments = false
+        shown.completer = nil
         return shown
     }
 
@@ -228,7 +234,8 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         let name = String(first)
         // `background_prompt`: `/new` with a prompt; bare `/new` resets the session.
         if name == "/new", parts.count == 2, !parts[1].allSatisfy(\.isWhitespace) { return .native }
-        // Bare `/browser` opens the app's tab picker; `/browser pane|off|...` are the host's.
+        // Bare `/browser` opens the app's tab picker; typed `/browser pane|off|...` still
+        // reach the host for compatibility, though nothing in the app offers them.
         if name == "/browser", parts.count == 1 || parts[1].allSatisfy(\.isWhitespace) { return .native }
         if Self.builtInCommands.contains(where: { $0.name == name || $0.aliases.contains(name) }) { return .native }
         return Self.hiddenCommands.contains(name) ? .terminal : .session
@@ -261,7 +268,8 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         let prefix = words.count > 1
             ? String(before[before.index(after: before.firstIndex(where: \.isWhitespace)!)...].drop(while: \.isWhitespace))
             : ""
-        guard let command = find(name) else { return [] }
+        // The host can send mode names in snapshot.arguments even after we hide static ones.
+        guard let command = find(name), command.name != "/browser" else { return [] }
         let length = (prefix as NSString).length
         // Mirrors `SlashCompleter.get_completions` in `src/pcode/commands.py`:
         // commands with a custom `argument_completer` still complete their fixed

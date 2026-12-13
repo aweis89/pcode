@@ -2,10 +2,16 @@ import Foundation
 import Testing
 @testable import Ghostty
 
-/// Bare `/browser` is the app's tab picker; its host modes keep the CLI's behaviour.
+/// Bare `/browser` is the app's tab picker (share and stop); the host's modes still run
+/// when typed, but nothing in the app offers them.
 struct PCodeBrowserShareTests {
     typealias Picker = PCodeBrowserSharePicker
     typealias Status = PCodeBrowserShareStatus
+
+    static let modes = ["pane", "launch", "attach", "off", "status"]
+    static let host = PCodeCommand(
+        "/browser", "A real browser the model can drive", arguments: modes,
+        argumentDescriptions: ["attach": "Drive your open Chrome"])
 
     // MARK: Routing
 
@@ -16,21 +22,65 @@ struct PCodeBrowserShareTests {
         }
     }
 
-    @Test func browserModesStillGoToTheHost() {
-        for line in ["/browser pane", "/browser launch", "/browser attach", "/browser off", "/browser status"] {
+    @Test func typedBrowserModesStillGoToTheHost() {
+        for line in Self.modes.map({ "/browser \($0)" }) {
             #expect(PCodeNativeCommands.route(for: line) == nil, "\(line)")
             #expect(PCodeCommandCatalog().handling(for: line) == .session, "\(line)")
         }
     }
 
-    @Test func menuDescribesTheAppsPickerButKeepsModes() {
-        let host = PCodeCommand(
-            "/browser", "A real browser the model can drive", arguments: ["pane", "launch", "attach", "off", "status"])
-        let catalog = PCodeCommandCatalog(snapshot: .init(commands: [host]))
+    // MARK: Discoverability
+
+    @Test func menuShowsOnlyBareBrowser() {
+        let catalog = PCodeCommandCatalog(snapshot: .init(commands: [Self.host]))
         let shown = catalog.find("/browser")
         #expect(shown?.description == PCodeCommandCatalog.browserDescription)
-        #expect(shown?.arguments == host.arguments)
+        #expect(shown?.arguments == [])
+        #expect(shown?.argumentDescriptions == [:])
         #expect(shown?.handling == .session)
+        #expect(catalog.completions(before: "/brow").map(\.text) == ["/browser"])
+        #expect(catalog.completions(before: "/browser ").isEmpty)
+        #expect(catalog.completions(before: "/browser a").isEmpty)
+    }
+
+    @Test func dynamicSnapshotArgumentsAreHidden() {
+        let catalog = PCodeCommandCatalog(snapshot: .init(commands: [Self.host], arguments: ["/browser": Self.modes]))
+        #expect(catalog.completions(before: "/browser ").isEmpty)
+        #expect(catalog.completions(before: "/browser p").isEmpty)
+    }
+
+    @Test func helpNamesNoModes() {
+        let catalog = PCodeCommandCatalog(snapshot: .init(commands: [Self.host]))
+        let browser = PCodeNativeCommands.helpGroups(catalog).flatMap(\.commands).filter { $0.name == "/browser" }
+        #expect(browser.count == 1)
+        for command in browser {
+            #expect(command.arguments.isEmpty)
+            #expect(!command.description.lowercased().contains("mode"))
+            for mode in Self.modes {
+                #expect(!command.description.contains("/browser \(mode)"), "\(mode)")
+            }
+        }
+    }
+
+    @Test func noPaneFallbackNamesNoModes() {
+        let message = Picker.noPaneMessage
+        #expect(message.contains("/browser"))
+        for mode in Self.modes {
+            #expect(!message.contains("/browser \(mode)"), "\(mode)")
+        }
+    }
+
+    @Test func idleTipsOfferBareBrowser() {
+        let attach = "Run `/browser attach` to let me drive your open Chrome"
+        #expect(PCodeStripIdle.nativeTips([attach, "Ask me"]) == [PCodeStripIdle.browserTip, "Ask me"])
+        #expect(PCodeStripIdle.browserTip.contains("`/browser`"))
+        // Tips that don't name a mode pass through unchanged.
+        let ask = "Ask me to test a page: I can drive your browser"
+        #expect(PCodeStripIdle.nativeTips([ask]) == [ask])
+
+        var state = PCodeHostClientState()
+        state.applySession(["session_title": "", "tips": [attach]])
+        #expect(state.stripIdle == .tips([PCodeStripIdle.browserTip]))
     }
 
     // MARK: Status

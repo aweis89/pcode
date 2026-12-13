@@ -198,7 +198,7 @@ When an agent spots an unrelated bug, missing test, or cleanup mid-turn, it file
 
 ## Agent browsing with private login handoff
 
-Dock a real browser in the **Browser** tab (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>4</kbd>) or expand **Browser** (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>G</kbd>) across sessions. Run `/browser pane` to let the agent inspect pages, click elements, and read console errors. When a login wall appears, the agent pauses automatically so you can sign in (with 1Password and Bitwarden fill) without password fields ever reaching the model, then click **Resume Agent**.
+Dock a real browser in the **Browser** tab (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>4</kbd>) or expand **Browser** (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>G</kbd>) across sessions. Choose **Ask agent** to work directly in Browser, or run `/browser` in a coding session to share a tab. When a login wall appears, the agent pauses automatically so you can sign in (with 1Password and Bitwarden fill) without password fields ever reaching the model, then click **Resume Agent**.
 
 [The built-in browser →](app/browser.md){ .pcode-feature-row__link }
 </div>

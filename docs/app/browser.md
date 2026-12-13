@@ -40,12 +40,11 @@ A detached Browser stays on the page you're reading when you switch sessions. Tu
 
 Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that session and project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, and project assignments, but without session connections or agent grants. A restart doesn't preserve unsaved page state.
 
-## Agent control with `/browser pane` and sign-in handoff
+## Share tabs with a coding session
 
-Agent browser control is off by default. In Pcode.app, bare `/browser` lists your open tabs, this session's first: pick one and it moves beside the session and is shared with the agent in one step. The picker shows whether sharing is on, off or failed (with the reason), and offers **Stop sharing**. You can also use `/browser pane` and `/browser off` in [the composer](composer.md), or toggle **Agent Control for Session** in the connection menu beside the conversation. To share an existing page, connect it to that session and turn on **Allow Agent on This Tab**. Otherwise the agent works in its own tab. Disconnecting revokes access.
+Run `/browser` in [the composer](composer.md). Pick an open tab to show it beside the conversation and let the session's agent use it, or choose **New tab** to start fresh. The picker lists this session's tabs first and marks every shared tab. If sharing fails, it tells you why.
 
-!!! note "Side-pane browser vs. external Chrome"
-    `/browser pane` drives Pcode.app's built-in browser. If you need Chrome extensions, full file downloads and uploads via Playwright, or want the agent to join an existing Chrome or Edge window, `/browser launch` and `/browser attach` remain available; see [Browser (per conversation)](../tools.md#browser-per-conversation).
+Run `/browser` again to share another tab or choose **Stop sharing**. Stopping revokes access to all shared tabs in that session and leaves the pages open. To revoke just one tab, disconnect it from the session using its connection menu.
 
 ### Automatic sign-in pause and redacted password fill
 
@@ -67,7 +66,7 @@ While the agent is acting, the page shows an accent border, rings each clicked o
 
 ### Tools and site trust prompts
 
-With `/browser pane` on, the session and its dedicated `browser` sub-agent share the side-pane tabs. For example, ask it to open your app in a background tab, submit a test form, wait for a confirmation dialog and report any failed requests.
+The session and its dedicated `browser` sub-agent can use the tabs you've shared. For example, ask it to open your app in a background tab, submit a test form, wait for a confirmation dialog and report any failed requests.
 
 | Tool | What it does |
 | --- | --- |

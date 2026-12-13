@@ -11,7 +11,7 @@
 | `tasks` | On | `task_create`, `task_list`, `task_update`, `task_delete` for project [Task Board](app/board.md) items | `/extensions off tasks` |
 | `schedules` | On | `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` for [scheduled prompts](schedules.md) | `/extensions off schedules` |
 | `notify` | On | `notify_user` for surfacing questions, blockers, and notices in Pcode.app | `/extensions off notify` |
-| `browser` | On (idle until enabled) | `/browser pane\|launch\|attach\|off\|status` browser tools (Pcode.app [built-in browser](app/browser.md) or Playwright Chrome) | `/browser pane` / `/browser launch` / `/browser off` (or `/extensions off browser`) |
+| `browser` | On (idle until enabled) | Share tabs in the [built-in browser](app/browser.md) or use Chrome from the terminal | `/browser` in Pcode.app · [Terminal commands](#browser-per-conversation) |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
 | `sandbox` | Loaded, enforcement off by default | Write policy, OS shell sandbox, `/allow-writes`, and `run_unsandboxed` | `/sandbox on\|off` (or `/sandbox default on\|off`, `--sandbox`) |
@@ -188,11 +188,14 @@ Tell any agent to run `pcode app-ui --help` for full usage. View Only still expo
 
 ## Browser (per conversation)
 
-Browser tools are off until enabled per conversation and apply once an in-flight turn finishes:
+In Pcode.app, run `/browser` to [share a tab or stop sharing](app/browser.md#share-tabs-with-a-coding-session). To ask about a page without opening a project, choose **Ask agent** in Browser.
+
+### Terminal commands for external browsers
+
+Browser tools are off until enabled per conversation. Changes take effect after the current turn finishes.
 
 | `/browser …` | Does |
 | --- | --- |
-| `pane` | Connect to Pcode.app's embedded [built-in browser](app/browser.md) side pane (`WKWebView`), with visual sign-in pauses and per-agent tab tracking |
 | `launch` | Open pcode's own Chrome window with a persistent profile (`~/.local/state/pcode/chrome`; falls back to Playwright Chromium if Chrome is absent) |
 | `attach` | Join Chrome, Chromium, or Edge you already have open, including all existing logins |
 | `off` | Close the browser (or pcode's tab when attached) and remove the browser tools |

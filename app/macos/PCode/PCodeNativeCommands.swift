@@ -45,7 +45,8 @@ enum PCodeNativeCommands {
         /// Add a backlog task (`/todo TEXT`) or open the project task picker (bare `/todo`).
         case todo(String?)
         /// Bare `/browser`: pick an open tab to share with this session's agent.
-        /// `/browser pane|launch|attach|off|status` still go to the host, as in the CLI.
+        /// Typed `/browser pane|launch|attach|off|status` still go to the host for
+        /// compatibility, but the app never offers them.
         case browser
     }
 

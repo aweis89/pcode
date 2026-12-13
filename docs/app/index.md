@@ -64,8 +64,8 @@ attaches the window to it.
   - **Activity (`⌥⌘2`):** live plan progress, cross-provider sub-agents you can
     answer or steer directly, and full shell/job output. See
     [activity and sub-agents](activity.md).
-  - **Browser (`⌥⌘4`):** docked browser for `/browser pane` with automatic
-    sign-in pause. See [the built-in browser](browser.md).
+  - **Browser (`⌥⌘4`):** browse beside a session. Run `/browser` to share a tab
+    or stop sharing. See [the built-in browser](browser.md).
 - **Shell under the session (`⌘J`):** a per-session Ghostty shell opened in the
   session's worktree for running your own commands without leaving the window
   (`⌘J` hides and shows it without ending it; `⌘W` inside it closes the shell).

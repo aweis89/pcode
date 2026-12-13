@@ -46,6 +46,9 @@ enum PCodeBrowserShareStatus: Equatable {
 enum PCodeBrowserSharePicker {
     static let newTabID = "browser-share:new"
     static let stopID = "browser-share:stop"
+    /// What bare `/browser` says where there is no session pane to share into
+    /// (Conductor): no host modes, which the app no longer offers.
+    static let noPaneMessage = "Run /browser in a coding session to share a tab, or choose Ask agent in Browser."
 
     /// One open tab as the picker sees it.
     struct Candidate: Equatable {

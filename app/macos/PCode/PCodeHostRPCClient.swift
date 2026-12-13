@@ -577,6 +577,16 @@ enum PCodeStripIdle: Equatable {
     /// A new session: what pcode can do, one line at a time.
     case tips([String])
 
+    /// The app's wording of the host's browser tip, whose `/browser attach` the app
+    /// doesn't offer: bare `/browser` (the tab picker) is how a session gets a browser here.
+    static let browserTip = "Run `/browser` to share a browser tab with me"
+
+    /// The host's tips as the app shows them: any naming a `/browser` mode reworded
+    /// for the picker. The terminal keeps the host's own wording.
+    static func nativeTips(_ tips: [String]) -> [String] {
+        tips.map { $0.range(of: "`/browser ") == nil ? $0 : browserTip }
+    }
+
     /// A tip's text and its backticked commands and keys, in order.
     static func tipParts(_ tip: String) -> [(text: String, isCode: Bool)] {
         tip.components(separatedBy: "`").enumerated().compactMap { index, part in
@@ -673,7 +683,7 @@ struct PCodeHostClientState: Equatable {
         sessionTitle = (state["session_title"] as? String) ?? ""
         startupPending = (state["startup_pending"] as? Bool) ?? false
         startupError = (state["startup_error"] as? String) ?? ""
-        tips = (state["tips"] as? [String]) ?? []
+        tips = PCodeStripIdle.nativeTips((state["tips"] as? [String]) ?? [])
         thinkingMode = (state["thinking_mode"] as? String) ?? thinkingMode
         if let decoded = PCodeSandboxState.decode(state["sandbox"]) {
             sandbox = decoded
