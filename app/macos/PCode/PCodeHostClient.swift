@@ -1312,6 +1312,7 @@ final class PCodeTranscriptEventReducer {
         activeThinkingStartedAt = state.activeThinkingStartedAt
         activeShellModeCallID = state.activeShellModeCallID
         toolCallsByID = state.toolCallsByID
+        activeWorkers.removeAll()
         liveDelegates.removeAll()
         diffsByCallID = state.diffsByCallID
         toolDepthByID = state.toolDepthByID
