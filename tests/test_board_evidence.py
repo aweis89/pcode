@@ -1,0 +1,138 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from pcode.board_evidence import Evidence, evidence
+from pcode.sessions import SessionInfo, write_info
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(root))
+    directory = root / "session"
+    directory.mkdir(parents=True)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    return repo
+
+
+def save(project: Path, /, *events, **metadata):
+    directory = project.parent / "sessions" / "session"
+    values = dict(
+        id="session",
+        model="test",
+        created="",
+        updated="",
+        turns=1,
+        packages={},
+        project=str(project),
+        workspace=str(project),
+        status="complete",
+    )
+    write_info(directory, SessionInfo(**(values | metadata)))
+    with (directory / "transcript.jsonl").open("w") as stream:
+        for event in events:
+            print(json.dumps(event), file=stream)
+    return directory
+
+
+def turn(*events, run="first", answer="Done."):
+    return [
+        dict(kind="turn_started", run_id=run, prompt="Private prompt"),
+        *events,
+        dict(kind="Message", markdown=answer, run_id=run),
+        dict(kind="turn_completed", run_id=run),
+    ]
+
+
+def shell(command, result, **extra):
+    return (
+        dict(kind="ToolSummary", name="shell", command=command, result=result, exit_code=0) | extra
+    )
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_removed_worktree(project, legacy):
+    workspace = project / ".worktrees" / "gone"
+    save(
+        project,
+        *turn(
+            dict(kind="EditCompleted", path="src/b", patch="private patch"),
+            dict(kind="EditCompleted", path=str(workspace / "src/b")),
+            dict(kind="EditCompleted", path="../outside"),
+            dict(kind="EditCompleted", path="/outside"),
+            dict(kind="ToolSummary", name="write_file", detail="src/a → Write finished"),
+            shell("git add . && git commit -m message", "[topic 1234567] private subject\n"),
+        ),
+        *turn(shell("git commit -qm 'a; b' && git log --oneline -1", "abcdef12 msg"), run="last"),
+        workspace=str(workspace),
+        project=None if legacy else str(project),
+    )
+    assert evidence(project, "session") == Evidence(
+        workspace, ["1234567", "abcdef12"], ["src/b", "src/a"], False, "last"
+    )
+
+
+def test_shared_checkout_does_not_claim_unrelated_commits(project):
+    receipt = "[main abcdef0] subject"
+    save(
+        project,
+        *turn(
+            shell("git log", receipt),
+            shell("git commit", receipt, failed=True),
+            shell("git commit", receipt, exit_code=1),
+            shell("git commit --dry-run && git rev-parse HEAD", "badcafe"),
+            shell("git commit", "[main (root-commit) 1234abc] message"),
+            answer="Also inspected abcdef0.",
+        ),
+    )
+    assert evidence(project, "session") == Evidence(project, ["1234abc"], [], False, "first")
+
+
+@pytest.mark.parametrize("tool", ["shell", "run_code", "delegate_task", "unknown"])
+def test_unknown_writes_are_not_qa(project, tool):
+    save(project, *turn(dict(kind="ToolStarted", name=tool)))
+    assert evidence(project, "session") == Evidence(project, [], [], False, "first")
+
+
+def test_read_only_and_side_question(project):
+    save(
+        project,
+        *turn(dict(kind="ToolSummary", name="read_file"), answer="42."),
+        dict(kind="turn_started", run_id="side", side={"id": "s"}),
+        dict(kind="Message", run_id="side", markdown="Another answer."),
+        dict(kind="turn_completed", run_id="side"),
+    )
+    assert evidence(project, "session") == Evidence(project, [], [], True, "first")
+
+
+@pytest.mark.parametrize("status", ["running", "new", "failed", "cancelled", "interrupted"])
+def test_unsettled_metadata(project, status):
+    save(project, *turn(), status=status)
+    assert evidence(project, "session") is None
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        turn()[:-1],
+        turn(answer=""),
+        turn(answer="Proceed?"),
+        turn(dict(kind="PlanUpdated", items=[dict(status="blocked")])),
+        [*turn(), dict(kind="turn_started", run_id="new")],
+        [*turn(), dict(kind="turn_failed", run_id="first")],
+    ],
+)
+def test_unsettled_transcript(project, events):
+    save(project, *events)
+    assert evidence(project, "session") is None
+
+
+def test_private_or_blocked_session(project):
+    directory = save(project, *turn())
+    assert evidence(project.parent, "session") is None
+    assert evidence(project, "../sessions/session") is None
+    (directory / "attention.json").write_text('{"kind":"question"}')
+    assert evidence(project, "session") is None
