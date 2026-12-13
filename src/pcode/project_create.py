@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -154,7 +155,28 @@ def _check_location(target: Path, forbidden: tuple[Path, ...]) -> None:
             )
 
 
-def _git_env() -> dict[str, str]:
+def _ssh_command(env: dict[str, str]) -> str:
+    # Match Git's precedence. A clone must not inherit a command from the
+    # repository Pcode happens to be running in, so query outside that tree.
+    if command := env.get("GIT_SSH_COMMAND"):
+        return command
+    configured = subprocess.run(
+        ["git", "config", "--get", "core.sshCommand"],
+        cwd="/",
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=5,
+    )
+    if configured.returncode == 0 and configured.stdout.strip():
+        return configured.stdout.rstrip("\n")
+    # Unlike GIT_SSH_COMMAND, GIT_SSH is a single executable path.
+    return shlex.quote(env.get("GIT_SSH") or "ssh")
+
+
+def _git_env(*, clone: bool = True) -> dict[str, str]:
     # Never block on a credential prompt: fail and report instead.
     env = {
         **os.environ,
@@ -164,7 +186,8 @@ def _git_env() -> dict[str, str]:
     }
     env.setdefault("SSH_ASKPASS_REQUIRE", "never")
     # SSH can still prompt on /dev/tty for host keys. Preserve custom keys and options.
-    env["GIT_SSH_COMMAND"] = f"{env.get('GIT_SSH_COMMAND') or 'ssh'} -o BatchMode=yes"
+    if clone:
+        env["GIT_SSH_COMMAND"] = f"{_ssh_command(env)} -o BatchMode=yes"
     return env
 
 
@@ -177,7 +200,7 @@ def _run(
     process = subprocess.Popen(
         argv,
         cwd=cwd,
-        env=_git_env(),
+        env=_git_env(clone="clone" in argv),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

@@ -178,11 +178,29 @@ def test_clone_losing_target_race_preserves_other_creators_files(
 
 @pytest.mark.parametrize("command", [None, "ssh -i custom-key -o IdentitiesOnly=yes"])
 def test_git_env_prevents_ssh_prompts(monkeypatch: pytest.MonkeyPatch, command: str | None) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_SSH", raising=False)
     if command is None:
         monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     else:
         monkeypatch.setenv("GIT_SSH_COMMAND", command)
     assert project_create._git_env()["GIT_SSH_COMMAND"] == f"{command or 'ssh'} -o BatchMode=yes"
+
+
+def test_clone_preserves_git_ssh_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "gitconfig"
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.setenv("GIT_SSH", "/my ssh")
+    assert project_create._git_env()["GIT_SSH_COMMAND"] == "'/my ssh' -o BatchMode=yes"
+    config.write_text("[core]\nsshCommand = ssh -i identity\n")
+    assert project_create._git_env()["GIT_SSH_COMMAND"] == "ssh -i identity -o BatchMode=yes"
+    monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -v")
+    assert project_create._git_env()["GIT_SSH_COMMAND"] == "ssh -v -o BatchMode=yes"
 
 
 def test_auth_failure_is_reported_redacted_and_cleaned_up(
