@@ -9,10 +9,13 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
     var canToggleAgent: Bool
     var onSetAgentEnabled: ((Bool) -> Void)?
     var scopeMode: PCodeBrowserScopeMode?
+    /// Shows this tab instead of the store's active one (split view's unfocused side).
+    var tab: PCodeBrowserTab?
     let trailingControls: () -> TrailingControls
 
     init(
         store: PCodeInspectorBrowserStore,
+        tab: PCodeBrowserTab? = nil,
         agentEnabled: Bool = false,
         canToggleAgent: Bool = false,
         onSetAgentEnabled: ((Bool) -> Void)? = nil,
@@ -20,6 +23,7 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
         @ViewBuilder trailingControls: @escaping () -> TrailingControls
     ) {
         self.store = store
+        self.tab = tab.flatMap { tab in store.tabs.contains { $0 === tab } ? tab : nil }
         self.agentEnabled = agentEnabled
         self.canToggleAgent = canToggleAgent
         self.onSetAgentEnabled = onSetAgentEnabled
@@ -30,7 +34,7 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
     var body: some View {
         PCodeBrowserPageView(
             store: store,
-            tab: store.activeTab,
+            tab: tab ?? store.activeTab,
             settings: store.settings,
             agentEnabled: agentEnabled,
             canToggleAgent: canToggleAgent,

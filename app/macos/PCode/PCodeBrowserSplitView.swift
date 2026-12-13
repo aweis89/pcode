@@ -1,0 +1,441 @@
+import AppKit
+import SwiftUI
+
+/// Re-renders `content` whenever `object` changes, for objects whose concrete type the caller
+/// doesn't need to name.
+struct PCodeObserved<Object: ObservableObject, Content: View>: View {
+    @ObservedObject var object: Object
+    @ViewBuilder let content: (Object) -> Content
+
+    init(_ object: Object, @ViewBuilder content: @escaping (Object) -> Content) {
+        self.object = object
+        self.content = content
+    }
+
+    var body: some View { content(object) }
+}
+
+/// Browser pane, optional split, and the Browser agent panel. The docked view and the pop-out
+/// window both use this; only their window controls differ.
+struct PCodeGlobalBrowserContent<WindowControls: View>: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ObservedObject var registry: PCodeBrowserRegistry
+    @ViewBuilder let windowControls: () -> WindowControls
+    @StateObject private var split = PCodeBrowserSplit()
+
+    init(
+        workspace: PCodeWorkspace,
+        store: PCodeInspectorBrowserStore,
+        @ViewBuilder windowControls: @escaping () -> WindowControls
+    ) {
+        self.workspace = workspace
+        self.store = store
+        self.registry = workspace.browserRegistry
+        self.windowControls = windowControls
+    }
+
+    private var scope: PCodeBrowserScopeMode { PCodeBrowserScopeMode(workspace: workspace, pane: nil) }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            browser
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            PCodeObserved(workspace.browserAssistant) { assistant in
+                if assistant.isPresented {
+                    Divider()
+                    BrowserAssistantPanel(workspace: workspace)
+                        .frame(width: 340)
+                        .frame(maxHeight: .infinity)
+                }
+            }
+        }
+        .onChange(of: ActivationKey(store: store.storeID, tab: store.activeTabID)) { _, key in
+            split.activated(key.tab)
+        }
+        .onReceive(registry.$entries) { _ in reconcileSoon() }
+        .onReceive(store.$tabs) { _ in reconcileSoon() }
+        .onDisappear {
+            // Unmounting (dismiss, pop-out, dock) ends the split; the focused tab stays active.
+            split.end()
+        }
+    }
+
+    @ViewBuilder
+    private var browser: some View {
+        if split.isActive,
+           let leading = workspace.browserSplitTab(split.leadingID),
+           let trailing = workspace.browserSplitTab(split.trailingID)
+        {
+            VStack(spacing: 0) {
+                PCodeBrowserSplitBar(
+                    workspace: workspace, registry: registry, split: split,
+                    leading: leading, trailing: trailing,
+                    show: show, end: endSplit, windowControls: windowControls)
+                Divider()
+                PCodeBrowserSplitPanes(split: split) { side in
+                    pane(side == .leading ? leading : trailing, side: side)
+                }
+            }
+        } else {
+            PCodeInspectorBrowserView(store: store, scopeMode: scope) {
+                HStack(spacing: 4) {
+                    PCodeBrowserSplitMenu(registry: registry, excluding: store.activeTabID, begin: beginSplit)
+                    assistantToggle
+                    windowControls()
+                }
+            }
+            .id(store.storeID)
+        }
+    }
+
+    private func pane(_ located: PCodeBrowserSplitTab, side: PCodeBrowserSplit.Side) -> some View {
+        PCodeInspectorBrowserView(store: located.store, tab: located.tab, scopeMode: scope)
+            .id(located.tab.id)
+            .overlay(alignment: .top) {
+                // A thin accent line says which side the navigator and keyboard act on.
+                Rectangle()
+                    .fill(Color.accentColor.opacity(split.focused == side ? 0.85 : 0))
+                    .frame(height: 2)
+                    .allowsHitTesting(false)
+            }
+            .background(PCodeBrowserSplitFocusTracker { focus(side) })
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(side == .leading ? "Left browser pane" : "Right browser pane")
+    }
+
+    private var assistantToggle: some View {
+        PCodeBrowserAssistantToggle(workspace: workspace)
+    }
+
+    private func beginSplit(with secondary: UUID?) {
+        let primary = store.activeTabID
+        let other = secondary ?? workspace.newBrowserSplitTab(beside: primary)
+        guard other != primary, workspace.browserSplitTab(other) != nil else { return }
+        split.begin(primary: primary, secondary: other)
+        workspace.focusBrowserSplitTab(other)
+    }
+
+    private func show(_ id: UUID?, on side: PCodeBrowserSplit.Side) {
+        guard let current = split.id(on: side) else { return }
+        let next = id ?? workspace.newBrowserSplitTab(beside: current)
+        guard workspace.browserSplitTab(next) != nil else { return }
+        split.show(next, on: side)
+        workspace.focusBrowserSplitTab(next)
+    }
+
+    private func focus(_ side: PCodeBrowserSplit.Side) {
+        guard split.isActive, split.focused != side || split.id(on: side) != store.activeTabID,
+              let id = split.id(on: side) else { return }
+        split.focus(side)
+        workspace.focusBrowserSplitTab(id)
+    }
+
+    private func endSplit() {
+        guard let kept = split.end() else { return }
+        keep(kept)
+    }
+
+    private func keep(_ id: UUID) {
+        workspace.focusBrowserSplitTab(id)
+        DispatchQueue.main.async { [weak workspace] in
+            guard let webView = workspace?.browserSplitTab(id)?.tab.webView,
+                  let window = webView.window else { return }
+            window.makeFirstResponder(webView)
+        }
+    }
+
+    /// Publishers fire before the change lands, so look at the stores on the next turn.
+    private func reconcileSoon() {
+        guard split.isActive else { return }
+        DispatchQueue.main.async { [weak workspace, weak split] in
+            guard let workspace, let split else { return }
+            if let survivor = split.reconcile(isLive: { workspace.browserSplitTab($0) != nil }) {
+                keep(survivor)
+            }
+        }
+    }
+
+    private struct ActivationKey: Equatable {
+        let store: UUID
+        let tab: UUID
+    }
+}
+
+/// Toolbar toggle for the Browser agent panel.
+struct PCodeBrowserAssistantToggle: View {
+    @ObservedObject var workspace: PCodeWorkspace
+
+    var body: some View {
+        PCodeObserved(workspace.browserAssistant) { assistant in
+            Button {
+                assistant.isPresented.toggle()
+            } label: {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(assistant.isPresented ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color.primary.opacity(assistant.isPresented ? 0.1 : 0))
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(assistant.isPresented ? "Hide Browser agent" : "Show Browser agent")
+            .accessibilityLabel(assistant.isPresented ? "Hide Browser agent" : "Show Browser agent")
+        }
+    }
+}
+
+/// Picks the tab to open beside the current one. Recent tabs come first, as in the navigator.
+struct PCodeBrowserSplitMenu: View {
+    @ObservedObject var registry: PCodeBrowserRegistry
+    let excluding: UUID
+    let begin: (UUID?) -> Void
+
+    var body: some View {
+        Menu {
+            PCodeBrowserSplitTabChoices(registry: registry, excluding: [excluding], choose: begin)
+        } label: {
+            Image(systemName: "rectangle.split.2x1")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Split view: show another tab beside this one")
+        .accessibilityLabel("Split view")
+    }
+}
+
+/// Menu items shared by the split picker and each side's tab menu. `nil` means a new tab.
+private struct PCodeBrowserSplitTabChoices: View {
+    @ObservedObject var registry: PCodeBrowserRegistry
+    let excluding: Set<UUID>
+    let choose: (UUID?) -> Void
+
+    private static let limit = 20
+
+    var body: some View {
+        Button("New Tab") { choose(nil) }
+        let choices = registry.entries.filter { !excluding.contains($0.id) }.prefix(Self.limit)
+        if !choices.isEmpty {
+            Divider()
+            ForEach(Array(choices), id: \.id) { entry in
+                Button {
+                    choose(entry.id)
+                } label: {
+                    Text(Self.label(entry))
+                }
+            }
+        }
+    }
+
+    private static func label(_ entry: PCodeBrowserEntry) -> String {
+        let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = title.isEmpty ? (URL(string: entry.url)?.host ?? "New Tab") : title
+        let trimmed = name.count > 60 ? String(name.prefix(59)) + "…" : name
+        return entry.sessionName.map { "\(trimmed) — \($0)" } ?? trimmed
+    }
+}
+
+/// Header across both panes: which tab is on each side, swap, compare, and leave split.
+private struct PCodeBrowserSplitBar<WindowControls: View>: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var registry: PCodeBrowserRegistry
+    @ObservedObject var split: PCodeBrowserSplit
+    let leading: PCodeBrowserSplitTab
+    let trailing: PCodeBrowserSplitTab
+    let show: (UUID?, PCodeBrowserSplit.Side) -> Void
+    let end: () -> Void
+    let windowControls: () -> WindowControls
+
+    var body: some View {
+        HStack(spacing: 6) {
+            sideMenu(leading, side: .leading)
+            iconButton("arrow.left.arrow.right", help: "Swap sides", action: split.swap)
+            sideMenu(trailing, side: .trailing)
+            Spacer(minLength: 8)
+            Button {
+                workspace.askBrowserAgent(tabIDs: [leading.tab.id, trailing.tab.id])
+            } label: {
+                Label("Compare both", systemImage: "sparkles")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Ask the Browser agent to compare the two tabs")
+            iconButton("rectangle", help: "Exit split view (keeps the focused tab)", action: end)
+            PCodeBrowserAssistantToggle(workspace: workspace)
+            windowControls()
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+    }
+
+    private func sideMenu(_ located: PCodeBrowserSplitTab, side: PCodeBrowserSplit.Side) -> some View {
+        Menu {
+            PCodeBrowserSplitTabChoices(registry: registry, excluding: [located.tab.id]) { show($0, side) }
+        } label: {
+            PCodeBrowserSplitSideLabel(tab: located.tab, focused: split.focused == side)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .frame(maxWidth: 220)
+        .fixedSize(horizontal: false, vertical: true)
+        .help(side == .leading ? "Choose the left tab" : "Choose the right tab")
+        .accessibilityLabel(side == .leading ? "Left tab" : "Right tab")
+    }
+
+    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+private struct PCodeBrowserSplitSideLabel: View {
+    @ObservedObject var tab: PCodeBrowserTab
+    let focused: Bool
+
+    private var title: String {
+        let title = tab.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { return title }
+        if let host = URL(string: tab.currentURLString)?.host, !host.isEmpty { return host }
+        return "New Tab"
+    }
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: focused ? .semibold : .regular))
+            .foregroundStyle(focused ? .primary : .secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+}
+
+/// Two panes and a draggable divider. Double-click the divider to split evenly again.
+private struct PCodeBrowserSplitPanes<Pane: View>: View {
+    @ObservedObject var split: PCodeBrowserSplit
+    @ViewBuilder let pane: (PCodeBrowserSplit.Side) -> Pane
+    @AppStorage("browser.splitFraction") private var savedFraction = Double(PCodeBrowserSplit.defaultFraction)
+    @State private var dragFraction: CGFloat?
+    @State private var dragStart: CGFloat?
+
+    private static var dividerWidth: CGFloat { 7 }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width - Self.dividerWidth)
+            let fraction = PCodeBrowserSplit.clampedFraction(dragFraction ?? CGFloat(savedFraction), width: width)
+            HStack(spacing: 0) {
+                pane(.leading)
+                    .frame(width: (width * fraction).rounded())
+                divider(width: width, fraction: fraction)
+                pane(.trailing)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private func divider(width: CGFloat, fraction: CGFloat) -> some View {
+        ZStack {
+            Color.clear
+            Rectangle()
+                .fill(Color.primary.opacity(dragFraction == nil ? 0.12 : 0.3))
+                .frame(width: 1)
+        }
+        .frame(width: Self.dividerWidth)
+        .contentShape(Rectangle())
+        .backport.pointerStyle(.resizeLeftRight)
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { gesture in
+                    let start = dragStart ?? fraction
+                    dragStart = start
+                    dragFraction = PCodeBrowserSplit.clampedFraction(
+                        start + gesture.translation.width / width, width: width)
+                }
+                .onEnded { _ in
+                    if let dragFraction { savedFraction = Double(dragFraction) }
+                    dragFraction = nil
+                    dragStart = nil
+                }
+        )
+        .onTapGesture(count: 2) {
+            savedFraction = Double(PCodeBrowserSplit.defaultFraction)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Split divider")
+        .accessibilityValue("\(Int((fraction * 100).rounded())) percent")
+        .accessibilityAdjustableAction { direction in
+            let step: CGFloat = direction == .increment ? 0.05 : -0.05
+            savedFraction = Double(PCodeBrowserSplit.clampedFraction(fraction + step, width: width))
+        }
+    }
+}
+
+/// Reports clicks inside its bounds without taking them. `WKWebView` consumes mouse events,
+/// so a SwiftUI tap gesture over a page never fires; a passive local monitor does.
+private struct PCodeBrowserSplitFocusTracker: NSViewRepresentable {
+    let onClick: () -> Void
+
+    func makeNSView(context: Context) -> TrackerView {
+        let view = TrackerView()
+        view.onClick = onClick
+        return view
+    }
+
+    func updateNSView(_ view: TrackerView, context: Context) {
+        view.onClick = onClick
+    }
+
+    static func dismantleNSView(_ view: TrackerView, coordinator: ()) {
+        view.stopMonitoring()
+        view.onClick = nil
+    }
+
+    final class TrackerView: NSView {
+        var onClick: (() -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { stopMonitoring() } else { startMonitoring() }
+        }
+
+        func stopMonitoring() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func startMonitoring() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) {
+                [weak self] event in
+                MainActor.assumeIsolated { self?.handle(event) }
+                return event
+            }
+        }
+
+        private func handle(_ event: NSEvent) {
+            guard let window, event.window === window, !isHiddenOrHasHiddenAncestor else { return }
+            guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            // Defer so the click lands on the page before SwiftUI state changes re-render it.
+            DispatchQueue.main.async { [weak self] in self?.onClick?() }
+        }
+    }
+}
