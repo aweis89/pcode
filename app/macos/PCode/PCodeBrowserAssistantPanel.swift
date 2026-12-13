@@ -20,11 +20,34 @@ struct BrowserAssistantPanel: View {
     }
 
     @State private var showingHistory = false
+    @State private var showingModelPicker = false
 
     var body: some View {
         VStack(spacing: 0) {
-            BrowserAssistantHeader(assistant: assistant, showingHistory: $showingHistory)
+            BrowserAssistantHeader(
+                assistant: assistant,
+                showingHistory: $showingHistory,
+                showingModelPicker: $showingModelPicker
+            )
             Divider()
+            if assistant.needsModelOverride, let message = assistant.defaultModelError {
+                BrowserAssistantModelRecoveryBanner(
+                    message: message,
+                    onChooseModel: { showingModelPicker = true },
+                    onOpenProfiles: { PCodeSettingsController.shared.show(tab: "profiles") }
+                )
+                Divider()
+            } else if case .failed(let message) = assistant.connection {
+                BrowserAssistantConnectionBanner(message: message)
+                Divider()
+            }
+            if let warning = assistant.modelSwitchWarning {
+                BrowserAssistantModelWarningBanner(
+                    message: warning,
+                    onDismiss: { assistant.dismissModelSwitchWarning() }
+                )
+                Divider()
+            }
             if showingHistory {
                 BrowserAssistantHistory(assistant: assistant, isShown: $showingHistory)
             } else {
@@ -50,20 +73,19 @@ struct BrowserAssistantPanel: View {
 private struct BrowserAssistantHeader: View {
     @ObservedObject var assistant: PCodeBrowserAssistant
     @Binding var showingHistory: Bool
+    @Binding var showingModelPicker: Bool
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "sparkles")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.tint)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Browser Assistant")
                     .font(.system(size: 12, weight: .semibold))
-                Text(subtitle)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                modelButton
             }
+            .layoutPriority(1)
             Spacer(minLength: 4)
             Button {
                 showingHistory.toggle()
@@ -94,18 +116,562 @@ private struct BrowserAssistantHeader: View {
         .padding(.vertical, 8)
     }
 
-    private var subtitle: String {
-        switch assistant.connection {
-        case .idle: return "Works only in the tabs you share"
-        case .starting: return "Starting…"
-        case .ready(let model): return model.map { Self.shortModel($0) } ?? "Ready"
-        case .failed(let message): return message
+    private var modelButton: some View {
+        Button {
+            showingModelPicker.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                if assistant.needsModelOverride {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.orange)
+                }
+                Text(modelButtonTitle)
+                    .font(.system(size: 10.5, weight: assistant.needsModelOverride ? .medium : .regular))
+                    .foregroundStyle(assistant.needsModelOverride ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(
+                Capsule().fill(
+                    assistant.needsModelOverride
+                        ? Color.orange.opacity(0.14)
+                        : Color.primary.opacity(0.06)
+                )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(assistant.isBusy)
+        .help(modelButtonHelp)
+        .popover(isPresented: $showingModelPicker, arrowEdge: .bottom) {
+            BrowserAssistantModelPopover(assistant: assistant, isPresented: $showingModelPicker)
         }
     }
 
-    /// `anthropic:claude-sonnet-4-5` → `claude-sonnet-4-5`.
-    static func shortModel(_ model: String) -> String {
-        model.split(separator: ":", maxSplits: 1).last.map(String.init) ?? model
+    private var modelButtonTitle: String {
+        if let selected = assistant.selectedModel {
+            return PCodeBrowserAssistant.shortModelName(selected)
+        }
+        if assistant.needsModelOverride {
+            return "Choose model"
+        }
+        switch assistant.connection {
+        case .idle: return "Default model"
+        case .starting: return "Starting…"
+        case .ready(let model): return model.map(PCodeBrowserAssistant.shortModelName) ?? "Default model"
+        case .failed: return "Choose model"
+        }
+    }
+
+    private var modelButtonHelp: String {
+        if assistant.isBusy {
+            return "Stop the current request to change model"
+        }
+        if let selected = assistant.selectedModel {
+            return "Browser Assistant model override: \(selected) (click to change)"
+        }
+        if let error = assistant.defaultModelError {
+            return error
+        }
+        if case .failed(let message) = assistant.connection {
+            return message
+        }
+        if let model = assistant.defaultModel {
+            return "Using saved default model: \(model) (click to change)"
+        }
+        return "Choose a model for Browser Assistant"
+    }
+}
+
+private struct BrowserAssistantModelRecoveryBanner: View {
+    let message: String
+    let onChooseModel: () -> Void
+    let onOpenProfiles: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .padding(.top, 1)
+                Text(message)
+                    .font(.system(size: 11))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                Button("Choose Model…", action: onChooseModel)
+                Button("Profiles…", action: onOpenProfiles)
+            }
+            .controlSize(.small)
+            .padding(.leading, 17)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.08))
+    }
+}
+
+private struct BrowserAssistantConnectionBanner: View {
+    let message: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.red)
+                .padding(.top, 1)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.red.opacity(0.06))
+    }
+}
+
+private struct BrowserAssistantModelWarningBanner: View {
+    let message: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.06))
+    }
+}
+
+private struct BrowserAssistantModelPopover: View {
+    @ObservedObject var assistant: PCodeBrowserAssistant
+    @Binding var isPresented: Bool
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
+
+    @State private var query = ""
+    @State private var cachedModels: [String] = []
+    @State private var pendingSwitch: PendingSwitch?
+    @State private var inlineError: String?
+
+    private enum PendingSwitch: Equatable {
+        case override(String)
+        case savedDefault
+
+        var rawModel: String? {
+            switch self {
+            case .override(let spec): return spec
+            case .savedDefault: return nil
+            }
+        }
+    }
+
+    private let profileID = PCodeProfile.defaultID
+    private var liveCatalog: PCodeFallbackCatalog? { profileStore.fallbackCatalogByProfile[profileID] }
+    private var isLoadingCatalog: Bool { profileStore.loadingFallbackCatalogProfiles.contains(profileID) }
+    private var catalogError: String? { profileStore.fallbackCatalogErrorByProfile[profileID] }
+
+    private var compatible: (models: [String], chains: [PCodeFallbackChainInfo], providers: [String: String]) {
+        PCodeBrowserAssistant.compatibleModels(catalog: liveCatalog, cachedModels: cachedModels)
+    }
+
+    private var knownProviders: Set<String> {
+        PCodeProfileStore.knownProviderNames.union(compatible.providers.keys)
+    }
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var validationError: String? {
+        if let inlineError { return inlineError }
+        guard !trimmedQuery.isEmpty else { return nil }
+        guard trimmedQuery.contains(":") || trimmedQuery.rangeOfCharacter(from: .whitespacesAndNewlines) != nil else {
+            return nil
+        }
+        return PCodeBrowserAssistant.validateModelSpec(
+            trimmedQuery,
+            knownProviders: knownProviders,
+            chains: compatible.chains
+        )
+    }
+
+    private var canApplyTyped: Bool {
+        !trimmedQuery.isEmpty
+            && PCodeBrowserAssistant.validateModelSpec(
+                trimmedQuery,
+                knownProviders: knownProviders,
+                chains: compatible.chains
+            ) == nil
+    }
+
+    private var filteredChains: [PCodeFallbackChainInfo] {
+        let all = compatible.chains
+        guard !trimmedQuery.isEmpty else { return all }
+        let needle = trimmedQuery.lowercased()
+        return all.filter { chain in
+            chain.spec.lowercased().contains(needle)
+                || chain.name.lowercased().contains(needle)
+                || chain.members.joined(separator: " ").lowercased().contains(needle)
+        }
+    }
+
+    private var filteredModels: [String] {
+        let all = compatible.models
+        guard !trimmedQuery.isEmpty else { return all }
+        let needle = trimmedQuery.lowercased()
+        let providers = compatible.providers
+        return all.filter { spec in
+            if spec.lowercased().contains(needle) { return true }
+            let provider = spec.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+            if let label = providers[provider], label.lowercased().contains(needle) { return true }
+            return false
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerRow
+            if let pending = pendingSwitch {
+                pendingSwitchCard(for: pending)
+            }
+            inputRow
+            if let error = validationError {
+                Text(error)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            defaultRow
+            Divider()
+            modelList
+            Divider()
+            Text("Applies to Browser Assistant only. Saved default and logins aren't changed.")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(width: 300)
+        .onAppear {
+            cachedModels = PCodeCatalogStore().load(workspace: NSHomeDirectory())?.models ?? []
+            if liveCatalog == nil && !isLoadingCatalog {
+                profileStore.refreshFallbackCatalog(for: profileID)
+            }
+        }
+        .onChange(of: query) { _, _ in
+            inlineError = nil
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 6) {
+            Text("Model")
+                .font(.system(size: 12, weight: .semibold))
+            if assistant.selectedModel != nil {
+                Text("Override")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+            }
+            Spacer()
+            Button {
+                profileStore.refreshFallbackCatalog(for: profileID)
+            } label: {
+                if isLoadingCatalog {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11))
+                }
+            }
+            .buttonStyle(.borderless)
+            .disabled(isLoadingCatalog)
+            .help("Refresh available models")
+            Button("Profiles…") {
+                isPresented = false
+                PCodeSettingsController.shared.show(tab: "profiles")
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 11))
+            .help("Manage provider logins in Settings")
+        }
+    }
+
+    private func pendingSwitchCard(for pending: PendingSwitch) -> some View {
+        let target = pending.rawModel ?? assistant.defaultModel
+        let label = target.map(PCodeBrowserAssistant.shortModelName) ?? "the saved default"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                Text("Switch provider and start new chat?")
+                    .font(.system(size: 11.5, weight: .semibold))
+            }
+            Text("Switching to \(label) starts a new conversation so earlier messages aren't sent to another provider. Your current chat stays in History.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Button("Cancel") { pendingSwitch = nil }
+                Spacer()
+                Button("Start New Chat") { commitSelection(pending) }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.small)
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.orange.opacity(0.08))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.3)))
+        )
+    }
+
+    private var inputRow: some View {
+        HStack(spacing: 6) {
+            TextField("Search or type provider:model", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5))
+                .onSubmit { applyTypedSpec() }
+            Button("Use") { applyTypedSpec() }
+                .controlSize(.small)
+                .disabled(!canApplyTyped)
+                .help("Use typed provider:model or chain:NAME")
+        }
+    }
+
+    @ViewBuilder
+    private var defaultRow: some View {
+        if let error = assistant.defaultModelError {
+            HStack(alignment: .top, spacing: 5) {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(assistant.selectedModel == nil ? Color.orange : Color.secondary)
+                    .padding(.top, 1)
+                Text(
+                    assistant.defaultModel.map {
+                        "Saved default (\(PCodeBrowserAssistant.shortModelName($0))) can't be used here: \(error)"
+                    } ?? error
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let defaultModel = assistant.defaultModel {
+            let isUsingDefault = assistant.selectedModel == nil
+            Button {
+                requestSelection(.savedDefault)
+            } label: {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Use saved default")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(defaultModel)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    if isUsingDefault {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.tint)
+                    }
+                }
+                .contentShape(Rectangle())
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(isUsingDefault ? Color.accentColor.opacity(0.1) : Color.clear)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isUsingDefault)
+        } else if assistant.selectedModel != nil {
+            Button {
+                requestSelection(.savedDefault)
+            } label: {
+                Text("Use saved default")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    @ViewBuilder
+    private var modelList: some View {
+        if filteredChains.isEmpty && filteredModels.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if isLoadingCatalog {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading available models…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                } else if !trimmedQuery.isEmpty {
+                    Text("No matching models. Enter a full provider:model above to use it directly.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("No model list loaded yet. Type provider:model above (for example claude:claude-sonnet-4-6 or openai:gpt-5), or sign in under Profiles.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let catalogError {
+                        Text(catalogError)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if !filteredChains.isEmpty {
+                        Text("Fallback Chains")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.top, 2)
+                        ForEach(filteredChains) { chain in
+                            modelRow(spec: chain.spec)
+                        }
+                    }
+                    if !filteredModels.isEmpty {
+                        if !filteredChains.isEmpty {
+                            Text("Models")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.top, 6)
+                        }
+                        ForEach(filteredModels, id: \.self) { spec in
+                            modelRow(spec: spec)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 220)
+        }
+    }
+
+    private func modelRow(spec: String) -> some View {
+        let info = PCodeProfileStore.formatFallbackDisplay(spec, catalog: liveCatalog)
+        let isActive = assistant.selectedModel == spec
+            || (assistant.selectedModel == nil && assistant.defaultModelError == nil && assistant.defaultModel == spec)
+        return Button {
+            requestSelection(.override(spec))
+        } label: {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(info.title)
+                        .font(.system(size: 11.5, weight: isActive ? .semibold : .regular))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if !info.subtitle.isEmpty {
+                        Text(info.subtitle)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                Spacer(minLength: 4)
+                if isActive {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.tint)
+                }
+            }
+            .contentShape(Rectangle())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isActive ? Color.accentColor.opacity(0.1) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(spec)
+    }
+
+    private func applyTypedSpec() {
+        guard !trimmedQuery.isEmpty else { return }
+        requestSelection(.override(trimmedQuery))
+    }
+
+    private func requestSelection(_ target: PendingSwitch) {
+        inlineError = nil
+        if let spec = target.rawModel,
+           let error = PCodeBrowserAssistant.validateModelSpec(
+               spec,
+               knownProviders: knownProviders,
+               chains: compatible.chains
+           )
+        {
+            inlineError = error
+            return
+        }
+        if assistant.requiresNewConversationForModel(target.rawModel) {
+            pendingSwitch = target
+            return
+        }
+        commitSelection(target)
+    }
+
+    private func commitSelection(_ target: PendingSwitch) {
+        let outcome = assistant.selectModel(
+            target.rawModel,
+            knownProviders: knownProviders,
+            chains: compatible.chains
+        )
+        switch outcome {
+        case .applied, .startedNewConversation:
+            pendingSwitch = nil
+            inlineError = nil
+            isPresented = false
+        case .rejected(let message):
+            pendingSwitch = nil
+            inlineError = message
+        }
     }
 }
 

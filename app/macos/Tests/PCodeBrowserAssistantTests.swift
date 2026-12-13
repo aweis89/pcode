@@ -352,4 +352,166 @@ struct PCodeBrowserAssistantTests {
         #expect(transport.stopped)
         guard case .failed = assistant.connection else { Issue.record("connection"); return }
     }
+
+    // MARK: Model selection
+
+    @Test
+    func validatesAndFiltersCompatibleModels() {
+        let safeChain = PCodeFallbackChainInfo(name: "fast", members: ["claude:claude-sonnet-4-6", "openai:gpt-5"])
+        let unsafeChain = PCodeFallbackChainInfo(name: "mixed", members: ["claude:claude-sonnet-4-6", "antigravity:gemini-4-neon"])
+
+        #expect(PCodeBrowserAssistant.validateModelSpec("claude:claude-sonnet-4-6") == nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("anthropic@work:claude-sonnet-4-5") == nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("chain:fast", chains: [safeChain, unsafeChain]) == nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("antigravity:gemini-4-neon") != nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("antigravity@work:gemini-4-neon") != nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("team:pair") != nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("chain:mixed", chains: [safeChain, unsafeChain]) != nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("bogus:model") != nil)
+        #expect(PCodeBrowserAssistant.validateModelSpec("openai:gpt 5") != nil)
+
+        let catalog = PCodeFallbackCatalog(
+            chains: [safeChain, unsafeChain],
+            models: [
+                "antigravity:gemini-4-neon",
+                "claude:claude-sonnet-4-6",
+                "team:pair",
+                "openai:gpt-5",
+                "claude:claude-sonnet-4-6",
+            ],
+            providers: ["claude": "Claude Code", "openai": "OpenAI", "antigravity": "Antigravity"]
+        )
+        let fromCatalog = PCodeBrowserAssistant.compatibleModels(catalog: catalog)
+        #expect(fromCatalog.models == ["claude:claude-sonnet-4-6", "openai:gpt-5"])
+        #expect(fromCatalog.chains.map(\.name) == ["fast"])
+
+        let fromCache = PCodeBrowserAssistant.compatibleModels(
+            catalog: nil,
+            cachedModels: ["antigravity:gemini-4-neon", "team:pair", "chain:fast", "openai:gpt-5"]
+        )
+        #expect(fromCache.models == ["openai:gpt-5"])
+        #expect(fromCache.chains.isEmpty)
+    }
+
+    @Test @MainActor
+    func recoversFromUnavailableOrMissingDefaultWithoutSession() throws {
+        let store = makeStore()
+        let (assistant, transport) = makeAssistant([store])
+        assistant.warmUp()
+        assistant.receive(.ready(
+            protocol: 1,
+            model: "antigravity:gemini-4-neon",
+            error: "Cannot use antigravity:gemini-4-neon in Browser assistant"
+        ))
+        #expect(assistant.needsModelOverride)
+        guard case .failed = assistant.connection else { Issue.record("expected failed connection"); return }
+
+        // Rejects unsafe override and stays unchanged.
+        guard case .rejected = assistant.selectModel("antigravity:gemini-4-neon") else {
+            Issue.record("expected rejection"); return
+        }
+        #expect(assistant.selectedModel == nil)
+        #expect(assistant.needsModelOverride)
+
+        // Safe override recovers immediately and is sent per message.
+        #expect(assistant.selectModel("claude:claude-sonnet-4-6") == .applied(model: "claude:claude-sonnet-4-6"))
+        #expect(!assistant.needsModelOverride)
+        #expect(assistant.connection == .ready(model: "claude:claude-sonnet-4-6"))
+        assistant.draft = "Summarize"
+        #expect(assistant.submit())
+        let send = try #require(transport.sent.last)
+        #expect(send["model"] as? String == "claude:claude-sonnet-4-6")
+
+        // Also recovers when backend reports no saved default model at all.
+        let (noDefault, noDefaultTransport) = makeAssistant([store])
+        noDefault.warmUp()
+        noDefault.receive(.ready(protocol: 1, model: nil, error: "No default model is saved; choose one in Settings."))
+        #expect(noDefault.needsModelOverride)
+        #expect(noDefault.selectModel("openai:gpt-5") == .applied(model: "openai:gpt-5"))
+        #expect(noDefault.connection == .ready(model: "openai:gpt-5"))
+        noDefault.draft = "Check page"
+        #expect(noDefault.submit())
+        #expect(noDefaultTransport.sent.last?["model"] as? String == "openai:gpt-5")
+    }
+
+    @Test @MainActor
+    func crossProviderModelSwitchStartsNewChatWithWarningAndResetsHistory() throws {
+        let store = makeStore()
+        let (assistant, transport) = makeAssistant([store])
+        assistant.warmUp()
+        assistant.receive(.ready(protocol: 1, model: "anthropic:claude-sonnet-4-5", error: nil))
+
+        // First turn preserves the saved default (model: null).
+        assistant.draft = "First"
+        #expect(assistant.submit())
+        let firstTurn = try #require(assistant.activeTurnID)
+        #expect(transport.sent.last?["model"] is NSNull)
+        assistant.receive(.done(turnID: firstTurn, text: "Answer 1", cancelled: false))
+
+        // Same provider keeps existing conversation without reset or warning.
+        #expect(!assistant.requiresNewConversationForModel("anthropic:claude-opus-4-6"))
+        #expect(assistant.selectModel("anthropic:claude-opus-4-6") == .applied(model: "anthropic:claude-opus-4-6"))
+        #expect(assistant.turns.count == 1)
+        #expect(assistant.archive.isEmpty)
+        #expect(assistant.modelSwitchWarning == nil)
+        #expect(!transport.sent.contains { $0["type"] as? String == "reset" })
+
+        // Different provider must archive, send reset, and warn before any send reaches the new provider.
+        #expect(assistant.requiresNewConversationForModel("openai:gpt-5"))
+        guard case .startedNewConversation(let model, let warning) = assistant.selectModel("openai:gpt-5") else {
+            Issue.record("expected new conversation on cross-provider switch"); return
+        }
+        #expect(model == "openai:gpt-5")
+        #expect(!warning.isEmpty)
+        #expect(assistant.modelSwitchWarning == warning)
+        #expect(assistant.turns.isEmpty)
+        #expect(assistant.archive.count == 1)
+        #expect(transport.sent.last?["type"] as? String == "reset")
+
+        assistant.draft = "Second"
+        #expect(assistant.submit())
+        let secondTurn = try #require(assistant.activeTurnID)
+        let secondSend = try #require(transport.sent.last)
+        #expect(secondSend["type"] as? String == "send")
+        #expect(secondSend["model"] as? String == "openai:gpt-5")
+        assistant.receive(.done(turnID: secondTurn, text: "Answer 2", cancelled: false))
+
+        // Reverting back to saved default (Anthropic) from OpenAI also resets with warning.
+        #expect(assistant.requiresNewConversationForModel(nil))
+        guard case .startedNewConversation(let reverted, _) = assistant.selectModel(nil) else {
+            Issue.record("expected new conversation reverting to default across providers"); return
+        }
+        #expect(reverted == "anthropic:claude-sonnet-4-5")
+        #expect(assistant.selectedModel == nil)
+        #expect(assistant.turns.isEmpty)
+        #expect(assistant.archive.count == 2)
+        #expect(transport.sent.last?["type"] as? String == "reset")
+
+        assistant.draft = "Third"
+        #expect(assistant.submit())
+        #expect(transport.sent.last?["model"] is NSNull)
+    }
+
+    @Test @MainActor
+    func providerBoundaryIsFailClosedForUnknownAndAccountChanges() throws {
+        #expect(PCodeBrowserAssistant.crossesProvider(from: "anthropic@work:claude-sonnet-4-5", to: "anthropic@personal:claude-sonnet-4-5"))
+        #expect(PCodeBrowserAssistant.crossesProvider(from: "anthropic:claude-sonnet-4-5", to: "chain:fast"))
+        #expect(PCodeBrowserAssistant.crossesProvider(from: nil, to: "openai:gpt-5"))
+        #expect(!PCodeBrowserAssistant.crossesProvider(from: "chain:fast", to: "chain:fast"))
+
+        // Active conversation whose prior default model wasn't reported still resets on switch.
+        let store = makeStore()
+        let (assistant, transport) = makeAssistant([store])
+        assistant.warmUp()
+        assistant.receive(.ready(protocol: 1, model: nil, error: nil))
+        assistant.draft = "Hi"
+        #expect(assistant.submit())
+        let turn = try #require(assistant.activeTurnID)
+        assistant.receive(.done(turnID: turn, text: "Hey", cancelled: false))
+        #expect(assistant.requiresNewConversationForModel("openai:gpt-5"))
+        guard case .startedNewConversation = assistant.selectModel("openai:gpt-5") else {
+            Issue.record("expected reset when prior provider is unknown"); return
+        }
+        #expect(transport.sent.last?["type"] as? String == "reset")
+    }
 }
