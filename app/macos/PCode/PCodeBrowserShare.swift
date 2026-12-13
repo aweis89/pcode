@@ -82,7 +82,10 @@ enum PCodeBrowserSharePicker {
     static func header(_ status: PCodeBrowserShareStatus, shared: Candidate?) -> String {
         switch status {
         case .on:
-            return "Shared with this session: \(shared?.title ?? "its browser tab"). Pick another tab to switch."
+            guard let shared else {
+                return "Sharing is on, but the active tab isn't shared. Pick a tab to share it."
+            }
+            return "Shared with this session: \(shared.title). Pick another tab to switch."
         case .off:
             return "Not shared. Pick a tab to let this session's agent use it."
         case .pending(let enabling):
@@ -140,8 +143,9 @@ enum PCodeBrowserSharePicker {
     }
 
     /// The toast after a share settles.
-    static func outcomeMessage(_ failure: String?, title: String, enabling: Bool) -> String {
+    static func outcomeMessage(_ failure: String?, title: String, enabling: Bool, alreadyShared: Bool = false) -> String {
         if let failure { return enabling ? "Couldn't share \(title): \(failure)" : "Couldn't stop sharing: \(failure)" }
+        if enabling && alreadyShared { return "\(title) is already shared with this session." }
         return enabling ? "Shared \(title) with this session." : "Stopped sharing the browser."
     }
 }

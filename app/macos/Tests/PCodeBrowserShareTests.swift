@@ -110,5 +110,8 @@ struct PCodeBrowserShareTests {
         #expect(Picker.outcomeMessage(nil, title: "Docs", enabling: true) == "Shared Docs with this session.")
         #expect(Picker.outcomeMessage("busy", title: "Docs", enabling: true) == "Couldn't share Docs: busy")
         #expect(Picker.outcomeMessage(nil, title: "", enabling: false) == "Stopped sharing the browser.")
+        #expect(Picker.outcomeMessage(nil, title: "Docs", enabling: true, alreadyShared: true)
+            == "Docs is already shared with this session.")
+        #expect(Picker.header(.on, shared: nil).contains("isn't shared"))
     }
 }

@@ -142,6 +142,10 @@ extension PCodeWorkspace {
         let id: UUID
         switch choice {
         case .stop:
+            // Stop means the agent loses every tab in this pane now, whatever the host says.
+            for tab in pane.browserStore.tabs where pane.browserStore.isAgentAllowed(tab) {
+                pane.browserStore.setAgentAllowed(false, for: tab)
+            }
             composer.setBrowserPaneEnabled(false) { failure in
                 toast(PCodeBrowserSharePicker.outcomeMessage(failure, title: "", enabling: false))
             }
@@ -152,6 +156,15 @@ extension PCodeWorkspace {
         case .share(let tabID):
             id = tabID
             if !pane.browserStore.tabs.contains(where: { $0.id == tabID }) {
+                // Don't pull a tab out of another pane only to refuse it.
+                if let entry = browserRegistry.entries.first(where: { $0.id == tabID }) {
+                    let profile = entry.store.profile(for: entry.tab)
+                    guard profile.allowAgent else {
+                        return toast(PCodeBrowserSharePicker.outcomeMessage(
+                            "the \(profile.name) profile doesn't allow the agent.",
+                            title: entry.tab.displayTitle, enabling: true))
+                    }
+                }
                 connectBrowserTab(tabID, to: pane.id)
             }
         }
@@ -171,13 +184,22 @@ extension PCodeWorkspace {
             return toast(PCodeBrowserSharePicker.outcomeMessage(
                 "the \(profile.name) profile doesn't allow the agent.", title: title, enabling: true))
         }
+        let wasAllowed = pane.browserStore.isAgentAllowed(tab)
+        let alreadyShared = wasAllowed && composer.state.browserPaneEnabled
         pane.browserStore.setAgentAllowed(true, for: tab)
         guard pane.browserStore.isAgentAllowed(tab) else {
             return toast(PCodeBrowserSharePicker.outcomeMessage(
                 "this tab can't be handed to the agent right now.", title: title, enabling: true))
         }
-        composer.setBrowserPaneEnabled(true) { failure in
-            toast(PCodeBrowserSharePicker.outcomeMessage(failure, title: title, enabling: true))
+        composer.setBrowserPaneEnabled(true) { [weak pane] failure in
+            // A refused share must not leave a grant behind that a later toggle would honour.
+            MainActor.assumeIsolated {
+                if failure != nil, !wasAllowed, let store = pane?.browserStore, store.tab(withID: tab.id) === tab {
+                    store.setAgentAllowed(false, for: tab)
+                }
+            }
+            toast(PCodeBrowserSharePicker.outcomeMessage(
+                failure, title: title, enabling: true, alreadyShared: alreadyShared))
         }
     }
 
