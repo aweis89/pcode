@@ -1,6 +1,12 @@
 # The built-in browser
 
-Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
+Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens it in a new tab.
+
+## One field for tabs, history, the web, and the agent
+
+Press `⌘T` in Browser to open the command palette. Type to find an open or pinned tab, a page from this profile's history, a URL, or a web search. Return switches to the tab or loads the page in the current tab. Command-Return opens it in a new tab instead. Shift-Return asks the browser agent about the current tab, with what you typed as the draft prompt. Esc closes the palette.
+
+The first row, **New Blank Tab**, keeps the old `⌘T`: press `⌘T` then Return for an empty tab. Closing your last Browser tab opens the palette instead of a blank page. `⌃⌘G` opens the same palette showing only tabs; switch between **All** and **Tabs** at the top.
 
 When a single page fills the main Browser window, its controls sit in the title bar. The address shows the site and port. Click it or press `⌘L` to select the full URL. Less-used controls move into **⋯** when space is tight. Split pages and the session inspector keep their own controls.
 
@@ -28,7 +34,7 @@ The **Tabs** view puts pins first. New tabs start at the top of their group. Dra
 
 Command-click to add or remove tabs from a selection. Shift-click selects a range of visible tabs. Choose **Ask Agent** to compare those pages, drag the selection together, or use the selection menu to pin, move, or **Group by Site**. Esc clears the selection.
 
-To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. Press `⌘T` for a new tab with the current tab's profile, project, and folder.
+To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. New tabs from `⌘T` or the sidebar's **+** use the current tab's profile, project, and folder.
 
 Switch to **Projects** to group tabs by project instead. This view follows the session sidebar's project order but keeps its own collapsed folders. It hides empty projects except the current one. Use **Show All Projects** to see them all. Use a project's **+** to open a tab with its default profile, or **Unsorted** for an unrelated tab. Browser remembers which view you last used.
 

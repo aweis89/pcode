@@ -465,7 +465,7 @@ struct PCodeBrowserNavigator: View {
                                 showProject: !byProject || entry.pinned, projectLabel: ctx.tree.name(entry.projectPath),
                                 open: { click(entry.id, ctx) },
                                 pin: { registry.togglePin(entry.id) },
-                                close: { entry.store.closeTab(entry.id) })
+                                close: { workspace.closeBrowserTabs([entry.id]) })
                 .id(entry.id)
                 .draggable(PCodeBrowserTabDrag.payload(selection.targets(for: entry.id, in: ctx.order)))
                 .modifier(RowDrop(enabled: reorderable, registry: registry) { ids in drop(ids, before: entry) })
@@ -488,7 +488,7 @@ struct PCodeBrowserNavigator: View {
                         organizeItems([entry.id], tree: ctx.tree)
                         Divider()
                         Button("Copy URL") { copyURLs([entry.id]) }.disabled(entry.url.isEmpty)
-                        Button("Close Tab") { entry.store.closeTab(entry.id) }
+                        Button("Close Tab") { workspace.closeBrowserTabs([entry.id]) }
                     }
                 }
         }
@@ -563,8 +563,7 @@ struct PCodeBrowserNavigator: View {
     }
 
     private func close(_ ids: [UUID]) {
-        let wanted = Set(ids)
-        for entry in registry.entries where wanted.contains(entry.id) { entry.store.closeTab(entry.id) }
+        workspace.closeBrowserTabs(ids)
         selection.clear()
     }
 }
@@ -680,152 +679,5 @@ private struct PCodeBrowserListRow: View {
         let project = entry.projectPath.map { projectLabel ?? browserProjectName($0) }
         return [host, showProject ? project : nil, entry.profileName]
             .compactMap { $0 }.joined(separator: " · ")
-    }
-}
-
-@MainActor
-struct PCodeBrowserSwitcher: View {
-    @ObservedObject var workspace: PCodeWorkspace
-    @ObservedObject var registry: PCodeBrowserRegistry
-    let pane: PCodeSessionPane?
-    var newTabProject: String? = nil
-    let dismiss: () -> Void
-    @State private var query = ""
-    @State private var selection: UUID?
-
-    private var results: [PCodeBrowserEntry] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = registry.entries.filter { search.isEmpty || $0.matches(search) }
-        guard let pane else { return matches }
-        let order = PCodeBrowserTabOrder(sessionID: pane.id, projectPath: pane.projectPath)
-        return matches.sorted {
-            order.priority(sessionID: $0.sessionID, projectPath: $0.projectPath)
-                < order.priority(sessionID: $1.sessionID, projectPath: $1.projectPath)
-        }
-    }
-
-    var body: some View {
-        let entries = results
-        let ids = entries.map(\.id)
-        let index = selection.flatMap { ids.firstIndex(of: $0) } ?? 0
-        let selected = ids.isEmpty ? nil : ids[index]
-        let target = pane ?? workspace.selectedPane
-        VStack(spacing: 10) {
-            PCodeBrowserSearchField(query: $query, move: { delta in
-                guard !ids.isEmpty else { return }
-                selection = ids[(index + delta + ids.count) % ids.count]
-            }, submit: { flags in
-                if flags.contains(.command) {
-                    newTab()
-                } else if let selected {
-                    open(selected, beside: flags.contains(.option) ? target : pane)
-                }
-            }, cancel: dismiss)
-            .onChange(of: query) { _, _ in selection = nil }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(entries, id: \.id) { entry in
-                            PCodeBrowserListRow(entry: entry, selected: entry.id == selected, showProject: true,
-                                                open: { open(entry.id, beside: pane) })
-                                .id(entry.id)
-                        }
-                    }
-                }
-                .overlay {
-                    if entries.isEmpty {
-                        Text(query.isEmpty ? "No open tabs" : "No matching tabs").foregroundStyle(.secondary)
-                    }
-                }
-                .onChange(of: selected) { _, id in
-                    if let id { proxy.scrollTo(id) }
-                }
-            }
-            .frame(height: 290)
-            Divider()
-            HStack {
-                Button("New Tab  ⌘↩", action: newTab).keyboardShortcut(.return, modifiers: .command)
-                Spacer()
-                if let target {
-                    Button(pane == nil ? "Beside Session  ⌥↩" : "Beside Session  ↩") {
-                        if let selected { open(selected, beside: target) }
-                    }
-                    .keyboardShortcut(.return, modifiers: .option)
-                    .disabled(selected == nil)
-                }
-                Button(pane == nil ? "Browser  ↩" : "Browser") {
-                    if let selected { open(selected, beside: nil) }
-                }
-                .disabled(selected == nil)
-            }
-            .controlSize(.small)
-        }
-        .padding(12)
-        .frame(width: 440)
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    private func open(_ id: UUID, beside target: PCodeSessionPane?) {
-        dismiss()
-        workspace.showBrowserTab(id, beside: target)
-    }
-
-    private func newTab() {
-        dismiss()
-        if let newTabProject {
-            workspace.newBrowserTab(projectPath: newTabProject)
-        } else {
-            workspace.newContextualBrowserTab(beside: pane)
-        }
-    }
-}
-
-/// The field editor normally consumes arrows and Option-Return before SwiftUI sees them.
-private struct PCodeBrowserSearchField: NSViewRepresentable {
-    @Binding var query: String
-    let move: (Int) -> Void
-    let submit: (NSEvent.ModifierFlags) -> Void
-    let cancel: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = NSSearchField()
-        field.placeholderString = "Search tabs, URLs, profiles and sessions"
-        field.delegate = context.coordinator
-        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        DispatchQueue.main.async { [weak field] in
-            guard let field else { return }
-            field.window?.makeFirstResponder(field)
-        }
-        return field
-    }
-
-    func updateNSView(_ field: NSSearchField, context: Context) {
-        context.coordinator.parent = self
-        if field.stringValue != query { field.stringValue = query }
-    }
-
-    final class Coordinator: NSObject, NSSearchFieldDelegate {
-        var parent: PCodeBrowserSearchField
-
-        init(_ parent: PCodeBrowserSearchField) { self.parent = parent }
-
-        func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSSearchField else { return }
-            parent.query = field.stringValue
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            switch selector {
-            case #selector(NSResponder.moveUp(_:)): parent.move(-1)
-            case #selector(NSResponder.moveDown(_:)): parent.move(1)
-            case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
-                parent.submit(NSApp.currentEvent?.modifierFlags ?? [])
-            case #selector(NSResponder.cancelOperation(_:)): parent.cancel()
-            default: return false
-            }
-            return true
-        }
     }
 }
