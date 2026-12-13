@@ -190,8 +190,8 @@ struct PCodePlanStepRows: View {
                 .cardFont(.detail, outside: .system(size: 10.5, weight: .regular))
                 .foregroundStyle(.tertiary)
         case .inProgress:
-            ProgressView()
-                .controlSize(.mini)
+            PCodeRunningDot()
+                .frame(width: 13, height: 13)
         case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .cardFont(.body, outside: .system(size: 11))

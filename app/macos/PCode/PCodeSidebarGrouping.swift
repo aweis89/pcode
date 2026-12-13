@@ -1233,12 +1233,15 @@ struct PCodeSidebarNewConversationButton: View {
                         Color.clear.frame(width: 0, height: 0)
                     }
                 }
-                Text("⌘N")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .fixedSize()
-                    .opacity(hovering ? 1 : 0)
-                    .accessibilityHidden(true)
+                ViewThatFits(in: .horizontal) {
+                    Text("⌘N")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
+                        .opacity(hovering ? 1 : 0)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .accessibilityHidden(true)
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity)

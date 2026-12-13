@@ -96,25 +96,3 @@ extension PCodeWorkspace {
         }
     }
 }
-
-struct PCodeBrowserDestination: View {
-    @ObservedObject var workspace: PCodeWorkspace
-    @ObservedObject var registry: PCodeBrowserRegistry
-
-    var body: some View {
-        Button { workspace.openGlobalBrowser() } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "globe")
-                Text("Browser").fontWeight(.medium)
-                Spacer()
-                Text("\(registry.entries.count)").monospacedDigit().foregroundStyle(.secondary)
-            }
-            .font(.system(size: 12))
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 6)
-        .help("Browse all tabs (⌥⌘G) · Find a tab (⌃⌘G)")
-    }
-}

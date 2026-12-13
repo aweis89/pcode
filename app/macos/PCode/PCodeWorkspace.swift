@@ -9396,6 +9396,61 @@ private struct PCodeSidebarHostRoot: View {
     }
 }
 
+private struct PCodeSidebarDestinations: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var registry: PCodeBrowserRegistry
+    let boardEnabled: Bool
+    @State private var hovered: String?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            destination("Browser", symbol: "globe", active: workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut,
+                        help: "Browse all tabs (⌥⌘G) · Find a tab (⌃⌘G)", count: registry.entries.count) {
+                workspace.openGlobalBrowser()
+            }
+            if boardEnabled {
+                destination("Board", symbol: "rectangle.3.group", active: workspace.showingBoard,
+                            help: "Toggle Task Board (⌥⌘B)") { workspace.toggleBoard() }
+            }
+            destination("Conductor", symbol: PCodeConductor.systemImage,
+                        active: workspace.showingConductor || workspace.isConductorPoppedOut,
+                        help: "Conductor (⌥⌘K): \(PCodeConductor.shortSummary)") { workspace.toggleConductor() }
+        }
+    }
+
+    private func destination(_ title: String, symbol: String, active: Bool, help: String,
+                             count: Int = 0, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(height: 16)
+                    .overlay(alignment: .leading) {
+                        if count > 0 {
+                            Text(count > 99 ? "99+" : "\(count)")
+                                .font(.system(size: 9, weight: .medium).monospacedDigit())
+                                .fixedSize().offset(x: 18)
+                        }
+                    }
+                Text(title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+            }
+            .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(0.78))
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(active ? Color.accentColor.opacity(0.13) : Color.primary.opacity(hovered == title ? 0.07 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { hovered = title } else if hovered == title { hovered = nil }
+        }
+        .help(help)
+        .accessibilityLabel(title)
+        .accessibilityValue(count > 0 ? "\(count) tabs" : "")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
 private struct PCodeSidebarView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
@@ -9410,14 +9465,17 @@ private struct PCodeSidebarView: View {
         PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
     }
 
-    /// Top of the sidebar: a full-width `+ New Conversation` button followed by a tidy
-    /// utility strip (Search, Unread filter, Add Project, and Layout/Sort menu).
+    /// Keep workspace destinations separate from controls that change the session list.
     private var sidebarHeader: some View {
         // Compute once so ViewThatFits doesn't recount unread sessions twice.
         let unreadCount = workspace.unreadCount
         return VStack(spacing: 8) {
             PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
                 workspace.newSession()
+            }
+            if !workspace.sessionSearchActive {
+                PCodeSidebarDestinations(workspace: workspace, registry: workspace.browserRegistry, boardEnabled: taskBoard.enabled)
+                Divider()
             }
             ViewThatFits(in: .horizontal) {
                 sidebarHeaderRow(unreadCount: unreadCount, unread: .full)
@@ -9495,9 +9553,6 @@ private struct PCodeSidebarView: View {
                 PCodeBrowserSidebar(workspace: workspace, store: workspace.displayedBrowserStore)
             } else {
                 sidebarHeader
-                if !workspace.sessionSearchActive {
-                    PCodeBrowserDestination(workspace: workspace, registry: workspace.browserRegistry)
-                }
             }
             if workspace.sessionSearchActive {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
@@ -10732,7 +10787,7 @@ private struct PCodeRunningArc: NSViewRepresentable {
                 key: Self.spinKey,
                 activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
                 inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
-                respectsReduceMotion: false,
+                respectsReduceMotion: true,
                 makeAnimation: { _ in
                     let spin = CABasicAnimation(keyPath: "transform.rotation.z")
                     spin.fromValue = 0
