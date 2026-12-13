@@ -12,7 +12,7 @@ struct PCodeUsageEstimateTests {
         #expect(weekly.budgetDescription(now: now) == "28% left · 8.7%/day available")
         let session = PCodeUsageWindow(
             key: "5h", label: "5h", usedPercent: 30, resetAt: now.timeIntervalSince1970 + 2 * 3_600)
-        let projected = session.estimated(percent: 80, cost: 5)
+        let projected = session.estimated(percent: 80)
         #expect(projected.budgetDescription(now: now) == "~20% left · 10.0%/hour available")
         #expect(projected.forecastDescription(now: now) == "May run out 1h 15m early")
         #expect(session.forecastDescription(now: now) == nil)
@@ -75,10 +75,6 @@ struct PCodeUsageEstimateTests {
                     api_cost_usd REAL, source_hash TEXT UNIQUE);
                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 """)
-        }
-
-        func markBackfilled() {
-            exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('backfill_v2_all', '1700000000');")
         }
 
         deinit {
@@ -225,7 +221,6 @@ struct PCodeUsageEstimateTests {
         #expect(window.usedPercent == 24)
         #expect(window.syncedPercent == 20)
         #expect(window.titleBarValue(verbose: true) == "~24%")
-        #expect(window.apiEquivalentUSD == 12)
         #expect(window.rowTooltip(now: t0.addingTimeInterval(40)).contains("last sync (20%)"))
         #expect(store.usageByProvider["claude"]?.windows.first?.usedPercent == 20)
         #expect(store.usageByProvider["claude"]?.windows.first?.titleBarValue(verbose: true) == "20%")
@@ -243,31 +238,8 @@ struct PCodeUsageEstimateTests {
         #expect(store.windows(forModel: model).first?.isEstimated == false)
     }
 
-    @Test func ledgerReadsAllTimeTotalOnceBackfilled() throws {
-        let scratch = ScratchLedger()
-        scratch.add(ts: 1_700_000_100, cost: 12.5, provider: "claude")
-        scratch.add(ts: 1_700_000_200, cost: nil, provider: "claude")
-        scratch.add(ts: 1_700_000_300, cost: 3.25, provider: "openai-codex")
-        let connection = try #require(scratch.ledger.open())
-        // Without backfill_v2_all, returns nil so the store falls back to Python.
-        #expect(connection.totalCost(profileID: PCodeProfile.defaultID) == nil)
-
-        scratch.markBackfilled()
-        let total = try #require(connection.totalCost(profileID: PCodeProfile.defaultID))
-        #expect(total.apiEquivalentUSD == 15.75)
-        #expect(total.apiEquivalentPartial == true)
-        #expect(total.since == 1_700_000_100)
-        #expect(total.byProvider == ["claude": 12.5, "openai-codex": 3.25])
-
-        // Profile with no rows returns zero rather than nil.
-        let empty = try #require(connection.totalCost(profileID: UUID()))
-        #expect(empty.apiEquivalentUSD == 0)
-        #expect(empty.hasCost == false)
-    }
-
     @Test @MainActor func baselinesSurviveReloadAndClearOnAccountSwitch() throws {
         let scratch = ScratchLedger()
-        scratch.markBackfilled()
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         let reset = t0.timeIntervalSince1970 + 3 * 3600
         let windowStart = reset - 5 * 3600
@@ -296,8 +268,6 @@ struct PCodeUsageEstimateTests {
         let model = "claude:claude-sonnet"
         let first = makeStore()
         first.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0)
-        // All-time total was also read directly from SQLite.
-        #expect(first.totalUsage?.apiEquivalentUSD == 10)
 
         // Reloaded store immediately projects from persisted baseline without refetching.
         scratch.add(ts: t0.timeIntervalSince1970 + 30, cost: 2)
@@ -305,7 +275,6 @@ struct PCodeUsageEstimateTests {
         reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(40))
         #expect(reloaded.windows(forModel: model).first?.usedPercent == 24)
         #expect(reloaded.windows(forModel: model).first?.isEstimated == true)
-        #expect(reloaded.totalUsage?.apiEquivalentUSD == 12)
 
         // Switching accounts clears the old baseline so the old rate doesn't carry over.
         email = "b@example.com"

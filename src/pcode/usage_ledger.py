@@ -2,9 +2,8 @@
 
 Subscription providers (`claude`, `openai-codex`, `antigravity`) report quota
 percentages and reset times, not token counts or retail dollar equivalents.
-Recording each completed model response as it arrives lets `/usage` and the
-native Plan Usage card estimate how much standard API credit value pcode has
-used in the current 5-hour and weekly windows.
+Recording each completed model response as it arrives lets Pcode.app project
+quota percentages locally between provider syncs.
 
 Costs are calculated per response at write time via `genai-prices` so models
 with tiered long-context pricing are evaluated per request rather than on a
@@ -26,7 +25,7 @@ import sqlite3
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -83,25 +82,6 @@ class WindowCost:
     usd: float
     priced_requests: int
     unpriced_requests: int = 0
-
-    @property
-    def partial(self) -> bool:
-        return self.unpriced_requests > 0
-
-    @property
-    def has_cost(self) -> bool:
-        return self.priced_requests > 0 and self.usd > 0.0
-
-
-@dataclass(frozen=True)
-class LedgerTotal:
-    """All-time estimated retail API cost across subscription providers for one profile."""
-
-    usd: float
-    priced_requests: int
-    unpriced_requests: int = 0
-    since_ts: float | None = None
-    by_provider: dict[str, float] = field(default_factory=dict)
 
     @property
     def partial(self) -> bool:
@@ -953,75 +933,3 @@ def query_window_cost(
     if priced == 0 and unpriced == 0:
         return None
     return WindowCost(usd=total_usd, priced_requests=priced, unpriced_requests=unpriced)
-
-
-def query_total_cost(
-    *,
-    profile_id: str | None = None,
-    path: Path | None = None,
-    backfill: bool = True,
-) -> LedgerTotal | None:
-    """Sum all-time estimated API cost (USD) across subscription providers for one profile."""
-    db_path = path or ledger_path()
-    if backfill:
-        ensure_backfilled(path=db_path, require_full=True)
-    if not db_path.exists():
-        return None
-
-    resolved_profile = _resolve_profile_id(profile_id)
-    providers = tuple(sorted(SUBSCRIPTION_PROVIDERS))
-    placeholders = ",".join("?" for _ in providers)
-
-    try:
-        conn = _connect_readonly(db_path)
-        try:
-            rows = conn.execute(
-                f"""
-                SELECT
-                    provider,
-                    COALESCE(
-                        SUM(CASE WHEN api_cost_usd IS NOT NULL THEN api_cost_usd ELSE 0.0 END),
-                        0.0
-                    ),
-                    SUM(CASE WHEN api_cost_usd IS NOT NULL THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN api_cost_usd IS NULL THEN 1 ELSE 0 END),
-                    MIN(ts)
-                FROM usage_events
-                WHERE profile_id = ? AND provider IN ({placeholders})
-                GROUP BY provider
-                """,
-                (resolved_profile, *providers),
-            ).fetchall()
-        finally:
-            conn.close()
-    except OSError, sqlite3.Error:
-        log.warning("Could not query total usage ledger at %s", db_path, exc_info=True)
-        return None
-
-    total_usd = 0.0
-    priced = 0
-    unpriced = 0
-    since_ts: float | None = None
-    by_provider: dict[str, float] = {}
-    for provider, raw_usd, raw_priced, raw_unpriced, raw_min_ts in rows:
-        p_priced = int(raw_priced or 0)
-        p_unpriced = int(raw_unpriced or 0)
-        priced += p_priced
-        unpriced += p_unpriced
-        if isinstance(raw_usd, (int, float)) and math.isfinite(raw_usd) and raw_usd > 0.0:
-            usd_val = float(raw_usd)
-            total_usd += usd_val
-            by_provider[str(provider)] = usd_val
-        if isinstance(raw_min_ts, (int, float)) and math.isfinite(raw_min_ts):
-            ts_val = float(raw_min_ts)
-            since_ts = ts_val if since_ts is None else min(since_ts, ts_val)
-
-    if priced == 0 and unpriced == 0:
-        return None
-    return LedgerTotal(
-        usd=total_usd,
-        priced_requests=priced,
-        unpriced_requests=unpriced,
-        since_ts=since_ts,
-        by_provider=by_provider,
-    )

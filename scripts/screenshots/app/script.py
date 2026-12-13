@@ -379,14 +379,12 @@ USAGE = {
                 "label": "5h",
                 "used_percent": 34,
                 "reset_in": 2 * HOUR + 14 * 60,
-                "api_equivalent_usd": 18.4,
             },
             {
                 "key": "weekly",
                 "label": "wk",
                 "used_percent": 21,
                 "reset_in": 4 * DAY + 6 * HOUR,
-                "api_equivalent_usd": 96.25,
             },
         ],
     },
@@ -399,14 +397,12 @@ USAGE = {
                 "label": "5h",
                 "used_percent": 9,
                 "reset_in": 3 * HOUR + 40 * 60,
-                "api_equivalent_usd": 2.1,
             },
             {
                 "key": "weekly",
                 "label": "wk",
                 "used_percent": 16,
                 "reset_in": 5 * DAY + 2 * HOUR,
-                "api_equivalent_usd": 31.6,
             },
         ],
     },
@@ -437,11 +433,6 @@ USAGE = {
                 ],
             },
         ],
-    },
-    "total": {
-        "api_equivalent_usd": 412.37,
-        "since_ago": 30 * DAY,
-        "by_provider": {"claude": 318.9, "openai-codex": 61.22, "antigravity": 32.25},
     },
 }
 

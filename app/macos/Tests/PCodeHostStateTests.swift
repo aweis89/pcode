@@ -942,69 +942,17 @@ struct PCodeHostStateTests {
         #expect(!invalidSpend.isSpendLimit)
         #expect(invalidSpend.spendDescription == nil)
 
-        // Legacy payload without spend fields still decodes cleanly.
+        // Legacy payloads with or without removed API-equivalent fields decode cleanly.
         let legacyJSON = """
-        {"provider":"claude","windows":[{"key":"5h","label":"5h","used_percent":12}]}
+        {"provider":"claude","windows":[
+          {"key":"5h","label":"5h","used_percent":12,"api_equivalent_usd":8.4,"api_equivalent_partial":true}
+        ]}
         """
         let legacy = try JSONDecoder().decode(PCodeProviderUsage.self, from: Data(legacyJSON.utf8))
         #expect(legacy.windows.count == 1)
         #expect(legacy.windows[0].usedAmount == nil)
         #expect(!legacy.windows[0].isSpendLimit)
-        #expect(legacy.windows[0].apiEquivalentUSD == nil)
-        #expect(legacy.windows[0].apiEquivalentDescription(now: dec1UTC) == nil)
-    }
-
-    @Test func decodesAndFormatsApiEquivalentValueOnSubscriptionWindows() throws {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let reset5h = now.timeIntervalSince1970 + 2.5 * 3_600
-        let resetWeekly = now.timeIntervalSince1970 + 3.5 * 86_400
-
-        let payload = """
-        {"provider":"claude","windows":[
-          {"key":"5h","label":"5h","used_percent":20,"reset_at":\(reset5h),"api_equivalent_usd":8.4},
-          {"key":"weekly","label":"wk","used_percent":40,"reset_at":\(resetWeekly),"api_equivalent_usd":142.3,"api_equivalent_partial":true}
-        ]}
-        """
-        let decoded = try JSONDecoder().decode(PCodeProviderUsage.self, from: Data(payload.utf8))
-        #expect(decoded.windows.count == 2)
-
-        let w5h = decoded.windows[0]
-        #expect(w5h.apiEquivalentDescription(now: now) == "Est. API value $8.40")
-        #expect(w5h.titleBarValue(verbose: true) == "20%")
-        #expect(w5h.rowTooltip(now: now).contains("Estimated standard API cost for pcode usage in this window"))
-        #expect(!w5h.rowTooltip(now: now).contains("some models unpriced"))
-
-        let wWk = decoded.windows[1]
-        #expect(wWk.apiEquivalentDescription(now: now) == "Est. API value $142.30+")
-        #expect(wWk.titleBarValue(verbose: true) == "40%")
-        #expect(wWk.rowTooltip(now: now).contains("10 points under even pace"))
-        #expect(wWk.rowTooltip(now: now).contains("some models unpriced"))
-
-        // Sub-cent non-zero usage renders as <$0.01 rather than ~$0.00.
-        let tiny = PCodeUsageWindow(
-            key: "5h", label: "5h", usedPercent: 1, resetAt: reset5h, apiEquivalentUSD: 0.003
-        )
-        #expect(tiny.apiEquivalentDescription(now: now) == "Est. API value <$0.01")
-
-        // Past reset hides stale previous-window API value.
-        let expired = PCodeUsageWindow(
-            key: "5h", label: "5h", usedPercent: 20, resetAt: now.timeIntervalSince1970 - 10, apiEquivalentUSD: 8.4
-        )
-        #expect(expired.apiEquivalentDescription(now: now) == nil)
-
-        // Spend-limit windows keep spendDescription and never show API equivalent.
-        let spendWin = PCodeUsageWindow(
-            key: "monthly", label: "mo", usedPercent: 10, resetAt: resetWeekly,
-            usedAmount: 50, limitAmount: 500, currency: "USD", apiEquivalentUSD: 50
-        )
-        #expect(spendWin.spendDescription == "$50.00 of $500.00")
-        #expect(spendWin.apiEquivalentDescription(now: now) == nil)
-
-        // Invalid or zero values are omitted.
-        for bad in [0.0, -5.0, .nan, .infinity] {
-            let w = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 5, resetAt: reset5h, apiEquivalentUSD: bad)
-            #expect(w.apiEquivalentDescription(now: now) == nil)
-        }
+        #expect(!legacy.windows[0].rowTooltip(now: dec1UTC).contains("API"))
     }
 
     @Test func resolvesUsagePanelPlacementInRightMarginAndFallbacks() {
@@ -1117,132 +1065,6 @@ struct PCodeHostStateTests {
         )
         #expect(!tiny.isDockedInMargin)
         #expect(tiny.width == 200 - PCodeUsagePanelLayout.trailingInset * 2)
-    }
-
-    @Test @MainActor func decodesFormatsAndCachesAllTimeUsageTotal() throws {
-        let scratch = PCodeScratchDefaults("usageTotal")
-        defer { scratch.remove() }
-        let defaults = scratch.defaults
-        let utc = TimeZone(secondsFromGMT: 0)!
-        let sep15 = DateComponents(
-            calendar: Calendar(identifier: .gregorian),
-            timeZone: utc,
-            year: 2026,
-            month: 9,
-            day: 15,
-            hour: 12
-        ).date!.timeIntervalSince1970
-
-        let payload = """
-        {"api_equivalent_usd":1622.69,"api_equivalent_partial":true,"since":\(sep15),"by_provider":{"antigravity":557.18,"claude":901.62,"openai-codex":42.5}}
-        """
-        let decoded = try JSONDecoder().decode(PCodeUsageTotal.self, from: Data(payload.utf8))
-        #expect(decoded.hasCost)
-        #expect(decoded.formattedAmount == "~$1,622.69+")
-        #expect(decoded.sinceDescription(timeZone: utc) == "Sep 15, 2026")
-        #expect(decoded.providerBreakdownDescription == "Claude ~$902 · Codex ~$42.50 · AGY ~$557")
-        #expect(decoded.subtitle(timeZone: utc) == "Claude ~$902 · Codex ~$42.50 · AGY ~$557")
-        let tip = decoded.tooltip(timeZone: utc)
-        #expect(tip.contains("since Sep 15, 2026"))
-        #expect(tip.contains("some models unpriced"))
-        #expect(tip.contains("Claude Code ~$901.62"))
-        #expect(tip.contains("Codex ~$42.50"))
-        #expect(tip.contains("Antigravity ~$557.18"))
-
-        // Single-provider total falls back to `Since <date>` subtitle instead of repeating the total.
-        let single = PCodeUsageTotal(
-            apiEquivalentUSD: 12.34,
-            since: sep15,
-            byProvider: ["claude": 12.34]
-        )
-        #expect(single.formattedAmount == "~$12.34")
-        #expect(single.providerBreakdownDescription == nil)
-        #expect(single.subtitle(timeZone: utc) == "Since Sep 15, 2026")
-
-        // Tiny sub-cent and zero/non-finite handling.
-        #expect(PCodeUsageTotal(apiEquivalentUSD: 0.002).formattedAmount == "<$0.01")
-        for bad in [0.0, -1.0, .nan, .infinity] {
-            #expect(PCodeUsageTotal(apiEquivalentUSD: bad).formattedAmount == nil)
-        }
-
-        // Store fetches, cools down, persists, and reloads totalUsage across launches.
-        var totalFetchCount = 0
-        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-        let store = PCodeUsageStore(
-            cacheDefaults: defaults,
-            cacheKey: "usage-total-cache",
-            totalFetcher: { _, _, done in
-                totalFetchCount += 1
-                done(decoded)
-            },
-            fetcher: { _, _, done in done(.failure("offline")) }
-        )
-        store.refreshAll(directory: "/tmp", force: false, now: t0)
-        #expect(totalFetchCount == 1)
-        #expect(store.totalUsage == decoded)
-
-        // Cooldown suppresses immediate re-fetch, force bypasses it.
-        store.refreshAll(directory: "/tmp", force: false, now: t0.addingTimeInterval(5))
-        #expect(totalFetchCount == 1)
-        store.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(5))
-        #expect(totalFetchCount == 2)
-
-        // Reloading from UserDefaults restores totalUsage immediately.
-        let reloaded = PCodeUsageStore(
-            cacheDefaults: defaults,
-            cacheKey: "usage-total-cache",
-            fetcher: { _, _, done in done(.failure("offline")) }
-        )
-        #expect(reloaded.totalUsage == decoded)
-    }
-
-    @Test @MainActor func usageTotalBucketsPerProfileAndHandlesInFlightSwitch() {
-        let scratch = PCodeScratchDefaults("usageTotalProfiles")
-        defer { scratch.remove() }
-        let defaults = scratch.defaults
-        let workID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
-        let defaultTotal = PCodeUsageTotal(apiEquivalentUSD: 250.0, byProvider: ["claude": 250.0])
-        let workTotal = PCodeUsageTotal(apiEquivalentUSD: 40.0, byProvider: ["claude": 40.0])
-
-        var pending: [UUID: @Sendable (PCodeUsageTotal?) -> Void] = [:]
-        let store = PCodeUsageStore(
-            cacheDefaults: defaults,
-            cacheKey: "usage-total-profiles",
-            profileResolver: { dir in dir.contains("work") ? workID : PCodeProfile.defaultID },
-            totalFetcher: { _, profileID, done in
-                pending[profileID] = done
-            },
-            fetcher: { _, _, done in done(.failure("offline")) }
-        )
-        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-
-        // Start fetching Default total, then switch to Work before it finishes.
-        store.refreshAll(directory: "/tmp/personal", force: false, now: t0)
-        #expect(store.isLoadingTotal)
-        store.refreshAll(directory: "/tmp/work", force: false, now: t0)
-        #expect(store.activeProfileID == workID)
-        #expect(store.isLoadingTotal)
-        #expect(store.totalUsage == nil)
-
-        // Default completes while Work is active: must populate Default bucket & persist, not overwrite Work.
-        pending[PCodeProfile.defaultID]?(defaultTotal)
-        #expect(store.totalUsage == nil)
-        #expect(store.isLoadingTotal)
-
-        // Work completes.
-        pending[workID]?(workTotal)
-        #expect(store.totalUsage == workTotal)
-        #expect(!store.isLoadingTotal)
-
-        // Switching back to Default shows Default's total, and reloading cache restores Default (never Work).
-        store.switchProfileIfNeeded(forDirectory: "/tmp/personal")
-        #expect(store.totalUsage == defaultTotal)
-        let reloaded = PCodeUsageStore(
-            cacheDefaults: defaults,
-            cacheKey: "usage-total-profiles",
-            fetcher: { _, _, done in done(.failure("offline")) }
-        )
-        #expect(reloaded.totalUsage == defaultTotal)
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
