@@ -172,7 +172,8 @@ final class PCodeImplementationRouting: ObservableObject {
             if lead == "antigravity", let groups = limits.groups, !groups.isEmpty {
                 keys = ["gemini", "claude"].compactMap { family in
                     let key = "antigravity:\(family)"
-                    return limits.windows(forModel: key).contains(where: pressured) ? key : nil
+                    let group = limits.group(forModel: key, fallback: false)
+                    return group?.windows.contains(where: pressured) == true ? key : nil
                 }
             } else {
                 keys = limits.windows.contains(where: pressured) ? [lead] : []
@@ -669,7 +670,7 @@ struct PCodeProviderUsage: Equatable, Codable {
         group(forModel: model)?.windows ?? windows
     }
 
-    func group(forModel model: String) -> PCodeUsageGroup? {
+    func group(forModel model: String, fallback: Bool = true) -> PCodeUsageGroup? {
         if provider == "antigravity", let groups, !groups.isEmpty {
             let modelName = PCodeSessionMetadataDisplay.splitModel(model).name.lowercased()
             if modelName.contains("claude") || modelName.contains("gpt") {
@@ -685,7 +686,7 @@ struct PCodeProviderUsage: Equatable, Codable {
                     return match
                 }
             }
-            return groups.first(where: { !$0.windows.isEmpty })
+            return fallback ? groups.first(where: { !$0.windows.isEmpty }) : nil
         }
         return nil
     }
@@ -926,13 +927,20 @@ final class PCodeUsageStore: ObservableObject {
     fileprivate var routingProfileIDs: Set<UUID> { Set(bucketsByProfile.keys).union([activeProfileID]) }
 
     fileprivate func routingBucket(for profile: UUID) -> ProfileBucket {
-        if profile != activeProfileID { return bucketsByProfile[profile] ?? ProfileBucket() }
+        if profile != activeProfileID {
+            var bucket = bucketsByProfile[profile] ?? ProfileBucket()
+            for (provider, projected) in bucket.projections where bucket.usageByProvider[provider] != nil {
+                bucket.usageByProvider[provider] = projected
+            }
+            return bucket
+        }
         return ProfileBucket(
             usageByProvider: usageByProvider.merging(estimatedUsageByProvider) { _, projected in projected },
             lastUpdatedByProvider: lastUpdatedByProvider, errorByProvider: errorByProvider)
     }
 
     fileprivate struct ProfileBucket {
+        var projections: [String: PCodeProviderUsage] = [:]
         var usageByProvider: [String: PCodeProviderUsage] = [:]
         var emailByProvider: [String: String] = [:]
         var lastUpdatedByProvider: [String: Date] = [:]
@@ -1186,6 +1194,7 @@ final class PCodeUsageStore: ObservableObject {
         let targetID = profileResolver(directory)
         guard targetID != activeProfileID else { return }
         bucketsByProfile[activeProfileID] = ProfileBucket(
+            projections: estimatedUsageByProvider,
             usageByProvider: usageByProvider,
             emailByProvider: emailByProvider,
             lastUpdatedByProvider: lastUpdatedByProvider,
@@ -1418,6 +1427,7 @@ final class PCodeUsageStore: ObservableObject {
                             self.updateEstimates(directory: nil, syncProviders: [], now: completedAt)
                         } else {
                             var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
+                            bucket.projections.removeValue(forKey: provider)
                             bucket.usageByProvider[provider] = usage
                             bucket.emailByProvider[provider] = email
                             bucket.lastUpdatedByProvider[provider] = completedAt

@@ -558,10 +558,9 @@ struct PCodeImplementationRoutingTests {
         let now = Date()
         let store = PCodeUsageStore(cacheDefaults: nil, profileResolver: { _ in PCodeProfile.defaultID }) { provider, _, done in
             let full = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 99)
-            let free = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 5)
+            // No Claude/GPT data: the title bar's fallback must not trigger a route.
             done(.success(PCodeProviderUsage(provider: provider, windows: [full], groups: [
                 PCodeUsageGroup(name: "Gemini", windows: [full]),
-                PCodeUsageGroup(name: "Claude / GPT", windows: [free]),
             ])))
         }
         store.refreshIfNeeded(forModel: "antigravity:claude-sonnet-5", directory: "/tmp", now: now)
