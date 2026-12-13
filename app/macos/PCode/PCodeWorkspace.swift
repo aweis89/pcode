@@ -4598,8 +4598,9 @@ final class PCodeWorkspace: ObservableObject {
         (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.hiddenKey) ?? []).map(PCodeWorkspace.normalizePath)
     ) {
         didSet {
+            guard hiddenFolders != oldValue else { return }
             UserDefaults.standard.set(Array(hiddenFolders), forKey: Self.hiddenKey)
-            syncFolderOrders()
+            publishHistory() // Refill the global page and sync folder order.
         }
     }
     /// Stable persisted folder order for the active (live) section.
@@ -10250,8 +10251,9 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                     }
                     if section.kind == .idle && !folded {
                         if visible.count < count {
-                            let next = min(count - visible.count, PCodeWorkspace.recentPageSize)
-                            PCodeSidebarHistoryButton(title: "Show \(next) more", action: workspace.showOlderSidebarSessions)
+                            PCodeSidebarHistoryButton(
+                                title: "Show more (\(count - visible.count) remaining)",
+                                action: workspace.showOlderSidebarSessions)
                         }
                         if workspace.sidebarHistoryLimit > PCodeSidebarPreview.limit {
                             PCodeSidebarHistoryButton(title: "Show fewer", action: workspace.resetSidebarHistory)
