@@ -176,7 +176,7 @@ async def test_create_project_clones_shallowly_with_safe_arguments(
     def fake_run(argv, *, cwd=None, timeout):
         calls.append(argv)
         assert project_create._git_env()["GIT_TERMINAL_PROMPT"] == "0"
-        Path(argv[-1]).mkdir()
+        assert Path(argv[-1]).is_dir()
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(project_create, "_run", fake_run)

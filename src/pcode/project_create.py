@@ -163,6 +163,8 @@ def _git_env() -> dict[str, str]:
         "GH_PROMPT_DISABLED": "1",
     }
     env.setdefault("SSH_ASKPASS_REQUIRE", "never")
+    # SSH can still prompt on /dev/tty for host keys. Preserve custom keys and options.
+    env["GIT_SSH_COMMAND"] = f"{env.get('GIT_SSH_COMMAND') or 'ssh'} -o BatchMode=yes"
     return env
 
 
@@ -258,12 +260,18 @@ def _topmost_missing(path: Path) -> Path | None:
     return missing
 
 
-def _clone(git_url: str, target: Path, ref: str, shallow: bool, timeout: float) -> None:
+def _clone(
+    git_url: str, target: Path, ref: str, shallow: bool, timeout: float, *, existed: bool
+) -> None:
     argv = _clone_argv(git_url, target, ref, shallow)
     command = "gh repo clone" if argv[0] == "gh" else "git clone"
     created_root = _topmost_missing(target.parent)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    existed = target.exists()
+    if not existed:
+        # Claim the target before git runs so cleanup cannot delete a competing creator's work.
+        try:
+            target.mkdir(parents=True)
+        except FileExistsError:
+            raise ProjectError(f"{target} was just created by something else; retry.") from None
     try:
         result = _run(argv, timeout=timeout)
     except FileNotFoundError:
@@ -349,9 +357,10 @@ def create_project(
     target, display = resolve_target(path, name, git_url, projects_dir)
     _check_location(target, forbidden)
 
-    if target.exists() and not target.is_dir():
+    existed = target.exists()
+    if existed and not target.is_dir():
         raise ProjectError(f"{target} exists and is not a directory.")
-    nonempty = target.is_dir() and any(target.iterdir())
+    nonempty = existed and any(target.iterdir())
 
     if nonempty:
         note = ""
@@ -372,7 +381,7 @@ def create_project(
         return ProjectResult(display, str(target), already_existed=True, note=note)
 
     if git_url:
-        _clone(git_url, target, ref, shallow, timeout)
+        _clone(git_url, target, ref, shallow, timeout, existed=existed)
         return ProjectResult(display, str(target), cloned=True, ref=ref)
 
     already_existed = target.is_dir()

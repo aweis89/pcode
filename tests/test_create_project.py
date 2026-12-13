@@ -156,6 +156,35 @@ def test_home_and_forbidden_directories_are_refused(tmp_path: Path) -> None:
         create_project(path=str(tmp_path / "state" / "x"), forbidden=(tmp_path / "state",))
 
 
+def test_clone_losing_target_race_preserves_other_creators_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "race"
+    marker = target / "mine"
+    mkdir = Path.mkdir
+
+    def competing_mkdir(path, *args, **kwargs):
+        if path == target:
+            mkdir(target)
+            marker.write_text("keep")
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", competing_mkdir)
+    monkeypatch.setattr(project_create, "_run", lambda *a, **kw: pytest.fail("unexpected clone"))
+    with pytest.raises(ProjectError, match="retry"):
+        create_project(git_url="https://example.com/o/r.git", path=str(target))
+    assert marker.read_text() == "keep"
+
+
+@pytest.mark.parametrize("command", [None, "ssh -i custom-key -o IdentitiesOnly=yes"])
+def test_git_env_prevents_ssh_prompts(monkeypatch: pytest.MonkeyPatch, command: str | None) -> None:
+    if command is None:
+        monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    else:
+        monkeypatch.setenv("GIT_SSH_COMMAND", command)
+    assert project_create._git_env()["GIT_SSH_COMMAND"] == f"{command or 'ssh'} -o BatchMode=yes"
+
+
 def test_auth_failure_is_reported_redacted_and_cleaned_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -164,7 +193,7 @@ def test_auth_failure_is_reported_redacted_and_cleaned_up(
     def fake_run(argv, *, cwd=None, timeout):
         seen["argv"] = argv
         seen["env"] = project_create._git_env()
-        Path(argv[-1]).mkdir(parents=True)  # git leaves a partial directory behind
+        (Path(argv[-1]) / ".git").mkdir()  # git leaves a partial clone behind
         return subprocess.CompletedProcess(
             argv,
             128,
@@ -245,7 +274,7 @@ def test_gh_shorthand_uses_gh_repo_clone(tmp_path: Path, monkeypatch: pytest.Mon
 
     def fake_run(argv, *, cwd=None, timeout):
         calls.append(argv)
-        Path(argv[4]).mkdir(parents=True)
+        assert Path(argv[4]).is_dir()
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(project_create, "_run", fake_run)
