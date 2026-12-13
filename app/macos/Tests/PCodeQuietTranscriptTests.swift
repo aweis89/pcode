@@ -291,9 +291,9 @@ extension PCodeTranscriptTests {
         #expect(!dExpanded)
         #expect(dCall.canExpand)
         #expect(dCall.nestedSummary == PCodeDelegateNestedSummary(totalCount: 2, failedCount: 1, runningCount: 0, activeTicker: nil))
-        #expect(PCodeToolCardView.glyphStatus(for: dCall) == .none)
+        #expect(PCodeToolCardView.glyphStatus(for: dCall) == .succeeded)
         let settledAttr = PCodeToolCardView.attributedText(for: dCall, isExpanded: false, typography: snap, theme: theme)
-        #expect(settledAttr.string.contains("Sub-agent"))
+        #expect(settledAttr.string.hasPrefix(dCall.detail))
         #expect(settledAttr.string.contains("2 tools"))
         #expect(settledAttr.string.contains("1 failed"))
         #expect(!settledAttr.string.contains("\n"))
@@ -349,7 +349,7 @@ extension PCodeTranscriptTests {
             Issue.record("Expected running delegate")
             return
         }
-        #expect(dCall.nestedSummary?.activeTicker == "read f22.swift")
+        #expect(dCall.nestedSummary?.activeTicker == "Reading f22.swift")
         #expect(dCall.nestedSummary?.runningCount == 1)
         #expect(PCodeToolCardView.isEffectivelyRunning(dCall))
         #expect(PCodeToolCardView.glyphStatus(for: dCall) == .running)

@@ -10,6 +10,8 @@ struct PCodeComposerTests {
         let editor = PCodeComposerEditorView()
         #expect(editor.textView.placeholder == "Message pcode…")
         #expect(editor.textView.toolTip?.contains("⇧↩") == true)
+        #expect(PCodeNativeSessionPaneContent.modelLabel("gpt-6.3-astra") == "GPT-6.3 Astra")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("custom-local") == "custom-local")
         #expect(PCodeNativeSessionPaneContent.contextLabel("33.9k/?") == "33.9k tokens")
         #expect(PCodeNativeSessionPaneContent.contextLabel("~42k/200k") == "~42k/200k")
         let tooltip = PCodeNativeSessionPaneContent.modelPillTooltip(

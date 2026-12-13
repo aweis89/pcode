@@ -589,27 +589,64 @@ enum PCodeToolGrouper {
     }
 
     /// Concise single-line ticker for a nested tool/diff call shown inline on its
-    /// parent sub-agent's row while running (e.g. `"read PCodeNarration.swift"`, `"$ pytest"`).
+    /// parent sub-agent's row. Only shorten the ticker, never the expanded child.
     static func nestedTicker(for item: PCodeTranscriptItem) -> String {
-        let name: String
-        var detail: String
+        let text: String
         switch item.payload {
         case .tool(let call, _):
-            name = call.displayName
-            detail = call.collapsedSummaryText
+            let detail = call.collapsedSummaryText
+            text = activity(name: call.name, detail: detail, purpose: call.purpose, command: call.command)
+                ?? [call.displayName, detail].filter { !$0.isEmpty }.joined(separator: " ")
         case .diff(let diff, _):
-            name = diff.displayToolName
-            detail = PCodeDiffCardView.summaryLine(for: diff)
-            if detail.hasPrefix(name) { detail = String(detail.dropFirst(name.count)) }
+            text = activity(name: diff.rawToolName, detail: diff.path)
+                ?? PCodeDiffCardView.summaryLine(for: diff)
         default:
             return ""
         }
-        let oneLine = detail
-            .split(whereSeparator: \.isNewline)
-            .joined(separator: " ")
+        let oneLine = text.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
-        let combined = oneLine.isEmpty ? name : "\(name) \(oneLine)"
-        return combined.count > 100 ? String(combined.prefix(100)) + "…" : combined
+        return oneLine.count > 100 ? String(oneLine.prefix(100)) + "…" : oneLine
+    }
+
+    private static func activity(
+        name: String, detail: String, purpose: String = "", command: String = ""
+    ) -> String? {
+        guard !detail.isEmpty else { return nil }
+        let verb: String
+        switch name.lowercased() {
+        case "read_file", "read": verb = "Reading"
+        case "edit_file", "edit": verb = "Editing"
+        case "write_file", "write", "create": verb = "Writing"
+        case "search_files", "grep", "search":
+            // The host quotes the pattern before appending its path and glob.
+            if let match = detail.prefixMatch(of: #/("(?:[^"\\]|\\.)*") in /#) {
+                return "Searching for \(match.1)"
+            }
+            return "Searching for \(detail)"
+        case "list_files", "list_directory": return "Listing files in \(detail)"
+        case "find_files", "find": return "Finding \(detail)"
+        case "wait_for_job": return "Waiting for \(detail)"
+        case "shell", "bash", "run_command", "start_command":
+            if !purpose.isEmpty { return purpose.prefix(1).uppercased() + purpose.dropFirst() }
+            return shellActivity(command.isEmpty ? detail : command) ?? "Running \(detail)"
+        default: return nil
+        }
+        let path = detail.components(separatedBy: " → ")[0]
+        return "\(verb) \((path as NSString).lastPathComponent)"
+    }
+
+    /// Recognize only a complete, simple command, never a prefix of a pipeline or script.
+    private static func shellActivity(_ command: String) -> String? {
+        let line = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = line.prefixMatch(of: #/cd +[\w./~-]+ *(?:;|&&) */#)
+        let body = line.dropFirst(prefix?.output.count ?? 0)
+        if let read = body.wholeMatch(of: #/(?:head(?: +-(?:n +)?\d+)?|cat) +([\w./][\w./-]*)/#) {
+            return "Reading \((String(read.1) as NSString).lastPathComponent)"
+        }
+        if let search = body.wholeMatch(of: #/(?:rg|grep) +(?:-[niFw]+ +)*'(?!-)([^'\r\n]+)'(?: +[\w./][\w./-]*)*/#) {
+            return "Searching for \(search.1)"
+        }
+        return nil
     }
 
     static func isActive(_ item: PCodeTranscriptItem) -> Bool {

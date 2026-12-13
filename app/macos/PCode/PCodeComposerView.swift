@@ -746,6 +746,14 @@ struct PCodeNativeSessionPaneContent: View {
         return pane.team
     }
 
+    /// Keep arbitrary model IDs intact; only style the versioned GPT family.
+    static func modelLabel(_ name: String) -> String {
+        guard name.hasPrefix("gpt-"), name.dropFirst(4).first?.isNumber == true else { return name }
+        let parts = name.split(separator: "-", maxSplits: 2)
+        guard parts.count == 3, parts[2].allSatisfy(\.isLetter) else { return "GPT-" + name.dropFirst(4) }
+        return "GPT-\(parts[1]) \(parts[2].capitalized)"
+    }
+
     static func contextLabel(_ text: String) -> String {
         guard text.hasSuffix("/?") else { return text }
         let used = text.dropLast(2).trimmingCharacters(in: .whitespaces)
@@ -1153,7 +1161,7 @@ struct PCodeNativeSessionPaneContent: View {
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.secondary.opacity(0.75))
                     }
-                    Text(modelParts.name)
+                    Text(Self.modelLabel(modelParts.name))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -3140,7 +3148,7 @@ struct PCodeClosedSessionComposerTray: View {
                                         .font(.system(size: 9, weight: .medium))
                                         .foregroundStyle(.secondary.opacity(0.75))
                                 }
-                                Text(modelParts.name)
+                                Text(PCodeNativeSessionPaneContent.modelLabel(modelParts.name))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)

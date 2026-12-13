@@ -94,7 +94,7 @@ struct PCodeDelegateNestedSummary: Equatable {
     let failedCount: Int
     let runningCount: Int
     /// Single-line ticker for the active (or latest) nested tool while the sub-agent runs,
-    /// e.g. `"read PCodeNarration.swift"` or `"$ pytest"`. Nil once settled.
+    /// e.g. `"Reading PCodeNarration.swift"` or `"Running pytest"`. Nil once settled.
     let activeTicker: String?
 
     func withActiveTicker(_ ticker: String?) -> PCodeDelegateNestedSummary {

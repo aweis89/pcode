@@ -41,6 +41,12 @@ enum PCodeToolRowHeader {
 
     // MARK: Colors
 
+    static func delegateAccent(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.isDark
+            ? NSColor(srgbRed: 0.64, green: 0.69, blue: 0.98, alpha: 1)
+            : NSColor(srgbRed: 0.34, green: 0.39, blue: 0.73, alpha: 1)
+    }
+
     /// A collapsed row's leading words (the tool name, the count): metadata, so quieter than prose.
     static func primaryColor(_ theme: PCodeTranscriptTheme) -> NSColor {
         theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.68 : 0.76)
@@ -205,6 +211,8 @@ final class PCodeRowDisclosureGlyph: NSView {
     enum Status: Equatable {
         case none
         case running
+        case succeeded
+        case stopped
         case failed
         /// Worth a look but not a failure: a non-zero exit, or a group where only some failed.
         case attention
@@ -254,6 +262,8 @@ final class PCodeRowDisclosureGlyph: NSView {
     static func statusSymbol(_ status: Status) -> (name: String, label: String)? {
         switch status {
         case .none, .running: return nil
+        case .succeeded: return ("checkmark", "Succeeded")
+        case .stopped: return ("stop.circle", "Stopped")
         case .failed: return ("xmark.circle", "Failed")
         case .attention: return ("exclamationmark.circle", "Needs attention")
         }
@@ -265,6 +275,7 @@ final class PCodeRowDisclosureGlyph: NSView {
         isExpanded: Bool,
         hovered: Bool,
         theme: PCodeTranscriptTheme,
+        isDelegate: Bool = false,
         animated: Bool = false
     ) {
         self.status = status
@@ -288,14 +299,20 @@ final class PCodeRowDisclosureGlyph: NSView {
         if let symbol = Self.statusSymbol(status) {
             statusView.image = NSImage(systemSymbolName: symbol.name, accessibilityDescription: symbol.label)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .regular))
-            statusView.contentTintColor = status == .failed
-                ? theme.toolFailureForeground
-                : theme.secondaryForeground.withAlphaComponent(0.62)
+            if status == .failed {
+                statusView.contentTintColor = isDelegate
+                    ? (theme.isDark
+                        ? NSColor(srgbRed: 0.93, green: 0.56, blue: 0.63, alpha: 0.9)
+                        : NSColor(srgbRed: 0.71, green: 0.26, blue: 0.35, alpha: 0.9))
+                    : theme.toolFailureForeground
+            } else {
+                statusView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.62)
+            }
         } else {
             statusView.image = nil
         }
         if status == .running {
-            spinnerView.startAnimating(color: theme.accent)
+            spinnerView.startAnimating(color: isDelegate ? PCodeToolRowHeader.delegateAccent(theme) : theme.accent)
         } else if lastStatus == .running {
             spinnerView.stopAnimating()
         }
