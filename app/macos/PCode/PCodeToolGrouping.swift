@@ -708,6 +708,15 @@ enum PCodeToolGrouper {
         }
     }
 
+    static func isDockedActivity(_ item: PCodeTranscriptItem) -> Bool {
+        guard case .tool(let call, _) = item.payload, call.isRunning else { return false }
+        if call.isDelegate { return true }
+        // Nested shells belong to the worker's own job registry, not the pane's.
+        guard item.depth == 0, call.isBackgroundJob, !call.isJobWait else { return false }
+        return PCodeInspectorCommandsStore.classifyActivityTool(
+            name: call.name, command: call.command, toolKind: call.toolKind, isBackgroundJob: true) == .shell
+    }
+
     /// Project canonical `rawItems` into display `items`.
     ///
     /// `heldOpenIDs` are settled items that keep their own card as if still running, so a
@@ -722,7 +731,8 @@ enum PCodeToolGrouper {
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String> = [],
         demoteNotes: Bool = false,
-        expandedNoteIDs: Set<String> = []
+        expandedNoteIDs: Set<String> = [],
+        dockActivity: Bool = false
     ) -> Projection {
         var rawItems = hideThinking ? rawItems.filter { $0.kind != .thinking } : rawItems
         var narrationMap: [String: String] = [:]
@@ -730,6 +740,21 @@ enum PCodeToolGrouper {
             let notes = PCodeNarration.project(rawItems: rawItems, expandedIDs: expandedNoteIDs)
             rawItems = notes.items
             narrationMap = notes.narrationIDByRawItemID
+        }
+        // A docked call still marks preceding text as narration now, not when it settles
+        // above a later answer. Hide its whole subtree before building groups and headings.
+        if dockActivity, let first = rawItems.firstIndex(where: isDockedActivity) {
+            var hiddenDepth = rawItems[first].depth
+            var visible = Array(rawItems.prefix(first))
+            for row in rawItems.dropFirst(first + 1) where row.depth <= hiddenDepth {
+                if isDockedActivity(row) {
+                    hiddenDepth = row.depth
+                } else {
+                    hiddenDepth = .max
+                    visible.append(row)
+                }
+            }
+            rawItems = visible
         }
         guard groupTools else {
             return Projection(items: rawItems, groupIDByRawItemID: [:], narrationIDByRawItemID: narrationMap)

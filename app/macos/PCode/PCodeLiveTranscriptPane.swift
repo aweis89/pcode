@@ -1368,6 +1368,7 @@ final class PCodeParkedTranscripts {
 /// SwiftUI `NSViewRepresentable` hosting `PCodeTranscriptScrollView` connected to
 /// `PCodeLiveTranscriptController`.
 struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
+    @ObservedObject var transcriptPreferences = PCodeTranscriptPreferences.shared
     let sessionID: String?
     var hostID: String? = nil
     let theme: PCodeTranscriptTheme
@@ -1406,6 +1407,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.bottomContentInset = bottomContentInset
         scrollView.extraBottomScrollPadding = extraBottomScrollPadding
         scrollView.transcriptDocumentView.holdsAtAnswers = true
+        scrollView.transcriptDocumentView.dockActivity = nativePane != nil && transcriptPreferences.dockActivity
         // So a live peek of this pane scrolls this transcript, not another pane's.
         composerSurface?.pcodeTranscriptScrollView = scrollView
         nativePane?.transcriptScrollView = scrollView
@@ -1445,6 +1447,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         let snap = typography.snapshot
         let typoID = ObjectIdentifier(typography)
 
+        nsView.transcriptDocumentView.dockActivity = nativePane != nil && transcriptPreferences.dockActivity
         nsView.bottomContentInset = bottomContentInset
         nsView.extraBottomScrollPadding = extraBottomScrollPadding
         nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
