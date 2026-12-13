@@ -35,13 +35,14 @@ import asyncio
 import contextvars
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import urljoin
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from pydantic import Field
 from typing_extensions import TypedDict
@@ -924,14 +925,205 @@ PANE_BROWSER_INSTRUCTIONS = (
 )
 
 
+_SENSITIVE_QUERY_NAMES = frozenset(
+    {
+        "code",
+        "token",
+        "access_token",
+        "id_token",
+        "refresh_token",
+        "auth",
+        "key",
+        "sig",
+        "signature",
+        "password",
+        "passwd",
+        "pwd",
+        "pass",
+        "passcode",
+        "secret",
+        "reset",
+        "reset_token",
+        "otp",
+        "totp",
+        "mfa",
+        "2fa",
+        "pin",
+        "jwt",
+        "session",
+        "sessionid",
+        "sid",
+        "magic",
+        "magic_link",
+        "credential",
+        "credentials",
+        "apikey",
+        "bearer",
+        "cookie",
+        "nonce",
+        "assertion",
+        "saml",
+        "ticket",
+        "grant",
+        "cvv",
+        "cvc",
+    }
+)
+_SENSITIVE_QUERY_WORDS = frozenset(
+    {
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "pwd",
+        "passcode",
+        "otp",
+        "totp",
+        "mfa",
+        "2fa",
+        "apikey",
+        "jwt",
+        "bearer",
+        "credential",
+        "credentials",
+        "signature",
+        "cookie",
+        "magic",
+        "reset",
+    }
+)
+_SENSITIVE_CODE_PREFIXES = frozenset(
+    {
+        "auth",
+        "authorization",
+        "verify",
+        "verification",
+        "security",
+        "otp",
+        "totp",
+        "mfa",
+        "2fa",
+        "pass",
+        "login",
+        "confirm",
+        "confirmation",
+        "reset",
+        "access",
+        "secret",
+        "recovery",
+        "backup",
+        "challenge",
+        "invite",
+        "device",
+        "user",
+        "one",
+        "time",
+        "pin",
+        "email",
+        "sms",
+    }
+)
+_SENSITIVE_KEY_PREFIXES = frozenset(
+    {
+        "api",
+        "access",
+        "auth",
+        "secret",
+        "private",
+        "session",
+        "client",
+        "signing",
+        "master",
+        "encryption",
+    }
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_EMBEDDED_URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+", re.IGNORECASE)
+_SECRET_TOKEN_RE = re.compile(
+    r"\b(?:Bearer\s+[A-Za-z0-9._\-~+/]+=*|Basic\s+[A-Za-z0-9+/]+=*"
+    r"|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]+)",
+    re.IGNORECASE,
+)
+_QUERY_PAIR_RE = re.compile(r"([?&])([A-Za-z0-9_.\-%]+)=([^&#\s\"'<>)\]]*)")
+
+
+def _is_sensitive_query_name(name: str) -> bool:
+    decoded = unquote(name)
+    lower = decoded.lower()
+    if lower in _SENSITIVE_QUERY_NAMES or lower.endswith("_token"):
+        return True
+    split = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", decoded)
+    words = [w for w in re.split(r"[_\-.\[\]]+", split.lower()) if w]
+    if not words:
+        return False
+    if any(w in _SENSITIVE_QUERY_WORDS for w in words):
+        return True
+    if words[-1] == "code" and any(w in _SENSITIVE_CODE_PREFIXES for w in words[:-1]):
+        return True
+    if words[-1] == "key" and any(w in _SENSITIVE_KEY_PREFIXES for w in words[:-1]):
+        return True
+    return words[-1] == "id" and "session" in words[:-1]
+
+
+def _sanitize_agent_url(raw: str) -> str:
+    """Strip userinfo, fragments, and sensitive query params from a URL shown to an agent."""
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw.split("?", 1)[0].split("#", 1)[0]
+    if not parts.scheme:
+        return raw
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = netloc.rsplit("@", 1)[1]
+    query = ""
+    if parts.query:
+        kept = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=True)
+            if not _is_sensitive_query_name(k)
+        ]
+        query = urlencode(kept, doseq=True)
+    return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
+
+
+def _sanitize_agent_text(raw: str) -> str:
+    """Redact secret tokens and sensitive URL/query parameters from agent-facing text."""
+    if not raw:
+        return ""
+
+    def _replace_url(match: re.Match[str]) -> str:
+        candidate = match.group(0)
+        suffix = ""
+        while candidate and candidate[-1] in ".,;:!?":
+            suffix = candidate[-1] + suffix
+            candidate = candidate[:-1]
+        return _sanitize_agent_url(candidate) + suffix
+
+    text = _EMBEDDED_URL_RE.sub(_replace_url, raw)
+    text = _SECRET_TOKEN_RE.sub("[REDACTED_TOKEN]", text)
+    text = _QUERY_PAIR_RE.sub(
+        lambda m: (
+            f"{m.group(1)}{m.group(2)}=[REDACTED]"
+            if _is_sensitive_query_name(m.group(2))
+            else m.group(0)
+        ),
+        text,
+    )
+    return text
+
+
 def _auth_wall_note(result: dict[str, Any]) -> str:
     """Explain an automatic sign-in pause reported by the side pane, if any."""
     auth_wall = result.get("auth_wall")
     if not isinstance(auth_wall, dict):
         return ""
     host = auth_wall.get("host") or "the site"
-    url = result.get("url") or ""
-    title = result.get("title") or "(untitled)"
+    url = _sanitize_agent_url(str(result.get("url") or ""))
+    title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
     return (
         f"\nA sign-in page on {host} paused the browser for the user, who has resumed you. "
         f"Current page: {url} — {title}. Take a fresh `browser_snapshot` before acting"
@@ -952,8 +1144,8 @@ def _format_tab(tab: dict[str, Any], pinned: str | None = None) -> str:
     if tab.get("status") in {"waiting_for_human", "paused"}:
         kind = tab.get("handoff_kind")
         marker += f" ({tab['status']}{': ' + kind if kind else ''})"
-    title = tab.get("title") or "(untitled)"
-    url = tab.get("url") or "about:blank"
+    title = _sanitize_agent_text(str(tab.get("title") or "")) or "(untitled)"
+    url = _sanitize_agent_url(str(tab.get("url") or "")) or "about:blank"
     line = f"{tab.get('id', '?')}{marker}: {title} — {url}"
     if profile and profile != "Default":
         line += f" [profile: {profile}]"
@@ -961,13 +1153,14 @@ def _format_tab(tab: dict[str, Any], pinned: str | None = None) -> str:
 
 
 def _pane_error(result: dict[str, Any]) -> str:
+    err = _sanitize_agent_text(str(result.get("error") or ""))
     if result.get("tab_closed"):
         return (
-            f"Error: {result.get('error') or 'The browser tab you were using was closed.'} "
+            f"Error: {err or 'The browser tab you were using was closed.'} "
             "Call `browser_tabs` to see the open tabs, then `browser_switch_tab` to one "
             "or `browser_new_tab`."
         )
-    return f"Error: {result.get('error') or 'Side-pane browser action failed.'}"
+    return f"Error: {err or 'Side-pane browser action failed.'}"
 
 
 def _pane_result(result: dict[str, Any], message: str) -> str:
@@ -1053,9 +1246,9 @@ def pane_browser_capability(pcode: Any):
         if not result.get("ok"):
             return _format_error(result)
         if result.get("auth_wall"):
-            return _pane_result(result, f"Loaded {url}.")
-        title = result.get("title") or "(untitled)"
-        final_url = result.get("url") or url
+            return _pane_result(result, f"Loaded {_sanitize_agent_url(url)}.")
+        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
+        final_url = _sanitize_agent_url(str(result.get("url") or url))
         note = f"Loaded {final_url} — {title}"
         if result.get("has_password_field"):
             note += (
@@ -1091,8 +1284,8 @@ def pane_browser_capability(pcode: Any):
         result = await _call("snapshot", params)
         if not result.get("ok"):
             return _format_error(result)
-        url = result.get("url") or ""
-        title = result.get("title") or "(untitled)"
+        url = _sanitize_agent_url(str(result.get("url") or ""))
+        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
         elements = result.get("elements") or ""
         text = result.get("text") or ""
         parts = [f"URL: {url}", f"Title: {title}"]
@@ -1123,7 +1316,7 @@ def pane_browser_capability(pcode: Any):
             png = base64.b64decode(encoded)
         except ValueError as error:
             return f"Error: invalid screenshot data ({error})."
-        url = result.get("url") or ""
+        url = _sanitize_agent_url(str(result.get("url") or ""))
         return ToolReturn(
             f"Screenshot captured from side-pane browser. URL: {url}",
             content=[BinaryContent(data=png, media_type="image/png")],
@@ -1269,10 +1462,10 @@ def pane_browser_capability(pcode: Any):
         for entry in entries:
             if isinstance(entry, dict):
                 level = str(entry.get("level") or "log").upper()
-                msg = str(entry.get("message") or "")
+                msg = _sanitize_agent_text(str(entry.get("message") or ""))
                 lines.append(f"[{level}] {msg}")
             else:
-                lines.append(str(entry))
+                lines.append(_sanitize_agent_text(str(entry)))
         return _head("\n".join(lines), 12_000)
 
     async def browser_request_human(
@@ -1306,8 +1499,8 @@ def pane_browser_capability(pcode: Any):
         result = await _call("request_human", params)
         if not result.get("ok"):
             return _format_error(result)
-        url = result.get("url") or ""
-        title = result.get("title") or "(untitled)"
+        url = _sanitize_agent_url(str(result.get("url") or ""))
+        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
         status = result.get("status") or "resumed"
         return f"Human handoff {status}. Current page: {url} — {title}"
 
@@ -1347,8 +1540,8 @@ def pane_browser_capability(pcode: Any):
         if not url:
             status = "in the background" if background else "active"
             return f"Opened a blank tab ({tab_id or '?'}); it is now {status}."
-        title = result.get("title") or "(untitled)"
-        final_url = result.get("url") or url
+        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
+        final_url = _sanitize_agent_url(str(result.get("url") or url))
         note = f"Opened tab {tab_id or '?'}: {final_url} — {title}"
         if result.get("has_password_field") and not result.get("auth_wall"):
             note += (

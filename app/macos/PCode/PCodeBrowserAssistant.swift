@@ -1119,7 +1119,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         guard let store = locate(id), let tab = store.tab(withID: id), store.profile(for: tab).allowAgent else { return nil }
         var info: [String: Any] = [
             "id": id.uuidString,
-            "title": tab.pageTitle,
+            "title": PCodeInspectorBrowserStore.sanitizeAgentText(tab.pageTitle),
             "url": PCodeInspectorBrowserStore.agentFacingURL(tab.currentURLString),
             "profile": store.profile(for: tab).name,
             "active": source.currentTabID() == id,

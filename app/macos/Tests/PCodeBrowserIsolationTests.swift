@@ -532,4 +532,125 @@ struct PCodeBrowserIsolationTests {
 
         tab.screenshotCapturer = nil
     }
+
+    // MARK: - 4. Output-Channel Audit
+
+    @Test func outputChannelsRedactSensitiveURLsTitlesConsoleErrorsAndProbes() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let sensitiveBase = "http://localhost/callback?code=oauth-secret-1&accessToken=tok-2&user_password=pw-3&otp=654321&page=2#id_token=frag-4"
+        try await PCodeBrowserProfileTrustTests.loadAsUser(
+            tab,
+            "<title>Done https://auth.example.com/cb?token=title-tok&page=1</title><p>Ready</p>",
+            base: sensitiveBase
+        )
+        tab.syncNavigationState()
+
+        // Snapshot, screenshot, and tab description all strip sensitive params/fragments/userinfo.
+        let snap = await store.performRPCAction("snapshot", params: [:])
+        #expect(snap["ok"] as? Bool == true)
+        #expect(snap["url"] as? String == "http://localhost/callback?page=2")
+        let snapTitle = (snap["title"] as? String) ?? ""
+        #expect(!snapTitle.contains("title-tok") && snapTitle.contains("page=1"), "title leaked token: \(snapTitle)")
+
+        let shot = await store.performRPCAction("screenshot", params: [:])
+        #expect(shot["ok"] as? Bool == true)
+        #expect(shot["url"] as? String == "http://localhost/callback?page=2")
+        #expect(!((shot["title"] as? String) ?? "").contains("title-tok"))
+
+        let desc = store.describe(tab)
+        #expect(desc["url"] as? String == "http://localhost/callback?page=2")
+        #expect(!((desc["title"] as? String) ?? "").contains("title-tok"))
+
+        // wait_for(url_contains:) cannot oracle-probe sensitive query params or fragments.
+        let oracleMiss = await store.performRPCAction(
+            "wait_for",
+            params: ["url_contains": "oauth-secret-1", "timeout_ms": 150]
+        )
+        #expect(oracleMiss["ok"] as? Bool == false)
+        let benignHit = await store.performRPCAction(
+            "wait_for",
+            params: ["url_contains": "page=2", "timeout_ms": 500]
+        )
+        #expect(benignHit["ok"] as? Bool == true)
+
+        // Console output redacts sensitive query params in both hooked console.log and direct handler posts.
+        _ = try await pageJS(tab, """
+        console.log('redirect https://app.test/cb?password=p1&otp=123456&code=c1&apiKey=k1&page=3#frag');
+        console.warn('query ?totp=999888&sort_key=name');
+        window.webkit.messageHandlers.pcodeConsole.postMessage({
+          level: 'log',
+          message: 'raw https://x.test/cb?refresh_token=raw-bypass&ok=1'
+        });
+        """)
+        try await waitForConsoleCount(tab, atLeast: 3)
+
+        let logs = await store.performRPCAction("console_logs", params: [:])
+        let entries = (logs["entries"] as? [[String: Any]]) ?? []
+        let joined = entries.compactMap { $0["message"] as? String }.joined(separator: "\n")
+        for leaked in ["p1", "123456", "c1", "k1", "#frag", "999888", "raw-bypass"] {
+            #expect(!joined.contains(leaked), "console_logs leaked \(leaked): \(joined)")
+        }
+        #expect(joined.contains("page=3"))
+        #expect(joined.contains("sort_key=name"))
+        #expect(joined.contains("ok=1"))
+
+        // Tool error sanitization scrubs URLs and tokens while preserving benign text.
+        let scrubbedError = PCodeInspectorBrowserStore.sanitizeAgentText(
+            "Failed loading https://user:pw@site.test/login?code=abc&client_secret=xyz&tab=1#tok with Bearer secretToken123"
+        )
+        #expect(!scrubbedError.contains("user:pw"))
+        #expect(!scrubbedError.contains("abc"))
+        #expect(!scrubbedError.contains("xyz"))
+        #expect(!scrubbedError.contains("#tok"))
+        #expect(!scrubbedError.contains("secretToken123"))
+        #expect(scrubbedError.contains("tab=1"))
+        #expect(scrubbedError.contains("[REDACTED_TOKEN]"))
+    }
+
+    @Test func consoleOutputCapturedDuringAuthHandoffNeverReturned() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Sign in</p>")
+
+        let handoffTask = Task { @MainActor in
+            await store.performRPCAction("request_human", params: [
+                "tab_id": tab.id.uuidString,
+                "reason": "Authenticate",
+                "kind": "login",
+            ])
+        }
+        for _ in 0..<100 where !tab.isWaitingForHuman { await Task.yield() }
+        try #require(tab.isAuthBlocked)
+
+        // Emit console logs and direct handler messages while auth handoff is active.
+        _ = try await pageJS(tab, """
+        console.log('auth-handoff-otp-111');
+        console.error('auth-handoff-err-222');
+        window.webkit.messageHandlers.pcodeConsole.postMessage({
+          level: 'warn',
+          message: 'auth-handoff-raw-333'
+        });
+        """)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(tab.consoleEntries.isEmpty, "console entries captured during auth: \(tab.consoleEntries)")
+
+        store.resumeAgent(tabID: tab.id)
+        let handoff = await handoffTask.value
+        #expect(handoff["ok"] as? Bool == true)
+
+        let logsAfterResume = await store.performRPCAction("console_logs", params: [:])
+        let afterEntries = (logsAfterResume["entries"] as? [[String: Any]]) ?? []
+        #expect(afterEntries.isEmpty, "auth-period console leaked after resume: \(afterEntries)")
+
+        // Post-resume console messages are captured normally again.
+        _ = try await pageJS(tab, "console.log('post-auth-public-log');")
+        try await waitForConsoleCount(tab, atLeast: 1)
+        let freshLogs = await store.performRPCAction("console_logs", params: [:])
+        let freshText = "\(freshLogs)"
+        #expect(freshText.contains("post-auth-public-log"))
+        #expect(!freshText.contains("auth-handoff"))
+    }
 }

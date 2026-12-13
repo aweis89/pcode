@@ -662,7 +662,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
         var info: [String: Any] = [
             "id": tab.id.uuidString,
-            "title": tab.pageTitle,
+            "title": Self.sanitizeAgentText(tab.pageTitle),
             "url": Self.agentFacingURL(tab.currentURLString),
             "profile": profile.name,
             "profile_id": profile.id.uuidString,
@@ -677,16 +677,126 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return info
     }
 
-    /// A tab's URL as tab listings show it to the agent: without a fragment, `user:password@`,
-    /// or credential-like query parameters, the way history stores it.
+    /// A tab's URL as agent tools see it: without a fragment, `user:password@`, or
+    /// credential/token/OTP-like query parameters.
     nonisolated static func agentFacingURL(_ raw: String) -> String {
-        guard let url = URL(string: raw) else { return "" }
+        guard !raw.isEmpty, let url = URL(string: raw) else { return "" }
         if let key = PCodeBrowserHistory.key(for: url) { return key }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "" }
         components.fragment = nil
         components.user = nil
         components.password = nil
+        if let query = components.percentEncodedQuery {
+            let pairs = query.split(separator: "&", omittingEmptySubsequences: false)
+            let kept = pairs.filter { pair in
+                !PCodeBrowserHistory.isSensitiveQueryName(String(pair.prefix { $0 != "=" }))
+            }
+            components.percentEncodedQuery = nil
+            guard let base = components.string else { return "" }
+            return kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")
+        }
         return components.string ?? ""
+    }
+
+    private nonisolated static let agentSecretTokenRegex = try! NSRegularExpression(
+        pattern: #"\b(?:Bearer\s+[A-Za-z0-9._\-~+/]+=*|Basic\s+[A-Za-z0-9+/]+=*|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]+)"#,
+        options: [.caseInsensitive]
+    )
+    private nonisolated static let agentEmbeddedURLRegex = try! NSRegularExpression(
+        pattern: #"https?://[^\s"'<>)\]]+"#,
+        options: [.caseInsensitive]
+    )
+    private nonisolated static let agentQueryParamRegex = try! NSRegularExpression(
+        pattern: #"([?&])([A-Za-z0-9_.\-%]+)=([^&#\s"'<>)\]]*)"#,
+        options: []
+    )
+    private nonisolated static let agentSensitivePairRegex = try! NSRegularExpression(
+        pattern: #"(\b(?:password|passwd|pwd|passcode|access_token|id_token|refresh_token|reset_token|auth_token|api_token|api_key|apikey|client_secret|session_id|totp|otp|auth_code|verification_code|security_code)\b)(\s*[=:]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;'"&)}\]]+))"#,
+        options: [.caseInsensitive]
+    )
+    private nonisolated static let agentSensitiveJSONRegex = try! NSRegularExpression(
+        pattern: #"("(?:password|passwd|pwd|passcode|token|access_token|id_token|refresh_token|reset_token|api_key|apikey|secret|client_secret|session_id|totp|otp|auth_code|verification_code|security_code)"\s*:\s*)"([^"]*)""#,
+        options: [.caseInsensitive]
+    )
+
+    /// Redacts secret tokens, embedded URL sensitive query parameters / fragments / userinfo,
+    /// and inline credential/OTP assignments from agent-facing console output, titles, and errors.
+    nonisolated static func sanitizeAgentText(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        var text = raw
+
+        // 1. Scrub embedded http(s) URLs through `agentFacingURL` (preserving trailing punctuation).
+        let urlMatches = agentEmbeddedURLRegex.matches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text)
+        )
+        for match in urlMatches.reversed() {
+            guard let range = Range(match.range, in: text) else { continue }
+            var candidate = String(text[range])
+            var suffix = ""
+            while let last = candidate.last, ".,;:!?".contains(last) {
+                suffix.insert(last, at: suffix.startIndex)
+                candidate.removeLast()
+            }
+            let sanitized = agentFacingURL(candidate)
+            if !sanitized.isEmpty {
+                text.replaceSubrange(range, with: sanitized + suffix)
+            }
+        }
+
+        // 2. Scrub Bearer/Basic/API secret tokens.
+        text = agentSecretTokenRegex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: "[REDACTED_TOKEN]"
+        )
+
+        // 3. Scrub bare query-string fragments like `?otp=123456&code=abc` in logs/errors.
+        let queryMatches = agentQueryParamRegex.matches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text)
+        )
+        for match in queryMatches.reversed() {
+            guard let fullRange = Range(match.range, in: text),
+                  let sepRange = Range(match.range(at: 1), in: text),
+                  let keyRange = Range(match.range(at: 2), in: text)
+            else { continue }
+            let key = String(text[keyRange])
+            if PCodeBrowserHistory.isSensitiveQueryName(key) {
+                let sep = String(text[sepRange])
+                text.replaceSubrange(fullRange, with: "\(sep)\(key)=[REDACTED]")
+            }
+        }
+
+        // 4. Scrub JSON `"password": "..."` and inline `password=...` / `otp=...` pairs.
+        text = agentSensitiveJSONRegex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: "$1\"[REDACTED]\""
+        )
+        let pairMatches = agentSensitivePairRegex.matches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text)
+        )
+        for match in pairMatches.reversed() {
+            guard let fullRange = Range(match.range, in: text),
+                  let keyRange = Range(match.range(at: 1), in: text),
+                  let sepRange = Range(match.range(at: 2), in: text)
+            else { continue }
+            let key = String(text[keyRange])
+            let sep = String(text[sepRange])
+            let replacement: String
+            if match.range(at: 3).location != NSNotFound {
+                replacement = "\(key)\(sep)\"[REDACTED]\""
+            } else if match.range(at: 4).location != NSNotFound {
+                replacement = "\(key)\(sep)'[REDACTED]'"
+            } else {
+                replacement = "\(key)\(sep)[REDACTED]"
+            }
+            text.replaceSubrange(fullRange, with: replacement)
+        }
+
+        return text
     }
 
     // MARK: - User Chrome Controls
@@ -741,8 +851,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             }
             return [
                 "ok": true,
-                "url": tab.currentURLString,
-                "title": tab.pageTitle,
+                "url": Self.agentFacingURL(tab.currentURLString),
+                "title": Self.sanitizeAgentText(tab.pageTitle),
                 "tab_id": tab.id.uuidString,
             ]
         }
@@ -1090,7 +1200,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 result["error"] = Self.blockedNavigationMessage(host)
                 result["blocked_host"] = host
                 tab.syncNavigationState()
-                result["url"] = tab.currentURLString
+                result["url"] = Self.agentFacingURL(tab.currentURLString)
                 return result
             }
             // The action ended on a site the user allowed once in it (the agent's navigate, or a
@@ -1456,8 +1566,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return [
             "ok": status == "resumed",
             "status": status,
-            "url": tab.currentURLString,
-            "title": tab.pageTitle,
+            "url": Self.agentFacingURL(tab.currentURLString),
+            "title": Self.sanitizeAgentText(tab.pageTitle),
             "error": status == "resumed" ? NSNull() : "Human handoff \(status).",
         ]
     }
@@ -1530,8 +1640,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tab.syncNavigationState()
         var merged = result
         merged["auth_wall"] = ["status": status, "host": host]
-        merged["url"] = tab.currentURLString
-        merged["title"] = tab.pageTitle
+        merged["url"] = Self.agentFacingURL(tab.currentURLString)
+        merged["title"] = Self.sanitizeAgentText(tab.pageTitle)
         if status == "resumed", !tab.isPausedOrWaiting, handoffPageAllowed(tab) {
             merged["has_password_field"] = await tab.describeLoginForm().isAuthWall
         }
@@ -2027,8 +2137,37 @@ extension PCodeInspectorBrowserStore {
       if (window.__pcodeConsoleHooked) return;
       window.__pcodeConsoleHooked = true;
       var secretTokenRe = /\b(?:Bearer\s+[A-Za-z0-9._\-~+/]+=*|Basic\s+[A-Za-z0-9+/]+=*|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]+)/gi;
+      var sensitiveQueryKeyRe = /^(?:code|token|auth|key|sig|signature|password|passwd|pwd|pass|passcode|secret|reset|otp|totp|mfa|2fa|pin|jwt|session|sessionid|sid|magic|credential|credentials|apikey|bearer|cookie|nonce|assertion|saml|ticket|grant|cvv|cvc)$|(?:^|[_\-.])(?:token|secret|password|passwd|pwd|passcode|otp|totp|mfa|2fa|apikey|jwt|bearer|credential|signature|cookie|magic|reset)(?:$|[_\-.])|(?:auth|verify|verification|security|otp|totp|mfa|2fa|pass|login|confirm|reset|access|secret|recovery|backup|challenge|invite|device|user|one|time)[_\-.]?code$|(?:api|access|auth|secret|private|session|client|signing|master|encryption)[_\-.]?key$|session[_\-.]?id$/i;
+      function isSensitiveQueryKey(raw) {
+        var decoded = String(raw || '');
+        try { decoded = decodeURIComponent(decoded); } catch (_) {}
+        var split = decoded.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+        return sensitiveQueryKeyRe.test(split);
+      }
+      function scrubUrlParams(raw) {
+        try {
+          var u = new URL(String(raw || ''), window.location.href);
+          u.username = '';
+          u.password = '';
+          u.hash = '';
+          var kept = [];
+          u.searchParams.forEach(function(val, key) {
+            if (!isSensitiveQueryKey(key)) kept.push(encodeURIComponent(key) + '=' + encodeURIComponent(val));
+          });
+          return u.origin + u.pathname + (kept.length ? '?' + kept.join('&') : '');
+        } catch (_) {
+          return String(raw || '').split(/[?#]/)[0];
+        }
+      }
       function scrubText(s) {
-        return String(s || '').replace(secretTokenRe, '[REDACTED_TOKEN]');
+        var text = String(s || '').replace(/https?:\/\/[^\s"'<>)\]]+/gi, function(m) {
+          return scrubUrlParams(m);
+        });
+        text = text.replace(secretTokenRe, '[REDACTED_TOKEN]');
+        text = text.replace(/([?&])([A-Za-z0-9_.\-%]+)=([^&#\s"'<>)\]]*)/g, function(m, sep, key) {
+          return isSensitiveQueryKey(key) ? (sep + key + '=[REDACTED]') : m;
+        });
+        return text;
       }
       function scrubUrl(raw) {
         try {
@@ -2577,14 +2716,40 @@ extension PCodeInspectorBrowserStore {
         return haystack.toLowerCase().includes(String(needle).toLowerCase());
       }
 
+      var agentSensitiveQueryKeyRe = /^(?:code|token|auth|key|sig|signature|password|passwd|pwd|pass|passcode|secret|reset|otp|totp|mfa|2fa|pin|jwt|session|sessionid|sid|magic|credential|credentials|apikey|bearer|cookie|nonce|assertion|saml|ticket|grant|cvv|cvc)$|(?:^|[_\-.])(?:token|secret|password|passwd|pwd|passcode|otp|totp|mfa|2fa|apikey|jwt|bearer|credential|signature|cookie|magic|reset)(?:$|[_\-.])|(?:auth|verify|verification|security|otp|totp|mfa|2fa|pass|login|confirm|reset|access|secret|recovery|backup|challenge|invite|device|user|one|time)[_\-.]?code$|(?:api|access|auth|secret|private|session|client|signing|master|encryption)[_\-.]?key$|session[_\-.]?id$/i;
+      function isAgentSensitiveQueryKey(raw) {
+        var decoded = String(raw || '');
+        try { decoded = decodeURIComponent(decoded); } catch (_) {}
+        return agentSensitiveQueryKeyRe.test(decoded.replace(/([a-z0-9])([A-Z])/g, '$1_$2'));
+      }
+      function scrubAgentUrl(raw) {
+        try {
+          var u = new URL(String(raw || ''));
+          if (u.protocol === 'http:' || u.protocol === 'https:') {
+            u.username = '';
+            u.password = '';
+            u.hash = '';
+            var kept = [];
+            u.searchParams.forEach(function(val, key) {
+              if (!isAgentSensitiveQueryKey(key)) kept.push(encodeURIComponent(key) + '=' + encodeURIComponent(val));
+            });
+            return u.origin + u.pathname + (kept.length ? '?' + kept.join('&') : '');
+          }
+          return u.origin !== 'null' ? (u.origin + u.pathname) : String(raw || '').split(/[?#]/)[0];
+        } catch (_) {
+          return String(raw || '').split(/[?#]/)[0];
+        }
+      }
+
       // Polls must not allocate refs or consume a changes_only baseline.
       function probe(params = {}) {
         var page = readPage('page', null);
         var lines = page.controls.map(describe);
         var content = lines.join('\n') + '\n' + page.text;
+        var safeUrl = scrubAgentUrl(location.href);
         var matched = (!params.text || containsText(content, params.text)) &&
           (!params.gone || !containsText(content, params.gone)) &&
-          (!params.url_contains || location.href.includes(params.url_contains)) &&
+          (!params.url_contains || safeUrl.includes(params.url_contains)) &&
           (typeof params.dialog !== 'boolean' || page.dialog === params.dialog);
         if (params.ref) {
           var el = resolveRef(params.ref);
@@ -2634,7 +2799,7 @@ extension PCodeInspectorBrowserStore {
         var end = offset + 120, result = lines.slice(offset, end);
         if (lines.length > end) result.push('[truncated: ' + lines.length + ' rows; next offset=' + end + ']');
         if (text.length > 4000) text = text.slice(0, 4000) + '\n[truncated: narrow the scope or query]';
-        var pageResult = { ok: true, url: location.href, title: redact(document.title), elements: result.join('\n'), text: text };
+        var pageResult = { ok: true, url: scrubAgentUrl(location.href), title: redact(document.title), elements: result.join('\n'), text: text };
         if (params.workflow) {
           pageResult.destinations = {};
           for (var ref of Array.from(rows.keys()).slice(offset, end)) {

@@ -1264,7 +1264,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         case "console_logs":
             let clear = (params["clear"] as? Bool) ?? false
             let payload: [[String: Any]] = consoleEntries.map { entry in
-                ["level": entry.level, "message": entry.message]
+                ["level": entry.level, "message": PCodeInspectorBrowserStore.sanitizeAgentText(entry.message)]
             }
             if clear {
                 consoleEntries.removeAll()
@@ -1421,12 +1421,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             )
             return [
                 "ok": true,
-                "url": currentURLString,
-                "title": pageTitle,
+                "url": PCodeInspectorBrowserStore.agentFacingURL(currentURLString),
+                "title": PCodeInspectorBrowserStore.sanitizeAgentText(pageTitle),
                 "has_password_field": (authCheck["has_password_field"] as? Bool) ?? false,
             ]
         case .failure(let error):
-            return ["ok": false, "error": error.localizedDescription]
+            return ["ok": false, "error": PCodeInspectorBrowserStore.sanitizeAgentText(error.localizedDescription)]
         }
     }
 
@@ -1440,11 +1440,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         if let targets = result.removeValue(forKey: "destinations") as? [String: String] {
             result["target_ids"] = targets.mapValues { Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString() }
         }
-        if result["url"] == nil {
-            result["url"] = currentURLString
-        }
-        if result["title"] == nil {
-            result["title"] = pageTitle
+        let rawURL = (result["url"] as? String) ?? currentURLString
+        result["url"] = PCodeInspectorBrowserStore.agentFacingURL(rawURL)
+        let rawTitle = (result["title"] as? String) ?? pageTitle
+        result["title"] = PCodeInspectorBrowserStore.sanitizeAgentText(rawTitle)
+        if let err = result["error"] as? String {
+            result["error"] = PCodeInspectorBrowserStore.sanitizeAgentText(err)
         }
         return result
     }
@@ -1661,7 +1662,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
 
         if let captureError {
-            return ["ok": false, "error": captureError]
+            return ["ok": false, "error": PCodeInspectorBrowserStore.sanitizeAgentText(captureError)]
         }
 
         let newUnmasked = (unmaskResult["new_unmasked_targets"] as? NSNumber)?.intValue ?? 1
@@ -1688,8 +1689,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
         return [
             "ok": true,
-            "url": currentURLString,
-            "title": pageTitle,
+            "url": PCodeInspectorBrowserStore.agentFacingURL(currentURLString),
+            "title": PCodeInspectorBrowserStore.sanitizeAgentText(pageTitle),
             "png_base64": png.base64EncodedString(),
         ]
     }
@@ -2116,7 +2117,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             }
             return ["ok": true, "value": raw ?? NSNull()]
         } catch {
-            return ["ok": false, "error": "Browser script error: \(error.localizedDescription)"]
+            return [
+                "ok": false,
+                "error": PCodeInspectorBrowserStore.sanitizeAgentText("Browser script error: \(error.localizedDescription)"),
+            ]
         }
     }
 
@@ -2148,7 +2152,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func appendConsoleEntry(level: String, message: String) {
-        let trimmed = message.count > 1_000 ? String(message.prefix(1_000)) + "…" : message
+        guard !isAuthBlocked else { return }
+        let sanitized = PCodeInspectorBrowserStore.sanitizeAgentText(message)
+        let trimmed = sanitized.count > 1_000 ? String(sanitized.prefix(1_000)) + "…" : sanitized
         consoleEntries.append(PCodeBrowserConsoleEntry(timestamp: Date(), level: level, message: trimmed))
         if consoleEntries.count > Self.maxConsoleEntries {
             consoleEntries.removeFirst(consoleEntries.count - Self.maxConsoleEntries)

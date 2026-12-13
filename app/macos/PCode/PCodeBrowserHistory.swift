@@ -96,14 +96,77 @@ final class PCodeBrowserHistory {
     /// magic links, signed URLs, password resets), matched case-insensitively.
     private nonisolated static let sensitiveQueryNames: Set<String> = [
         "code", "token", "access_token", "id_token", "refresh_token", "auth", "key",
-        "sig", "signature", "password", "reset", "reset_token", "otp", "session", "magic",
-        "magic_link",
+        "sig", "signature", "password", "passwd", "pwd", "pass", "passcode", "secret",
+        "reset", "reset_token", "otp", "totp", "mfa", "2fa", "pin", "jwt", "session",
+        "sessionid", "sid", "magic", "magic_link", "credential", "credentials",
+        "apikey", "bearer", "cookie", "nonce", "assertion", "saml", "ticket", "grant",
+        "cvv", "cvc",
     ]
 
-    /// Whether history drops query parameter `name`: a known secret, or any `…_token`.
+    private nonisolated static let sensitiveQueryWords: Set<String> = [
+        "token", "secret", "password", "passwd", "pwd", "passcode", "otp", "totp",
+        "mfa", "2fa", "apikey", "jwt", "bearer", "credential", "credentials",
+        "signature", "cookie", "magic", "reset",
+    ]
+
+    private nonisolated static let sensitiveCodePrefixes: Set<String> = [
+        "auth", "authorization", "verify", "verification", "security", "otp", "totp",
+        "mfa", "2fa", "pass", "login", "confirm", "confirmation", "reset", "access",
+        "secret", "recovery", "backup", "challenge", "invite", "device", "user",
+        "one", "time", "pin", "email", "sms",
+    ]
+
+    private nonisolated static let sensitiveKeyPrefixes: Set<String> = [
+        "api", "access", "auth", "secret", "private", "session", "client", "signing",
+        "master", "encryption",
+    ]
+
+    /// Splits snake_case, kebab-case, dot.case, and camelCase parameter names into lowercase words.
+    private nonisolated static func queryNameWords(_ raw: String) -> [String] {
+        var words: [String] = []
+        var current = ""
+        for ch in raw {
+            if ch == "_" || ch == "-" || ch == "." || ch == "[" || ch == "]" {
+                if !current.isEmpty {
+                    words.append(current.lowercased())
+                    current = ""
+                }
+                continue
+            }
+            if ch.isUppercase && !current.isEmpty, let last = current.last, last.isLowercase || last.isNumber {
+                words.append(current.lowercased())
+                current = String(ch)
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty { words.append(current.lowercased()) }
+        return words
+    }
+
+    /// Whether history and agent-facing URLs drop query parameter `name`: passwords, tokens,
+    /// OTP/auth codes, secrets, session IDs, and API/signing keys.
     nonisolated static func isSensitiveQueryName(_ name: String) -> Bool {
-        let name = (name.removingPercentEncoding ?? name).lowercased()
-        return sensitiveQueryNames.contains(name) || name.hasSuffix("_token")
+        let decoded = name.removingPercentEncoding ?? name
+        let lower = decoded.lowercased()
+        if sensitiveQueryNames.contains(lower) || lower.hasSuffix("_token") {
+            return true
+        }
+        let words = queryNameWords(decoded)
+        if words.isEmpty { return false }
+        if words.contains(where: sensitiveQueryWords.contains) {
+            return true
+        }
+        if words.last == "code", words.dropLast().contains(where: sensitiveCodePrefixes.contains) {
+            return true
+        }
+        if words.last == "key", words.dropLast().contains(where: sensitiveKeyPrefixes.contains) {
+            return true
+        }
+        if words.last == "id", words.dropLast().contains("session") {
+            return true
+        }
+        return false
     }
 
     /// Records a visit: bumps the count and last-visit time of an existing
