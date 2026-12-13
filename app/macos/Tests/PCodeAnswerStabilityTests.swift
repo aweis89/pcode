@@ -103,6 +103,25 @@ extension PCodeTranscriptTests {
         #expect(PCodeWorkspacePreview.localFile(file.appendingPathComponent("missing")) == nil)
     }
 
+    @Test @MainActor func recoveredDelegationFoldsOnlyIntoItsSuccessfulReplacement() {
+        let retry = PCodePeekToolCall(
+            id: 1, name: "delegate_task", detail: "agent unavailable · Review settings → Retry requested · Missing role",
+            failed: true, elapsedSeconds: 0.1, command: "")
+        func rows(_ task: String, running: Bool = false, expanded: Bool = false) -> [PCodeTranscriptItem] {
+            let replacement = PCodePeekToolCall(
+                id: 2, name: "delegate_task", detail: "worker · \(task) → Completed",
+                failed: false, elapsedSeconds: 1, command: "", output: "Report", isRunning: running)
+            return PCodeToolGrouper.project(rawItems: [
+                .init(id: "retry", payload: .tool(retry, isExpanded: false)),
+                .init(id: "result", payload: .tool(replacement, isExpanded: expanded)),
+            ], groupTools: true, expandedGroupIDs: [], absorbPulses: [:]).items
+        }
+        #expect(rows("Review settings").map(\.id) == ["result"])
+        #expect(rows("Review settings", expanded: true).map(\.id) == ["result", "retry"])
+        #expect(rows("Review settings", running: true).contains { $0.id == "retry" })
+        #expect(rows("Review code").contains { $0.id == "retry" })
+    }
+
     @Test @MainActor func siblingAgentsSettleWithoutShiftingTheAnswer() throws {
         let (view, doc) = Self.stabilityDoc()
         doc.groupTools = true

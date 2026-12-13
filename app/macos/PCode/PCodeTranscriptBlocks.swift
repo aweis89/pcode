@@ -3518,8 +3518,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let running = Self.isEffectivelyRunning(call)
         let font = typography.codeNSFont(scale: 0.80)
         let small = typography.codeNSFont(scale: 0.78)
-        let primary = PCodeToolRowHeader.primaryColor(theme)
-        let secondary = PCodeToolRowHeader.secondaryColor(theme)
+        let primary = PCodeToolRowHeader.primaryColor(theme, running: running)
+        let secondary = PCodeToolRowHeader.secondaryColor(theme, running: running)
         let sepAttrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: PCodeToolRowHeader.separatorColor(theme),
@@ -3536,7 +3536,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         if call.isDelegate && !isExpanded {
             let title = NSFont.systemFont(ofSize: font.pointSize, weight: .medium)
             let detail = NSFont.systemFont(ofSize: small.pointSize)
-            append(delegateTitle(summary), title, running ? theme.foreground.withAlphaComponent(0.92) : primary)
+            append(delegateTitle(summary), title, primary)
             if let nested = call.nestedSummary, nested.totalCount > 0 {
                 if running {
                     if let ticker = nested.activeTicker, !ticker.isEmpty {
@@ -3705,15 +3705,13 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let indent: CGFloat = compactDelegate ? 8 : 0
         let textX = header.textX + indent
-        // A delegate always reserves its inspector slot so the trailing clock stays put.
-        // The hover controls only take room while they show on ordinary tools: resting text runs
-        // to the edge and a hovered one truncates just enough for them (same height).
+        // Reserve controls on timed rows so hovering never moves a clock.
         let textWidth = isExpanded
             ? max(1, width - textX - Self.expandedTrailingPad)
             : header.maxTextWidth(
                 rowWidth: width - indent,
                 durationWidth: durationWidth,
-                controlsWidth: (lastHovered || compactDelegate) ? controlsWidth : 0)
+                controlsWidth: (lastHovered || durationWidth != nil) ? controlsWidth : 0)
         let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let lineHeight = textView.lineFrames(limit: 1).frames.first?.height ?? textHeight
@@ -3745,9 +3743,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         }
         CATransaction.commit()
 
-        // The header line hugs its content: chevron, text, then the duration. Collapsed with
-        // a live output line below, the highlight covers both lines.
-        let usedWidth = compactDelegate && durationWidth != nil ? textWidth : header.usedWidth(of: textView)
+        let usedWidth = !isExpanded && durationWidth != nil ? textWidth : header.usedWidth(of: textView)
         let visibleLines = isExpanded ? 1 : textView.lineFrames(limit: 2).frames.count
         let layout = header.layout(
             usedTextWidth: indent + usedWidth,
@@ -3771,7 +3767,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         if let durationFrame = layout.durationFrame {
             elapsedLabel.frame = durationFrame
-            let liveColor = call.isDelegate ? header.delegateAccent(theme) : header.runningDurationColor(theme)
+            let liveColor = header.runningDurationColor(theme)
             if showLiveElapsed {
                 header.styleDuration(elapsedLabel, color: liveColor)
                 updateLiveElapsed(now: clockNow ?? Date())
@@ -3782,7 +3778,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                     color: running ? liveColor : header.durationColor(theme))
                 elapsedLabel.isHidden = false
             }
-            if compactDelegate { elapsedLabel.alignment = .right }
         } else {
             elapsedLabel.isHidden = true
             elapsedLabel.stringValue = ""
@@ -4234,7 +4229,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             }
             let color: NSColor
             switch part.role {
-            case .head: color = PCodeToolRowHeader.primaryColor(theme)
+            case .head: color = PCodeToolRowHeader.primaryColor(theme, running: payload.runningCount > 0)
             case .running: color = theme.accent.withAlphaComponent(0.85)
             case .category, .more, .failed: color = PCodeToolRowHeader.secondaryColor(theme)
             }
@@ -4382,11 +4377,10 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         let elapsedText = payload.formattedTotalElapsed
         let durationWidth = elapsedText.map(header.durationWidth)
         let controlsWidth = header.controlsWidth(count: onInspect != nil ? 1 : 0)
-        // The inspect control only takes room while it shows (hovered).
         let textWidth = header.maxTextWidth(
             rowWidth: width,
             durationWidth: durationWidth,
-            controlsWidth: lastHovered ? controlsWidth : 0)
+            controlsWidth: lastHovered || durationWidth != nil ? controlsWidth : 0)
         let measuredHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let windowRowCount = payload.windowEntries.count
@@ -4418,7 +4412,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         // A live group's preview rows below the summary are part of the click target too.
         let layout = header.layout(
-            usedTextWidth: header.usedWidth(of: textView),
+            usedTextWidth: durationWidth == nil ? header.usedWidth(of: textView) : textWidth,
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
             headerHeight: headerHeight,
@@ -5080,10 +5074,10 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
                 string: text,
                 attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style]))
         }
-        append(payload.displayToolName, font, PCodeToolRowHeader.primaryColor(theme))
+        append(payload.displayToolName, font, PCodeToolRowHeader.primaryColor(theme, running: payload.isPreview))
         let path = payload.isPreview ? "\(payload.path) (preview)" : payload.path
         if !path.isEmpty {
-            append("  \(path)", font, PCodeToolRowHeader.secondaryColor(theme))
+            append("  \(path)", font, PCodeToolRowHeader.secondaryColor(theme, running: payload.isPreview))
         }
         let statsAlpha: CGFloat = theme.isDark ? 0.72 : 0.80
         if payload.added > 0 {
@@ -5213,11 +5207,10 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         let copyW: CGFloat = showBody ? max(54, copyButton.frame.width + 8) : 0
         let controlCount = (onInspect != nil ? 1 : 0) + (onInspectFile != nil ? 1 : 0)
         let controlsWidth = header.controlsWidth(count: controlCount) + (showBody ? copyW + header.controlGap : 0)
-        // Collapsed, the hover controls only take room while they show.
         let maxTextWidth = header.maxTextWidth(
             rowWidth: width,
             durationWidth: durationWidth,
-            controlsWidth: (isExpanded || lastHovered) ? controlsWidth : 0)
+            controlsWidth: (isExpanded || lastHovered || durationWidth != nil) ? controlsWidth : 0)
 
         let headerTextHeight = headerText.configure(attributedText: headerAttr, width: maxTextWidth)
         headerText.frame = CGRect(
@@ -5225,7 +5218,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             y: floor((headerHeight - headerTextHeight) * 0.5),
             width: maxTextWidth,
             height: headerTextHeight)
-        let usedWidth = header.usedWidth(of: headerText)
+        let usedWidth = durationWidth == nil ? header.usedWidth(of: headerText) : maxTextWidth
 
         let layout = header.layout(
             usedTextWidth: usedWidth,

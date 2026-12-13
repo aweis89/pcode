@@ -608,7 +608,7 @@ extension PCodeTranscriptTests {
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         func launch(callID: String, jobID: String, purpose: String) {
-            reducer.apply(.toolStarted(callID: callID, parentCallID: "", name: "shell", detail: "\(purpose) · cmd", command: "cmd", purpose: purpose), reveal: false)
+            reducer.apply(.toolStarted(callID: callID, parentCallID: "", name: "shell", detail: "\(purpose) · cmd", command: "cmd", purpose: purpose), reveal: false, isLive: true)
             reducer.apply(.toolSummary(
                 callID: callID, parentCallID: "", name: "shell",
                 detail: "\(purpose) · cmd → \(jobID) · still running", command: "cmd",
@@ -638,10 +638,12 @@ extension PCodeTranscriptTests {
         #expect(toolCall("bg1")?.isRunning == true)
         #expect(toolCall("bg1")?.streamsOutput == false)
 
-        // 2. Cross-turn wait does NOT fold into turn 1's launch row; it draws at the tail.
+        // 2. Cross-turn waits update the original job without growing a live line above the answer.
         reducer.apply(.turnStarted(prompt: "Turn 2", isSide: false, runID: "r2"), reveal: false)
         reducer.apply(.toolStarted(callID: "w2", parentCallID: "", name: "wait_for_job", detail: "j1", command: "cmd", purpose: "build"), reveal: false)
-        #expect(doc.indexOfItem(id: "call-w2") != nil)
+        reducer.apply(.commandOutput(callID: "w2", command: "cmd", output: "next turn"), reveal: false)
+        #expect(doc.indexOfRawItem(id: "call-w2") == nil)
+        #expect(toolCall("bg1")?.output == "next turn")
         #expect(toolCall("bg1")?.streamsOutput == false)
         reducer.apply(.toolSummary(callID: "w2", parentCallID: "", name: "wait_for_job", detail: "j1 · exit 0", command: "cmd", failed: false, elapsedSeconds: 1, error: "", result: "[j1 · exit 0 · 1s]", isBackgroundJob: false, exitCode: 0, outcome: "success"), reveal: false)
         reducer.apply(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "build → j1 · exit 0", command: "cmd", failed: false, elapsedSeconds: 5, error: "", result: "[j1 · exit 0 · 5s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true), reveal: false)
@@ -697,18 +699,30 @@ extension PCodeTranscriptTests {
         doc.toggleExpansionForAccessibility(id: "call-del1")
         #expect(doc.indexOfItem(id: "call-nw1") != nil)
 
-        // 6. Wait far below its launch row (> `jobWaitFoldReach` items down) stays unfolded at the tail.
+        // 6. A distant wait and watch share the launch clock without resizing the row.
         for i in 1...(PCodeTranscriptEventReducer.jobWaitFoldReach + 1) {
             reducer.apply(.toolSummary(callID: "pad\(i)", parentCallID: "", name: "read_file", detail: "f\(i).swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         }
-        reducer.apply(.toolStarted(callID: "wfar", parentCallID: "", name: "wait_for_job", detail: "j4", command: "cmd", purpose: "main job"), reveal: false)
-        #expect(doc.indexOfItem(id: "call-wfar") != nil)
+        let originalStart = toolCall("bg4")?.startedAt
+        #expect(originalStart != nil)
+        reducer.apply(.toolStarted(callID: "wfar", parentCallID: "", name: "wait_for_job", detail: "j4", command: "cmd", purpose: "main job"), reveal: false, isLive: true)
+        #expect(doc.indexOfRawItem(id: "call-wfar") == nil)
+        reducer.apply(.commandOutput(callID: "wfar", command: "cmd", output: "wait tick"), reveal: false, isLive: true)
+        #expect(doc.indexOfRawItem(id: "call-wfar") == nil)
+        #expect(toolCall("bg4")?.output == "wait tick")
+        reducer.apply(.commandOutput(callID: "job:j4", command: "cmd", output: "watch tick"), reveal: false, isLive: true)
+        #expect(doc.indexOfRawItem(id: "call-job:j4") == nil)
+        #expect(toolCall("bg4")?.output == "watch tick")
+        #expect(toolCall("bg4")?.startedAt == originalStart)
+        #expect(toolCall("bg4")?.streamsOutput == false)
 
         // 7. History replay folds identically to live events.
         reducer.apply(.history([
             .turnStarted(prompt: "Replay", isSide: false, runID: "rh"),
             .toolStarted(callID: "hbg", parentCallID: "", name: "shell", detail: "build · make", command: "make", purpose: "build"),
             .toolSummary(callID: "hbg", parentCallID: "", name: "shell", detail: "build · make → j9 · still running", command: "make", failed: false, elapsedSeconds: 0.01, error: "", result: "[j9 · running · pid 99 · 1ms]", isBackgroundJob: true),
+            .turnEnded(status: .complete),
+            .turnStarted(prompt: "Collect", isSide: false, runID: "rh2"),
             .toolStarted(callID: "hw", parentCallID: "", name: "wait_for_job", detail: "j9", command: "make", purpose: "build"),
             .toolSummary(callID: "hw", parentCallID: "", name: "wait_for_job", detail: "j9 · exit 0", command: "make", failed: false, elapsedSeconds: 3, error: "", result: "done\n[j9 · exit 0 · 3s]", isBackgroundJob: false, exitCode: 0, outcome: "success"),
             .toolSummary(callID: "", parentCallID: "", name: "shell", detail: "build → j9 · exit 0", command: "make", failed: false, elapsedSeconds: 3, error: "", result: "done\n[j9 · exit 0 · 3s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true),

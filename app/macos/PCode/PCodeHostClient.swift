@@ -830,8 +830,8 @@ final class PCodeTranscriptEventReducer {
     private var activeBackgroundJobCallIDs: Set<String> = []
     /// A `wait_for_job` or `job_output` call folded into the row of the job it inspects,
     /// keyed by that call's `call_id` (`foldedJobWaitTarget`).
-    private var jobWaitTargetByCallID: [String: String] = [:]
-    /// Background-job launch rows started in the current turn: the only ones a wait folds into.
+    private var jobWaitTargetByCallID: [String: (target: String, streams: Bool)] = [:]
+    /// Only nearby launch rows from this turn may grow a live output line.
     private var jobCallIDsLaunchedThisTurn: Set<String> = []
     /// Top-level `wait_for_job`/`job_output` calls whose first `ToolStarted` did not name a
     /// job id yet; held off-screen until the id arrives so a folded wait never flashes a row.
@@ -999,10 +999,11 @@ final class PCodeTranscriptEventReducer {
                 finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             }
             if let target = foldedJobWaitTarget(
-                callID: callID, parentCallID: parentCallID, name: name, detail: detail, in: doc)
+                callID: callID, parentCallID: parentCallID, name: name, detail: detail)
             {
                 pendingJobHandleStarts.removeValue(forKey: callID)
-                jobWaitTargetByCallID[callID] = target
+                jobWaitTargetByCallID[callID] = (
+                    target, name.lowercased() == "wait_for_job" && canStreamJobWait(into: target, in: doc))
                 // An earlier `ToolStarted` that did not name the job yet may have drawn a row.
                 if toolCallsByID.removeValue(forKey: callID) != nil {
                     toolDepthByID.removeValue(forKey: callID)
@@ -1077,13 +1078,13 @@ final class PCodeTranscriptEventReducer {
             let foldedTarget: String? = {
                 guard !callID.isEmpty else { return nil }
                 if let mapped = jobWaitTargetByCallID.removeValue(forKey: callID) {
-                    return mapped
+                    return mapped.target
                 }
                 // A wait or `job_output` whose `ToolStarted` arrived with empty detail (or was
                 // skipped) can still fold once the summary names the running job.
                 if pendingHandle != nil || toolCallsByID[callID] == nil {
                     return foldedJobWaitTarget(
-                        callID: callID, parentCallID: parentCallID, name: name, detail: detail, in: doc)
+                        callID: callID, parentCallID: parentCallID, name: name, detail: detail)
                 }
                 return nil
             }()
@@ -1272,17 +1273,17 @@ final class PCodeTranscriptEventReducer {
             let streamsJob: Bool
             if rawCallID.hasPrefix(PCodeInspectorCommandsStore.watchedJobPrefix) {
                 let jobID = PCodeInspectorCommandsStore.registryJobID(for: rawCallID)
-                guard let mapped = jobCallIDByJobID[jobID], toolCallsByID[mapped] != nil else {
+                guard let mapped = jobCallIDByJobID[jobID], toolCallsByID[mapped]?.isRunning == true else {
                     return
                 }
                 callID = mapped
                 // A watched job can sit above the final answer, long after the turn: it
                 // keeps its fixed one-line height rather than growing a live line there.
                 streamsJob = false
-            } else if let target = jobWaitTargetByCallID[rawCallID] {
-                guard toolCallsByID[target]?.isRunning == true else { return }
-                callID = target
-                streamsJob = true
+            } else if let wait = jobWaitTargetByCallID[rawCallID] {
+                guard toolCallsByID[wait.target]?.isRunning == true else { return }
+                callID = wait.target
+                streamsJob = wait.streams
             } else {
                 callID = rawCallID
                 streamsJob = false
@@ -1580,23 +1581,20 @@ final class PCodeTranscriptEventReducer {
         doc.upsertNote(item, reveal: reveal)
     }
 
-    /// How many transcript items may sit below a job's row for a wait to still fold into it.
+    /// How many transcript items may sit below a job's row for a wait to show a live line.
     static let jobWaitFoldReach = 4
 
     /// The launching row a main-session `wait_for_job` or `job_output` folds into: the job
     /// already has a spinning row with its purpose and clock, so a second row would only
-    /// repeat it. For `wait_for_job`, only a row from this turn, near the bottom: a wait on
-    /// anything further up gets its own row at the bottom, so the transcript's tail shows the
-    /// wait and an old row above settled content never grows a live line. `job_output` does
-    /// not stream or resize the row, so it folds into any still-running launch row.
+    /// repeat it. Distance affects the live line, never the identity or clock of the job.
     private func foldedJobWaitTarget(
-        callID: String, parentCallID: String, name: String, detail: String, in doc: PCodeTranscriptDocumentView
+        callID: String, parentCallID: String, name: String, detail: String
     ) -> String? {
         let lower = name.lowercased()
         let isWait = lower == "wait_for_job"
         let isOutputCheck = lower == "job_output"
         guard !callID.isEmpty, parentCallID.isEmpty, (isWait || isOutputCheck) else { return nil }
-        if let known = jobWaitTargetByCallID[callID] { return known }
+        if let known = jobWaitTargetByCallID[callID] { return known.target }
         let jobID = detail.trimmingCharacters(in: .whitespaces)
             .split(separator: " ", maxSplits: 1).first.map(String.init) ?? ""
         guard jobID.hasPrefix("j"),
@@ -1604,22 +1602,23 @@ final class PCodeTranscriptEventReducer {
               activeBackgroundJobCallIDs.contains(target),
               toolCallsByID[target]?.isRunning == true
         else { return nil }
-        if isWait {
-            // Check `rawItems` (top-level rows only) rather than projected `items` so
-            // batched `reloadHistory` replay folds identically to live events.
-            guard jobCallIDsLaunchedThisTurn.contains(target),
-                  let index = doc.indexOfRawItem(id: "call-\(target)"),
-                  doc.rawItems[(index + 1)...].reduce(0, { $0 + ($1.depth == 0 ? 1 : 0) }) <= Self.jobWaitFoldReach
-            else { return nil }
-        }
         return target
+    }
+
+    /// A distant wait still updates the launch row's expandable output, like a watch,
+    /// without resizing a row above settled content. Use raw rows during batched replay.
+    private func canStreamJobWait(into target: String, in doc: PCodeTranscriptDocumentView) -> Bool {
+        guard jobCallIDsLaunchedThisTurn.contains(target),
+              let index = doc.indexOfRawItem(id: "call-\(target)") else { return false }
+        return doc.rawItems[(index + 1)...].lazy.filter { $0.depth == 0 }
+            .prefix(Self.jobWaitFoldReach + 1).count <= Self.jobWaitFoldReach
     }
 
     /// With nobody waiting on it, a still-running job's row goes back to its single line,
     /// so it can't shrink later beneath content (or a final answer) laid out under it.
     private func quietFoldedJobRow(_ target: String, in doc: PCodeTranscriptDocumentView) {
         guard let job = toolCallsByID[target], job.isRunning, job.streamsOutput,
-              !jobWaitTargetByCallID.values.contains(target)
+              !jobWaitTargetByCallID.values.contains(where: { $0.target == target && $0.streams })
         else { return }
         let quiet = job.withStreamsOutput(false)
         toolCallsByID[target] = quiet
@@ -1702,7 +1701,7 @@ final class PCodeTranscriptEventReducer {
     ) {
         liveDelegates.removeAll()
         // A wait cannot outlive its turn, even one cancelled before the wait's own result.
-        let folded = Set(jobWaitTargetByCallID.values)
+        let folded = Set(jobWaitTargetByCallID.values.map { $0.target })
         jobWaitTargetByCallID.removeAll()
         pendingJobHandleStarts.removeAll()
         for target in folded { quietFoldedJobRow(target, in: doc) }

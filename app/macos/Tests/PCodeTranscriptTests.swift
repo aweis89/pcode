@@ -6651,7 +6651,7 @@ struct PCodeTranscriptTests {
         #expect(!doc.revealItem(callID: "nonexistent"))
     }
 
-    @Test @MainActor func settledCollapsedToolShowsItsDurationInlineAfterTheText() {
+    @Test @MainActor func settledCollapsedToolAlignsItsDurationAtTheTrailingEdge() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
         let call = PCodePeekToolCall(
@@ -6684,11 +6684,8 @@ struct PCodeTranscriptTests {
             onToggle: {})
         #expect(!card.elapsedLabel.isHidden)
         #expect(card.elapsedLabel.stringValue == "2 lines · 1.4s")
-        // Right after the text (not pinned to the right edge), with the highlight hugging it.
-        let used = PCodeToolRowHeader.usedWidth(of: card.textView)
-        let textEnd = card.textView.frame.minX + used
-        #expect(abs(card.elapsedLabel.frame.minX - (textEnd + PCodeToolRowHeader.durationGap)) <= 1)
-        #expect(card.elapsedLabel.frame.maxX < width * 0.75)
+        #expect(card.elapsedLabel.alignment == .right)
+        #expect(abs(card.hugRect.maxX - (width - PCodeToolRowHeader.trailingInset)) <= 1)
         #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + PCodeToolRowHeader.hugTrailingPad)) < 0.5)
         // The text shares the prose's left edge; the chevron hangs in the gutter before it.
         #expect(card.textView.frame.minX == PCodeToolRowHeader.textX)
@@ -6740,10 +6737,10 @@ struct PCodeTranscriptTests {
         #expect(abs(card.hugRect.maxX - (frame.maxX + header.hugTrailingPad)) < 0.5)
         #expect(frame.width == header.durationWidth("7.0s"))
 
-        // Gaining characters widens the slot once, from the same left edge.
+        // Gaining characters widens the slot without shifting the right edge.
         card.updateLiveElapsed(now: started.addingTimeInterval(754))
         #expect(card.elapsedLabel.stringValue == "12m34s")
-        #expect(card.elapsedLabel.frame.minX == frame.minX)
+        #expect(card.elapsedLabel.frame.maxX == frame.maxX)
         #expect(card.elapsedLabel.frame.width >= header.durationWidth("12m34s"))
         let minutesFrame = card.elapsedLabel.frame
         card.updateLiveElapsed(now: started.addingTimeInterval(767))
@@ -6823,22 +6820,20 @@ struct PCodeTranscriptTests {
             selectedRange: nil,
             onToggle: {},
             onInspect: {})
-        // At rest the text gets every point left once the duration and padding fit: the
-        // hidden inspect button takes no room.
+        // The inspector slot is reserved at rest so hovering doesn't move the clock.
         let duration = PCodeToolRowHeader.durationWidth("1 line · 2.5s")
-        let room = PCodeToolRowHeader.maxTextWidth(rowWidth: width, durationWidth: duration, controlsWidth: 0)
+        let room = PCodeToolRowHeader.maxTextWidth(
+            rowWidth: width, durationWidth: duration, controlsWidth: PCodeToolRowHeader.controlsWidth(count: 1))
         #expect(card.textView.frame.width == room)
         #expect(PCodeToolRowHeader.usedWidth(of: card.textView) > room - 24)
         #expect(card.elapsedLabel.frame.maxX <= width)
 
-        // Hovered, it truncates just enough for the control, which never overlaps the text
-        // or the duration and stays inside the row; the height doesn't change.
+        let clock = card.elapsedLabel.frame
         let restingHeight = card.bounds.height
         card.frame = CGRect(x: 0, y: 0, width: width, height: restingHeight)
         card.setHovered(true)
-        let hoverRoom = PCodeToolRowHeader.maxTextWidth(
-            rowWidth: width, durationWidth: duration, controlsWidth: PCodeToolRowHeader.controlsWidth(count: 1))
-        #expect(card.textView.frame.width == hoverRoom)
+        #expect(card.elapsedLabel.frame == clock)
+        #expect(card.textView.frame.width == room)
         #expect(!card.inspectButton.isHidden)
         #expect(card.inspectButton.frame.minX >= card.elapsedLabel.frame.maxX)
         #expect(card.inspectButton.frame.minX >= card.hugRect.maxX)
@@ -6848,7 +6843,7 @@ struct PCodeTranscriptTests {
         #expect(card.textView.frame.width == room)
     }
 
-    @Test @MainActor func groupRowHugsItsContentForHoverAndClicks() {
+    @Test @MainActor func groupRowIncludesTrailingClockInHoverAndClicks() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
         let entries = (0..<3).map { n in
@@ -6874,9 +6869,9 @@ struct PCodeTranscriptTests {
             onInspect: {})
         #expect(height == PCodeToolRowHeader.height)
         #expect(card.elapsedLabel.stringValue == "1.5s")
-        // Chevron through duration, not the row: the click target and highlight hug it.
+        // The click target reaches the trailing clock but not the inspector slot.
         #expect(card.tapButton.frame == card.hugRect)
-        #expect(card.hugRect.maxX < width * 0.5)
+        #expect(card.hugRect.maxX > width * 0.8)
         #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + PCodeToolRowHeader.hugTrailingPad)) < 0.5)
         #expect(card.hoverRegionContains(CGPoint(x: card.hugRect.midX, y: card.hugRect.midY)))
         #expect(!card.hoverRegionContains(CGPoint(x: width - 10, y: card.hugRect.midY)))
@@ -6920,7 +6915,7 @@ struct PCodeTranscriptTests {
         #expect(card.headerTapButton.frame == card.hugRect)
         #expect(card.headerTapButton.frame.minX < card.glyphView.frame.minX)
         #expect(card.headerTapButton.frame.maxX > card.elapsedLabel.frame.maxX)
-        #expect(card.headerTapButton.frame.maxX < 300)
+        #expect(card.headerTapButton.frame.maxX == 400 - PCodeToolRowHeader.trailingInset)
         #expect(card.headerTapButton.accessibilityLabel()?.hasPrefix("Expand") == true)
         // Outside a window the press reports false, but it still fires the action.
         _ = card.headerTapButton.accessibilityPerformPress()

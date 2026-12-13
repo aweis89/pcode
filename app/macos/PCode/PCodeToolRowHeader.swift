@@ -6,9 +6,8 @@ import QuartzCore
 ///
 /// A row's view hangs `hang` points left of the reading column, so its disclosure chevron
 /// (or status glyph) sits in the gutter and its text starts at `textX`, the same left edge
-/// as the prose around it. The duration follows the text inline, and the hover highlight,
-/// the click target and the hover-only controls all hug that content instead of spanning
-/// the row: `› 36 tools · 22 shells · 5 edits  5.4s`.
+/// as the prose around it. Timed rows reserve the trailing edge for the clock and
+/// controls. Untimed rows hug their content.
 enum PCodeToolRowHeader {
     /// How far a collapsible row's view starts left of the column (its gutter).
     static let hang: CGFloat = 22
@@ -48,13 +47,15 @@ enum PCodeToolRowHeader {
     }
 
     /// A collapsed row's leading words (the tool name, the count): metadata, so quieter than prose.
-    static func primaryColor(_ theme: PCodeTranscriptTheme) -> NSColor {
-        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.68 : 0.76)
+    static func primaryColor(_ theme: PCodeTranscriptTheme, running: Bool = false) -> NSColor {
+        if running { return theme.foreground.withAlphaComponent(0.94) }
+        return theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.63 : 0.72)
     }
 
     /// The rest of a collapsed row's text (summaries, breakdowns, counts).
-    static func secondaryColor(_ theme: PCodeTranscriptTheme) -> NSColor {
-        theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.56 : 0.62)
+    static func secondaryColor(_ theme: PCodeTranscriptTheme, running: Bool = false) -> NSColor {
+        if running { return theme.foreground.withAlphaComponent(0.86) }
+        return theme.secondaryForeground.withAlphaComponent(theme.isDark ? 0.52 : 0.59)
     }
 
     static func separatorColor(_ theme: PCodeTranscriptTheme) -> NSColor {
@@ -91,7 +92,7 @@ enum PCodeToolRowHeader {
     static func styleDuration(_ label: NSTextField, color: NSColor) {
         label.font = durationFont
         label.textColor = color
-        label.alignment = .left
+        label.alignment = .right
         label.lineBreakMode = .byClipping
     }
 
@@ -312,7 +313,7 @@ final class PCodeRowDisclosureGlyph: NSView {
             statusView.image = nil
         }
         if status == .running {
-            spinnerView.startAnimating(color: isDelegate ? PCodeToolRowHeader.delegateAccent(theme) : theme.accent)
+            spinnerView.startAnimating(color: theme.accent)
         } else if lastStatus == .running {
             spinnerView.stopAnimating()
         }

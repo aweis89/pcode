@@ -887,6 +887,26 @@ enum PCodeToolGrouper {
             }
         }
 
+        // Only fold an explicit delegation retry when the next attempt at the same
+        // assignment succeeded. Keep unrelated failures and pending retries visible.
+        func recoveredDelegate(at index: Int) -> Bool {
+            guard index + 1 < rawItems.count,
+                  case .tool(let attempt, _) = rawItems[index].payload,
+                  attempt.failed, !attempt.isRunning,
+                  let retry = attempt.detail.range(of: " → Retry requested"),
+                  rawItems[index + 1].depth == rawItems[index].depth,
+                  case .tool(let replacement, _) = rawItems[index + 1].payload,
+                  replacement.isDelegate, !replacement.failed, !replacement.isRunning,
+                  replacement.canExpand || blockEnd(index + 1) > index + 2 else { return false }
+            // The first call can lack an agent name, so compare the task, not the role.
+            let subject = attempt.detail[..<retry.lowerBound]
+            guard let separator = subject.range(of: " · ") else { return false }
+            let task = subject[separator.upperBound...]
+            guard !task.isEmpty, task != "assignment unavailable" else { return false }
+            let title = replacement.detail.components(separatedBy: " → ").first ?? ""
+            return title == task || title.hasSuffix(" · " + task)
+        }
+
         var i = 0
         while i < rawItems.count {
             let item = rawItems[i]
@@ -898,9 +918,17 @@ enum PCodeToolGrouper {
                     let start = out.count
                     var running = 0, completed = 0, unsuccessful = 0
                     repeat {
+                        let recovered = recoveredDelegate(at: i) ? rawItems[i] : nil
+                        if recovered != nil { i += 1 }
                         let next = blockEnd(i)
                         let row = out.count
                         appendDelegateBlock(i..<next)
+                        if let recovered {
+                            groupMap[recovered.id] = rawItems[i].id
+                            if case .tool(_, true) = rawItems[i].payload {
+                                out.insert(recovered.withDepth(item.depth + 1), at: row + 1)
+                            }
+                        }
                         if case .tool(let agent, _) = out[row].payload {
                             if agent.isRunning || (agent.nestedSummary?.runningCount ?? 0) > 0 {
                                 running += 1

@@ -497,7 +497,7 @@ extension PCodeTranscriptTests {
         #expect(inspected == ["command:1", "diff:e1", "file:a.swift", "command:8"])
     }
 
-    @Test @MainActor func diffRowShowsItsDurationInlineAfterTheHeaderText() {
+    @Test @MainActor func diffRowAlignsDurationBeforeTrailingControls() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
         let diff = PCodeDiffPayload(
@@ -523,9 +523,9 @@ extension PCodeTranscriptTests {
                 onInspectFile: {})
             #expect(!card.elapsedLabel.isHidden)
             #expect(card.elapsedLabel.stringValue == "0.05s")
-            let textEnd = card.headerText.frame.minX + PCodeToolRowHeader.usedWidth(of: card.headerText)
-            #expect(abs(card.elapsedLabel.frame.minX - (textEnd + PCodeToolRowHeader.durationGap)) <= 1)
-            #expect(card.elapsedLabel.frame.maxX < width * 0.6)
+            #expect(card.elapsedLabel.alignment == .right)
+            #expect(card.elapsedLabel.frame.maxX > width * 0.65)
+            #expect(card.elapsedLabel.frame.minX >= card.headerText.frame.maxX)
             #expect(card.elapsedLabel.frame.maxY <= PCodeToolRowHeader.height)
             #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + PCodeToolRowHeader.hugTrailingPad)) < 0.5)
             #expect(card.headerText.frame.minX == PCodeToolRowHeader.textX)

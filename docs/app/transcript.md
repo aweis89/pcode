@@ -25,7 +25,9 @@ Model reasoning renders inline as muted text beside a left hairline rail that pu
 
 ## Expandable tool calls, diffs, and hover peek
 
-Running tools display a live elapsed clock, and running shell commands stream their newest output line (`⎿ …`) directly underneath so you can follow progress without opening the inspector. Once two or more consecutive tool or edit calls finish, they fold into a single expandable summary row showing the count, top categories, failures, and total time (such as `18 tools · 11 shells · 4 edits · +1 more`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > General > Tool Groups**.
+Running tools stay inline with an accent-colored spinner and a right-aligned clock. Waiting for a running background job updates its original row rather than adding another clock. With tool grouping enabled, a failed delegation followed immediately by a successful retry of the same task is tucked under the replacement agent. Expand it to see the earlier attempt.
+
+Running shell commands stream their newest output line (`⎿ …`) directly underneath so you can follow progress without opening the inspector. Once two or more consecutive tool or edit calls finish, they fold into a single expandable summary row showing the count, top categories, failures, and total time (such as `18 tools · 11 shells · 4 edits · +1 more`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > General > Tool Groups**.
 
 ![Expanded tool group revealing individual plan, file edit, and shell command rows](../assets/screenshots/app/transcript-tools-expanded-light.png#only-light)
 ![Expanded tool group revealing individual plan, file edit, and shell command rows](../assets/screenshots/app/transcript-tools-expanded-dark.png#only-dark)
