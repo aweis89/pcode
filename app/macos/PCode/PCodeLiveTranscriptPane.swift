@@ -1433,9 +1433,10 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         context.coordinator.nativePane = nativePane
         let sid = sessionID
         let hid = hostID
-        DispatchQueue.main.async { [weak controller, weak doc = scrollView.transcriptDocumentView] in
+        DispatchQueue.main.async { [weak controller, weak doc = scrollView.transcriptDocumentView, weak pane = paneResolver()()] in
             guard let controller, let doc else { return }
             controller.attach(sessionID: sid, hostID: hid, documentView: doc)
+            pane?.retryPendingPosition()
         }
         return scrollView
     }
@@ -1715,11 +1716,14 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         if let pane = paneFor() {
             weak var docView = scrollView.transcriptDocumentView
             pane.navigationPosition = { docView?.navigationPosition() }
-            pane.restoreNavigationPosition = { [weak pane] position in
+            pane.onRestoreNavigationPosition = { position in
+                guard let docView else { return false }
                 switch position {
-                case .bottom: docView?.scrollToBottomAndPin()
+                case .bottom:
+                    docView.scrollToBottomAndPin()
+                    return true
                 case .turn(let id, let offset):
-                    if docView?.scrollToTurn(id, offset: offset) != true { pane?.revealTurn(id) }
+                    return docView.scrollToTurn(id, offset: offset)
                 }
             }
             pane.onScrollToTurn = { turnID in

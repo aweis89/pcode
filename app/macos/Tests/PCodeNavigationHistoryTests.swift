@@ -57,6 +57,39 @@ struct PCodeNavigationHistoryTests {
         #expect(history.next(.forward) { _ in true } == nil)
     }
 
+    @Test @MainActor func coldTranscriptRetainsOffsetUntilMountAndHistory() async {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+        let anchor = PCodeTranscriptPosition.turn("target", offset: 137.5)
+        pane.restoreNavigationPosition(anchor)
+        var ready = false
+        var attempts: [PCodeTranscriptPosition] = []
+        pane.onRestoreNavigationPosition = { position in
+            attempts.append(position)
+            return ready
+        }
+        pane.retryPendingPosition()
+        #expect(attempts == [anchor])
+        ready = true
+        pane.applyInspectorEvent(.history([]))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(attempts == [anchor, anchor])
+        pane.retryPendingPosition()
+        #expect(attempts.count == 2)
+
+        pane.onRestoreNavigationPosition = nil
+        pane.restoreNavigationPosition(anchor)
+        pane.restoreNavigationPosition(.bottom)
+        pane.onRestoreNavigationPosition = { attempts.append($0); return true }
+        pane.retryPendingPosition()
+        #expect(attempts == [anchor, anchor, .bottom])
+    }
+
     @Test @MainActor func fileRestorePreservesDirtyBufferAndDoesNotRecordAutomaticOpens() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
