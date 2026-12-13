@@ -12,9 +12,7 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelRequest, ToolCallPart, ToolReturnPart, UserPromptPart
 
-from pcode.implementation_routing import (
-    REMINDER_TAG as ROUTING_REMINDER_TAG,
-)
+from pcode.implementation_routing import REMINDER_TAG as ROUTING_REMINDER_TAG
 from pcode.implementation_routing import (
     SNAPSHOT_FRESHNESS_SECONDS,
     USABILITY_CACHE_TTL_SECONDS,
@@ -149,6 +147,34 @@ def test_manual_expiry(expires_at, expected, log_level, caplog):
         assert asyncio.run(_route(cap)) == expected
     if log_level is not None:
         assert any(r.levelno == log_level for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("policy", "args", "reason"),
+    [
+        ({"mode": "manual"}, {}, "Manual routing"),
+        (
+            {
+                "mode": "auto",
+                "profiles": {"aabb": {"routes": {"openai-codex": SECOND}, "updated_at": 9999}},
+            },
+            {},
+            "Automatic routing",
+        ),
+        ({"mode": "off"}, {}, "Model team: duo"),
+        ({"mode": "manual"}, {"model": "openai:o3"}, "Model specified on this delegation"),
+    ],
+)
+def test_sources_record_why_a_worker_was_chosen(policy, args, reason):
+    _save(**policy)
+    cap = TeamCapability(TEAM)
+    call = ToolCallPart(tool_name="delegate_task", args=args, tool_call_id="c1")
+    asyncio.run(
+        cap.before_tool_execute(
+            _ctx(), call=call, tool_def=SimpleNamespace(name="delegate_task"), args=args
+        )
+    )
+    assert cap.sources["c1"][1] == reason
 
 
 # --- Guards: explicit model, side/worker/specialist ---
