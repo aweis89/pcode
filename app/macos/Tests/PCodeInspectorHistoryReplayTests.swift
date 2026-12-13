@@ -236,21 +236,8 @@ struct PCodeInspectorHistoryReplayTests {
         #expect(!pane.hasDeferredInspectorEvents)
         #expect(pane.commandsStore.commands.contains { $0.id == "sh-bg" && $0.isRunning && $0.isBackgroundJob })
 
-        // A replacement history clears stale dock rows even with the inspector closed.
-        pane.inspectorState.close()
-        pane.applyInspectorEvent(.history(history))
-        #expect(!pane.hasDeferredInspectorEvents)
-        #expect(!pane.commandsStore.commands.contains { $0.id == "sh-bg" })
-        pane.applyInspectorEvent(.history(history2))
-        #expect(pane.hasDeferredInspectorEvents)
-        pane.applyInspectorEvent(.toolStarted(
-            callID: "live-agent", parentCallID: "", name: "delegate_task", detail: "review",
-            command: "", purpose: "review"))
-        #expect(pane.agentsStore.agents.contains { $0.id == "live-agent" && $0.isActive })
-        pane.applyInspectorEvent(.history(history3))
-        #expect(pane.agentsStore.activeCount == 0)
-
         // Conversation reset clears deferred state cleanly.
+        pane.inspectorState.close()
         pane.applyInspectorEvent(.history(history))
         #expect(pane.hasDeferredInspectorEvents)
         pane.applyInspectorEvent(.conversationReset)

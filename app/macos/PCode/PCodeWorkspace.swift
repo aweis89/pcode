@@ -1281,10 +1281,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             commandsStore.clearPostTurnFailedJobs()
             // Replace any older buffered history + live tail; the Inspector only needs the latest.
             pendingDeferredInspectorEvents = [(event, now)]
-            // A replaced history must not leave the previous session's live rows docked.
-            if agentsStore.activeCount > 0 || commandsStore.commands.contains(where: { $0.isRunning && $0.isBackgroundJob }) {
-                flushDeferredInspectorEvents()
-            }
         case .conversationReset:
             pendingDeferredInspectorEvents = nil
             filesStore.apply(event)
@@ -1319,15 +1315,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// The activity dock and job pills need live stores even with the inspector closed.
-    /// Keep them current across preference changes without replaying idle panes.
+    /// Background job events drive the composer footer's running/failed job pills even while
+    /// the Inspector is closed, so flush before applying them.
     private static func requiresImmediateCommandsStoreUpdate(_ event: PCodeHostEvent) -> Bool {
         switch event {
         case .toolStarted(let callID, _, let name, _, _, _, _, _, _, _, let isBackgroundJob, _, _, _):
-            return isBackgroundJob || PCodeToolGrouper.isDelegateTool(name)
-                || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
-        case .workerStatus:
-            return true
+            return isBackgroundJob || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
         case .toolSummary(
             callID: let callID, parentCallID: let parentCallID, name: let name,
             detail: _, command: _, failed: let failed, elapsedSeconds: _, error: _,

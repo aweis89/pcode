@@ -679,7 +679,6 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var transcriptHeight: CGFloat = 0
     /// The reading column follows the font, and the plan card sits beside that column.
     @ObservedObject private var typography = PCodeTypography.shared
-    @ObservedObject private var transcriptPreferences = PCodeTranscriptPreferences.shared
 
     /// A `700pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
@@ -898,19 +897,6 @@ struct PCodeNativeSessionPaneContent: View {
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: Self.stripCardSpacing) {
-                    if transcriptPreferences.dockActivity {
-                        PCodeLiveActivityDock(
-                            agents: pane.agentsStore, commands: pane.commandsStore,
-                            heightLimit: geometry.size.height * 0.25,
-                            inspect: (interactive && canOpenInspector) ? { row in
-                                workspace?.dismissDockedConductorIfNeeded()
-                                if row.isAgent {
-                                    pane.inspectorState.openAgent(callID: row.callID)
-                                } else {
-                                    pane.inspectorState.openCommand(callID: row.callID)
-                                }
-                            } : nil)
-                    }
                     cards
                     // Always laid out, empty when idle: toggling the row would resize the
                     // tray and jolt the transcript above it (e.g. as the host starts up).

@@ -85,7 +85,6 @@ final class PCodeTranscriptPreferences: ObservableObject {
     static let shared = PCodeTranscriptPreferences()
 
     private enum Keys {
-        static let dockActivity = "PCodeTranscriptDockActivity"
         static let groupTools = "PCodeTranscriptGroupTools"
         static let demoteNotes = "PCodeTranscriptDemoteNotes"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
@@ -100,10 +99,6 @@ final class PCodeTranscriptPreferences: ObservableObject {
     }
 
     private let defaults: UserDefaults
-
-    @Published var dockActivity: Bool {
-        didSet { defaults.set(dockActivity, forKey: Keys.dockActivity) }
-    }
 
     /// When `true` (default), consecutive settled tool/edit calls fold into a single
     /// expandable summary pill above any currently running tools.
@@ -188,7 +183,6 @@ final class PCodeTranscriptPreferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.dockActivity = defaults.object(forKey: Keys.dockActivity) as? Bool ?? true
         self.foldSummaryFade = defaults.bool(forKey: Keys.foldSummaryFade)
         self.revealBlurRise = defaults.bool(forKey: Keys.revealBlurRise)
         self.revealEdgeTint = defaults.bool(forKey: Keys.revealEdgeTint)
@@ -714,15 +708,6 @@ enum PCodeToolGrouper {
         }
     }
 
-    static func isDockedActivity(_ item: PCodeTranscriptItem) -> Bool {
-        guard case .tool(let call, _) = item.payload, call.isRunning else { return false }
-        if call.isDelegate { return true }
-        // Nested shells belong to the worker's own job registry, not the pane's.
-        guard item.depth == 0, call.isBackgroundJob, !call.isJobWait else { return false }
-        return PCodeInspectorCommandsStore.classifyActivityTool(
-            name: call.name, command: call.command, toolKind: call.toolKind, isBackgroundJob: true) == .shell
-    }
-
     /// Project canonical `rawItems` into display `items`.
     ///
     /// `heldOpenIDs` are settled items that keep their own card as if still running, so a
@@ -737,8 +722,7 @@ enum PCodeToolGrouper {
         absorbPulses: [String: UInt64],
         heldOpenIDs: Set<String> = [],
         demoteNotes: Bool = false,
-        expandedNoteIDs: Set<String> = [],
-        dockActivity: Bool = false
+        expandedNoteIDs: Set<String> = []
     ) -> Projection {
         var rawItems = hideThinking ? rawItems.filter { $0.kind != .thinking } : rawItems
         var narrationMap: [String: String] = [:]
@@ -746,21 +730,6 @@ enum PCodeToolGrouper {
             let notes = PCodeNarration.project(rawItems: rawItems, expandedIDs: expandedNoteIDs)
             rawItems = notes.items
             narrationMap = notes.narrationIDByRawItemID
-        }
-        // A docked call still marks preceding text as narration now, not when it settles
-        // above a later answer. Hide its whole subtree before building groups and headings.
-        if dockActivity, let first = rawItems.firstIndex(where: isDockedActivity) {
-            var hiddenDepth = rawItems[first].depth
-            var visible = Array(rawItems.prefix(first))
-            for row in rawItems.dropFirst(first + 1) where row.depth <= hiddenDepth {
-                if isDockedActivity(row) {
-                    hiddenDepth = row.depth
-                } else {
-                    hiddenDepth = .max
-                    visible.append(row)
-                }
-            }
-            rawItems = visible
         }
         guard groupTools else {
             return Projection(items: rawItems, groupIDByRawItemID: [:], narrationIDByRawItemID: narrationMap)

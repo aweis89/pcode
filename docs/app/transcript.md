@@ -25,9 +25,7 @@ Model reasoning renders inline as muted text beside a left hairline rail that pu
 
 ## Expandable tool calls, diffs, and hover peek
 
-With the native composer, running sub-agents and background jobs appear in a collapsible panel above the input by default. Click a row to open its details in the Activity inspector. Finished work stays in the transcript. Choose **Settings > General > Live Activity > Inline** to keep live rows in the transcript instead.
-
-Inline tools display a live elapsed clock, and running shell commands stream their newest output line (`⎿ …`) directly underneath so you can follow progress without opening the inspector. Once two or more consecutive tool or edit calls finish, they fold into a single expandable summary row showing the count, top categories, failures, and total time (such as `18 tools · 11 shells · 4 edits · +1 more`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > General > Tool Groups**.
+Running tools display a live elapsed clock, and running shell commands stream their newest output line (`⎿ …`) directly underneath so you can follow progress without opening the inspector. Once two or more consecutive tool or edit calls finish, they fold into a single expandable summary row showing the count, top categories, failures, and total time (such as `18 tools · 11 shells · 4 edits · +1 more`). Sub-agents keep their own row with a live step ticker, expanding to reveal their report and nested calls. Toggle grouping with `/group-tools` or in **Settings > General > Tool Groups**.
 
 ![Expanded tool group revealing individual plan, file edit, and shell command rows](../assets/screenshots/app/transcript-tools-expanded-light.png#only-light)
 ![Expanded tool group revealing individual plan, file edit, and shell command rows](../assets/screenshots/app/transcript-tools-expanded-dark.png#only-dark)
