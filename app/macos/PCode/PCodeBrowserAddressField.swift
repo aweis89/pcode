@@ -118,6 +118,14 @@ struct PCodeBrowserAddressSuggestions: Equatable {
 
     /// What Return opens: the selected row, or nil to submit the typed text as before.
     var returnURL: URL? { selectedRow?.url }
+
+    /// What Shift+Return hands the browser agent: the typed text as a prompt, or nil when
+    /// there is nothing typed beyond the page's own URL. Never navigates or sends anything
+    /// itself; the caller prefills the assistant prompt for the user to review.
+    static func agentPrompt(text: String, currentURL: String) -> String? {
+        guard shows(text: text, currentURL: currentURL) else { return nil }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 extension PCodeBrowserSearchEngine {
@@ -140,6 +148,10 @@ extension PCodeBrowserSearchEngine {
 /// user didn't type into.
 struct PCodeBrowserAddressField: NSViewRepresentable {
     @ObservedObject var tab: PCodeBrowserTab
+    /// Shift+Return: prefill the browser assistant's prompt with the typed text for this
+    /// tab (for example `workspace.askBrowserAgent(tabIDs: [tab.id], prompt:)`). Nil leaves
+    /// Shift+Return behaving like Return.
+    var askAgent: ((PCodeBrowserTab, String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -156,11 +168,14 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         field.lineBreakMode = .byTruncatingTail
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        context.coordinator.askAgent = askAgent
         context.coordinator.attach(field, tab: tab)
         return field
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.askAgent = askAgent
+        field.toolTip = askAgent == nil ? nil : "Return opens · Shift-Return asks the browser assistant"
         context.coordinator.show(tab)
     }
 
@@ -241,6 +256,8 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         /// mouse-down monitor that closes it on clicks elsewhere.
         private var observers: [NSObjectProtocol] = []
         private var mouseMonitor: Any?
+        /// See `PCodeBrowserAddressField.askAgent`.
+        var askAgent: ((PCodeBrowserTab, String) -> Void)?
 
         /// Whether the suggestion dropdown is showing.
         var isDropdownOpen: Bool { suggestions != nil }
@@ -354,7 +371,11 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 renderDropdown()
                 return true
             case #selector(NSResponder.insertNewline(_:)):
-                submit(suggestions?.returnURL)
+                if askAgent != nil, NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                    askAssistant()
+                } else {
+                    submit(suggestions?.returnURL)
+                }
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
                 if suggestions != nil {
@@ -379,6 +400,23 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 return
             }
             leaveField(revert: false)
+        }
+
+        /// Shift+Return: the typed text becomes the browser assistant's prompt (prefilled,
+        /// not sent) and the field goes back to the page's URL. Nothing typed: nothing happens.
+        private func askAssistant() {
+            guard let tab, let askAgent,
+                  let prompt = PCodeBrowserAddressSuggestions.agentPrompt(
+                      text: field?.stringValue ?? tab.addressBarText,
+                      currentURL: tab.currentURLString
+                  )
+            else { return }
+            closeDropdown()
+            tab.addressBarText = tab.currentURLString
+            field?.stringValue = tab.currentURLString
+            // Leave the field before handing over, so focus can move to the assistant's prompt.
+            field?.window?.makeFirstResponder(nil)
+            askAgent(tab, prompt)
         }
 
         /// Hands focus to the page. `revert` restores the current URL first (Esc).
