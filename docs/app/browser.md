@@ -6,6 +6,10 @@ Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including p
 
 Open the assistant from the Browser toolbar. Ask about the current page, or type a question in the address bar and press **Shift-Return** to draft it in the panel. Plain Return still navigates. Check the page context before sending: the assistant targets the tabs you shared when you pressed Send. Switching tabs while it works won't redirect it.
 
+You can close the panel while a request runs. Reopen it to see the result, approve a step, pause or stop. Use the clock to review up to ten previous chats in this window. They're kept in memory, not saved as project sessions. Starting a new conversation drops the previous page grants. Switching model providers starts a fresh conversation so earlier messages aren't sent to a different provider.
+
+To change the model for Browser, click its name in the panel header. This doesn't change your default model. Models that run their own tools outside Pcode's browser controls aren't available here.
+
 The browser assistant can use browser tools, not your terminal, project files or coding tools. Review requests to interact with a page separately from site trust. A profile that disallows agent access still takes precedence. To bring a finding into a coding conversation, choose **Add to Session Prompt…** under the answer. Review the text and destination, then edit the draft in the session before sending it. Web content can contain misleading instructions.
 
 ## Compare pages side by side
