@@ -517,15 +517,11 @@ private struct PCodeUsageRoutingControl: View {
         }
         .sheet(isPresented: $configuring) {
             VStack(alignment: .trailing, spacing: 16) {
-                ScrollView {
-                    PCodeImplementationRoutingSettings()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                PCodeImplementationRoutingSettings()
                 Button("Done") { configuring = false }
                     .keyboardShortcut(.defaultAction)
             }
             .padding(20)
-            .frame(width: 560, height: 460)
         }
     }
 
@@ -582,8 +578,8 @@ private struct PCodeUsageRoutingControl: View {
             Text("Applies to all existing and new sessions.")
                 .foregroundStyle(.secondary)
             modePicker.pickerStyle(.segmented).controlSize(.small)
-            Text(routing.summary)
-                .foregroundStyle(.secondary)
+            Text(routing.saveError ?? routing.summary)
+                .foregroundStyle(routing.saveError == nil ? Color.secondary : Color.red)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .font(.system(size: 10.5))

@@ -45,10 +45,10 @@ Each profile also owns a separate WebKit cookie store, site storage, and browsin
 
 ## Implementation Routing
 
-To conserve Codex while keeping Astra as your lead, open **Plan Usage** (`⇧⌘U`), click **Configure…**, and add the Antigravity and Claude Code models you want doing the work. Choose a mode in the panel or from the branching icon beside the title-bar meters. This setting applies to **all existing and new sessions**, not just the focused pane.
+To conserve Codex while keeping Astra as your lead, open **Plan Usage** (`⇧⌘U`), click **Configure…**, and add the Antigravity and Claude Code models you want doing the work. The same controls are in **Settings → Routing**. Choose a mode in the panel or from the branching icon beside the title-bar meters. This setting applies to **all existing and new sessions**, not just the focused pane.
 
-- **Manual** uses the first model in your list for new worker delegations.
-- **Auto** uses each profile's plan usage to decide when to conserve the lead's subscription and which other provider has capacity. Without recent usage for the lead, normal session defaults apply.
+- **Manual** uses the first model in your list for new worker delegations. Set an end time to turn routing off automatically.
+- **Auto** conserves the lead's subscription when usage is ahead of pace or remaining quota reaches your reserve. It prefers another provider with quota to spare, then falls back to your list order for unknown usage. Each profile uses its own quota data. Without recent usage for the lead, normal session defaults apply.
 - **Off** restores normal delegation immediately, including any [model team](../model-teams.md) or manager worker default.
 
 Routing never switches the lead or changes workers already running. On the next turn, the lead gets a reminder to delegate implementation and broad exploration, then check the result. It can still make small edits. An explicit model on a delegation wins; specialized agents, nested workers and side questions are unaffected. Choose only providers you trust with work from every project.
