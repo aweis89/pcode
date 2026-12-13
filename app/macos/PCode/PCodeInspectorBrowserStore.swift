@@ -342,6 +342,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return tab
     }
 
+    /// Automatic navigation must not redirect untargeted actions or dismiss a credential picker.
+    var canAutomaticallySwitchTabs: Bool {
+        !hasAnyTabAgentDriving && !activeTab.isPausedOrWaiting && !isFetchingCredentials && pendingFill == nil
+    }
+
     /// Opens a link the user clicked elsewhere in the session as a user load (no agent
     /// trust prompt), in the untouched blank placeholder if that's all there is and it's
     /// in the project's current profile, else in a new tab in that profile. The tab isn't

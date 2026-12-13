@@ -2229,6 +2229,11 @@ final class PCodeWorkspace: ObservableObject {
     @Published var isGlobalBrowserPoppedOut = false
     @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
     @Published var browserFocusStore: PCodeInspectorBrowserStore?
+    @Published var browserRevealID = UUID()
+
+    var browserCurrentProjectPath: String? {
+        selectedPane.map { projectPath(for: $0) }
+    }
     @Published var showingBrowserSwitcher = false
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
@@ -3082,8 +3087,38 @@ final class PCodeWorkspace: ObservableObject {
         if showingGlobalBrowser {
             dismissGlobalBrowser()
         } else {
-            openGlobalBrowser()
+            openBrowserDestination()
         }
+    }
+
+    /// Only the destination shortcut/sidebar infers a project. Explicit tab picks always win.
+    @MainActor
+    func openBrowserDestination() {
+        if !showingGlobalBrowser, !isGlobalBrowserPoppedOut, !showingBoard,
+           let path = browserCurrentProjectPath {
+            revealBrowserProject(path, opening: true)
+            return
+        }
+        openGlobalBrowser()
+    }
+
+    /// Passive following should neither raise the detached window nor create empty tabs.
+    @MainActor
+    func revealBrowserProject(_ path: String, opening: Bool = false) {
+        if displayedBrowserStore.canAutomaticallySwitchTabs {
+            browserRevealID = UUID()
+            if let entry = browserRegistry.mostRecentTab(in: path) {
+                if entry.store.activeTabID == entry.id || entry.store.canAutomaticallySwitchTabs {
+                    browserFocusStore = entry.store
+                    entry.store.selectTab(entry.id)
+                    browserRegistry.touch(entry.id)
+                }
+            } else if opening {
+                newBrowserTab(projectPath: path)
+                return
+            }
+        }
+        if opening { openGlobalBrowser() }
     }
 
     @MainActor
@@ -9406,7 +9441,7 @@ private struct PCodeSidebarDestinations: View {
         HStack(spacing: 2) {
             destination("Browser", symbol: "globe", active: workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut,
                         help: "Browse all tabs (⌥⌘G) · Find a tab (⌃⌘G)", count: registry.entries.count) {
-                workspace.openGlobalBrowser()
+                workspace.openBrowserDestination()
             }
             if boardEnabled {
                 destination("Board", symbol: "rectangle.3.group", active: workspace.showingBoard,

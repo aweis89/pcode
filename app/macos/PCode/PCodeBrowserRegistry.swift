@@ -109,6 +109,12 @@ final class PCodeBrowserRegistry: ObservableObject {
         refresh()
     }
 
+    /// Selection and moves can arrive in the same run loop as a project switch.
+    func mostRecentTab(in projectPath: String) -> PCodeBrowserEntry? {
+        if refreshPending { refresh() }
+        return entries.first { $0.projectPath == projectPath }
+    }
+
     func togglePin(_ id: UUID) {
         if refreshPending { refresh() }
         metadata[id]?.pinned.toggle()

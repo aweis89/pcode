@@ -4,6 +4,26 @@ import Testing
 
 @MainActor
 struct PCodeGlobalBrowserTests {
+    @Test func projectRestoreUsesCurrentAssignmentAndLatestSelectionAcrossStores() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/a", settings: settings)
+        let registry = PCodeBrowserRegistry(file: nil)
+        defer { registry.stop(); session.teardown(); global.teardown() }
+        registry.sync(global: global, sessions: [(UUID(), { "A" }, session)])
+        let first = global.newTab()
+        registry.assign(first.id, projectPath: "/a")
+        let second = session.newTab()
+        #expect(registry.mostRecentTab(in: "/a")?.id == second.id)
+        _ = global.newTab()
+        global.selectTab(first.id)
+        #expect(registry.mostRecentTab(in: "/a")?.id == first.id)
+        registry.assign(first.id, projectPath: "/b")
+        #expect(registry.mostRecentTab(in: "/a")?.id == second.id)
+        #expect(registry.mostRecentTab(in: "/b")?.id == first.id)
+        #expect(registry.mostRecentTab(in: "/empty") == nil)
+    }
+
     @Test func grantingConsentDuringCredentialLookupRequiresResume() {
         let store = PCodeInspectorBrowserStore(requiresTabConsent: true,
                                                settings: PCodeBrowserProfileTrustTests.makeSettings())
