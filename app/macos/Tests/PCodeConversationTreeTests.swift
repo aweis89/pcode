@@ -167,6 +167,17 @@ struct PCodeConversationTreeTests {
         #expect(doc.scrollToTurn("turn-5"))
         #expect(doc.currentVisibleTurnID() == "turn-5")
         #expect(!doc.scrollToTurn("nonexistent"))
+
+        #expect(doc.scrollToTurn("turn-2", offset: 24))
+        guard case .turn(let id, let offset) = doc.navigationPosition() else {
+            Issue.record("Expected a turn-relative navigation anchor")
+            return
+        }
+        #expect(id == "turn-2")
+        #expect(abs(offset - 24) < 1)
+        #expect(doc.scrollToTurn("turn-5"))
+        #expect(doc.scrollToTurn(id, offset: offset))
+        #expect(doc.currentVisibleTurnID() == id)
     }
 
     @Test func hidingCompactionPreservesSubsequentTurns() {

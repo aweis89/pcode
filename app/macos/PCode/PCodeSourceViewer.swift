@@ -1112,6 +1112,19 @@ final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations, PCodeP
         NSCursor.arrow.set()
     }
 
+    override func pressureChange(with event: NSEvent) {
+        if event.stage == 2 && pendingLinkURL != nil { quickLook(with: event) }
+        else { super.pressureChange(with: event) }
+    }
+
+    override func quickLook(with event: NSEvent) {
+        let pt = blockView.convert(event.locationInWindow, from: nil)
+        guard let url = blockView.linkURL(at: pt), PCodeWorkspacePreview.quickLook(url, from: self)
+        else { return super.quickLook(with: event) }
+        pendingLinkURL = nil
+        selectionAnchor = nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         let pt = blockView.convert(event.locationInWindow, from: nil)
         mouseDownPoint = pt

@@ -1050,10 +1050,10 @@ enum PCodeConductorWorkspaceRPC {
             && workspace.showingConductor
             && !workspace.isConductorPoppedOut
         if let pane = resolveOpenPane(selector: selector, in: workspace) {
-            if dismissConductor { workspace.dismissConductor() }
             workspace.withSelectFocusSuppressed(when: preserveConductorFocus) {
                 workspace.select(pane)
             }
+            if dismissConductor { workspace.dismissConductor(recordHistory: false) }
             return [
                 "ok": true,
                 "session_id": pane.sessionID ?? pane.id.uuidString,
@@ -1065,7 +1065,7 @@ enum PCodeConductorWorkspaceRPC {
             workspace.withSelectFocusSuppressed(when: preserveConductorFocus) {
                 _ = workspace.open(info, select: true)
             }
-            if dismissConductor { workspace.dismissConductor() }
+            if dismissConductor { workspace.dismissConductor(recordHistory: false) }
             return [
                 "ok": true,
                 "session_id": info.id,
@@ -1085,7 +1085,7 @@ enum PCodeConductorWorkspaceRPC {
             }) else {
                 return ["ok": false, "error": "Could not attach to host '\(live.hostID)'."]
             }
-            if dismissConductor { workspace.dismissConductor() }
+            if dismissConductor { workspace.dismissConductor(recordHistory: false) }
             return [
                 "ok": true,
                 "host_id": live.hostID,
@@ -1158,7 +1158,7 @@ enum PCodeConductorWorkspaceRPC {
         }) else {
             return ["ok": false, "error": "Could not open pane for host '\(hostID)'."]
         }
-        if dismissConductor { workspace.dismissConductor() }
+        if dismissConductor { workspace.dismissConductor(recordHistory: false) }
         return [
             "ok": true,
             "host_id": hostID,
@@ -1539,7 +1539,7 @@ struct PCodeConductorHeader: View {
                 Menu {
                     ForEach(profileStore.profiles) { profile in
                         Button {
-                            workspace.setConductorProfile(profile.id)
+                            workspace.setConductorProfile(profile.id, recordHistory: true)
                         } label: {
                             Label(
                                 profile.name,
@@ -1677,7 +1677,7 @@ struct PCodeConductorHeader: View {
                 Menu {
                     ForEach(profileStore.profiles) { profile in
                         Button {
-                            workspace.setConductorProfile(profile.id)
+                            workspace.setConductorProfile(profile.id, recordHistory: true)
                         } label: {
                             Label(
                                 profile.name,

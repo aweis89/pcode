@@ -872,14 +872,16 @@ final class PCodeTranscriptEventReducer {
 
     /// Replace the transcript with settled history and land on its bottom, settling any tools
     /// or edit previews it leaves running. Built in one batch (`reloadHistory`).
-    func loadHistory(_ events: [PCodeHostEvent]) {
+    func loadHistory(_ events: [PCodeHostEvent], showThinking: Bool? = nil) {
         guard let doc = documentView else { return }
         reset()
-        doc.reloadHistory {
+        doc.replaceHostHistory(showThinking: showThinking) { target in
+            documentView = target
+            defer { documentView = doc }
             for event in events {
                 apply(event, reveal: false, isLive: false)
             }
-            settleRunningItems(failed: false, includeBackgroundJobs: true, in: doc)
+            settleRunningItems(failed: false, includeBackgroundJobs: true, in: target)
         }
     }
 

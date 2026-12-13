@@ -315,7 +315,7 @@ private struct PCodeSessionStartBacklog: View {
                         icon: "rectangle.split.3x1", title: "\(backlog.more) more on the board",
                         detail: nil, help: "Open the task board", isQuiet: true
                     ) {
-                        workspace.showingBoard = true
+                        workspace.openBoard(for: workspace.projectPath(for: pane))
                     }
                 }
             }

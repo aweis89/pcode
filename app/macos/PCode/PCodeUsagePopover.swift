@@ -125,7 +125,7 @@ struct PCodeTitleBarCompactSummary: Equatable {
 
 }
 
-/// Both surfaces use the full allowance as the scale, never the current pace.
+/// The panel uses the full allowance as the scale, never the current pace.
 struct PCodeUsageMeter {
     let used: Double
     let tick: Double?
@@ -149,7 +149,6 @@ struct PCodeUsageMeter {
 private struct UsageTrack: View {
     let window: PCodeUsageWindow
     let now: Date
-    let inline: Bool
 
     var body: some View {
         let meter = PCodeUsageMeter(window, now: now)
@@ -159,18 +158,17 @@ private struct UsageTrack: View {
             let split = meter.warningStart == meter.used ? end : width * meter.warningStart
             ZStack(alignment: .leading) {
                 Color.primary.opacity(0.07)
-                Color.blue.opacity(inline ? 0.20 : 0.82).frame(width: split)
+                Color.blue.opacity(0.82).frame(width: split)
                 meter.warningColor
-                    .opacity(inline ? 0.20 : 0.90)
+                    .opacity(0.90)
                     .frame(width: max(0, end - split)).offset(x: split)
             }
             .clipShape(Capsule())
             .overlay(alignment: .leading) {
                 if let tick = meter.tick {
-                    Capsule().fill(Color.primary.opacity(inline ? 0.45 : 0.8))
-                        .frame(width: 1.5, height: inline ? 4 : 9)
-                        .offset(x: max(0, min(width - 1.5, width * tick - 0.75)),
-                                y: inline ? geo.size.height / 2 - 2 : 0)
+                    Capsule().fill(Color.primary.opacity(0.8))
+                        .frame(width: 1.5, height: 9)
+                        .offset(x: max(0, min(width - 1.5, width * tick - 0.75)))
                 }
             }
         }
@@ -211,7 +209,12 @@ struct PCodeTitleBarUsageButton: View {
                 if entries.isEmpty {
                     compactIconLabel
                 } else if displayMode == .compact, let summary = compactSummary {
-                    compactPillLabel(summary)
+                    ViewThatFits(in: .horizontal) {
+                        compactPillLabel(summary)
+                        meterLabel(summary.window, verbose: false, valueOnly: true)
+                            .opacity(summary.isStale ? 0.65 : 1)
+                        compactIconLabel.padding(.horizontal, 5)
+                    }
                 } else {
                     ViewThatFits(in: .horizontal) {
                         multiProviderLabel(entries)
@@ -272,19 +275,22 @@ struct PCodeTitleBarUsageButton: View {
             .opacity(summary.isStale ? 0.65 : 1)
     }
 
-    private func meterLabel(_ window: PCodeUsageWindow, verbose: Bool) -> some View {
+    private func meterLabel(_ window: PCodeUsageWindow, verbose: Bool, valueOnly: Bool = false) -> some View {
         HStack(spacing: 4) {
-            if !window.isSpendLimit {
-                Text(window.key == "weekly" ? "7d" : window.label)
+            if !valueOnly, let label = window.titleBarLabel {
+                Text(label)
                     .foregroundStyle(.primary.opacity(0.78))
             }
-            Text(window.titleBarValue(verbose: verbose))
+            Text(window.titleBarValue(verbose: verbose) + (window.isSpendLimit ? "" : " used"))
+                .fontWeight(.semibold)
                 .foregroundStyle(PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme) ?? .primary)
+            if !valueOnly, let remaining = window.titleBarTimeLeft(now: clock) {
+                Text("· \(remaining)").foregroundStyle(.primary.opacity(0.78))
+            }
         }
         .font(.system(size: 10.5, weight: .medium).monospacedDigit())
         .padding(.horizontal, 6)
         .frame(minWidth: window.isSpendLimit ? 86 : 68, minHeight: 17)
-        .background(UsageTrack(window: window, now: clock, inline: true))
         .lineLimit(1)
         .fixedSize()
         .help(window.rowTooltip(now: clock))
@@ -876,7 +882,7 @@ struct PCodeUsagePopoverView: View {
                     .foregroundStyle(warning ?? .primary)
             }
 
-            UsageTrack(window: window, now: clock, inline: false).frame(height: 5)
+            UsageTrack(window: window, now: clock).frame(height: 5)
 
             VStack(alignment: .leading, spacing: 2) {
                 let pace = window.paceDescription(now: clock)?.replacingOccurrences(of: "even pace", with: "pace")

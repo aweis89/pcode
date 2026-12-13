@@ -619,13 +619,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 } ?? true
                 let thinkingChanged = thinking != nil && thinking != documentView.showThinking
                 if historyChanged {
-                    // `loadHistory` replaces everything; clearing first keeps a `showThinking`
-                    // change below from re-projecting rows about to be dropped.
-                    documentView.setItems([], pinToBottom: true)
-                    if let thinking, thinking != documentView.showThinking {
-                        documentView.setShowThinking(thinking, animate: false)
-                    }
-                    reducer.loadHistory(welcome.history)
+                    reducer.loadHistory(welcome.history, showThinking: thinking)
                     self.restoreLocalPrompts(after: welcome.history)
                     self.onHostEvent?(.history(welcome.history))
                 } else if thinkingChanged, let thinking {
@@ -690,24 +684,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             },
             onEvent: { [weak self] event in
                 guard let self, self.attachGeneration == generation else { return }
-                if Self.drawsRows(event) { self.shownHistory = nil }
-                if case .thinkingMode(let mode) = event {
-                    PCodeThinkingVisibility.remember(
-                        PCodeThinkingVisibility.isShown(mode: mode),
-                        forHostID: self.connectedHostID ?? self.attachedHostID)
-                }
-                self.applySessionEvent(event)
-                self.consumeEcho(event)
-                reducer.apply(event, reveal: true)
-                switch event {
-                case .history(let events): self.restoreLocalPrompts(after: events)
-                case .conversationReset: self.restoreLocalPrompts(after: [])
-                default: break
-                }
-                if self.isHydratingInspectorFromJournal {
-                    self.bufferedInspectorLiveEvents.append(event)
-                }
-                self.onHostEvent?(event)
+                self.receiveHostEvent(event)
             },
             onError: { [weak self, weak documentView] message in
                 guard let self, let documentView, self.attachGeneration == generation else { return }
@@ -733,6 +710,35 @@ final class PCodeLiveTranscriptController: ObservableObject {
     }
 
     // MARK: - Initial History Preload & Host Reconnection
+
+    /// A boot replay can arrive after the welcome. Keep the richer disk snapshot
+    /// when it already covers the replay, just as we do for the welcome itself.
+    func receiveHostEvent(_ event: PCodeHostEvent) {
+        guard let reducer else { return }
+        if case .history(let events) = event {
+            if let shownHistory, PCodeHostEvent.history(shownHistory, covers: events) { return }
+            shownHistory = events
+        } else if Self.drawsRows(event) {
+            shownHistory = nil
+        }
+        if case .thinkingMode(let mode) = event {
+            PCodeThinkingVisibility.remember(
+                PCodeThinkingVisibility.isShown(mode: mode),
+                forHostID: connectedHostID ?? attachedHostID)
+        }
+        applySessionEvent(event)
+        consumeEcho(event)
+        reducer.apply(event, reveal: true)
+        switch event {
+        case .history(let events): restoreLocalPrompts(after: events)
+        case .conversationReset: restoreLocalPrompts(after: [])
+        default: break
+        }
+        if isHydratingInspectorFromJournal {
+            bufferedInspectorLiveEvents.append(event)
+        }
+        onHostEvent?(event)
+    }
 
     /// Whether a host's welcome must redraw the transcript. Not when it carries the
     /// history already on screen (the disk preload, or the same host after a
@@ -1435,9 +1441,10 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         context.coordinator.nativePane = nativePane
         let sid = sessionID
         let hid = hostID
-        DispatchQueue.main.async { [weak controller, weak doc = scrollView.transcriptDocumentView] in
+        DispatchQueue.main.async { [weak controller, weak doc = scrollView.transcriptDocumentView, weak pane = paneResolver()()] in
             guard let controller, let doc else { return }
             controller.attach(sessionID: sid, hostID: hid, documentView: doc)
+            pane?.retryPendingPosition()
         }
         return scrollView
     }
@@ -1550,20 +1557,25 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                let displayPath: String
+                let scope: PCodeDiffScope
+                if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {
+                    displayPath = single.path
+                    scope = .singleEdit(callID: callID)
+                } else {
+                    displayPath = PCodePathNormalizer.normalize(
+                        rawPath: path,
+                        sessionDirectory: pane.changesStore.sessionDirectory
+                    ).displayPath
+                    scope = .session
+                }
+                pane.filesStore.willNavigate?(.diff(displayPath, scope: scope))
                 if let workspace = PCodeWorkspaceController.existing?.workspace,
                    workspace.selectedPane === pane
                 {
                     workspace.dismissDockedConductorIfNeeded()
                 }
-                if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {
-                    pane.inspectorState.openChanges(filePath: single.path, scope: .singleEdit(callID: callID))
-                } else {
-                    let normalized = PCodePathNormalizer.normalize(
-                        rawPath: path,
-                        sessionDirectory: pane.changesStore.sessionDirectory
-                    ).displayPath
-                    pane.inspectorState.openChanges(filePath: normalized, scope: .session)
-                }
+                pane.inspectorState.openChanges(filePath: displayPath, scope: scope)
             }
         }
         scrollView.transcriptDocumentView.onInspectFile = { path, startLine, endLine in
@@ -1716,6 +1728,17 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         }
         if let pane = paneFor() {
             weak var docView = scrollView.transcriptDocumentView
+            pane.navigationPosition = { docView?.navigationPosition() }
+            pane.onRestoreNavigationPosition = { position in
+                guard let docView else { return false }
+                switch position {
+                case .bottom:
+                    docView.scrollToBottomAndPin()
+                    return true
+                case .turn(let id, let offset):
+                    return docView.scrollToTurn(id, offset: offset)
+                }
+            }
             pane.onScrollToTurn = { turnID in
                 docView?.scrollToTurn(turnID) ?? false
             }

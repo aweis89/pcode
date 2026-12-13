@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import QuartzCore
+import QuickLookUI
 import SwiftUI
 
 /// Visual palette for `PCodeTranscriptView`, derived from the terminal/app theme.
@@ -1190,6 +1191,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var windowActivity: PCodeWindowActivityState = .active
     private var isDraggingSelection = false
     private var dragMoved = false
+    private(set) var previewedLink = false
     private var trackingArea: NSTrackingArea?
 
     /// Where Copy puts text; tests swap in a private pasteboard.
@@ -1768,6 +1770,34 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         syncLiveRunningTimer()
         lastNotifiedVisibleTurnID = nil
         updateVisibleTurnIfNeeded()
+    }
+
+    /// Keep the visible rows (including their scroll position and nonempty state) until
+    /// the replacement is ready. Replay can write directly to the displayed items and
+    /// layout engine, so batching projection alone doesn't isolate it from the old rows.
+    func replaceHostHistory(showThinking thinking: Bool?, replay: (PCodeTranscriptDocumentView) -> Void) {
+        guard !items.isEmpty else {
+            if let thinking { setShowThinking(thinking, animate: false) }
+            reloadHistory { replay(self) }
+            return
+        }
+        let staging = PCodeTranscriptDocumentView(typography: typography, theme: theme, highlighter: highlighter)
+        staging.isReloadingHistory = true
+        staging.streamingTurnCounter = streamingTurnCounter
+        staging.streamingMessageCounter = streamingMessageCounter
+        staging.showThinking = thinking ?? showThinking
+        staging.groupTools = groupTools
+        staging.demoteNotes = demoteNotes
+        replay(staging)
+
+        streamingTurnCounter = staging.streamingTurnCounter
+        streamingMessageCounter = staging.streamingMessageCounter
+        isReloadingHistory = true
+        setShowThinking(staging.showThinking, animate: false)
+        isReloadingHistory = false
+        setItems(staging.rawItems, pinToBottom: true)
+        scrollToBottomAndPin()
+        revealNewDivider()
     }
 
     /// Replace the transcript with a whole conversation that `replay` builds through the usual
@@ -4587,10 +4617,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isApplyingDocumentHeight = false
     }
 
+    func navigationPosition() -> PCodeTranscriptPosition? {
+        guard let scrollView = enclosingScrollView else { return nil }
+        if stickyBottom.shouldProgrammaticallyPin { return .bottom }
+        guard let id = currentVisibleTurnID(),
+              let match = taggedTurnIndices.first(where: { $0.turnID == id }),
+              layoutEngine.entries.indices.contains(match.index) else { return nil }
+        let top = scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top
+        return .turn(id, offset: top - layoutEngine.entries[match.index].yOffset)
+    }
+
     /// Scroll the transcript to the prompt row anchored to `turnID`, unpinning sticky-bottom.
     /// Returns `true` if a matching turn row was found and scrolled to.
     @discardableResult
-    func scrollToTurn(_ turnID: String) -> Bool {
+    func scrollToTurn(_ turnID: String, offset: CGFloat = -12) -> Bool {
         guard !turnID.isEmpty,
               let scrollView = enclosingScrollView,
               let match = taggedTurnIndices.first(where: { $0.turnID == turnID }),
@@ -4624,14 +4664,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let initialY = layoutEngine.entries[idx].yOffset
-        scrollToY(initialY - scrollView.contentInsets.top - 12)
+        scrollToY(initialY - scrollView.contentInsets.top + offset)
         mountViews(in: pcodeClipViewportRect)
 
         // Refine after mounting replaces estimated heights with measured heights.
         if layoutEngine.entries.indices.contains(idx) {
             let measuredY = layoutEngine.entries[idx].yOffset
             if abs(measuredY - initialY) > 1 {
-                scrollToY(measuredY - scrollView.contentInsets.top - 12)
+                scrollToY(measuredY - scrollView.contentInsets.top + offset)
                 mountViews(in: pcodeClipViewportRect)
             }
         }
@@ -6728,7 +6768,34 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     // MARK: - Model-Owned Cross-Item Selection & Copy
 
+    override func pressureChange(with event: NSEvent) {
+        if event.stage == 2 && !previewedLink { quickLook(with: event) }
+        else { super.pressureChange(with: event) }
+    }
+
+    private func previewURL(at point: CGPoint) -> URL? {
+        if let link = linkURL(at: point) { return link }
+        guard let index = layoutEngine.itemIndex(atY: point.y), items.indices.contains(index),
+              case .diff(let diff, _) = items[index].payload,
+              let row = mountedViews[items[index].id], row.frame.contains(point),
+              point.y - row.frame.minY < PCodeDiffCardView.headerHeight,
+              let marker = PCodePathLink.markerURL(forPathText: diff.path) else { return nil }
+        return PCodePathLink.resolvedLinkURL(marker, in: self)
+    }
+
+    override func quickLook(with event: NSEvent) {
+        guard !previewedLink else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if let url = previewURL(at: point), PCodeWorkspacePreview.quickLook(url, from: self) {
+            previewedLink = true
+            isDraggingSelection = false
+        } else {
+            super.quickLook(with: event)
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        previewedLink = false
         rowPeek.cancel()
         let wasDwelling = (stickyBottom.mode == .resumingDwell)
         if focusesOnClick { window?.makeFirstResponder(self) }
@@ -6766,7 +6833,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     override func mouseUp(with event: NSEvent) {
         defer { isDraggingSelection = false }
-        if !dragMoved {
+        if !dragMoved && !previewedLink {
             let point = convert(event.locationInWindow, from: nil)
             if let url = linkURL(at: point) {
                 openLink(url)
@@ -7391,6 +7458,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return PCodeTranscriptSelection.Position(itemIndex: idx, utf16Offset: offset)
     }
 
+    func magnifiedBlock(at point: CGPoint) -> NSAttributedString? {
+        guard let index = layoutEngine.itemIndex(atY: point.y), items.indices.contains(index),
+              let row = mountedViews[items[index].id], row.frame.contains(point) else { return nil }
+        switch items[index].payload {
+        case .codeBlock(let language, _, let code, _, _, _):
+            // Rows are chunked; any chunk should show the complete fence.
+            let font = typography.codeNSFont(scale: typography.codeBlockScale)
+            if let tokens = highlighter.cachedTokens(code: code, language: language) {
+                return PCodePrismSyntaxHighlighter.attributedString(
+                    from: tokens, font: font,
+                    palette: .make(background: theme.codeBackground, foreground: theme.foreground),
+                    lineHeight: typography.lineHeight(scale: typography.codeBlockScale))
+            }
+            return NSAttributedString(string: code, attributes: [.font: font, .foregroundColor: theme.foreground])
+        case .diff(let payload, _):
+            return PCodeDiffCardView.attributedPatch(
+                payload.patch, maxLines: .max, typography: typography, theme: theme)
+        default:
+            return nil
+        }
+    }
+
     func linkURL(at docPoint: CGPoint) -> URL? {
         guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
               items.indices.contains(idx),
@@ -7910,6 +7999,98 @@ final class PCodeStreamingThumb: NSView {
     }
 }
 
+/// Accumulate sub-point changes across the gesture, not across separate pinches.
+struct PCodeTranscriptPinch {
+    private var initialSize: Double?
+    private var magnification = 0.0
+
+    mutating func update(size: Double, delta: Double, phase: NSEvent.Phase) -> Double {
+        if phase.contains(.began) || initialSize == nil {
+            initialSize = size
+            magnification = 0
+        }
+        let start = initialSize ?? size
+        if phase.contains(.ended) || phase.contains(.cancelled) { initialSize = nil }
+        if phase.contains(.cancelled) { return start }
+        magnification += delta
+        return PCodeTypography.clampSize(start * (1 + magnification))
+    }
+}
+
+/// A temporary reader above the workspace. Never resize or reparent virtualized rows:
+/// dismissing the reader leaves the original scroll position and disclosure state intact.
+final class PCodeWorkspacePreview: NSView {
+    private weak var previousResponder: NSResponder?
+    private weak var preview: QLPreviewView?
+
+    static func dismissActive(in window: NSWindow?) -> Bool {
+        guard let overlay = window?.contentView?.subviews.last(where: { $0 is PCodeWorkspacePreview })
+            as? PCodeWorkspacePreview else { return false }
+        overlay.dismiss()
+        return true
+    }
+
+    static func show(_ block: NSAttributedString, background: NSColor, from source: NSView) {
+        let scroll = NSTextView.scrollableTextView()
+        guard let text = scroll.documentView as? NSTextView else { return }
+        text.isEditable = false
+        text.backgroundColor = background
+        text.textContainerInset = NSSize(width: 16, height: 12)
+        text.textStorage?.setAttributedString(block)
+        present(scroll, from: source, focus: text)
+    }
+
+    static func localFile(_ url: URL) -> URL? {
+        guard url.isFileURL, (url.host ?? "").isEmpty, url.path.hasPrefix("/"),
+              FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+        return URL(fileURLWithPath: url.path)
+    }
+
+    static func quickLook(_ url: URL, from source: NSView) -> Bool {
+        guard let file = localFile(url), source.window != nil,
+              let view = QLPreviewView(frame: .zero, style: .normal) else { return false }
+        view.previewItem = file as NSURL
+        present(view, from: source, focus: view)
+        return true
+    }
+
+    private static func present(_ content: NSView, from source: NSView, focus: NSView) {
+        guard let window = source.window, let root = window.contentView else { return }
+        let overlay = PCodeWorkspacePreview(frame: root.convert(window.contentLayoutRect, from: nil))
+        overlay.previousResponder = window.firstResponder
+        overlay.preview = content as? QLPreviewView
+        overlay.autoresizingMask = [.width, .height]
+        overlay.wantsLayer = true
+        overlay.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        let close = NSButton(title: "Done", target: overlay, action: #selector(dismiss))
+        close.keyEquivalent = "\u{1b}"
+        for child in [content, close] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            overlay.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            close.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -12),
+            close.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 6),
+            content.topAnchor.constraint(equalTo: close.bottomAnchor, constant: 6),
+            content.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
+        ])
+        root.addSubview(overlay)
+        window.makeFirstResponder(focus)
+    }
+
+    override func smartMagnify(with event: NSEvent) { dismiss() }
+    override func cancelOperation(_ sender: Any?) { dismiss() }
+
+    @objc private func dismiss() {
+        let host = window
+        preview?.close()
+        removeFromSuperview()
+        host?.makeFirstResponder(previousResponder)
+    }
+}
+
 /// Native `NSScrollView` hosting `PCodeTranscriptDocumentView` with live-scroll observation
 /// (without overriding `scrollWheel`, preserving AppKit responsive scrolling), a soft bottom-edge
 /// dissolve during conveyor glides, and a floating "Jump to bottom" pill when scrolled up.
@@ -8313,7 +8494,24 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         windowObservers.removeAll()
     }
 
+    private var zoomTypography: PCodeTypography?
+    private var pinch = PCodeTranscriptPinch()
+
+    override func magnify(with event: NSEvent) {
+        guard let typography = zoomTypography else { return super.magnify(with: event) }
+        let size = pinch.update(size: typography.size, delta: Double(event.magnification), phase: event.phase)
+        if size != typography.size { typography.size = size }
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        let doc = transcriptDocumentView
+        let point = doc.convert(event.locationInWindow, from: nil)
+        guard let block = doc.magnifiedBlock(at: point) else { return super.smartMagnify(with: event) }
+        PCodeWorkspacePreview.show(block, background: doc.theme.codeBackground, from: self)
+    }
+
     func subscribeTypography(_ typography: PCodeTypography) {
+        zoomTypography = typography
         typographyCancellable = typography.snapshotPublisher.sink { [weak self] snapshot in
             guard let self else { return }
             self.transcriptDocumentView.updateAppearance(
