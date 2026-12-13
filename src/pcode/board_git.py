@@ -1,0 +1,255 @@
+"""Read-only completion checks for session-attributed Git work on the board."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+
+class _Blocked(Exception):
+    pass
+
+
+class _Checks:
+    def __init__(self, project: Path):
+        self.project = project
+        self.deadline = time.monotonic() + 15
+
+    def run(self, *args: str, cwd: Path | None = None) -> str:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise _Blocked("Git verification timed out")
+        env = dict(
+            os.environ,
+            GIT_TERMINAL_PROMPT="0",
+            GIT_OPTIONAL_LOCKS="0",
+            GIT_NO_REPLACE_OBJECTS="1",
+            GIT_NO_LAZY_FETCH="1",
+            GH_PROMPT_DISABLED="1",
+        )
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GH_REPO"):
+            env.pop(key, None)
+        try:
+            result = subprocess.run(
+                args,
+                cwd=cwd or self.project,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=min(remaining, 8),
+                check=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _Blocked(f"Could not verify {' '.join(args[:2])}") from exc
+        return result.stdout.decode().rstrip("\n")
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        return self.run("git", *args, cwd=cwd)
+
+    def clean(
+        self, workspace: Path, paths: set[str], unscoped: bool
+    ) -> tuple[set[str], str | None]:
+        try:
+            workspace.stat()
+        except FileNotFoundError:
+            # Removed worktrees can still be verified against the project's history.
+            return paths, None
+        common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+        if self.git(*common, cwd=workspace) != self.git(*common):
+            raise _Blocked("Workspace is not in this repository")
+        top = ("rev-parse", "--show-toplevel")
+        shared = self.git(*top, cwd=workspace) == self.git(*top)
+        scope = sorted(paths) if shared and not unscoped else []
+        if self.git(
+            "--literal-pathspecs",
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+            "--",
+            *scope,
+            cwd=workspace,
+        ):
+            raise _Blocked("Uncommitted changes remain in the workspace")
+        prefix = self.git("rev-parse", "--show-prefix", cwd=workspace)
+        head = None if shared else self.git("rev-parse", "HEAD", cwd=workspace)
+        return {prefix + path for path in paths}, head
+
+    def verify_commits(self, commits: list[str], paths: set[str]) -> list[str]:
+        missing = paths.copy()
+        verified = []
+        for sha in dict.fromkeys(commits):
+            if not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
+                raise _Blocked("Invalid session commit ID")
+            oid = self.git("rev-parse", "--verify", f"{sha}^{{commit}}")
+            if not oid.startswith(sha.lower()):
+                raise _Blocked("Invalid session commit ID")
+            verified.append(oid)
+            if missing:
+                changed = self.git(
+                    "diff-tree",
+                    "--root",
+                    "--diff-merges=first-parent",
+                    "--no-commit-id",
+                    "--name-only",
+                    "--no-renames",
+                    "-r",
+                    "-z",
+                    oid,
+                )
+                missing.difference_update(changed.split("\0"))
+        if missing:
+            raise _Blocked(f"Session commits do not cover {min(missing)}")
+        return verified
+
+    def baseline(self, name: str) -> str:
+        if name in ("", "auto"):
+            default = self.git("for-each-ref", "--format=%(symref)", "refs/remotes/origin/HEAD")
+            if default:
+                name = default.removeprefix("refs/remotes/origin/")
+            else:
+                branches = self.git(
+                    "for-each-ref", "--format=%(refname)", "refs/heads"
+                ).splitlines()
+                name = next((b for b in ("main", "master") if f"refs/heads/{b}" in branches), "")
+        if not name:
+            raise _Blocked("Set a baseline branch for this project")
+        self.git("check-ref-format", f"refs/heads/{name}")
+        return name
+
+    def contains(self, tip: str, commits: list[str]) -> bool:
+        return not self.git("rev-list", "--max-count=1", *commits, "--not", tip)
+
+    def pushed(self, commits: list[str], branch: str | None) -> None:
+        # A stale tracking ref alone isn't proof. Compare it with the live origin.
+        live = self.git("ls-remote", "--heads", "origin").splitlines()
+        local = self.git(
+            "for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin", "refs/heads"
+        ).splitlines()
+        known = {line.split()[0] for line in local} | set(commits)
+        for line in live:
+            oid, ref = line.split("\t")
+            if branch and ref != f"refs/heads/{branch}":
+                continue
+            if oid in known and self.contains(oid, commits):
+                return
+        raise _Blocked("Session commits not verified on origin; push or fetch and retry")
+
+    def gh(self, *args: str) -> list[dict[str, object]]:
+        data = json.loads(self.run("gh", *args))
+        if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+            raise _Blocked("Invalid GitHub response")
+        return data
+
+    def check(
+        self,
+        workspace: Path,
+        commits: list[str],
+        paths: set[str],
+        policy: dict[str, object],
+        unscoped: bool,
+    ) -> str:
+        mode = policy.get("requirement", "merged")
+        if mode == "manual":
+            raise _Blocked("Manual completion required")
+        if mode not in ("committed", "pushed", "pr", "merged"):
+            raise _Blocked("Unknown completion requirement")
+        if any(not isinstance(policy.get(k, False), bool) for k in ("requirePush", "requireCI")):
+            raise _Blocked("Invalid completion policy")
+        if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
+            raise _Blocked("Invalid session path")
+        relative, head = self.clean(workspace, {str(Path(p)) for p in paths}, unscoped)
+        verified = self.verify_commits(commits, relative)
+        # A later commit may lack a recorded receipt. In a dedicated worktree,
+        # don't call the session merged or pushed while its tip is still outstanding.
+        if head and head != verified[-1]:
+            verified.append(head)
+        tip = verified[-1]
+        branch = None
+        if mode in ("merged", "pr"):
+            name = policy.get("baseline", "auto")
+            if not isinstance(name, str):
+                raise _Blocked("Invalid baseline branch")
+            branch = self.baseline(name)
+        if mode == "merged":
+            tip = self.git("rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
+            if not self.contains(tip, verified):
+                raise _Blocked(f"Session commits not merged into {branch}")
+        elif not self.contains(tip, verified):
+            raise _Blocked("Session commits not all included in the latest commit")
+        if mode == "committed" and self.git("rev-list", "--max-count=1", tip, "--not", "--all"):
+            raise _Blocked("Session commit is no longer reachable from a Git ref")
+        if mode == "pushed" or policy.get("requirePush"):
+            self.pushed(verified, branch if mode == "merged" else None)
+        if mode == "pr":
+            assert branch is not None
+            prs = self.gh(
+                "pr",
+                "list",
+                "--base",
+                branch,
+                "--state",
+                "all",
+                "--limit",
+                "100",
+                "--json",
+                "headRefOid,baseRefName,state",
+            )
+            if not any(
+                pr.get("headRefOid") == tip
+                and pr.get("baseRefName") == branch
+                and pr.get("state") in ("OPEN", "MERGED")
+                for pr in prs
+            ):
+                raise _Blocked(f"No verified pull request into {branch} for {tip[:10]}")
+        if policy.get("requireCI"):
+            runs = self.gh(
+                "run",
+                "list",
+                "--commit",
+                tip,
+                "--limit",
+                "100",
+                "--json",
+                "headSha,status,conclusion",
+            )
+            if (
+                not runs
+                or len(runs) >= 100
+                or not all(
+                    run.get("headSha") == tip
+                    and run.get("status") == "completed"
+                    and run.get("conclusion") == "success"
+                    for run in runs
+                )
+            ):
+                raise _Blocked(f"CI not verified on {tip[:10]}")
+        return {
+            "merged": f"Merged into {branch}",
+            "pr": f"PR opened into {branch}",
+            "committed": f"Committed {tip[:8]}",
+            "pushed": "Pushed to origin",
+        }[str(mode)]
+
+
+def completion_reason(
+    project: Path,
+    workspace: Path,
+    commits: list[str],
+    paths: list[str],
+    policy: dict[str, object],
+    *,
+    unscoped: bool = False,
+) -> str | None:
+    """Return a positive completion reason only when all checks succeeded."""
+    if not commits:
+        return None
+    try:
+        return _Checks(project).check(workspace, commits, set(paths), policy, unscoped)
+    except _Blocked, OSError, ValueError, TypeError:
+        return None
