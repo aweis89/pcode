@@ -16,10 +16,14 @@ struct PCodeNavigationTransition: ViewModifier {
             .opacity(1 - abs(amount))
             .overlay(alignment: amount >= 0 ? .leading : .trailing) {
                 if amount != 0 {
-                    Image(systemName: amount > 0 ? "chevron.left" : "chevron.right")
-                        .font(.title2.weight(.medium))
+                    let title = amount > 0 ? workspace.navigationBackTitle : workspace.navigationForwardTitle
+                    Label(title ?? (amount > 0 ? "Back" : "Forward"),
+                          systemImage: amount > 0 ? "chevron.left" : "chevron.right")
+                        .lineLimit(1)
+                        .font(.headline)
                         .padding(12)
-                        .background(.regularMaterial, in: Circle())
+                        .background(.regularMaterial, in: Capsule())
+                        .offset(x: reduceMotion ? 0 : (amount > 0 ? -1 : 1) * 80 * (1 - abs(amount)))
                         .padding(8)
                         .opacity(min(1, abs(amount) * 2))
                         .accessibilityHidden(true)
@@ -80,7 +84,7 @@ struct PCodeNavigationSwipe {
         return dx > 0 ? .back : .forward
     }
 
-    @MainActor static func reserved(_ hit: NSView?, forScroll: Bool) -> Bool {
+    @MainActor static func reserved(_ hit: NSView?, forScroll: Bool, boardDirection: PCodeNavigationDirection? = nil) -> Bool {
         var view = hit
         while let current = view {
             if current is WKWebView || current is Ghostty.SurfaceView || current.nextResponder is TextViewController {
@@ -90,7 +94,13 @@ struct PCodeNavigationSwipe {
                 if current is PCodeCodeBlockView || current is PCodeDiffScrollView || current is PCodeHorizontalBlockScrollView
                     || current.accessibilityIdentifier() == "pcode.rowSwipe" { return true }
                 if let scroll = current as? NSScrollView, let document = scroll.documentView,
-                   document.frame.width > scroll.contentSize.width + 1 { return true }
+                   document.frame.width > scroll.contentSize.width + 1 {
+                    // Only yield a fresh outward swipe at the board's edge.
+                    guard let boardDirection else { return true }
+                    let visible = scroll.documentVisibleRect
+                    if boardDirection == .back ? visible.minX > document.bounds.minX + 1
+                                               : visible.maxX < document.bounds.maxX - 1 { return true }
+                }
             }
             view = current.superview
         }
@@ -165,7 +175,8 @@ private struct PCodeNavigationInput: NSViewRepresentable {
                 let point = event.locationInWindow
                 guard let root = window.contentView else { return false }
                 let hit = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
-                guard !PCodeNavigationSwipe.reserved(hit, forScroll: event.type == .scrollWheel) else { return false }
+                guard !PCodeNavigationSwipe.reserved(hit, forScroll: event.type == .scrollWheel,
+                                                    boardDirection: workspace.showingBoard ? direction : nil) else { return false }
                 if event.type == .scrollWheel {
                     // Row markers are non-hitting siblings, not ancestors of the hit view.
                     guard bounds.contains(convert(point, from: nil)), !workspace.isGlobalBrowserFullWidth,

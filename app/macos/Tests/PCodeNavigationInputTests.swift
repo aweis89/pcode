@@ -45,7 +45,11 @@ struct PCodeNavigationInputTests {
         let card = NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 800))
         column.documentView = card
         #expect(PCodeNavigationSwipe.reserved(card, forScroll: true))
-        outer.contentView.scroll(to: CGPoint(x: 600, y: 0))
+        #expect(!PCodeNavigationSwipe.reserved(card, forScroll: true, boardDirection: .back))
+        #expect(PCodeNavigationSwipe.reserved(card, forScroll: true, boardDirection: .forward))
+        outer.contentView.scroll(to: CGPoint(x: 800 - outer.contentSize.width, y: 0))
+        #expect(PCodeNavigationSwipe.reserved(card, forScroll: true, boardDirection: .back))
+        #expect(!PCodeNavigationSwipe.reserved(card, forScroll: true, boardDirection: .forward))
         #expect(PCodeNavigationSwipe.reserved(card, forScroll: true))
         #expect(!PCodeNavigationSwipe.reserved(card, forScroll: false))
         document.setFrameSize(outer.contentSize)
