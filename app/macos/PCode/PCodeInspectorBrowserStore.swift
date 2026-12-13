@@ -641,6 +641,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tab.onDocumentCommitted = { [weak self] url in
             self?.handleDocumentCommitted(tabID: tabID, url: url)
         }
+        tab.validateAgentAccess = { [weak self, weak tab] in
+            guard let self, let tab else { return false }
+            return self.isAgentAllowed(tab)
+        }
     }
 
     func describe(_ tab: PCodeBrowserTab) -> [String: Any] {
@@ -2206,6 +2210,7 @@ extension PCodeInspectorBrowserStore {
         agentValues = window.top.__pcodeAgentValues;
       } catch (_) { /* Cross-origin frames keep their own map. */ }
       var savedMasks = [];
+      var maskedTargetSet = new WeakSet();
       var sensitiveRe = /(passw|passcode|otp|totp|2fa|mfa|pin|cvv|cvc|card.?num|secret|token|verification.?code|security.?code|auth.?code)/i;
 
       function isSensitive(el) {
@@ -3328,8 +3333,21 @@ extension PCodeInspectorBrowserStore {
         setSensitiveMask: function(mask) {
           if (mask) {
             var targets = collectMaskTargets(document);
+            maskedTargetSet = new WeakSet();
+            var rects = [];
+            var unresolved = 0;
             for (var i = 0; i < targets.length; i++) {
               var el = targets[i];
+              maskedTargetSet.add(el);
+              var box = viewportBox(el);
+              if (!box || !Number.isFinite(box.left) || !Number.isFinite(box.top) ||
+                  !Number.isFinite(box.width) || !Number.isFinite(box.height)) {
+                unresolved++;
+              } else if (box.width > 0 && box.height > 0 &&
+                         box.left + box.width > 0 && box.top + box.height > 0 &&
+                         box.left < window.innerWidth && box.top < window.innerHeight) {
+                rects.push({ x: box.left, y: box.top, width: box.width, height: box.height });
+              }
               var alreadyMasked = false;
               for (var k = 0; k < savedMasks.length; k++) {
                 if (savedMasks[k].el === el) { alreadyMasked = true; break; }
@@ -3348,7 +3366,23 @@ extension PCodeInspectorBrowserStore {
               el.style.setProperty('text-shadow', 'none', 'important');
             }
             if (isTopFrame) rememberLayout();
+            return {
+              ok: true,
+              viewport_width: window.innerWidth,
+              viewport_height: window.innerHeight,
+              rects: rects,
+              unresolved_target_count: unresolved
+            };
           } else {
+            var newUnmasked = 0;
+            try {
+              var currentTargets = collectMaskTargets(document);
+              for (var c = 0; c < currentTargets.length; c++) {
+                if (!maskedTargetSet.has(currentTargets[c])) newUnmasked++;
+              }
+            } catch (_) {
+              newUnmasked = 1;
+            }
             for (var j = 0; j < savedMasks.length; j++) {
               var item = savedMasks[j];
               item.el.style.setProperty('filter', item.filter[0], item.filter[1]);
@@ -3357,9 +3391,10 @@ extension PCodeInspectorBrowserStore {
               item.el.style.setProperty('text-shadow', item.shadow[0], item.shadow[1]);
             }
             savedMasks = [];
+            maskedTargetSet = new WeakSet();
             if (capture) capture.observer.takeRecords(); // Ignore our own mask restoration.
+            return { ok: true, new_unmasked_targets: newUnmasked };
           }
-          return { ok: true };
         },
         isSensitive: function(el) {
           return el.ownerDocument !== bridgeDocument || isSensitive(el);

@@ -420,4 +420,116 @@ struct PCodeBrowserIsolationTests {
         #expect(!snap.contains("dummy-silent-plain-999"), "silent write leaked in private-values mode: \(snap)")
         #expect(snap.contains("value=[REDACTED]"))
     }
+
+    // MARK: - 3. Screenshot Hardening
+
+    @Test func screenshotRefusedDuringActiveBlock() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<input id='pw' type='password' value='dummy-pw'>")
+
+        let popover = tab.beginAgentBlock(.extensionPopover)
+        let res = await store.performRPCAction("screenshot", params: [:])
+        #expect(res["ok"] as? Bool == false)
+        #expect(res["blocked"] as? Bool == true)
+        #expect(res["png_base64"] == nil)
+        tab.endAgentBlock(popover)
+
+        store.takeControl(tabID: tab.id)
+        let direct = await tab.performAgentAction("screenshot", params: [:])
+        #expect(direct["ok"] as? Bool == false)
+        #expect(direct["png_base64"] == nil)
+        store.resumeAgent(tabID: tab.id)
+    }
+
+    @Test func screenshotPaintsOpaqueSwiftRectsOverSensitiveFields() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <style>html,body{margin:0;padding:0;background:#ffffff;}</style>
+        <input id="pw" type="password" value="dummy-secret-pw"
+               style="position:fixed;left:40px;top:40px;width:200px;height:50px;background:#ff0000;border:0;margin:0;padding:0;">
+        <div id="pub"
+             style="position:fixed;left:40px;top:150px;width:200px;height:50px;background:#00ff00;"></div>
+        """)
+
+        let res = await store.performRPCAction("screenshot", params: [:])
+        #expect(res["ok"] as? Bool == true, "\(res)")
+        let b64 = try #require(res["png_base64"] as? String)
+        let pngData = try #require(Data(base64Encoded: b64))
+        let rep = try #require(NSBitmapImageRep(data: pngData))
+        let scaleX = Double(rep.pixelsWide) / 800.0
+        let scaleY = Double(rep.pixelsHigh) / 600.0
+
+        // Center of sensitive #pw (CSS 140, 65): must be solid opaque black painted in Swift,
+        // completely covering the red background (DOM blur alone would still show red).
+        let pwColor = try #require(
+            rep.colorAt(x: Int(140 * scaleX), y: Int(65 * scaleY))?.usingColorSpace(.sRGB)
+        )
+        #expect(pwColor.redComponent < 0.01 && pwColor.greenComponent < 0.01 && pwColor.blueComponent < 0.01 && pwColor.alphaComponent > 0.99,
+                "expected opaque black over sensitive input, got \(pwColor)")
+
+        // Center of public #pub (CSS 140, 175): remains bright green.
+        let pubColor = try #require(
+            rep.colorAt(x: Int(140 * scaleX), y: Int(175 * scaleY))?.usingColorSpace(.sRGB)
+        )
+        #expect(pubColor.greenComponent > 0.8 && pubColor.redComponent < 0.2,
+                "expected public region unmasked green, got \(pubColor)")
+    }
+
+    @Test func screenshotDiscardedWhenStateOrMasksChangeMidCapture() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(
+            tab,
+            "<input id='pw' type='password' value='dummy-pw' style='width:200px;height:40px;'>"
+        )
+
+        // Case A: an access-gate block becomes active mid-capture -> image is discarded & DOM unmasked.
+        var midToken: PCodeBrowserTab.AgentBlockToken?
+        tab.screenshotCapturer = { [weak tab] view, config in
+            let img = try await view.takeSnapshot(configuration: config)
+            midToken = tab?.beginAgentBlock(.extensionPopover)
+            return img
+        }
+        let blockedMid = await store.performRPCAction("screenshot", params: [:])
+        #expect(blockedMid["ok"] as? Bool == false)
+        #expect(blockedMid["discarded"] as? Bool == true)
+        #expect(blockedMid["png_base64"] == nil)
+        if let midToken { tab.endAgentBlock(midToken) }
+        // Confirm DOM blur mask was restored even when discarded.
+        let filterAfter = try await pageJS(tab, "return document.querySelector('#pw').style.filter;") as? String
+        #expect(filterAfter == "")
+
+        // Case B: a new sensitive input appears mid-capture (wasn't masked beforehand) -> discarded.
+        tab.screenshotCapturer = { [weak tab] view, config in
+            let img = try await view.takeSnapshot(configuration: config)
+            if let tab {
+                _ = try? await tab.webView.callAsyncJavaScript(
+                    "const el = document.createElement('input'); el.type='password'; el.value='late-secret'; document.body.appendChild(el);",
+                    contentWorld: .page
+                )
+            }
+            return img
+        }
+        let lateField = await store.performRPCAction("screenshot", params: [:])
+        #expect(lateField["ok"] as? Bool == false)
+        #expect(lateField["discarded"] as? Bool == true)
+        #expect(lateField["png_base64"] == nil)
+
+        // Case C: access revoked mid-capture -> discarded.
+        tab.screenshotCapturer = { [weak tab] view, config in
+            let img = try await view.takeSnapshot(configuration: config)
+            tab?.revokeAgentAccess()
+            return img
+        }
+        let revokedMid = await store.performRPCAction("screenshot", params: [:])
+        #expect(revokedMid["ok"] as? Bool == false)
+        #expect(revokedMid["png_base64"] == nil)
+
+        tab.screenshotCapturer = nil
+    }
 }

@@ -259,6 +259,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Set by the store: whether an agent action's scope is open on this tab. The scope
     /// outlasts the action itself until the page it set off settles.
     var isInAgentScope: () -> Bool = { false }
+    /// Set by the store: verifies store-level agent access is still valid (used to revalidate
+    /// screenshots after capture).
+    var validateAgentAccess: (@MainActor () -> Bool)?
+    /// Optional test hook overriding `WKWebView.takeSnapshot(configuration:)`.
+    var screenshotCapturer: (@MainActor (WKWebView, WKSnapshotConfiguration) async throws -> NSImage)?
     /// Trusted-sites prompts still waiting for the user on this tab.
     private(set) var pendingNavigationChecks = 0
 
@@ -642,6 +647,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         downloads.cancelAll()
         onDocumentCommitted = nil
         openInNewTab = nil
+        validateAgentAccess = nil
+        screenshotCapturer = nil
         pendingUserLoad = nil
         recordedURL = nil
         onAskAgent = nil
@@ -1442,15 +1449,141 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return result
     }
 
+    private struct ScreenshotValidationSnapshot {
+        let accessVersion: UUID
+        let documentSerial: Int
+        let committedURL: URL?
+        let webViewURL: URL?
+        let boundsSize: CGSize
+        let pageZoom: CGFloat
+        let magnification: CGFloat
+    }
+
+    private func captureValidationSnapshot(for view: WKWebView) -> ScreenshotValidationSnapshot {
+        ScreenshotValidationSnapshot(
+            accessVersion: agentAccessVersion,
+            documentSerial: documentSerial,
+            committedURL: committedURL,
+            webViewURL: view.url,
+            boundsSize: view.bounds.size,
+            pageZoom: view.pageZoom,
+            magnification: view.magnification
+        )
+    }
+
+    private func isScreenshotStillValid(_ start: ScreenshotValidationSnapshot, for view: WKWebView) -> Bool {
+        guard !isClosed, !agentActionRevoked, !isAgentBlocked,
+              validateAgentAccess?() ?? true,
+              _webView === view,
+              agentAccessVersion == start.accessVersion,
+              documentSerial == start.documentSerial,
+              committedURL == start.committedURL,
+              view.url == start.webViewURL,
+              view.bounds.size == start.boundsSize,
+              view.pageZoom == start.pageZoom,
+              view.magnification == start.magnification
+        else { return false }
+        return true
+    }
+
+    /// Parses viewport CSS rects returned by `setSensitiveMask(true)`. Returns nil if malformed
+    /// so callers fail closed.
+    nonisolated static func parseMaskRects(_ raw: Any?) -> [CGRect]? {
+        guard let list = raw as? [[String: Any]] else { return nil }
+        var rects: [CGRect] = []
+        rects.reserveCapacity(list.count)
+        for item in list {
+            guard let x = (item["x"] as? NSNumber)?.doubleValue,
+                  let y = (item["y"] as? NSNumber)?.doubleValue,
+                  let w = (item["width"] as? NSNumber)?.doubleValue,
+                  let h = (item["height"] as? NSNumber)?.doubleValue,
+                  x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0
+            else { return nil }
+            rects.append(CGRect(x: x, y: y, width: w, height: h))
+        }
+        return rects
+    }
+
+    /// Paints opaque black rects over every mask-target CSS rect in Swift on the captured image
+    /// and encodes it as PNG. Fails closed (returns nil) if image/context creation or mapping fails.
+    nonisolated static func encodeRedactedScreenshotPNG(
+        _ image: NSImage,
+        cssRects: [CGRect],
+        viewportSize: CGSize
+    ) -> Data? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        let pixelW = cgImage.width
+        let pixelH = cgImage.height
+        guard pixelW > 0, pixelH > 0 else { return nil }
+        if cssRects.isEmpty {
+            return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
+        }
+        guard viewportSize.width > 0, viewportSize.height > 0,
+              viewportSize.width.isFinite, viewportSize.height.isFinite
+        else { return nil }
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelW,
+            height: pixelH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        let imageRect = CGRect(x: 0, y: 0, width: CGFloat(pixelW), height: CGFloat(pixelH))
+        ctx.draw(cgImage, in: imageRect)
+
+        let scaleX = CGFloat(pixelW) / viewportSize.width
+        let scaleY = CGFloat(pixelH) / viewportSize.height
+        // Small padding covers subpixel antialiasing / focus rings around masked controls.
+        let padX = max(2, ceil(scaleX))
+        let padY = max(2, ceil(scaleY))
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        for rect in cssRects {
+            let pxX = rect.origin.x * scaleX
+            let pxW = rect.size.width * scaleX
+            let pxTop = rect.origin.y * scaleY
+            let pxH = rect.size.height * scaleY
+            // Flip from top-left CSS viewport origin to CoreGraphics bottom-left origin.
+            let cgY = CGFloat(pixelH) - (pxTop + pxH)
+            let padded = CGRect(x: pxX - padX, y: cgY - padY, width: pxW + padX * 2, height: pxH + padY * 2)
+                .intersection(imageRect)
+            if !padded.isNull && padded.width > 0 && padded.height > 0 {
+                ctx.fill(padded)
+            }
+        }
+
+        guard let redacted = ctx.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: redacted).representation(using: .png, properties: [:])
+    }
+
     private func takeScreenshot(annotate: Bool) async -> [String: Any] {
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: "screenshot") }
+        guard validateAgentAccess?() ?? true else {
+            return ["ok": false, "error": "Tab unavailable for agent control."]
+        }
+
         let view = webView
         // If the Browser tab was just opened by this RPC call, give SwiftUI a brief moment to lay out.
         for _ in 0..<6 where view.bounds.width <= 0 || view.bounds.height <= 0 {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: "screenshot") }
+        guard validateAgentAccess?() ?? true else {
+            return ["ok": false, "error": "Tab unavailable for agent control."]
+        }
         guard view.bounds.width > 0, view.bounds.height > 0 else {
             return ["ok": false, "error": "Browser view is not laid out yet."]
         }
+
+        let startState = captureValidationSnapshot(for: view)
 
         // Install labels before recording layout: adding them after masking invalidates the hit map.
         if annotate {
@@ -1462,7 +1595,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(true) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: [:]
         )
-        guard (maskResult["ok"] as? Bool) == true else {
+        guard (maskResult["ok"] as? Bool) == true,
+              let maskRects = Self.parseMaskRects(maskResult["rects"]),
+              ((maskResult["unresolved_target_count"] as? NSNumber)?.intValue ?? 1) == 0
+        else {
+            if (maskResult["ok"] as? Bool) == true {
+                _ = await evalBridge(
+                    "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
+                    arguments: [:]
+                )
+            }
             if annotate {
                 _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:false})", arguments: [:])
             }
@@ -1471,42 +1613,85 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 "error": (maskResult["error"] as? String) ?? "Could not mask sensitive fields before screenshot.",
             ]
         }
+
+        let viewportW = (maskResult["viewport_width"] as? NSNumber)?.doubleValue ?? 0
+        let viewportH = (maskResult["viewport_height"] as? NSNumber)?.doubleValue ?? 0
+        let viewportSize = CGSize(width: viewportW, height: viewportH)
+        // Fail closed if mask rects exist but cannot be mapped reliably onto the snapshot.
+        if !maskRects.isEmpty && (startState.magnification != 1 || viewportSize.width <= 0 || viewportSize.height <= 0) {
+            _ = await evalBridge(
+                "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
+                arguments: [:]
+            )
+            if annotate {
+                _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:false})", arguments: [:])
+            }
+            return ["ok": false, "error": "Could not map sensitive field masks onto screenshot."]
+        }
+
         screenshotMaskDepth += 1
 
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = true
 
-        let output: [String: Any]
-        do {
-            let image = try await view.takeSnapshot(configuration: config)
-            if let tiff = image.tiffRepresentation,
-               let bitmap = NSBitmapImageRep(data: tiff),
-               let png = bitmap.representation(using: .png, properties: [:])
-            {
-                output = [
-                    "ok": true,
-                    "url": currentURLString,
-                    "title": pageTitle,
-                    "png_base64": png.base64EncodedString(),
-                ]
-            } else {
-                output = ["ok": false, "error": "Could not encode screenshot PNG."]
+        var capturedImage: NSImage?
+        var captureError: String?
+        if isScreenshotStillValid(startState, for: view) {
+            do {
+                if let capturer = screenshotCapturer {
+                    capturedImage = try await capturer(view, config)
+                } else {
+                    capturedImage = try await view.takeSnapshot(configuration: config)
+                }
+            } catch {
+                captureError = "Screenshot failed: \(error.localizedDescription)"
             }
-        } catch {
-            output = ["ok": false, "error": "Screenshot failed: \(error.localizedDescription)"]
         }
 
         if annotate {
             _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:false})", arguments: [:])
         }
+        var unmaskResult: [String: Any] = ["ok": true, "new_unmasked_targets": 0]
         screenshotMaskDepth = max(0, screenshotMaskDepth - 1)
         if screenshotMaskDepth == 0 {
-            _ = await evalBridge(
+            unmaskResult = await evalBridge(
                 "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
                 arguments: [:]
             )
         }
-        return output
+
+        if let captureError {
+            return ["ok": false, "error": captureError]
+        }
+
+        let newUnmasked = (unmaskResult["new_unmasked_targets"] as? NSNumber)?.intValue ?? 1
+        // Post-capture revalidation: discard the captured image if the tab, document, access
+        // gate, viewport geometry, or sensitive mask set changed while capture was in flight.
+        guard isScreenshotStillValid(startState, for: view),
+              newUnmasked == 0,
+              let image = capturedImage
+        else {
+            return [
+                "ok": false,
+                "discarded": true,
+                "error": "Screenshot discarded because tab state or access changed during capture.",
+            ]
+        }
+
+        guard let png = Self.encodeRedactedScreenshotPNG(
+            image,
+            cssRects: maskRects,
+            viewportSize: viewportSize
+        ) else {
+            return ["ok": false, "error": "Could not encode redacted screenshot PNG."]
+        }
+
+        return [
+            "ok": true,
+            "url": currentURLString,
+            "title": pageTitle,
+            "png_base64": png.base64EncodedString(),
+        ]
     }
 
     // MARK: - Login Forms
