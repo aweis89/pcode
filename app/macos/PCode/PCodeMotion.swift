@@ -184,7 +184,7 @@ enum PCodeMotion {
         reduceMotion ? nil : .snappy(duration: scaled(promptQueueDuration), extraBounce: 0.04)
     }
 
-    /// Hover/pinned Peek card appearing beside the sidebar and fading away on normal dismiss.
+    /// Hover/pinned Peek card appearing over the detail area and fading away on normal dismiss.
     static func peek(isOpen: Bool, reduceMotion: Bool = false) -> Animation {
         if reduceMotion {
             return .easeOut(duration: scaled(isOpen ? 0.10 : 0.08))
@@ -232,7 +232,7 @@ enum PCodeMotion {
         PCodeToastTransition(reduceMotion: reduceMotion)
     }
 
-    /// Peek card slide-in from the sidebar edge and quiet tuck-back fade-away on dismiss.
+    /// Peek card fade with a subtle scale unless Reduce Motion is on.
     static func peekTransition(reduceMotion: Bool) -> PCodePeekCardTransition {
         PCodePeekCardTransition(reduceMotion: reduceMotion)
     }
@@ -329,37 +329,15 @@ struct PCodeToastTransition: Transition {
     }
 }
 
-/// Floating Peek card transition beside the sidebar.
-///
-/// - Entering: glides out from the sidebar edge (`-14pt -> 0`) with a subtle leading-anchored scale.
-/// - Normal dismiss: tucks softly back toward the sidebar (`-8pt`) and fades away.
+/// Fade and scale in place so the centered preview doesn't drift sideways.
 struct PCodePeekCardTransition: Transition {
     let reduceMotion: Bool
 
     func body(content: Content, phase: TransitionPhase) -> some View {
         let hidden = !phase.isIdentity
-        let xOffset: CGFloat
-        let scale: CGFloat
-        if reduceMotion || !hidden {
-            xOffset = 0
-            scale = 1
-        } else {
-            switch phase {
-            case .willAppear:
-                xOffset = -14
-                scale = 0.975
-            case .didDisappear:
-                xOffset = -8
-                scale = 0.985
-            case .identity:
-                xOffset = 0
-                scale = 1
-            }
-        }
         return content
             .opacity(hidden ? 0 : 1)
-            .scaleEffect(scale, anchor: .leading)
-            .offset(x: xOffset)
+            .scaleEffect(hidden && !reduceMotion ? 0.985 : 1)
     }
 }
 
@@ -427,9 +405,9 @@ struct PCodePeekRevealOverlay: NSViewRepresentable {
         }
         let mainWidth = max(0, containerWidth)
         let effectiveDetailWidth = detailWidth > 1 ? detailWidth : mainWidth
-        let cardWidth = min(PCodePeekOverlay.cardMaxWidth, max(0, effectiveDetailWidth - 24))
-        let leading = min(8, mainWidth)
-        let trailing = max(0, mainWidth - leading - cardWidth)
+        let gutter = max(PCodePeekOverlay.cardSideInset, (effectiveDetailWidth - PCodePeekOverlay.cardMaxWidth) / 2)
+        let leading = min(gutter, mainWidth)
+        let trailing = max(0, mainWidth - max(leading, effectiveDetailWidth - gutter))
         let vertical = PCodePeekOverlay.cardVerticalInset
         return EdgeInsets(top: vertical, leading: leading, bottom: vertical, trailing: trailing)
     }

@@ -43,6 +43,21 @@ def test_create_refuses_tracked_changes(repo, staged):
         TaskWorktrees(repo).create()
 
 
+def test_queued_base_pins_clean_commit_and_rejects_branch_switch(repo):
+    manager = TaskWorktrees(repo)
+    snapshot = manager.queued_base()
+    commit(repo, "later")
+    (repo / "README").write_text("pending")
+    with pytest.raises(worktree.WorktreeError, match="tracked changes"):
+        manager.queued_base()
+    record = manager.create(queued_base=snapshot)
+    assert git(child(record), "rev-parse", "HEAD") == snapshot[1]
+    assert (repo / "README").read_text() == "pending"
+    git(repo, "checkout", "-b", "other")
+    with pytest.raises(worktree.WorktreeError, match="changed while queued"):
+        manager.create(queued_base=snapshot)
+
+
 def test_create_refuses_detached_and_in_progress(repo):
     git(repo, "checkout", "--detach")
     with pytest.raises(worktree.WorktreeError, match="detached"):

@@ -154,7 +154,17 @@ def _check_location(target: Path, forbidden: tuple[Path, ...]) -> None:
             )
 
 
-def _git_env() -> dict[str, str]:
+# Git evaluates gitdir-based includes only after it initializes the destination.
+# Resolve core.sshCommand there at SSH startup, not in Pcode's working tree.
+# Git appends its arguments to this shell command. Keep them positional, and
+# treat GIT_SSH as one executable path rather than a shell command.
+_CLONE_SSH = r"""if cmd=$(git -C "$PCODE_CLONE_TARGET" config --get core.sshCommand); then
+    exec sh -c "$cmd"' -o BatchMode=yes "$@"' ssh "$@"
+fi
+exec "${GIT_SSH:-ssh}" -o BatchMode=yes"""
+
+
+def _git_env(clone_target: Path | None = None) -> dict[str, str]:
     # Never block on a credential prompt: fail and report instead.
     env = {
         **os.environ,
@@ -163,11 +173,38 @@ def _git_env() -> dict[str, str]:
         "GH_PROMPT_DISABLED": "1",
     }
     env.setdefault("SSH_ASKPASS_REQUIRE", "never")
+    # SSH can still prompt on /dev/tty for host keys. Preserve custom keys and options.
+    command = env.get("GIT_SSH_COMMAND")
+    if (
+        not command
+        and clone_target
+        and (env.get("GIT_CONFIG_COUNT") or env.get("GIT_CONFIG_PARAMETERS"))
+    ):
+        # Git strips command-scope config before invoking SSH. Carry only the
+        # SSH override, not unrelated config (which may contain credentials).
+        result = subprocess.run(
+            ["git", "config", "--show-scope", "--get", "core.sshCommand"],
+            cwd="/",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        scope, _, value = result.stdout.rstrip("\n").partition("\t")
+        if scope == "command":
+            command = value
+    if command:
+        env["GIT_SSH_COMMAND"] = f"{command} -o BatchMode=yes"
+    elif clone_target is not None:
+        env["PCODE_CLONE_TARGET"] = str(clone_target)
+        env["GIT_SSH_COMMAND"] = _CLONE_SSH
+    else:
+        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
     return env
 
 
 def _run(
-    argv: list[str], *, cwd: Path | None = None, timeout: float
+    argv: list[str], *, cwd: Path | None = None, timeout: float, clone_target: Path | None = None
 ) -> subprocess.CompletedProcess:
     # A new session has no controlling terminal, so ssh cannot open /dev/tty to ask
     # for a passphrase, and on timeout the whole group (git-remote-https, ssh,
@@ -175,7 +212,7 @@ def _run(
     process = subprocess.Popen(
         argv,
         cwd=cwd,
-        env=_git_env(),
+        env=_git_env(clone_target),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -258,14 +295,20 @@ def _topmost_missing(path: Path) -> Path | None:
     return missing
 
 
-def _clone(git_url: str, target: Path, ref: str, shallow: bool, timeout: float) -> None:
+def _clone(
+    git_url: str, target: Path, ref: str, shallow: bool, timeout: float, *, existed: bool
+) -> None:
     argv = _clone_argv(git_url, target, ref, shallow)
     command = "gh repo clone" if argv[0] == "gh" else "git clone"
     created_root = _topmost_missing(target.parent)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    existed = target.exists()
+    if not existed:
+        # Claim the target before git runs so cleanup cannot delete a competing creator's work.
+        try:
+            target.mkdir(parents=True)
+        except FileExistsError:
+            raise ProjectError(f"{target} was just created by something else; retry.") from None
     try:
-        result = _run(argv, timeout=timeout)
+        result = _run(argv, timeout=timeout, clone_target=target)
     except FileNotFoundError:
         _cleanup(target, existed, created_root)
         raise CloneError(f"`{argv[0]}` is not installed or not on PATH.") from None
@@ -349,9 +392,10 @@ def create_project(
     target, display = resolve_target(path, name, git_url, projects_dir)
     _check_location(target, forbidden)
 
-    if target.exists() and not target.is_dir():
+    existed = target.exists()
+    if existed and not target.is_dir():
         raise ProjectError(f"{target} exists and is not a directory.")
-    nonempty = target.is_dir() and any(target.iterdir())
+    nonempty = existed and any(target.iterdir())
 
     if nonempty:
         note = ""
@@ -372,7 +416,7 @@ def create_project(
         return ProjectResult(display, str(target), already_existed=True, note=note)
 
     if git_url:
-        _clone(git_url, target, ref, shallow, timeout)
+        _clone(git_url, target, ref, shallow, timeout, existed=existed)
         return ProjectResult(display, str(target), cloned=True, ref=ref)
 
     already_existed = target.is_dir()

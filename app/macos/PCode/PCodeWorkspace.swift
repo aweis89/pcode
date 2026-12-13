@@ -5385,8 +5385,9 @@ final class PCodeWorkspace: ObservableObject {
     /// Only the project launcher retargets a prompt. Sidebar + and ⌘N still open the
     /// destination's own draft, and a follow-up belongs to its existing conversation.
     var pickerDraft: PCodeComposerSession? {
-        guard showingDirectoryPicker, let pane = selectedPane, pane.isBlank, pane.hasDraft,
-              let composer = pane.composer, !composer.isConductor else { return nil }
+        guard showingDirectoryPicker, let pane = selectedPane, pane.isBlank,
+              let composer = pane.composer, !composer.isConductor,
+              pane.hasDraft || composer.worktreeChoice != .automatic else { return nil }
         return composer
     }
 
@@ -5419,16 +5420,15 @@ final class PCodeWorkspace: ObservableObject {
                 in: candidates, directory: dir, allowDraft: reuseDraft && source == nil
             ) {
                 pane = panes[index]
+                if let destination = pane.composer { source?.moveDraft(to: destination) }
             } else {
-                guard let created = makePane(args: ["--host"], directory: dir, projectPath: dir, sessionID: nil) else { return }
+                guard let created = makePane(
+                    args: ["--host"], directory: dir, projectPath: dir, sessionID: nil, draftSource: source
+                ) else { return }
                 adopt(created)
                 panes.insert(created, at: 0)
                 pane = created
                 syncWatchedTaskProjects()
-            }
-            // Move only after creation succeeds, before select discards an emptied pane.
-            if let source, pane.directory == dir, let destination = pane.composer {
-                source.moveDraft(to: destination)
             }
             select(pane)
         }
@@ -8574,7 +8574,8 @@ final class PCodeWorkspace: ObservableObject {
         taskID: String? = nil,
         model: String = "",
         effort: String = "",
-        initialInfo: PCodeSessionInfo? = nil
+        initialInfo: PCodeSessionInfo? = nil,
+        draftSource: PCodeComposerSession? = nil
     ) -> PCodeSessionPane? {
         let fm = FileManager.default
         let isDir: (String) -> Bool = { path in
@@ -8604,7 +8605,8 @@ final class PCodeWorkspace: ObservableObject {
                 taskID: taskID,
                 model: model,
                 effort: effort,
-                initialInfo: initialInfo
+                initialInfo: initialInfo,
+                draftSource: resolvedDir == directory ? draftSource : nil
             )
         }
         guard let app = ghostty.app else { return nil }
@@ -8665,7 +8667,8 @@ final class PCodeWorkspace: ObservableObject {
         taskID: String? = nil,
         model: String = "",
         effort: String = "",
-        initialInfo: PCodeSessionInfo? = nil
+        initialInfo: PCodeSessionInfo? = nil,
+        draftSource: PCodeComposerSession? = nil
     ) -> PCodeSessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
         let savedInfo = initialInfo
@@ -8723,6 +8726,8 @@ final class PCodeWorkspace: ObservableObject {
             guard let self, let pane else { return true }
             return MainActor.assumeIsolated { self.btwWillOpen(in: pane, explicit: explicit) }
         }
+        // Apply the checkout before spawning so the project's default host never starts.
+        draftSource?.moveDraft(to: session)
         session.start()
         return pane
     }

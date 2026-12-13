@@ -721,9 +721,10 @@ struct PCodeTaskStoreTests {
         // and keep moving steadily rightward past hoverCloseGrace (0.22 s).
         pointer = CGPoint(x: 100, y: 392)
         controller.rowHoverChanged(target, hovering: false)
-        for _ in 0..<6 {
+        // Cross a wide centered card's 750 pt gutter at 500 pt/s.
+        for _ in 0..<25 {
             clock.advance(by: 0.06)
-            pointer.x += 22
+            pointer.x += 30
             pointer.y -= 4
             controller.notePointerMoved()
             #expect(controller.target == target)
@@ -826,19 +827,19 @@ struct PCodeTaskStoreTests {
         clock.advance(by: 0.5)
         #expect(controller.target == targets[2])
 
-        // 5. Continuous rightward motion in dead space dismisses at aimCloseMaxGrace (0.65 s) without overshoot.
+        // 5. Continuous rightward motion in dead space dismisses at aimCloseMaxGrace (1.55 s) without overshoot.
         controller.overlayHoverChanged(false)
         controller.rowHoverChanged(targets[2], hovering: true)
         clock.advance(by: 0.03)
         pointer.x += 15
         controller.rowHoverChanged(targets[2], hovering: false)
-        for _ in 0..<10 {
+        for _ in 0..<25 {
             clock.advance(by: 0.06)
             pointer.x += 15
             controller.notePointerMoved()
         }
         #expect(controller.target == targets[2])
-        // At 0.60 s elapsed -> advance 0.05 s to exact 0.65 s ceiling.
+        // At 1.50 s elapsed, advance to the exact 1.55 s ceiling.
         clock.advance(by: 0.05)
         #expect(controller.target == nil)
     }
