@@ -65,7 +65,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     private var browser: some View {
         if split.isActive,
            let leading = workspace.browserSplitTab(split.leadingID),
-           let trailing = workspace.browserSplitTab(split.trailingID)
+           let trailing = workspace.browserSplitTab(split.trailingID),
+           leading.tab !== trailing.tab
         {
             VStack(spacing: 0) {
                 PCodeBrowserSplitBar(
@@ -253,28 +254,59 @@ private struct PCodeBrowserSplitBar<WindowControls: View>: View {
     let show: (UUID?, PCodeBrowserSplit.Side) -> Void
     let end: () -> Void
     let windowControls: () -> WindowControls
+    @State private var barWidth: CGFloat?
+
+    private var isCompact: Bool {
+        guard let barWidth else { return false }
+        return barWidth < 520
+    }
 
     var body: some View {
-        HStack(spacing: 6) {
-            sideMenu(leading, side: .leading)
-            iconButton("arrow.left.arrow.right", help: "Swap sides", action: split.swap)
-            sideMenu(trailing, side: .trailing)
-            Spacer(minLength: 8)
-            Button {
-                workspace.askBrowserAgent(tabIDs: [leading.tab.id, trailing.tab.id])
-            } label: {
+        PCodeBrowserToolbarWidthBox {
+            HStack(spacing: isCompact ? 4 : 6) {
+                sideMenu(leading, side: .leading)
+                iconButton("arrow.left.arrow.right", help: "Swap sides", action: split.swap)
+                sideMenu(trailing, side: .trailing)
+                Spacer(minLength: isCompact ? 4 : 8)
+                compareButton
+                iconButton("rectangle", help: "Exit split view (keeps the focused tab)", action: end)
+                PCodeBrowserAssistantToggle(workspace: workspace)
+                windowControls()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            guard width.isFinite, width > 0 else { return }
+            if abs((barWidth ?? -1) - width) >= 1 {
+                barWidth = width
+            }
+        }
+    }
+
+    private var compareButton: some View {
+        let width = barWidth ?? .infinity
+        return Button {
+            workspace.askBrowserAgent(tabIDs: [leading.tab.id, trailing.tab.id])
+        } label: {
+            if width >= 520 {
                 Label("Compare both", systemImage: "sparkles")
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            } else if width >= 420 {
+                Label("Compare", systemImage: "sparkles")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            } else {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .medium))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("Ask the Browser agent to compare the two tabs")
-            iconButton("rectangle", help: "Exit split view (keeps the focused tab)", action: end)
-            PCodeBrowserAssistantToggle(workspace: workspace)
-            windowControls()
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize()
+        .help("Ask the Browser agent to compare the two tabs")
+        .accessibilityLabel("Compare both tabs")
     }
 
     private func sideMenu(_ located: PCodeBrowserSplitTab, side: PCodeBrowserSplit.Side) -> some View {
@@ -285,7 +317,7 @@ private struct PCodeBrowserSplitBar<WindowControls: View>: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.visible)
-        .frame(maxWidth: 220)
+        .frame(minWidth: 44, maxWidth: 220, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .help(side == .leading ? "Choose the left tab" : "Choose the right tab")
         .accessibilityLabel(side == .leading ? "Left tab" : "Right tab")
