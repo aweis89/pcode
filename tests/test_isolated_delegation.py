@@ -936,13 +936,45 @@ def test_finalization_waits_for_parent_lock_without_blocking_event_loop(repo, mo
     assert record.status == ("cancelled" if cancel else "completed")
 
 
+def test_shared_worker_cannot_overtake_queued_snapshot(repo):
+    from pcode.isolated_delegation import _worker_slot
+
+    async def run():
+        slots = asyncio.Semaphore(1)
+        order = []
+
+        async def worker(parent):
+            async with _worker_slot(slots, parent) as base:
+                order.append(base is not None)
+
+        async with slots:
+            isolated = asyncio.create_task(worker(repo))
+            shared = asyncio.create_task(worker(None))
+            await asyncio.sleep(0)  # Both workers enter the queue before release.
+        await asyncio.gather(isolated, shared)
+        assert order == [True, False]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("mode", ["isolated", "shared"])
 @pytest.mark.parametrize(
     "configured_limit",
     [None, 0, 1],
     ids=["default-unlimited", "explicit-unlimited", "configured-one"],
 )
-def test_worker_concurrency_limits_calls_in_one_response(repo, mode, configured_limit):
+def test_worker_concurrency_limits_calls_in_one_response(repo, mode, configured_limit, monkeypatch):
+    from threading import Event
+
+    pinned = Event()
+    original = TaskWorktrees.queued_base
+
+    def capture(store):
+        base = original(store)
+        pinned.set()
+        return base
+
+    monkeypatch.setattr(TaskWorktrees, "queued_base", capture)
     if configured_limit is not None:
         save_preferences(worker_concurrency=str(configured_limit))
     call_count = configured_limit + 1 if configured_limit else 6
@@ -989,6 +1021,9 @@ def test_worker_concurrency_limits_calls_in_one_response(repo, mode, configured_
                 # Isolated workers each check out a worktree first, which takes
                 # seconds on a busy machine; the timeout only stops a hang.
                 await asyncio.wait_for(slots_filled.wait(), 60)
+                if mode == "isolated" and configured_limit == 1 and executions == 1:
+                    assert await asyncio.to_thread(pinned.wait, 10)
+                    (repo / "file.txt").write_text("parent edit while queued")
                 await asyncio.sleep(0.1)
                 yield "Worker complete"
             finally:
