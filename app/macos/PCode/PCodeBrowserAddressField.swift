@@ -188,6 +188,11 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     final class AddressTextField: NSTextField {
         var willLeaveWindow: (() -> Void)?
 
+        override class var cellClass: AnyClass? {
+            get { AddressFieldCell.self }
+            set {}
+        }
+
         override var intrinsicContentSize: NSSize {
             NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
         }
@@ -243,6 +248,33 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if newWindow !== window { willLeaveWindow?() }
             super.viewWillMove(toWindow: newWindow)
+        }
+    }
+
+    /// Gives the field its own field editor, so Return's command can see the key event that
+    /// produced it (see `AddressFieldEditor`).
+    final class AddressFieldCell: NSTextFieldCell {
+        private lazy var editor: AddressFieldEditor = {
+            let editor = AddressFieldEditor(frame: .zero)
+            editor.isFieldEditor = true
+            return editor
+        }()
+
+        override func fieldEditor(for controlView: NSView) -> NSTextView? { editor }
+    }
+
+    /// Remembers the key event it is interpreting. `NSApp.currentEvent` is the event the
+    /// app last dequeued, which need not be the key being handled (an event delivered
+    /// straight to the window or responder leaves it stale), so it can't say whether Shift
+    /// was down for this Return.
+    final class AddressFieldEditor: NSTextView {
+        private(set) var keyEvent: NSEvent?
+
+        override func keyDown(with event: NSEvent) {
+            let outer = keyEvent
+            keyEvent = event
+            defer { keyEvent = outer }
+            super.keyDown(with: event)
         }
     }
 
@@ -370,12 +402,17 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 suggestions?.moveUp()
                 renderDropdown()
                 return true
-            case #selector(NSResponder.insertNewline(_:)):
-                if askAgent != nil, NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+            case #selector(NSResponder.insertNewline(_:)),
+                 #selector(NSResponder.insertLineBreak(_:)),
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                if askAgent != nil, Self.shiftIsDown(for: textView) {
+                    // Never navigates, even with nothing typed to ask about.
                     askAssistant()
-                } else {
+                } else if selector == #selector(NSResponder.insertNewline(_:)) {
                     submit(suggestions?.returnURL)
                 }
+                // Other newline commands (Option/Control-Return) neither navigate nor put a
+                // line break in the address.
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
                 if suggestions != nil {
@@ -387,6 +424,16 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             default:
                 return false
             }
+        }
+
+        /// Whether Shift was held for the key behind this newline command: the key event the
+        /// field editor is interpreting, else the app's current event if it is that Return.
+        static func shiftIsDown(for textView: NSTextView) -> Bool {
+            let event = (textView as? AddressFieldEditor)?.keyEvent
+                ?? NSApp.currentEvent.flatMap { event in
+                    event.type == .keyDown && [36, 76].contains(event.keyCode) ? event : nil
+                }
+            return event?.modifierFlags.contains(.shift) == true
         }
 
         // MARK: Actions
