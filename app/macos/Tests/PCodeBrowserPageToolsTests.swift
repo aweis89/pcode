@@ -200,6 +200,72 @@ struct PCodeBrowserPageToolsTests {
         #expect(server.hitCount(for: "/chunked.pdf") == 1)
     }
 
+    @Test @MainActor
+    func pdfExternalLinksConfirmBeforeOpening() async throws {
+        let pdf = try #require(Self.samplePDF())
+        let server = try await LocalPDFServer()
+        defer { server.stop() }
+        server.set("/doc.pdf", contentType: "application/pdf", headers: "Cache-Control: no-store", body: pdf)
+
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        var opened: [URL] = []
+        var prompted: [(url: URL, source: String)] = []
+        var nextChoice = PCodeBrowserTab.ExternalAppChoice(allow: false)
+        tab.externalURLAppResolver = { _ in URL(fileURLWithPath: "/Applications/Slack.app") }
+        tab.externalURLOpener = { opened.append($0); return true }
+        tab.externalAppPrompt = { url, _, source, _ in
+            prompted.append((url, source))
+            return nextChoice
+        }
+
+        let hosting = NSHostingView(rootView: PDFHostOverlay(tab: tab))
+        hosting.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        hosting.layoutSubtreeIfNeeded()
+
+        let pdfURL = try #require(URL(string: "http://127.0.0.1:\(server.port)/doc.pdf"))
+        try await loadURL(tab, pdfURL)
+        for _ in 0..<100 where tab.pdfDocument == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        _ = try #require(tab.pdfDocument)
+        for _ in 0..<20 where tab.pdfView == nil {
+            hosting.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let pdfView = try #require(tab.pdfView)
+        let slackURL = try #require(URL(string: "slack://open?team=T123"))
+
+        // Denied prompt must not open the external app.
+        pdfView.delegate?.pdfViewWillClick?(onLink: pdfView, with: slackURL)
+        for _ in 0..<40 where prompted.count < 1 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(prompted.count == 1)
+        #expect(prompted.first?.source.contains("127.0.0.1:\(server.port)") == true)
+        #expect(opened.isEmpty)
+
+        // Approved with "Always allow" opens and remembers the origin+scheme.
+        nextChoice = PCodeBrowserTab.ExternalAppChoice(allow: true, alwaysAllow: true)
+        pdfView.delegate?.pdfViewWillClick?(onLink: pdfView, with: slackURL)
+        for _ in 0..<40 where opened.count < 1 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(prompted.count == 2)
+        #expect(opened == [slackURL])
+
+        // Second click on the same origin+scheme opens without re-prompting.
+        pdfView.delegate?.pdfViewWillClick?(onLink: pdfView, with: slackURL)
+        #expect(prompted.count == 2)
+        #expect(opened == [slackURL, slackURL])
+
+        // Non-external non-web schemes stay ignored.
+        pdfView.delegate?.pdfViewWillClick?(onLink: pdfView, with: try #require(URL(string: "javascript:alert(1)")))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(prompted.count == 2)
+        #expect(opened.count == 2)
+    }
+
     /// A one-page PDF with real text, drawn by AppKit.
     @MainActor
     static func samplePDF() -> Data? {

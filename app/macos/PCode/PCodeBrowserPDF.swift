@@ -315,7 +315,7 @@ private struct PCodeBrowserPDFContainer: NSViewRepresentable {
                 if PCodeBrowserLinkTarget.isWebLink(url) {
                     tab.open(url)
                 } else if PCodeBrowserTab.isExternalAppURL(url) {
-                    _ = tab.externalURLOpener(url)
+                    tab.handleExternalAppURL(url, from: sender.window)
                 }
             }
         }
