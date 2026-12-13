@@ -5,6 +5,38 @@ import Testing
 
 @Suite
 struct PCodeSidebarTests {
+    @Test func swipeLocksVerticalAndDiagonalScrollOutOfRowActions() {
+        for x: CGFloat in [0, 2, -3] {
+            var swipe = PCodeRowSwipe()
+            swipe.move(x: 0, y: 0)
+            swipe.move(x: x, y: 2)
+            swipe.move(x: -120, y: 0)
+            #expect(swipe.horizontal == false)
+            #expect(swipe.finish(open: false, canToggle: true) == .unchanged)
+        }
+    }
+
+    @Test func leftSwipeOnlyRevealsEvenAtFullWidth() {
+        var swipe = PCodeRowSwipe()
+        swipe.move(x: -20, y: 3)
+        #expect(swipe.finish(open: false, canToggle: true) == .unchanged)
+        swipe.move(x: -500, y: 0)
+        #expect(swipe.finish(open: false, canToggle: true) == .reveal)
+        #expect(swipe.finish(open: false, canToggle: false) == .reveal)
+        swipe.move(x: 510, y: 0)
+        #expect(swipe.finish(open: false, canToggle: true) == .unchanged)
+    }
+
+    @Test func rightSwipeDismissesBeforeTogglingAndNeverTogglesBoardCards() {
+        var swipe = PCodeRowSwipe()
+        swipe.move(x: 40, y: 1)
+        #expect(swipe.finish(open: false, canToggle: true) == .unchanged)
+        swipe.move(x: 30, y: 0)
+        #expect(swipe.finish(open: true, canToggle: true) == .dismiss)
+        #expect(swipe.finish(open: false, canToggle: true) == .toggle)
+        #expect(swipe.finish(open: false, canToggle: false) == .unchanged)
+    }
+
     @Test func clampsWidthWithinBounds() {
         #expect(PCodeSidebarLayout.clampedWidth(100, totalWidth: 1200) == PCodeSidebarLayout.minWidth)
         #expect(PCodeSidebarLayout.clampedWidth(320, totalWidth: 1200) == 320)

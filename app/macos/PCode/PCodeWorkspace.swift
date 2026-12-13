@@ -2235,7 +2235,20 @@ final class PCodeWorkspace: ObservableObject {
     var openSessionIDs: Set<String> {
         Set(panes.compactMap(\.sessionID)).union(dormant.map(\.id))
     }
-    @Published var selected: UUID?
+    @Published var selected: UUID? {
+        didSet {
+            if selected != oldValue {
+                pendingSplit = nil
+                if selected == alongsideID || selected == nil { alongsideID = nil }
+            }
+        }
+    }
+    @Published var alongsideID: UUID?
+    private var pendingSplit: String?
+    var alongsidePane: PCodeSessionPane? {
+        guard let alongsideID, alongsideID != selected else { return nil }
+        return panes.first { $0.id == alongsideID }
+    }
     /// When true (and not popped out), shows the Browser full-width in the main window.
     @Published var showingGlobalBrowser = false {
         didSet {
@@ -2892,7 +2905,7 @@ final class PCodeWorkspace: ObservableObject {
         let after = Self.hibernateMinutes * 60
         let peeked = peek.target?.paneID
         for pane in panes {
-            if pane.id == selected || pane.id == peeked {
+            if pane.id == selected || pane.id == peeked || pane.id == alongsideID {
                 pane.lastShownAt = now
                 noteShown(pane)
                 continue
@@ -5922,10 +5935,34 @@ final class PCodeWorkspace: ObservableObject {
         return createdPane
     }
 
+    /// Use the same background wake as Peek without selecting the session or stealing
+    /// the current pane's focus. A later click supersedes an outstanding host release.
+    @MainActor
+    func openAlongside(_ row: PCodeSidebarRow) {
+        guard selectedPane != nil else { choose(row); return }
+        peek.dismiss(restoreFocus: false)
+        showingGlobalBrowser = false
+        showingBoard = false
+        pendingSplit = row.sessionID
+        func show(_ pane: PCodeSessionPane) {
+            pendingSplit = nil
+            guard pane.id != selected else { return }
+            alongsideID = pane.id
+        }
+        switch row {
+        case .pane(let pane): show(pane)
+        case .recent(let info), .dormant(let info):
+            openForPeek(peekTarget(for: info), forSplit: true, onReady: show)
+        case .hosted(let hosted):
+            openForPeek(peekTarget(for: hosted), forSplit: true, onReady: show)
+        }
+    }
+
     /// Open a closed/dormant Peek target in the background (waiting for any releasing host to
     /// finish exiting first, like `wake(_:)`) and invoke `onReady` with the live pane.
     private func openForPeek(
         _ target: PCodePeekTarget,
+        forSplit: Bool = false,
         onReady: @escaping (PCodeSessionPane) -> Void
     ) {
         let freshInfo = target.sessionID.flatMap { historyByID[$0] } ?? target.info
@@ -5933,7 +5970,7 @@ final class PCodeWorkspace: ObservableObject {
         if let pid = releasing[info.id], kill(pid, 0) == 0 {
             guard !waking.contains(info.id) else { return }
             waking.insert(info.id)
-            peek.engage()
+            if !forSplit { peek.engage() }
             let sessionID = info.id
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let deadline = Date().addingTimeInterval(Self.releaseWait)
@@ -5947,7 +5984,8 @@ final class PCodeWorkspace: ObservableObject {
                     let key = PCodeUnread.key(sessionID: sessionID, paneID: nil)
                     let clicked = self.pendingSelection.rowKey == key
                     defer { self.pendingSelection.settle(key) }
-                    guard clicked || self.peek.target?.sessionID == sessionID else { return }
+                    let wanted = forSplit ? self.pendingSplit == sessionID : self.peek.target?.sessionID == sessionID
+                    guard clicked || wanted else { return }
                     let latest = self.historyByID[sessionID] ?? info
                     guard let pane = self.open(latest, select: clicked) else { return }
                     if !clicked { onReady(pane) }
@@ -7186,7 +7224,7 @@ final class PCodeWorkspace: ObservableObject {
         let shownCard = shown?.surface?.existingPCodeDrawer?.isOpen == true
             ? nil
             : Self.pixels(shown?.surface)
-        for pane in panes where pane.id != selected {
+        for pane in panes where pane.id != selected && pane.id != alongsideID {
             guard let surface = pane.surface else { continue }  // Native: no terminal to size.
             let cell = surface.cellSize.height > 0 ? surface.cellSize.height : 18
             let heightPx = UInt32(max(1, PCodeDock.cardHeight(rows: PCodeDock.gridRows, cell: cell) * scale))
@@ -8149,6 +8187,7 @@ final class PCodeWorkspace: ObservableObject {
     /// A click on `row` in the sidebar: its highlight moves at once, and the session is
     /// shown (`activate`) once that is on screen, so a slow switch still answers the click.
     func choose(_ row: PCodeSidebarRow) {
+        pendingSplit = nil
         if case .pane(let pane) = row, pane.id == selected { return select(pane) }
         let key = row.key
         pendingSelection.choose(key) { [weak self] in
@@ -9516,7 +9555,7 @@ struct PCodeWorkspaceView: View {
                             workspace: workspace,
                             peek: workspace.peek,
                             resolveLivePane: { paneID in
-                                guard paneID != workspace.selected else { return nil }
+                                guard paneID != workspace.selected, paneID != workspace.alongsideID else { return nil }
                                 return workspace.panes.first { $0.id == paneID }
                             },
                             onForkFromTurn: { target, turnID, turnNumber, excerpt in
@@ -9533,6 +9572,30 @@ struct PCodeWorkspaceView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if !workspace.showingBoard, !workspace.isGlobalBrowserFullWidth,
+                       let side = workspace.alongsidePane {
+                        Divider()
+                        VStack(spacing: 0) {
+                            HStack {
+                                Text(workspace.peekTarget(for: side).title).lineLimit(1)
+                                Spacer()
+                                Button { workspace.select(side) } label: {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                }.help("Show as Main Session")
+                                Button {
+                                    workspace.alongsideID = nil
+                                    workspace.selectedPane?.focusInput()
+                                } label: { Image(systemName: "xmark") }.help("Dismiss Split")
+                            }
+                            .buttonStyle(.borderless)
+                            .padding(8)
+                            PCodeSessionPaneView(pane: side, showInspector: false)
+                                .environment(\.pcodeWorkspace, workspace)
+                                .id(side.id)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
 
                     if conductorIsSplit {
                         Color.clear
@@ -10442,23 +10505,52 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             switch row {
             case .pane(let pane): paneRow(pane).transition(.identity)
             case .dormant(let info): sessionRow(
-                onSelect: { workspace.choose(row) },
+                onSelect: clicked,
                 onTogglePin: { workspace.toggleStar(info.id) },
                 onArchive: { workspace.archive(info: info) },
                 peekTarget: { workspace.peekTarget(for: info) }
             ).transition(.identity)
             case .hosted(let hosted): sessionRow(
-                onSelect: { workspace.choose(row) },
+                onSelect: clicked,
                 onTogglePin: { workspace.toggleStar(hosted.id) },
                 onArchive: nil,
                 peekTarget: { workspace.peekTarget(for: hosted) }
             ).transition(.identity)
             case .recent(let info): sessionRow(
-                onSelect: { workspace.choose(row) },
+                onSelect: clicked,
                 onTogglePin: { workspace.toggleStar(info.id) },
                 onArchive: { workspace.archive(info: info) },
                 peekTarget: { workspace.peekTarget(for: info) }
             ).transition(.identity)
+            }
+        }
+    }
+
+    private func clicked() {
+        if NSEvent.modifierFlags.contains(.command) {
+            workspace.openAlongside(row)
+        } else {
+            workspace.choose(row)
+        }
+    }
+
+    private func swipeActions(archive: (() -> Void)?) -> some ViewModifier {
+        PCodeSwipeActions(toggle: { workspace.setUnread(!workspace.isUnread(row), row: row) }) {
+            if state.sessionID != nil {
+                Button {
+                    PCodeRowSwipeRegion.dismiss()
+                    if let id = row.sessionID { workspace.toggleStar(id) }
+                } label: {
+                    Image(systemName: state.isPinned ? "pin.slash" : "pin")
+                }.help(state.isPinned ? "Unpin Session" : "Pin Session")
+            }
+            Menu { menu(row) } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).fixedSize().help("More Actions")
+            if let archive {
+                Button {
+                    PCodeRowSwipeRegion.dismiss()
+                    archive()
+                } label: { Label("Archive", systemImage: "archivebox") }
             }
         }
     }
@@ -10470,6 +10562,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             if case .pane(let info, let now) = state.content { return (info, now) }
             return (nil, Date())
         }()
+        let archive: (() -> Void)? = sessionID.map { _ in { workspace.archive(pane: pane) } }
         PCodePaneRow(
             pane: pane,
             info: info,
@@ -10486,19 +10579,20 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             scheduleTitle: state.scheduleTitle,
             forkEntry: props.forkEntry,
             flatSection: state.flatSection,
-            onSelect: { workspace.choose(row) },
+            onSelect: clicked,
             // Read the id on click: closures aren't compared by the row's `==`.
             onTogglePin: sessionID.map { _ in { if let id = pane.sessionID { workspace.toggleStar(id) } } },
             onToggleForkCollapse: onToggleForkCollapse,
             onOpenBrowser: { workspace.openBrowser(for: pane) },
             onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
-            onArchive: sessionID.map { _ in { workspace.archive(pane: pane) } },
+            onArchive: archive,
             onHoverChange: { hovering in
-                guard pane.id != workspace.selected else { return }
+                guard pane.id != workspace.selected, pane.id != workspace.alongsideID else { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
             }
         ) { menu(row) }
             .contextMenu { menu(row) }
+            .modifier(swipeActions(archive: archive))
     }
 
     /// A dormant (open, no pcode running yet: started in a pane when selected), hosted or
@@ -10541,6 +10635,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             }
         ) { menu(row) }
             .contextMenu { menu(row) }
+            .modifier(swipeActions(archive: onArchive))
     }
 }
 

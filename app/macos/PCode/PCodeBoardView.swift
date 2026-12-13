@@ -2,6 +2,149 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+// MARK: - Trackpad actions shared by sidebar sessions and Inbox cards
+
+/// Decide the axis once per finger gesture. Momentum must never start another swipe,
+/// even when marking a row read removes it and the next row moves under the pointer.
+struct PCodeRowSwipe {
+    enum Outcome: Equatable { case reveal, dismiss, toggle, unchanged }
+    private(set) var horizontal: Bool?
+    private(set) var distance: CGFloat = 0
+
+    mutating func move(x: CGFloat, y: CGFloat) {
+        if horizontal == nil, x != 0 || y != 0 { horizontal = abs(x) > abs(y) * 1.5 }
+        if horizontal == true { distance += x }
+    }
+
+    func finish(open: Bool, canToggle: Bool) -> Outcome {
+        guard horizontal == true else { return .unchanged }
+        if distance <= -36 { return .reveal }
+        if open && distance >= 20 { return .dismiss }
+        if !open && canToggle && distance >= 64 { return .toggle }
+        return .unchanged
+    }
+}
+
+/// One window-event monitor, not one per session. A non-hitting background keeps
+/// SwiftUI's click, menu and drag handling intact (including nested row buttons).
+@MainActor
+final class PCodeRowSwipeRegion: NSView {
+    private static let regions = NSHashTable<PCodeRowSwipeRegion>.weakObjects()
+    private static var monitor: Any?
+    private static weak var tracking: PCodeRowSwipeRegion?
+    private static weak var revealed: PCodeRowSwipeRegion?
+    private static var gesture = PCodeRowSwipe()
+    var setOpen: (Bool) -> Void = { _ in }
+    var toggle: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else {
+            Self.regions.remove(self)
+            if Self.tracking === self { Self.tracking = nil }
+            return
+        }
+        setAccessibilityIdentifier("pcode.rowSwipe")
+        Self.regions.add(self)
+        if Self.monitor == nil {
+            Self.monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .keyDown]
+            ) { event in
+                Self.handle(event)
+            }
+        }
+    }
+
+    private func contains(_ event: NSEvent) -> Bool {
+        window === event.window && !isHiddenOrHasHiddenAncestor
+            && visibleRect.contains(convert(event.locationInWindow, from: nil))
+    }
+
+    static func region(at event: NSEvent) -> PCodeRowSwipeRegion? {
+        regions.allObjects.first { $0.contains(event) }
+    }
+
+    static func dismiss() {
+        revealed?.setOpen(false)
+        revealed = nil
+    }
+
+    private static func handle(_ event: NSEvent) -> NSEvent? {
+        guard event.type == .scrollWheel else {
+            guard let revealed else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 { dismiss(); return nil }
+            } else if !revealed.contains(event) { dismiss() }
+            return event
+        }
+        guard event.hasPreciseScrollingDeltas, !event.phase.isEmpty,
+              event.momentumPhase.isEmpty else { return event }
+        if event.phase.contains(.began) {
+            tracking = region(at: event)
+            gesture = PCodeRowSwipe()
+            if tracking !== revealed { dismiss() }
+        }
+        guard let row = tracking, row.window === event.window else { return event }
+        if event.phase.contains(.cancelled) {
+            tracking = nil
+            return gesture.horizontal == true ? nil : event
+        }
+        gesture.move(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
+        if gesture.horizontal == false { tracking = nil; dismiss(); return event }
+        if event.phase.contains(.ended) {
+            tracking = nil
+            switch gesture.finish(open: row === revealed, canToggle: row.toggle != nil) {
+            case .reveal: revealed = row; row.setOpen(true)
+            case .dismiss: dismiss()
+            case .toggle: row.toggle?()
+            case .unchanged: break
+            }
+        }
+        return gesture.horizontal == true ? nil : event
+    }
+}
+
+private struct PCodeRowSwipeMarker: NSViewRepresentable {
+    var setOpen: (Bool) -> Void
+    var toggle: (() -> Void)?
+    func makeNSView(context: Context) -> PCodeRowSwipeRegion { PCodeRowSwipeRegion() }
+    func updateNSView(_ view: PCodeRowSwipeRegion, context: Context) {
+        view.setOpen = setOpen
+        view.toggle = toggle
+    }
+}
+
+struct PCodeSwipeActions<Actions: View>: ViewModifier {
+    var toggle: (() -> Void)? = nil
+    @ViewBuilder var actions: () -> Actions
+    @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .allowsHitTesting(!open)
+            .overlay(alignment: .trailing) {
+                if open {
+                    HStack(spacing: 8) {
+                        Button { PCodeRowSwipeRegion.dismiss() } label: { Image(systemName: "xmark") }.help("Dismiss")
+                        Spacer(minLength: 0)
+                        actions()
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 10)
+                    .frame(maxHeight: .infinity)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                    .transition(.move(edge: .trailing))
+                }
+            }
+            .clipped()
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: open)
+            .background(PCodeRowSwipeMarker(setOpen: { open = $0 }, toggle: toggle))
+    }
+}
+
 // MARK: - Main Kanban Board View Mode
 
 /// Full Kanban board view mode inside the main Pcode.app window (`⌥⌘B`).
@@ -458,10 +601,34 @@ private struct PCodeBoardCardView: View {
         .onTapGesture { primaryClick() }
         .contextMenu { cardMenu }
 
+        if card.column == .needsYou {
+            draggable(content).modifier(PCodeSwipeActions {
+                if let task = card.task {
+                    Button("Edit…") {
+                        PCodeRowSwipeRegion.dismiss()
+                        editTask(task)
+                    }
+                    Button(task.done ? "Reopen" : "Done") {
+                        PCodeRowSwipeRegion.dismiss()
+                        workspace.setTaskDone(!task.done, id: task.id, projectPath: projectPath)
+                    }
+                } else {
+                    Button("Open") {
+                        PCodeRowSwipeRegion.dismiss()
+                        workspace.openBoardCard(card)
+                    }
+                }
+                Menu("More") { cardMenu }.fixedSize()
+            })
+        } else {
+            draggable(content)
+        }
+    }
+
+    @ViewBuilder
+    private func draggable(_ content: some View) -> some View {
         if let task = card.task, task.sessionID.isEmpty, card.column != .running {
-            content.onDrag {
-                NSItemProvider(object: "task:\(task.id)" as NSString)
-            }
+            content.onDrag { NSItemProvider(object: "task:\(task.id)" as NSString) }
         } else {
             content
         }
@@ -639,13 +806,15 @@ private struct PCodeBoardCardView: View {
         }
     }
 
+    private func editTask(_ task: PCodeTask) {
+        workspace.peek.dismiss(restoreFocus: false)
+        workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
+    }
+
     @ViewBuilder
     private var cardMenu: some View {
         if let task = card.task {
-            Button("Edit Task…") {
-                workspace.peek.dismiss(restoreFocus: false)
-                workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
-            }
+            Button("Edit Task…") { editTask(task) }
             if task.sessionID.isEmpty && !task.done {
                 Button("Start in New Worktree Session") {
                     workspace.startTask(task, projectPath: projectPath)
