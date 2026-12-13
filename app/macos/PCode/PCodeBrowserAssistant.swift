@@ -13,8 +13,20 @@ import Foundation
 /// never writes pane consent, so sharing a tab here shares nothing with a session agent.
 @MainActor
 final class PCodeBrowserAssistantGrant {
+    struct PageApprovalToken: Equatable {
+        let storeID: UUID
+        let trustRevision: Int
+        let hostRevision: Int
+    }
+
+    /// Unique per-grant owner for tab handoffs, pause waiters, and trust prompts, so
+    /// cancelling a request ends only its own work and never collides with a store's pane agent.
+    let ownerID = UUID()
     let tabIDs: Set<UUID>
     private(set) var isRevoked = false
+    /// Per-tab untrusted host allowed once during this grant only.
+    private var pageApproved: [UUID: (key: String, token: PageApprovalToken)] = [:]
+    private var revokeHandlers: [UUID: (PCodeBrowserAssistantGrant) -> Void] = [:]
 
     init(tabIDs: Set<UUID>) {
         self.tabIDs = tabIDs
@@ -22,7 +34,34 @@ final class PCodeBrowserAssistantGrant {
 
     func allows(_ id: UUID) -> Bool { !isRevoked && tabIDs.contains(id) }
 
-    func revoke() { isRevoked = true }
+    func approvedPageHost(for tabID: UUID, matching token: PageApprovalToken) -> String? {
+        guard !isRevoked, let entry = pageApproved[tabID], entry.token == token else { return nil }
+        return entry.key
+    }
+
+    func approvePage(_ key: String, for tabID: UUID, token: PageApprovalToken) {
+        guard allows(tabID) else { return }
+        pageApproved[tabID] = (key, token)
+    }
+
+    /// Registers a per-store cleanup run once when this grant is revoked (or at once if already revoked).
+    func registerCleanup(for storeID: UUID, _ handler: @escaping (PCodeBrowserAssistantGrant) -> Void) {
+        if isRevoked {
+            handler(self)
+            return
+        }
+        guard revokeHandlers[storeID] == nil else { return }
+        revokeHandlers[storeID] = handler
+    }
+
+    func revoke() {
+        guard !isRevoked else { return }
+        isRevoked = true
+        pageApproved.removeAll()
+        let handlers = Array(revokeHandlers.values)
+        revokeHandlers.removeAll()
+        for handler in handlers { handler(self) }
+    }
 }
 
 // MARK: - Wire format
@@ -681,7 +720,8 @@ final class PCodeBrowserAssistant: ObservableObject {
             }
             if turnID == turns.last?.id { endAccess() }
         case .error(let turnID, let message):
-            if let turnID, turns.contains(where: { $0.id == turnID }) {
+            if let turnID {
+                guard turns.contains(where: { $0.id == turnID }) else { return }
                 updateTurn(turnID, onlyRunning: true) { $0.state = .failed(message) }
                 if turnID == turns.last?.id { endAccess() }
             } else if let active = activeTurnID {
@@ -706,7 +746,12 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     /// Ends the current request's access: the grant, queued approvals and held actions.
     private func endAccess() {
-        grant?.revoke()
+        if let grant {
+            grant.revoke()
+            for store in source.stores() {
+                store.revokeAssistantGrant(grant)
+            }
+        }
         grant = nil
         approvedForRequest = false
         pendingApproval = nil

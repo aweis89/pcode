@@ -1,7 +1,54 @@
 import AppKit
 import Foundation
+import Network
 import Testing
 @testable import Ghostty
+
+/// Accepts TCP connections on localhost and holds them open without replying, so a
+/// `navigate` stays in flight deterministically until stopped.
+private final class HangingTCPServer: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "pcode.tests.hanging-http")
+    private var connections: [NWConnection] = []
+    private(set) var port: UInt16 = 0
+
+    init() async throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            self.connections.append(connection)
+            connection.start(queue: self.queue)
+        }
+        let ready: UInt16 = try await withCheckedThrowingContinuation { cont in
+            final class Once: @unchecked Sendable { var done = false }
+            let once = Once()
+            listener.stateUpdateHandler = { [listener] state in
+                guard !once.done else { return }
+                switch state {
+                case .ready:
+                    once.done = true
+                    cont.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error):
+                    once.done = true
+                    cont.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        port = ready
+    }
+
+    func stop() {
+        queue.sync {
+            listener.newConnectionHandler = nil
+            listener.cancel()
+            for connection in connections { connection.cancel() }
+            connections.removeAll()
+        }
+    }
+}
 
 @MainActor
 final class FakeBrowserAssistantTransport: PCodeBrowserAssistantTransport {
@@ -81,12 +128,13 @@ struct PCodeBrowserAssistantTests {
     @MainActor
     private func makeStore(
         requiresTabConsent: Bool = true, supportsAgent: Bool = true,
-        settings: PCodeBrowserSettingsStore? = nil
+        settings: PCodeBrowserSettingsStore? = nil,
+        trustPrompt: PCodeInspectorBrowserStore.TrustPrompt? = nil
     ) -> PCodeInspectorBrowserStore {
         PCodeInspectorBrowserStore(
             projectPath: "/proj", supportsAgent: supportsAgent, requiresTabConsent: requiresTabConsent,
             settings: settings ?? PCodeBrowserProfileTrustTests.makeSettings(), history: PCodeBrowserProfileTrustTests.makeHistory(),
-            trustPrompt: { _, _ in .allowOnce })
+            trustPrompt: trustPrompt ?? { _, _ in .allowOnce })
     }
 
     /// WebKit's navigation gate runs outside the action's task; it must judge by the grant,
@@ -351,5 +399,217 @@ struct PCodeBrowserAssistantTests {
         assistant.receive(.ready(protocol: 99, model: nil, error: nil))
         #expect(transport.stopped)
         guard case .failed = assistant.connection else { Issue.record("connection"); return }
+    }
+
+    // MARK: Isolation, revocation, and stale errors
+
+    @Test @MainActor
+    func assistantAllowOnceIsScopedToGrantAndIsolatedFromPaneAgent() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let prompt = PCodeBrowserProfileTrustTests.PromptRecorder()
+        let store = makeStore(settings: settings, trustPrompt: prompt.prompt)
+        let tab = store.activeTab
+        store.setAgentAllowed(true, for: tab)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Hello</p>", base: "https://drift.invalid/")
+
+        // Allow Once covers follow-up actions under the same grant only.
+        prompt.answer = .allowOnce
+        let grant1 = PCodeBrowserAssistantGrant(tabIDs: [tab.id])
+        let first = await store.performAssistantAction("snapshot", params: ["tab_id": tab.id.uuidString], grant: grant1)
+        #expect(first["ok"] as? Bool == true)
+        #expect(prompt.hosts == ["drift.invalid"])
+        let second = await store.performAssistantAction("snapshot", params: ["tab_id": tab.id.uuidString], grant: grant1)
+        #expect(second["ok"] as? Bool == true)
+        #expect(prompt.hosts == ["drift.invalid"])
+
+        // Assistant Allow Once does not leak to the pane agent or to a later grant.
+        prompt.answer = .block
+        let paneBlocked = await store.performRPCAction("snapshot", params: ["tab_id": tab.id.uuidString])
+        #expect(paneBlocked["ok"] as? Bool == false)
+        #expect(prompt.hosts == ["drift.invalid", "drift.invalid"])
+
+        let grant2 = PCodeBrowserAssistantGrant(tabIDs: [tab.id])
+        let laterGrantBlocked = await store.performAssistantAction("snapshot", params: ["tab_id": tab.id.uuidString], grant: grant2)
+        #expect(laterGrantBlocked["ok"] as? Bool == false)
+        #expect(prompt.hosts == ["drift.invalid", "drift.invalid", "drift.invalid"])
+
+        // Pane-agent Allow Once does not leak to the assistant, and assistant revocation
+        // never clears or overrides pane-agent trust.
+        prompt.answer = .allowOnce
+        let paneAllowed = await store.performRPCAction("snapshot", params: ["tab_id": tab.id.uuidString])
+        #expect(paneAllowed["ok"] as? Bool == true)
+        let countAfterPane = prompt.hosts.count
+        let paneReuse = await store.performRPCAction("snapshot", params: ["tab_id": tab.id.uuidString])
+        #expect(paneReuse["ok"] as? Bool == true)
+        #expect(prompt.hosts.count == countAfterPane)
+
+        prompt.answer = .block
+        let grant3 = PCodeBrowserAssistantGrant(tabIDs: [tab.id])
+        let assistantBlocked = await store.performAssistantAction("snapshot", params: ["tab_id": tab.id.uuidString], grant: grant3)
+        #expect(assistantBlocked["ok"] as? Bool == false)
+        #expect(prompt.hosts.count == countAfterPane + 1)
+        grant3.revoke()
+
+        let paneStillAllowed = await store.performRPCAction("snapshot", params: ["tab_id": tab.id.uuidString])
+        #expect(paneStillAllowed["ok"] as? Bool == true)
+        #expect(prompt.hosts.count == countAfterPane + 1)
+
+        // Changing trust settings invalidates an active grant's Allow Once too.
+        prompt.answer = .allowOnce
+        let grant4 = PCodeBrowserAssistantGrant(tabIDs: [tab.id])
+        let ok4 = await store.performAssistantAction("snapshot", params: ["tab_id": tab.id.uuidString], grant: grant4)
+        #expect(ok4["ok"] as? Bool == true)
+        #expect(settings.addBlocked("drift.invalid"))
+        prompt.answer = .block
+        let blocked4 = await store.performAssistantAction("snapshot", params: ["tab_id": tab.id.uuidString], grant: grant4)
+        #expect(blocked4["ok"] as? Bool == false)
+    }
+
+    @Test @MainActor
+    func cancelRevokesHandoffWaitersAndRebindsStillAllowedWithoutDisturbingPane() async throws {
+        let server = try await LocalHTTPServer(pages: ["/page": "<title>Page</title><p>Hi</p>"])
+        defer { server.stop() }
+        let store = makeStore(requiresTabConsent: false, supportsAgent: false)
+        let tab = store.activeTab
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        tab.open(URL(string: "http://127.0.0.1:\(server.port)/page")!)
+        try await PCodeBrowserProfileTrustTests.waitUntil { tab.committedURL?.path == "/page" && !tab.webView.isLoading }
+
+        let (assistant, transport) = makeAssistant([store])
+        assistant.warmUp()
+        assistant.receive(.ready(protocol: 1, model: nil, error: nil))
+        assistant.ask(tabIDs: [tab.id], prompt: "Help")
+        #expect(assistant.submit())
+        let turn = try #require(assistant.activeTurnID)
+
+        assistant.receive(.browserAction(
+            callID: "h1", turnID: turn, action: "request_human",
+            params: ["tab_id": tab.id.uuidString, "reason": "Continue", "resume_on_navigation": true]))
+        try await PCodeBrowserProfileTrustTests.waitUntil { tab.isWaitingForHuman }
+        #expect(tab.handoff?.resumeOnNavigation == true)
+        let stillAllowed = try #require(tab.handoff?.stillAllowed)
+        // `stillAllowed` runs outside the action's task and must rebind the assistant grant.
+        #expect(stillAllowed())
+
+        // Pane handoff cancellation uses `storeID`, so it does not cancel the assistant's handoff.
+        store.cancelAllHumanHandoffs()
+        #expect(tab.isWaitingForHuman)
+
+        // Cancelling the assistant cancels its handoff and invalidates `stillAllowed`.
+        assistant.cancel()
+        #expect(!tab.isWaitingForHuman)
+        #expect(tab.handoff == nil)
+        #expect(!stillAllowed())
+        for _ in 0..<10 { await Task.yield() }
+        #expect(transport.results("h1").isEmpty)
+
+        // Revoking a grant cancels its own `waitForResume` without clearing user pause or pane waiters.
+        let paneStore = makeStore(requiresTabConsent: true, supportsAgent: true)
+        let paneTab = paneStore.activeTab
+        paneStore.setAgentAllowed(true, for: paneTab)
+        paneStore.takeControl(tabID: paneTab.id)
+        let grant = PCodeBrowserAssistantGrant(tabIDs: [paneTab.id])
+        let assistantTask = Task { @MainActor in
+            await paneStore.performAssistantAction("console_logs", params: ["tab_id": paneTab.id.uuidString], grant: grant)
+        }
+        let paneTask = Task { @MainActor in
+            await paneStore.performRPCAction("console_logs", params: ["tab_id": paneTab.id.uuidString])
+        }
+        for _ in 0..<20 { await Task.yield() }
+        grant.revoke()
+        let assistantResult = await assistantTask.value
+        #expect(assistantResult["ok"] as? Bool == false)
+        #expect(paneTab.isPausedByUser)
+        paneStore.resumeAgent(tabID: paneTab.id)
+        let paneResult = await paneTask.value
+        #expect(paneResult["ok"] as? Bool == true)
+    }
+
+    @Test @MainActor
+    func cancelWithdrawsTrustPromptWithoutTrustingAndStopsNavigation() async throws {
+        // Withdrawing an assistant trust prompt stops an orphaned "Always Allow" from trusting
+        // the host, without disturbing a pane-agent prompt queued behind it.
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let prompt = PCodeBrowserProfileTrustTests.PromptRecorder()
+        prompt.answer = .alwaysAllow
+        prompt.delays = ["orphan.invalid": 20_000_000_000, "pane-ok.invalid": 50_000_000]
+        let store = makeStore(settings: settings, trustPrompt: prompt.prompt)
+        let assistantTab = store.activeTab
+        let paneTab = store.newTab(activate: false)
+        store.setAgentAllowed(true, for: paneTab)
+        let grant = PCodeBrowserAssistantGrant(tabIDs: [assistantTab.id])
+        let start = Date()
+        async let assistantNav = store.performAssistantAction(
+            "navigate", params: ["tab_id": assistantTab.id.uuidString, "url": "https://orphan.invalid/"], grant: grant)
+        try await PCodeBrowserProfileTrustTests.waitUntil { prompt.hosts == ["orphan.invalid"] }
+        async let paneNav = store.performRPCAction(
+            "navigate", params: ["tab_id": paneTab.id.uuidString, "url": "https://pane-ok.invalid/"])
+        try await Task.sleep(nanoseconds: 150_000_000)
+        #expect(prompt.hosts == ["orphan.invalid"])
+
+        grant.revoke()
+        let (assistantResult, _) = await (assistantNav, paneNav)
+        #expect(Date().timeIntervalSince(start) < 10)
+        #expect(assistantResult["ok"] as? Bool == false)
+        #expect(!settings.trust.trusted.contains("orphan.invalid"))
+        #expect(settings.trust.trusted.contains("pane-ok.invalid"))
+
+        // Revoking a grant also stops an in-flight navigation belonging to that grant.
+        let hanging = try await HangingTCPServer()
+        defer { hanging.stop() }
+        let navStore = makeStore(requiresTabConsent: false, supportsAgent: false)
+        let navTab = navStore.activeTab
+        navTab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let navGrant = PCodeBrowserAssistantGrant(tabIDs: [navTab.id])
+        let navStart = Date()
+        let navTask = Task { @MainActor in
+            await navStore.performAssistantAction(
+                "navigate", params: ["tab_id": navTab.id.uuidString, "url": "http://127.0.0.1:\(hanging.port)/hang"], grant: navGrant)
+        }
+        try await PCodeBrowserProfileTrustTests.waitUntil {
+            navStore.hasActiveAgentScope(for: navTab.id) && navTab.webView.isLoading
+        }
+        navGrant.revoke()
+        let navResult = await navTask.value
+        #expect(Date().timeIntervalSince(navStart) < 10)
+        #expect(navResult["ok"] as? Bool == false)
+        #expect(!navStore.hasActiveAgentScope(for: navTab.id))
+    }
+
+    @Test @MainActor
+    func archivedTurnErrorDoesNotFailNewTurnOrRevokeGrant() throws {
+        let store = makeStore()
+        let shared = store.activeTab
+        let (assistant, transport) = makeAssistant([store])
+        assistant.warmUp()
+        assistant.receive(.ready(protocol: 1, model: "m", error: nil))
+        assistant.ask(tabIDs: [shared.id], prompt: "First")
+        #expect(assistant.submit())
+        let archivedTurn = try #require(assistant.activeTurnID)
+        assistant.newConversation()
+
+        // Stale error for an archived turn while idle does not corrupt connection state.
+        assistant.receive(.error(turnID: archivedTurn, message: "stale idle"))
+        #expect(assistant.connection == .ready(model: "m"))
+
+        assistant.draft = "Second"
+        #expect(assistant.submit())
+        let activeTurn = try #require(assistant.activeTurnID)
+        #expect(activeTurn != archivedTurn)
+
+        // Stale error for an archived turn while a new turn runs leaves the new turn and grant intact.
+        assistant.receive(.error(turnID: archivedTurn, message: "late failure"))
+        #expect(assistant.activeTurnID == activeTurn)
+        #expect(assistant.turns.last?.state == .running)
+        #expect(assistant.connection == .ready(model: "m"))
+        assistant.receive(.browserAction(callID: "c1", turnID: activeTurn, action: "tabs", params: [:]))
+        #expect(transport.results("c1").first?["ok"] as? Bool == true)
+
+        // Untargeted backend errors (`turnID == nil`) still fail the active turn and end its access.
+        assistant.receive(.error(turnID: nil, message: "backend error"))
+        guard case .failed("backend error") = assistant.turns.last?.state else { Issue.record("not failed"); return }
+        #expect(!assistant.isBusy)
+        assistant.receive(.browserAction(callID: "c2", turnID: activeTurn, action: "tabs", params: [:]))
+        #expect(transport.results("c2").isEmpty)
     }
 }
