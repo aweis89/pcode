@@ -2,6 +2,80 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+// MARK: - Project completion settings
+
+extension Notification.Name {
+    static let pcodeCompletionPolicyChanged = Notification.Name("pcodeCompletionPolicyChanged")
+}
+
+struct PCodeCompletionPolicy: Codable, Equatable, Sendable {
+    enum Requirement: String, Codable, Sendable {
+        case committed, pushed, pr, merged, manual
+    }
+
+    var requirement: Requirement = .merged
+    var baseline: String = ""
+    var requirePush: Bool = false
+    var requireCI: Bool = false
+    var readOnly: Bool = true
+
+    private static func key(for project: String) -> String {
+        "pcode.completionPolicy.\(project)"
+    }
+
+    static func load(project: String) -> Self {
+        guard let data = UserDefaults.standard.data(forKey: key(for: project)),
+              let policy = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        return policy
+    }
+
+    func save(project: String) {
+        guard !project.isEmpty, let data = try? JSONEncoder().encode(self) else { return }
+        UserDefaults.standard.set(data, forKey: Self.key(for: project))
+        NotificationCenter.default.post(name: .pcodeCompletionPolicyChanged, object: project)
+    }
+}
+
+private struct PCodeCompletionSettings: View {
+    let project: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var policy: PCodeCompletionPolicy
+
+    init(project: String) {
+        self.project = project
+        _policy = State(initialValue: .load(project: project))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Project completion").font(.headline)
+            Picker("Move to Done", selection: $policy.requirement) {
+                Text("Committed").tag(PCodeCompletionPolicy.Requirement.committed)
+                Text("Pushed").tag(PCodeCompletionPolicy.Requirement.pushed)
+                Text("PR opened").tag(PCodeCompletionPolicy.Requirement.pr)
+                Text("Merged").tag(PCodeCompletionPolicy.Requirement.merged)
+                Text("Manual").tag(PCodeCompletionPolicy.Requirement.manual)
+            }
+            TextField("Baseline branch (optional)", text: $policy.baseline)
+            Toggle("Require push", isOn: $policy.requirePush)
+            Toggle("Require passing CI", isOn: $policy.requireCI)
+            Toggle("Auto-complete read-only sessions", isOn: $policy.readOnly)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Save") {
+                    policy.baseline = policy.baseline.trimmingCharacters(in: .whitespacesAndNewlines)
+                    policy.save(project: project)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16)
+        .frame(width: 300)
+    }
+}
+
 // MARK: - Main Kanban Board View Mode
 
 /// Full Kanban board view mode inside the main Pcode.app window (`⌥⌘B`).
@@ -14,6 +88,7 @@ struct PCodeBoardView: View {
     @EnvironmentObject var ghostty: Ghostty.App
 
     @State private var searchText: String = ""
+    @State private var showingCompletionSettings = false
     @State private var dropTargetColumn: PCodeTaskColumn?
 
     private var activeProjectPath: String {
@@ -190,6 +265,20 @@ struct PCodeBoardView: View {
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
 
             Button {
+                showingCompletionSettings = true
+            } label: {
+                Label("Project completion settings", systemImage: "slider.horizontal.3")
+                    .labelStyle(.iconOnly)
+            }
+            .controlSize(.small)
+            .disabled(activeProjectPath.isEmpty)
+            .help("Choose when cards move to Done for this project")
+            .popover(isPresented: $showingCompletionSettings) {
+                PCodeCompletionSettings(project: activeProjectPath)
+                    .id(activeProjectPath)
+            }
+
+            Button {
                 workspace.summarizeInbox(
                     projectName: projectDisplayName(activeProjectPath),
                     projectPath: activeProjectPath
@@ -358,7 +447,7 @@ struct PCodeBoardView: View {
         case .backlog: return "Drop ideas here with ⌘⇧T or /todo."
         case .running: return "Drag a Backlog card here to start."
         case .needsYou: return "Nothing waiting on you."
-        case .done: return "Merged work lands here."
+        case .done: return "Completed work lands here."
         }
     }
 
@@ -410,7 +499,13 @@ private struct PCodeBoardCardView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let preview = card.bodyPreview, card.column == .backlog {
+            if card.column == .done, let reason = card.completionReason, !reason.isEmpty {
+                Text(reason)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .help(reason)
+            } else if let preview = card.bodyPreview, card.column == .backlog {
                 Text(preview)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -509,13 +604,16 @@ private struct PCodeBoardCardView: View {
 
     @ViewBuilder
     private var metadataRow: some View {
-        let hasChips = card.isBlocked
+        let unreadDone = card.column == .done && card.session?.isUnread == true
+        let hasChips = unreadDone || card.isBlocked
             || (card.task?.discoveredFrom.isEmpty == false)
             || card.worktreeName != nil
             || card.needsYouReason != nil
         if hasChips {
             HStack(spacing: 5) {
-                if let reason = card.needsYouReason {
+                if unreadDone {
+                    chip(text: "Unread", color: .accentColor)
+                } else if let reason = card.needsYouReason {
                     chip(text: reason.label, color: needsYouColor)
                 }
                 if card.isBlocked {
