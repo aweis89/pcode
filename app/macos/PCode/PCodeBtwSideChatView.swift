@@ -1417,8 +1417,8 @@ struct PCodeBtwStripPill: View {
 
     private var fill: Color {
         if isOpen { return Color.orange.opacity(hovered ? 0.22 : 0.16) }
-        if hovered { return Color.primary.opacity(0.10) }
-        return Color.primary.opacity(active || threadCount > 0 ? 0.06 : 0.03)
+        if hovered { return Color.primary.opacity(0.08) }
+        return active ? Color.primary.opacity(0.06) : .clear
     }
 
     var body: some View {
