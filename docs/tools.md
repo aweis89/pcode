@@ -190,12 +190,15 @@ Tell any agent to run `pcode app-ui --help` for full usage. View Only still expo
 
 In Pcode.app, run `/browser` to [share a tab or stop sharing](app/browser.md#share-tabs-with-a-coding-session). To ask about a page without opening a project, choose **Ask agent** in Browser.
 
-### Terminal commands for external browsers
+### Terminal browser commands
+
+If a session is already using an external browser, disconnect it in the app's `/browser` picker or run `/browser off` in that session's terminal before sharing a built-in tab.
 
 Browser tools are off until enabled per conversation. Changes take effect after the current turn finishes.
 
 | `/browser …` | Does |
 | --- | --- |
+| `pane` | Use the built-in browser when the terminal session is also attached to a Pcode.app window |
 | `launch` | Open pcode's own Chrome window with a persistent profile (`~/.local/state/pcode/chrome`; falls back to Playwright Chromium if Chrome is absent) |
 | `attach` | Join Chrome, Chromium, or Edge you already have open, including all existing logins |
 | `off` | Close the browser (or pcode's tab when attached) and remove the browser tools |

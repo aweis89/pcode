@@ -636,6 +636,8 @@ struct PCodeHostClientState: Equatable {
     var sandbox: PCodeSandboxState? = nil
     var mcp: PCodeMCPState? = nil
     var browserPaneEnabled = false
+    /// `session_state["browser_external"]`: a `/browser launch|attach` Chrome blocks sharing.
+    var browserExternal: PCodeBrowserExternal? = nil
     /// What a new session's empty status strip rotates through (`pcode.tips`).
     var tips: [String] = []
 
@@ -693,6 +695,9 @@ struct PCodeHostClientState: Equatable {
         }
         if let paneEnabled = state["browser_pane"] as? Bool {
             browserPaneEnabled = paneEnabled
+        }
+        if let external = state["browser_external"] {
+            browserExternal = PCodeBrowserExternal.decode(external)
         }
     }
 

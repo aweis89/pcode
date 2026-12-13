@@ -757,6 +757,29 @@ def test_controller_set_browser_pane_syncs_state_and_reloads(tmp_path, fresh_sta
     assert refused["ok"] is False
     assert refused["enabled"] is False
     assert fresh_state.pane is False
+    assert refused["error"] == "Open /browser to disconnect the external browser first."
+
+
+def test_controller_browser_external_state(fresh_state):
+    from pcode.controller import SessionController
+
+    controller = object.__new__(SessionController)
+    assert controller._browser_external_state() == {"active": False, "attached": False}
+
+    fresh_state.enabled = True
+    fresh_state.pane = True
+    assert controller._browser_external_state() == {"active": False, "attached": False}
+
+    fresh_state.pane = False
+    assert controller._browser_external_state() == {"active": True, "attached": False}
+
+    fresh_state.attach = True
+    assert controller._browser_external_state() == {"active": True, "attached": True}
+
+    # A session still closing after `/browser off` has nothing left to disconnect.
+    fresh_state.enabled = False
+    fresh_state.session = object()
+    assert controller._browser_external_state() == {"active": False, "attached": False}
 
 
 def test_pane_browser_capability_blocks_actions_when_disabled_mid_turn(fresh_state):

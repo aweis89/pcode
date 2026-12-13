@@ -41,11 +41,27 @@ enum PCodeBrowserShareStatus: Equatable {
     }
 }
 
+/// An external Chrome connection (`/browser launch` or `attach`, typed or from the
+/// terminal). Sharing a tab is refused until it is disconnected.
+struct PCodeBrowserExternal: Equatable {
+    /// Joined the user's own Chrome, which disconnecting leaves open.
+    let attached: Bool
+
+    /// Nil when none is active.
+    static func decode(_ value: Any?) -> Self? {
+        guard let dict = value as? [String: Any], dict["active"] as? Bool == true else { return nil }
+        return Self(attached: dict["attached"] as? Bool ?? false)
+    }
+}
+
 /// The `/browser` picker: every open tab, this session's first, picked in one action
 /// to share it with the session. Built from plain values so tests need no window.
 enum PCodeBrowserSharePicker {
     static let newTabID = "browser-share:new"
     static let stopID = "browser-share:stop"
+    static let disconnectExternalID = "browser-share:disconnect-external"
+    /// What disconnecting sends; the host's mode, never shown as one.
+    static let disconnectExternalCommand = "/browser off"
     /// What bare `/browser` says where there is no session pane to share into
     /// (Conductor): no host modes, which the app no longer offers.
     static let noPaneMessage = "Run /browser in a coding session to share a tab, or choose Ask agent in Browser."
@@ -70,6 +86,7 @@ enum PCodeBrowserSharePicker {
         case share(UUID)
         case shareNewTab
         case stop
+        case disconnectExternal
     }
 
     static func choice(for id: String?) -> Choice? {
@@ -77,6 +94,7 @@ enum PCodeBrowserSharePicker {
         case nil: return nil
         case newTabID: return .shareNewTab
         case stopID: return .stop
+        case disconnectExternalID: return .disconnectExternal
         case let id?: return UUID(uuidString: id).map(Choice.share)
         }
     }
@@ -102,6 +120,23 @@ enum PCodeBrowserSharePicker {
         case .failed(let message):
             return "Sharing failed: \(message)"
         }
+    }
+
+    /// While an external Chrome is connected, the only choice is to disconnect it:
+    /// listing tabs would invite a share the host refuses.
+    static func externalList(_ external: PCodeBrowserExternal) -> [String: Any] {
+        let effect = external.attached
+            ? "Your Chrome stays open; the agent loses access."
+            : "This may close the Chrome window Pcode opened."
+        return PCodeNativeCommands.pickList(
+            title: "Share a browser tab",
+            header: "An external Chrome is connected to this session. Disconnect it to share a tab here.",
+            empty: "No matching actions.",
+            selected: disconnectExternalID,
+            items: [PCodeNativeCommands.pickItem(
+                id: disconnectExternalID, label: "Disconnect external browser", detail: effect,
+                search: ["disconnect external browser", "chrome"])],
+            enterLabel: "Disconnect")
     }
 
     static func list(_ candidates: [Candidate], status: PCodeBrowserShareStatus) -> [String: Any] {
@@ -154,6 +189,8 @@ enum PCodeBrowserSharePicker {
     }
 
     /// The toast after a share settles.
+    static let disconnectExternalMessage = "Disconnecting the external browser. Run /browser again to share a tab."
+
     static func outcomeMessage(_ failure: String?, title: String, enabling: Bool, alreadyShared: Bool = false) -> String {
         if let failure { return enabling ? "Couldn't share \(title): \(failure)" : "Couldn't stop sharing: \(failure)" }
         if enabling && alreadyShared { return "\(title) is already shared with this session." }

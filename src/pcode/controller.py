@@ -1302,6 +1302,8 @@ class SessionController:
             "mcp": self._mcp_state(),
             # Whether Pcode.app's embedded side-pane browser is enabled for agent control.
             "browser_pane": self._browser_pane_enabled(),
+            # A `/browser launch|attach` Chrome that blocks sharing a tab until disconnected.
+            "browser_external": self._browser_external_state(),
             # Folder trust state for the footer indicator and hosted terminals.
             "trust": self._trust_state(),
             # For `/btw $MODEL` completion, which cannot wait on a query per key.
@@ -1592,6 +1594,14 @@ class SessionController:
 
         return bool(STATE.enabled and STATE.pane)
 
+    def _browser_external_state(self) -> dict[str, bool]:
+        """An external (non-pane) browser connection; `attached` means the user's own Chrome."""
+        from pcode.browser import STATE
+
+        # Only what `/browser off` can end; a session still closing after it is not offered.
+        active = STATE.enabled and not STATE.pane
+        return {"active": bool(active), "attached": bool(active and STATE.attach)}
+
     async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
         """Enable or disable `/browser pane` agent control from Pcode.app's toolbar."""
         from pcode import remote_profile
@@ -1632,7 +1642,11 @@ class SessionController:
                 self.view.session_changed()
                 return {"ok": False, "enabled": False, "error": msg}
             if state.enabled or state.session is not None:
-                msg = "Disconnect this session's external browser before sharing a tab."
+                msg = (
+                    "Open /browser to disconnect the external browser first."
+                    if state.enabled
+                    else "The external browser is still closing; try again when this turn ends."
+                )
                 self.view.warning(msg)
                 self.view.session_changed()
                 return {"ok": False, "enabled": False, "error": msg}

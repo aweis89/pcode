@@ -147,6 +147,31 @@ struct PCodeBrowserShareTests {
         #expect(items(list).compactMap { $0["id"] as? String } == [Picker.newTabID])
     }
 
+    @Test func externalChromeOffersOnlyDisconnect() {
+        #expect(PCodeBrowserExternal.decode(["active": false, "attached": true]) == nil)
+        #expect(PCodeBrowserExternal.decode(nil) == nil)
+        #expect(PCodeBrowserExternal.decode(["active": true]) == .init(attached: false))
+
+        var state = PCodeHostClientState()
+        state.applySession(["browser_external": ["active": true, "attached": true]])
+        #expect(state.browserExternal == .init(attached: true))
+        state.applySession(["browser_external": ["active": false, "attached": false]])
+        #expect(state.browserExternal == nil)
+
+        let managed = Picker.externalList(.init(attached: false))
+        let rows = items(managed)
+        #expect(rows.compactMap { $0["id"] as? String } == [Picker.disconnectExternalID])
+        #expect(rows[0]["label"] as? String == "Disconnect external browser")
+        #expect((rows[0]["detail"] as? String)?.contains("may close") == true)
+        #expect((managed["header"] as? String)?.contains("external Chrome") == true)
+        // The host mode it dispatches is never shown.
+        #expect(!rows.contains { ($0["label"] as? String)?.contains("/browser") == true })
+        let attached = items(Picker.externalList(.init(attached: true)))
+        #expect((attached[0]["detail"] as? String)?.contains("stays open") == true)
+        #expect(Picker.choice(for: Picker.disconnectExternalID) == .disconnectExternal)
+        #expect(Picker.disconnectExternalCommand == "/browser off")
+    }
+
     @Test func choicesDecode() {
         let id = UUID()
         #expect(Picker.choice(for: id.uuidString) == .share(id))

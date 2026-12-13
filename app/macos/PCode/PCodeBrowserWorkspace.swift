@@ -137,7 +137,8 @@ extension PCodeWorkspace {
     ) {
         guard let composer = pane.composer else { return }
         browserRegistry.sync(workspace: self)
-        let list = PCodeBrowserSharePicker.list(browserShareCandidates(for: pane), status: composer.browserShareStatus)
+        let list = composer.state.browserExternal.map(PCodeBrowserSharePicker.externalList)
+            ?? PCodeBrowserSharePicker.list(browserShareCandidates(for: pane), status: composer.browserShareStatus)
         let picker = PCodePicker()
         picker.showLocal(list) { [weak self, weak pane] id, _ in
             guard let self, let pane, let choice = PCodeBrowserSharePicker.choice(for: id) else { return }
@@ -151,7 +152,14 @@ extension PCodeWorkspace {
     func shareBrowser(_ choice: PCodeBrowserSharePicker.Choice, with pane: PCodeSessionPane, toast: @escaping (String) -> Void) {
         guard let composer = pane.composer else { return }
         let id: UUID
+        // A different client may have changed the browser while the picker was open.
+        guard (choice == .disconnectExternal) == (composer.state.browserExternal != nil) else {
+            return toast("Browser connection changed. Open /browser again.")
+        }
         switch choice {
+        case .disconnectExternal:
+            composer.sendSessionCommand(PCodeBrowserSharePicker.disconnectExternalCommand)
+            return toast(PCodeBrowserSharePicker.disconnectExternalMessage)
         case .stop:
             // Stop means the agent loses every tab in this pane now, whatever the host says.
             for tab in pane.browserStore.tabs where pane.browserStore.isAgentAllowed(tab) {
