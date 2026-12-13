@@ -220,4 +220,204 @@ struct PCodeBrowserIsolationTests {
         let handoffDone = await assistantHandoff.value
         #expect(handoffDone["ok"] as? Bool == true)
     }
+
+    // MARK: - 2. Narrow Passive Tainting
+
+    @Test func syntheticInputEventsTaintPlainTextTextareaContentEditableShadowAndFrame() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <label>Plain <input id="plain" type="text"></label>
+        <label>Bio <textarea id="bio"></textarea></label>
+        <div id="notes" contenteditable="true" aria-label="Notes"><span id="inner"></span></div>
+        <div id="shadow-host"></div>
+        <iframe id="same-frame" srcdoc="<label>FrameField <input id='frame-in' type='text'></label>"></iframe>
+        <label>Search <input id="search" type="text"></label>
+        <button id="noop" type="button">Noop</button>
+        <script>
+        document.querySelector('#shadow-host').attachShadow({ mode: 'open' }).innerHTML =
+          '<label>ShadowField <input id="shadow-in" type="text"></label>';
+        </script>
+        """)
+
+        // Dispatch synthetic input/change events (non-composed in shadow root, plus same-origin frame).
+        _ = try await pageJS(tab, """
+        const plain = document.querySelector('#plain');
+        plain.value = 'dummy-plain-111';
+        plain.dispatchEvent(new Event('input', { bubbles: true }));
+
+        const bio = document.querySelector('#bio');
+        bio.value = 'dummy-bio-222';
+        bio.dispatchEvent(new Event('change', { bubbles: true }));
+
+        const inner = document.querySelector('#inner');
+        inner.textContent = 'dummy-ce-333';
+        inner.dispatchEvent(new Event('input', { bubbles: true }));
+
+        const shadowIn = document.querySelector('#shadow-host').shadowRoot.querySelector('#shadow-in');
+        shadowIn.value = 'dummy-shadow-444';
+        shadowIn.dispatchEvent(new Event('input', { bubbles: true, composed: false }));
+
+        const frameIn = document.querySelector('#same-frame').contentDocument.querySelector('#frame-in');
+        frameIn.value = 'dummy-frame-555';
+        frameIn.dispatchEvent(new Event('input', { bubbles: true }));
+        """)
+
+        let secrets = ["dummy-plain-111", "dummy-bio-222", "dummy-ce-333", "dummy-shadow-444", "dummy-frame-555"]
+        let snap = await store.performRPCAction("snapshot", params: [:])
+        #expect(snap["ok"] as? Bool == true)
+        let snapText = "\(snap)"
+        for secret in secrets {
+            #expect(!snapText.contains(secret), "snapshot leaked \(secret): \(snapText)")
+        }
+        #expect(snapText.contains("value=[REDACTED]"))
+
+        let masked = try await tab.webView.callAsyncJavaScript(
+            "return window.__pcodeBrowser.maskTargets().map(el => el.id).sort().join(',');",
+            contentWorld: PCodeInspectorBrowserStore.agentWorld
+        ) as? String
+        #expect(masked == "bio,frame-in,notes,plain,shadow-in", "unexpected maskTargets: \(masked ?? "nil")")
+
+        // Starting another agent action (clicking a button and typing into an unrelated field)
+        // must never clear taint on any previously tainted element.
+        let elements = (snap["elements"] as? String) ?? ""
+        let searchRef = try #require(
+            elements.split(separator: "\n").first { $0.contains("\"Search\"") }
+                .flatMap { $0.split(separator: " ").first }.map(String.init)
+        )
+        let typed = await store.performRPCAction("type", params: ["ref": searchRef, "text": "public-query"])
+        #expect(typed["ok"] as? Bool == true)
+
+        let afterSnap = "\(await store.performRPCAction("snapshot", params: [:]))"
+        #expect(afterSnap.contains("public-query"))
+        for secret in secrets {
+            #expect(!afterSnap.contains(secret), "taint cleared after agent action for \(secret)")
+        }
+    }
+
+    @Test func autofillDuringUnrelatedAgentActionStillTaintsOtherFields() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <label>Search <input id="search" type="text"></label>
+        <label>Account <input id="account" type="text"></label>
+        <label>Memo <textarea id="memo"></textarea></label>
+        <script>
+        document.querySelector('#search').addEventListener('input', () => {
+          const account = document.querySelector('#account');
+          account.value = 'dummy-concurrent-user-777';
+          account.dispatchEvent(new Event('input', { bubbles: true }));
+          const memo = document.querySelector('#memo');
+          memo.value = 'dummy-concurrent-memo-888';
+          memo.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        </script>
+        """)
+
+        let first = await store.performRPCAction("snapshot", params: [:])
+        let elements = (first["elements"] as? String) ?? ""
+        let searchRef = try #require(
+            elements.split(separator: "\n").first { $0.contains("\"Search\"") }
+                .flatMap { $0.split(separator: " ").first }.map(String.init)
+        )
+        let typed = await store.performRPCAction("type", params: ["ref": searchRef, "text": "weather"])
+        #expect(typed["ok"] as? Bool == true)
+
+        let after = "\(await store.performRPCAction("snapshot", params: [:]))"
+        #expect(after.contains("weather"), "agent's own field should remain readable: \(after)")
+        #expect(!after.contains("dummy-concurrent-user-777"), "concurrent autofill leaked account")
+        #expect(!after.contains("dummy-concurrent-memo-888"), "concurrent autofill leaked memo")
+
+        let masked = try await tab.webView.callAsyncJavaScript(
+            "return window.__pcodeBrowser.maskTargets().map(el => el.id).sort().join(',');",
+            contentWorld: PCodeInspectorBrowserStore.agentWorld
+        ) as? String
+        #expect(masked == "account,memo", "expected only concurrently autofilled fields masked, got \(masked ?? "nil")")
+    }
+
+    @Test func splitOTPAcrossPlainTextInputsIsRedactedAndMasked() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <div id="boxes">
+          <input id="d1" type="text" maxlength="1">
+          <input id="d2" type="text" maxlength="1">
+          <input id="d3" type="text" maxlength="1">
+          <input id="d4" type="text" maxlength="1">
+          <input id="d5" type="text" maxlength="1">
+          <input id="d6" type="text" maxlength="1">
+        </div>
+        """)
+
+        // Silent value writes with no events into plain maxlength=1 boxes.
+        _ = try await pageJS(tab, """
+        const vals = ['9', '4', '2', '7', '1', '8'];
+        for (let i = 0; i < vals.length; i++) {
+          document.querySelector('#d' + (i + 1)).value = vals[i];
+        }
+        """)
+
+        let snap = await store.performRPCAction("snapshot", params: [:])
+        let elements = (snap["elements"] as? String) ?? ""
+        #expect(elements.components(separatedBy: "value=[REDACTED]").count - 1 == 6, "\(elements)")
+        #expect(!elements.contains("value=\"9\"") && !elements.contains("value=\"8\""))
+
+        let masked = try await tab.webView.callAsyncJavaScript(
+            "return window.__pcodeBrowser.maskTargets().map(el => el.id).sort().join(',');",
+            contentWorld: PCodeInspectorBrowserStore.agentWorld
+        ) as? String
+        #expect(masked == "d1,d2,d3,d4,d5,d6")
+    }
+
+    @Test func passwordShowHideTypeTogglePreservesTaintEvenBeforeFirstSnapshot() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        // Neutral id/name so only type="password" identifies it before toggling to type="text".
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <label>Field A <input id="field-a" name="a" type="password"></label>
+        """)
+
+        // Toggle type from password -> text and write silently BEFORE any snapshot runs.
+        _ = try await pageJS(tab, """
+        const el = document.querySelector('#field-a');
+        el.value = 'dummy-toggle-secret-321';
+        el.type = 'text';
+        """)
+
+        let snap = await store.performRPCAction("snapshot", params: [:])
+        let snapText = "\(snap)"
+        #expect(!snapText.contains("dummy-toggle-secret-321"), "password leaked after show/hide toggle: \(snapText)")
+        #expect(snapText.contains("input:text") && snapText.contains("value=[REDACTED]"))
+
+        let elements = (snap["elements"] as? String) ?? ""
+        let ref = try #require(elements.split(separator: " ").first.map(String.init))
+        let refusedType = await store.performRPCAction("type", params: ["ref": ref, "text": "overwrite"])
+        #expect(refusedType["ok"] as? Bool == false)
+    }
+
+    @Test func silentValueWriteToPlainFieldRedactedWhenExtensionsActive() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let profile = try #require(settings.addProfile(name: "IsolationTest"))
+        defer { PCodeBrowserSettingsStore.removeProfileData(profile.id) }
+        settings.setDefaultProfile(profile.id, forProject: "/proj")
+        settings.extensionHost = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <label>Plain <input id="plain" type="text"></label>
+        <label>Query <input id="q" type="text"></label>
+        """)
+
+        // Silent value write with zero events into a plain field.
+        _ = try await pageJS(tab, "document.querySelector('#plain').value = 'dummy-silent-plain-999';")
+        let snap = "\(await store.performRPCAction("snapshot", params: [:]))"
+        #expect(!snap.contains("dummy-silent-plain-999"), "silent write leaked in private-values mode: \(snap)")
+        #expect(snap.contains("value=[REDACTED]"))
+    }
 }

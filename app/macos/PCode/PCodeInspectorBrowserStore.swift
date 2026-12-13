@@ -2173,6 +2173,27 @@ extension PCodeInspectorBrowserStore {
         }
         tainted = window.top.__pcodeTainted;
       } catch (_) { /* Cross-origin frames keep their own set. */ }
+      // Track in-flight agent edits per exact element (never a global "agent is acting" flag),
+      // so a synthetic autofill on another field during an agent action still taints that field.
+      var agentEditing = new WeakMap();
+      try {
+        if (!window.top.__pcodeAgentEditing) {
+          Object.defineProperty(window.top, '__pcodeAgentEditing', { value: agentEditing });
+        }
+        agentEditing = window.top.__pcodeAgentEditing;
+      } catch (_) { /* Cross-origin frames keep their own map. */ }
+      function withAgentEdit(el, fn) {
+        if (!el || el.nodeType !== 1) return fn();
+        var depth = agentEditing.get(el) || 0;
+        agentEditing.set(el, depth + 1);
+        try {
+          return fn();
+        } finally {
+          var next = (agentEditing.get(el) || 1) - 1;
+          if (next > 0) agentEditing.set(el, next);
+          else agentEditing.delete(el);
+        }
+      }
       // Private-values mode, for tabs that run web extensions: an extension can write a login
       // into any field without firing an event, so an editable value is private unless it is
       // exactly what the agent typed there. Shared across frames like taint.
@@ -2224,6 +2245,24 @@ extension PCodeInspectorBrowserStore {
           tainted.add(el);
           return true;
         }
+        if (isSplitOTPInput(el)) {
+          return true;
+        }
+        return false;
+      }
+
+      function isSplitOTPInput(el) {
+        if (!el || (el.tagName || '').toLowerCase() !== 'input') return false;
+        if (!isTextLike(el) || el.maxLength !== 1 || isCardField(el)) return false;
+        var scope = (el.parentElement && el.parentElement.parentElement) || el.parentElement || el.getRootNode();
+        if (!scope || typeof scope.querySelectorAll !== 'function') return false;
+        var siblings = Array.prototype.filter.call(scope.querySelectorAll('input'), function(node) {
+          return isTextLike(node) && node.maxLength === 1 && !isCardField(node) && isVisible(node);
+        });
+        if (siblings.length >= 4 && siblings.length <= 8 && siblings.indexOf(el) !== -1) {
+          for (var i = 0; i < siblings.length; i++) tainted.add(siblings[i]);
+          return true;
+        }
         return false;
       }
 
@@ -2240,18 +2279,109 @@ extension PCodeInspectorBrowserStore {
         return value !== '' && agentValues.get(el) !== value;
       }
 
-      // Unconditionally taint any element the user types into directly (e.isTrusted),
-      // surviving page navigations and "Show password" type toggles.
-      function onTrustedEdit(e) {
-        if (!e.isTrusted) return;
-        var target = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
-        // Native checkbox activation can fire trusted input/change even for a synthetic click.
-        if (target && target.nodeType === 1 && !target.__pcodeChecking) {
-          tainted.add(target);
+      // Taint editable controls on trusted AND synthetic input/change events unless this exact
+      // element has an in-flight agent edit. Survives password show/hide type toggles, textareas,
+      // contenteditable, open shadow roots, and same-origin frames.
+      function isEditableControl(el) {
+        if (!el || el.nodeType !== 1) return false;
+        var tag = (el.tagName || '').toLowerCase();
+        return tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable;
+      }
+      function taintEditable(el) {
+        if (!el || el.nodeType !== 1) return;
+        tainted.add(el);
+        if (el.isContentEditable) {
+          for (var cur = el.parentElement; cur && cur.isContentEditable; cur = cur.parentElement) {
+            tainted.add(cur);
+          }
         }
       }
-      document.addEventListener('input', onTrustedEdit, true);
-      document.addEventListener('change', onTrustedEdit, true);
+      function onEdit(e) {
+        var target = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
+        if (!target || target.nodeType !== 1) return;
+        if (e.isTrusted) {
+          // Native checkbox activation can fire trusted input/change even for a synthetic click.
+          if (target.__pcodeChecking) return;
+          taintEditable(target);
+          return;
+        }
+        if (!isEditableControl(target)) return;
+        if ((agentEditing.get(target) || 0) > 0) return;
+        taintEditable(target);
+      }
+      var watchedRoots = new WeakSet();
+      function scanTreeForTaintAndShadows(node) {
+        if (!node) return;
+        if (node.nodeType === 1) {
+          if ((node.tagName || '').toLowerCase() === 'input' &&
+              (node.getAttribute('type') || '').toLowerCase() === 'password') {
+            tainted.add(node);
+          }
+          if (node.shadowRoot) {
+            watchRoot(node.shadowRoot);
+            scanTreeForTaintAndShadows(node.shadowRoot);
+          }
+        }
+        if (typeof node.querySelectorAll === 'function') {
+          var pws = node.querySelectorAll('input[type="password"]');
+          for (var i = 0; i < pws.length; i++) tainted.add(pws[i]);
+          var all = node.querySelectorAll('*');
+          for (var j = 0; j < all.length; j++) {
+            if (all[j].shadowRoot) {
+              watchRoot(all[j].shadowRoot);
+              scanTreeForTaintAndShadows(all[j].shadowRoot);
+            }
+          }
+        }
+      }
+      function watchRoot(root) {
+        if (!root || watchedRoots.has(root)) return;
+        watchedRoots.add(root);
+        root.addEventListener('input', onEdit, true);
+        root.addEventListener('change', onEdit, true);
+        if (typeof MutationObserver === 'function') {
+          try {
+            var mo = new MutationObserver(function(records) {
+              for (var i = 0; i < records.length; i++) {
+                var r = records[i];
+                if (r.type === 'attributes' && r.attributeName === 'type') {
+                  var target = r.target;
+                  if (target && target.nodeType === 1) {
+                    if ((r.oldValue || '').toLowerCase() === 'password' ||
+                        (target.getAttribute('type') || '').toLowerCase() === 'password') {
+                      tainted.add(target);
+                    }
+                  }
+                } else if (r.type === 'childList') {
+                  for (var j = 0; j < r.addedNodes.length; j++) {
+                    scanTreeForTaintAndShadows(r.addedNodes[j]);
+                  }
+                }
+              }
+            });
+            mo.observe(root, {
+              subtree: true,
+              childList: true,
+              attributes: true,
+              attributeFilter: ['type'],
+              attributeOldValue: true
+            });
+          } catch (_) {}
+        }
+      }
+      watchRoot(document);
+      document.addEventListener('DOMContentLoaded', function() { scanTreeForTaintAndShadows(document); }, { once: true });
+      window.addEventListener('load', function() { scanTreeForTaintAndShadows(document); }, { once: true });
+      document.addEventListener('focusin', function(e) {
+        if (typeof e.composedPath !== 'function') return;
+        var path = e.composedPath();
+        for (var i = 0; i < path.length; i++) {
+          if (path[i] && path[i].host && path[i].nodeType === 11) {
+            watchRoot(path[i]);
+            scanTreeForTaintAndShadows(path[i]);
+          }
+        }
+      }, true);
 
       function queryAllDeep(root, selector) {
         var out = [];
@@ -2263,6 +2393,7 @@ extension PCodeInspectorBrowserStore {
         var all = root.querySelectorAll('*');
         for (var j = 0; j < all.length; j++) {
           if (all[j].shadowRoot) {
+            watchRoot(all[j].shadowRoot);
             var inner = queryAllDeep(all[j].shadowRoot, selector);
             for (var k = 0; k < inner.length; k++) out.push(inner[k]);
           }
@@ -2416,6 +2547,7 @@ extension PCodeInspectorBrowserStore {
             if (el.matches(semanticSelector) && isVisible(el)) controls.push(el);
           }
           if (el.matches('input,textarea,select') || isSensitive(el) || hasPrivateValue(el)) continue;
+          if (el.shadowRoot) watchRoot(el.shadowRoot);
           var children = (el.shadowRoot || el).childNodes;
           if (el.localName === 'slot' && el.assignedNodes) {
             var assigned = el.assignedNodes({ flatten: true });
@@ -2526,7 +2658,7 @@ extension PCodeInspectorBrowserStore {
 
       function collectMaskTargets(doc) {
         var targets = [];
-        var all = queryAllDeep(doc, 'input, textarea, [contenteditable="true"], iframe');
+        var all = queryAllDeep(doc, 'input, textarea, [contenteditable]:not([contenteditable="false"]), iframe');
         for (var i = 0; i < all.length; i++) {
           var el = all[i];
           if (!isVisible(el)) continue;
@@ -2903,7 +3035,13 @@ extension PCodeInspectorBrowserStore {
         // A single MouseEvent performs native activation (including checkbox toggling).
         var toggle = el.matches('input[type=checkbox],input[type=radio]');
         if (toggle) el.__pcodeChecking = true;
-        try { mouse(el, 'click', point); }
+        try {
+          if (toggle) {
+            withAgentEdit(el, function() { mouse(el, 'click', point); });
+          } else {
+            mouse(el, 'click', point);
+          }
+        }
         finally { if (toggle) delete el.__pcodeChecking; }
         return success('Clicked element.');
       }
@@ -2983,12 +3121,14 @@ extension PCodeInspectorBrowserStore {
         if (!el.isConnected || !isVisible(el)) return failure(staleRef);
         if (protectedTarget(el)) return failure(privateField);
         if (el.matches(':disabled') || el.readOnly) return failure('Control is not editable.');
-        if (el.isContentEditable) {
-          el.textContent = text;
-          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-        } else {
-          setNativeValue(el, text, true);
-        }
+        withAgentEdit(el, function() {
+          if (el.isContentEditable) {
+            el.textContent = text;
+            el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          } else {
+            setNativeValue(el, text, true);
+          }
+        });
         // Only an exact echo counts as the agent's: a page that rewrote it may have put anything there.
         if (editableValue(el) === text) agentValues.set(el, text);
         return success('Updated text.');
@@ -3026,9 +3166,11 @@ extension PCodeInspectorBrowserStore {
           var option = options[0];
           if (!validateOnly) {
             center(el);
-            el.selectedIndex = option.index;
-            el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
+            withAgentEdit(el, function() {
+              el.selectedIndex = option.index;
+              el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+            });
           }
         } else {
           if (typeof value !== 'string' || !(el.isContentEditable || el.tagName === 'TEXTAREA' ||
