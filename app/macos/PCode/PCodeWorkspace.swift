@@ -1083,8 +1083,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     var sawOpenElsewhere = false
     /// When this pane was last on screen (shown or peeked); hibernation counts from here.
     var lastShownAt = Date()
-    /// Opening an unread reply bumps Idle recency; ordinary revisits don't.
-    var unreadOpenedAt: Date?
     /// A `release` request for hibernating this pane is in flight.
     var hibernating = false
 
@@ -2584,6 +2582,8 @@ final class PCodeWorkspace: ObservableObject {
     /// Pins the selected row inside `Inbox` so dwell-read or clearing an error does not
     /// move it out from under the cursor until the user selects another session or sends a prompt.
     @Published private(set) var statusGroupSticky: PCodeSidebarStickyRow?
+    /// Keep Idle recency across pane hibernation without bumping ordinary revisits.
+    private var unreadOpenedAt: [String: Date] = [:]
     /// Tracks when each row entered `.running` or `.waiting` for stable start-order sorting.
     private var activityTracker = PCodeSidebarActivityTracker()
     /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
@@ -4609,6 +4609,7 @@ final class PCodeWorkspace: ObservableObject {
                 if lockedRunning != self.lockedRunningIDs { self.lockedRunningIDs = lockedRunning }
                 if !gone.isEmpty {
                     self.unseenIDs.subtract(gone)
+                    self.unreadOpenedAt = self.unreadOpenedAt.filter { !gone.contains($0.key) }
                     self.lastSeenPositions = self.lastSeenPositions.filter { !gone.contains($0.key) }
                     self.lastSeenTurns = self.lastSeenTurns.filter { !gone.contains($0.key) }
                     self.stoppedUnseenAbsorbed = self.stoppedUnseenAbsorbed.filter { !gone.contains($0.key) }
@@ -8034,13 +8035,10 @@ final class PCodeWorkspace: ObservableObject {
                 let idx = entries.count
                 entries.append((row: row, folder: group.name))
                 let isDraft: Bool
-                let unreadOpenedAt: Date?
                 if case .pane(let pane) = row {
                     isDraft = drafts.contains(pane.id)
-                    unreadOpenedAt = pane.unreadOpenedAt
                 } else {
                     isDraft = false
-                    unreadOpenedAt = nil
                 }
                 let isStarred = row.sessionID.map(starred.contains) == true
                 let resolvedActivity = group.rowActivities[row.key] ?? activity(for: row)
@@ -8058,7 +8056,7 @@ final class PCodeWorkspace: ObservableObject {
                     runningSince: activityTracker.runningSince[row.key],
                     recencyDate: recencyDate(for: row),
                     createdDate: createdDate(for: row),
-                    unreadOpenedAt: unreadOpenedAt
+                    unreadOpenedAt: row.sessionID.flatMap { unreadOpenedAt[$0] }
                 ))
             }
         }
@@ -8622,7 +8620,7 @@ final class PCodeWorkspace: ObservableObject {
             leaving.newDividerPosition = nil
         }
         if changing {
-            if pane.unseen { pane.unreadOpenedAt = Date() }
+            if pane.unseen, let id = pane.sessionID { unreadOpenedAt[id] = Date() }
             // Unread as it is opened: the transcript marks where the new part starts.
             pane.newDividerPosition = pane.unseen
                 ? pane.sessionID.flatMap { lastSeenPositions[$0] }.flatMap(PCodeNewDivider.Position.init(encoded:))
