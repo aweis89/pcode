@@ -50,19 +50,19 @@ class _Checks:
     def git(self, *args: str, cwd: Path | None = None) -> str:
         return self.run("git", *args, cwd=cwd)
 
-    def clean(self, workspace: Path, paths: set[str]) -> set[str]:
+    def clean(self, workspace: Path, paths: set[str]) -> tuple[set[str], str | None]:
         try:
             workspace.stat()
         except FileNotFoundError:
             # Removed worktrees can still be verified against the project's history.
-            return paths
+            return paths, None
         common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
         if self.git(*common, cwd=workspace) != self.git(*common):
             raise _Blocked("Workspace is not in this repository")
         top = ("rev-parse", "--show-toplevel")
         shared = self.git(*top, cwd=workspace) == self.git(*top)
         if shared and not paths:
-            return paths
+            return paths, None
         scope = sorted(paths) if shared else []
         if self.git(
             "--literal-pathspecs",
@@ -77,7 +77,8 @@ class _Checks:
         ):
             raise _Blocked("Uncommitted changes remain in the workspace")
         prefix = self.git("rev-parse", "--show-prefix", cwd=workspace)
-        return {prefix + path for path in paths}
+        head = None if shared else self.git("rev-parse", "HEAD", cwd=workspace)
+        return {prefix + path for path in paths}, head
 
     def verify_commits(self, commits: list[str], paths: set[str]) -> list[str]:
         missing = paths.copy()
@@ -147,7 +148,7 @@ class _Checks:
 
     def check(
         self, workspace: Path, commits: list[str], paths: set[str], policy: dict[str, object]
-    ):
+    ) -> str:
         mode = policy.get("requirement", "merged")
         if mode == "manual":
             raise _Blocked("Manual completion required")
@@ -157,8 +158,12 @@ class _Checks:
             raise _Blocked("Invalid completion policy")
         if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
             raise _Blocked("Invalid session path")
-        relative = self.clean(workspace, {str(Path(p)) for p in paths})
+        relative, head = self.clean(workspace, {str(Path(p)) for p in paths})
         verified = self.verify_commits(commits, relative)
+        # A later commit may lack a recorded receipt. In a dedicated worktree,
+        # don't call the session merged or pushed while its tip is still outstanding.
+        if head and head != verified[-1]:
+            verified.append(head)
         tip = verified[-1]
         branch = None
         if mode in ("merged", "pr"):
@@ -219,18 +224,21 @@ class _Checks:
                 )
             ):
                 raise _Blocked(f"CI not verified on {tip[:10]}")
+        return {
+            "merged": f"Merged into {branch}",
+            "pr": f"PR opened into {branch}",
+            "committed": f"Committed {tip[:8]}",
+            "pushed": "Pushed to origin",
+        }[str(mode)]
 
 
 def completion_reason(
     project: Path, workspace: Path, commits: list[str], paths: list[str], policy: dict[str, object]
 ) -> str | None:
-    """Return a blocker, or None. The caller handles sessions without commits."""
+    """Return a positive completion reason only when all checks succeeded."""
     if not commits:
         return None
     try:
-        _Checks(project).check(workspace, commits, set(paths), policy)
-    except _Blocked as exc:
-        return str(exc)
-    except OSError, ValueError, TypeError:
-        return "Could not verify session Git history"
-    return None
+        return _Checks(project).check(workspace, commits, set(paths), policy)
+    except _Blocked, OSError, ValueError, TypeError:
+        return None

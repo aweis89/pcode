@@ -2978,6 +2978,9 @@ final class PCodeWorkspace: ObservableObject {
     private func handleHostStatusesUpdate(_ statuses: [String: PCodeHostStatus]) {
         let previous = allHostStatuses
         allHostStatuses = statuses
+        for (id, host) in statuses where host.isWorking && previous[id]?.isWorking != true {
+            reopenBoardTasks(sessionID: id)
+        }
         let openIDs = openSessionIDs
         let prevDetached = previous.filter { !openIDs.contains($0.key) }
         let newDetached = statuses.filter { !openIDs.contains($0.key) }
@@ -6655,6 +6658,23 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// Re-lock dependent tasks when a session starts another turn, even off the board.
+    private func reopenBoardTasks(sessionID: String) {
+        boardCheckedAt.removeValue(forKey: sessionID)
+        for (project, tasks) in tasksByProject {
+            let linked = tasks.filter { $0.sessionID == sessionID && !$0.archived && $0.done }
+            guard !linked.isEmpty else { continue }
+            var decisions = PCodeBoardDecision.load(project)
+            for task in linked {
+                let key = "task:\(task.id)"
+                guard let decision = decisions[key], decision.sessionID == sessionID, !decision.reason.isEmpty,
+                      updateBoardTask(task, done: false, project: project) else { continue }
+                decisions.removeValue(forKey: key)
+                saveBoardDecisions(decisions, project: project)
+            }
+        }
+    }
+
     private func saveBoardDecisions(_ decisions: [String: PCodeBoardDecision], project: String) {
         guard let data = try? JSONEncoder().encode(decisions) else { return }
         UserDefaults.standard.set(data, forKey: PCodeBoardDecision.key(project))
@@ -7294,6 +7314,9 @@ final class PCodeWorkspace: ObservableObject {
                 let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
                 let resolved = self.activity(for: .pane(pane))
                 self.activityTracker.record(key: key, activity: resolved)
+                if resolved == .running, old != .running, let id = pane.sessionID {
+                    self.reopenBoardTasks(sessionID: id)
+                }
                 if resolved == .running, self.statusGroupSticky?.key == key {
                     self.statusGroupSticky = nil
                 } else if pane.id == self.selected, resolved == .waiting || resolved == .failed {

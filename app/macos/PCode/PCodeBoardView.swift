@@ -57,10 +57,21 @@ private struct PCodeCompletionSettings: View {
                 Text("Merged").tag(PCodeCompletionPolicy.Requirement.merged)
                 Text("Manual").tag(PCodeCompletionPolicy.Requirement.manual)
             }
-            TextField("Baseline branch (optional)", text: $policy.baseline)
-            Toggle("Require push", isOn: $policy.requirePush)
-            Toggle("Require passing CI", isOn: $policy.requireCI)
-            Toggle("Auto-complete read-only sessions", isOn: $policy.readOnly)
+            if policy.requirement == .manual {
+                Text("Cards stay in Inbox until you mark them done or finish their worktree.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                if policy.requirement == .merged || policy.requirement == .pr {
+                    TextField("Baseline branch (auto-detect)", text: $policy.baseline)
+                }
+                if policy.requirement != .pushed {
+                    Toggle("Require push to origin", isOn: $policy.requirePush)
+                }
+                Toggle("Require passing CI", isOn: $policy.requireCI)
+                Toggle("Auto-complete read-only sessions", isOn: $policy.readOnly)
+            }
+            Text("Applies to existing and new Inbox cards in \((project as NSString).lastPathComponent).")
+                .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
@@ -797,6 +808,7 @@ private struct PCodeBoardCardView: View {
                 Button(card.column == .done ? "Reopen" : "Mark Done") {
                     workspace.setSessionDone(card.column != .done, card: card, project: projectPath)
                 }
+                .disabled(card.column != .done && card.session?.canAutoComplete != true)
             }
             if card.canMerge {
                 Button("Merge & Remove Worktree (/worktree finish)") {

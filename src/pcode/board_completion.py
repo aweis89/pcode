@@ -33,7 +33,7 @@ def main(args: list[str]) -> int:
     for sid in ids:
         try:
             reason = check(Path(project), sid, policy)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except OSError, ValueError, subprocess.SubprocessError:
             reason = None
         print(json.dumps({sid: reason or ""}), flush=True)
         if time.monotonic() >= deadline:

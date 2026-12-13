@@ -1164,8 +1164,17 @@ enum PCodeTaskBoard {
         var columns: [PCodeTaskColumn: [PCodeBoardCard]] = Dictionary(
             uniqueKeysWithValues: PCodeTaskColumn.allCases.map { ($0, []) }
         )
-        let tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let sessionsByID = Dictionary(sessions.map { ($0.sessionID, $0) }, uniquingKeysWith: { first, _ in first })
+        func stale(_ task: PCodeTask) -> Bool {
+            guard task.done, let decision = decisions["task:\(task.id)"], !decision.reason.isEmpty,
+                  decision.sessionID == task.sessionID, let session = sessionsByID[task.sessionID] else { return false }
+            return !session.canAutoComplete || !decision.applies(to: session)
+        }
+        let tasksByID = Dictionary(tasks.map { task in
+            var effective = task
+            if stale(task) { effective.done = false }
+            return (task.id, effective)
+        }, uniquingKeysWith: { first, _ in first })
         var claimedSessions = Set<String>()
 
         for task in tasks {
@@ -1184,8 +1193,7 @@ enum PCodeTaskBoard {
             let reason: PCodeNeedsYouReason?
             let decision = decisions["task:\(task.id)"]
             let automatic = decision?.sessionID == task.sessionID && decision?.reason.isEmpty == false
-            let stale = automatic && linkedSession.map { !($0.canAutoComplete && decision?.applies(to: $0) == true) } == true
-            if task.done && !stale {
+            if task.done && !stale(task) {
                 column = .done
                 reason = nil
             } else if !task.sessionID.isEmpty {
@@ -1249,7 +1257,7 @@ enum PCodeTaskBoard {
             } else {
                 let decision = decisions["session:\(session.sessionID)"]
                 let done = session.canAutoComplete && decision?.applies(to: session) == true && decision?.reason.isEmpty == false
-                guard done || session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true else { continue }
+                guard decision?.applies(to: session) == true || session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true else { continue }
                 let card = PCodeBoardCard(
                     id: "session:\(session.sessionID)",
                     task: nil,

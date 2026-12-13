@@ -37,6 +37,24 @@ struct PCodeTaskStoreTests {
         }
     }
 
+    @Test func reopenedSessionRemainsVisibleAndReactivatesBlockers() {
+        let date = Date()
+        let session = PCodeBoardSessionSnapshot(
+            sessionID: "s", paneID: nil, title: "Session", activity: .idle,
+            failureReason: nil, isUnread: false, isOpenPane: false, isHosted: false,
+            worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil, updatedDate: date
+        )
+        let reopened = PCodeBoardDecision(sessionID: "s", date: date, reason: "")
+        let unlinked = PCodeTaskBoard.buildColumns(tasks: [], sessions: [session], decisions: ["session:s": reopened])
+        #expect(unlinked[.needsYou]?.first?.sessionID == "s")
+        let previous = PCodeBoardDecision(sessionID: "s", date: date.addingTimeInterval(-5), reason: "Committed")
+        let linked = PCodeTaskBoard.buildColumns(tasks: [
+            PCodeTask(id: "linked01", title: "Task", done: true, sessionID: "s"),
+            PCodeTask(id: "next0001", title: "Next", blockedBy: ["linked01"])
+        ], sessions: [session], decisions: ["task:linked01": previous])
+        #expect(linked[.backlog]?.first?.isBlocked == true)
+    }
+
     struct ProjectKeyCase: Decodable, Sendable, CustomTestStringConvertible {
         let path: String
         let key: String
