@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 import shutil
 import signal
 import subprocess
@@ -155,28 +154,17 @@ def _check_location(target: Path, forbidden: tuple[Path, ...]) -> None:
             )
 
 
-def _ssh_command(env: dict[str, str]) -> str:
-    # Match Git's precedence. A clone must not inherit a command from the
-    # repository Pcode happens to be running in, so query outside that tree.
-    if command := env.get("GIT_SSH_COMMAND"):
-        return command
-    configured = subprocess.run(
-        ["git", "config", "--get", "core.sshCommand"],
-        cwd="/",
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        timeout=5,
-    )
-    if configured.returncode == 0 and configured.stdout.strip():
-        return configured.stdout.rstrip("\n")
-    # Unlike GIT_SSH_COMMAND, GIT_SSH is a single executable path.
-    return shlex.quote(env.get("GIT_SSH") or "ssh")
+# Git evaluates gitdir-based includes only after it initializes the destination.
+# Resolve core.sshCommand there at SSH startup, not in Pcode's working tree.
+# Git appends its arguments to this shell command. Keep them positional, and
+# treat GIT_SSH as one executable path rather than a shell command.
+_CLONE_SSH = r"""if cmd=$(git -C "$PCODE_CLONE_TARGET" config --get core.sshCommand); then
+    exec sh -c "$cmd"' -o BatchMode=yes "$@"' ssh "$@"
+fi
+exec "${GIT_SSH:-ssh}" -o BatchMode=yes"""
 
 
-def _git_env(*, clone: bool = True) -> dict[str, str]:
+def _git_env(clone_target: Path | None = None) -> dict[str, str]:
     # Never block on a credential prompt: fail and report instead.
     env = {
         **os.environ,
@@ -186,13 +174,18 @@ def _git_env(*, clone: bool = True) -> dict[str, str]:
     }
     env.setdefault("SSH_ASKPASS_REQUIRE", "never")
     # SSH can still prompt on /dev/tty for host keys. Preserve custom keys and options.
-    if clone:
-        env["GIT_SSH_COMMAND"] = f"{_ssh_command(env)} -o BatchMode=yes"
+    if command := env.get("GIT_SSH_COMMAND"):
+        env["GIT_SSH_COMMAND"] = f"{command} -o BatchMode=yes"
+    elif clone_target is not None:
+        env["PCODE_CLONE_TARGET"] = str(clone_target)
+        env["GIT_SSH_COMMAND"] = _CLONE_SSH
+    else:
+        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
     return env
 
 
 def _run(
-    argv: list[str], *, cwd: Path | None = None, timeout: float
+    argv: list[str], *, cwd: Path | None = None, timeout: float, clone_target: Path | None = None
 ) -> subprocess.CompletedProcess:
     # A new session has no controlling terminal, so ssh cannot open /dev/tty to ask
     # for a passphrase, and on timeout the whole group (git-remote-https, ssh,
@@ -200,7 +193,7 @@ def _run(
     process = subprocess.Popen(
         argv,
         cwd=cwd,
-        env=_git_env(clone="clone" in argv),
+        env=_git_env(clone_target),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -296,7 +289,7 @@ def _clone(
         except FileExistsError:
             raise ProjectError(f"{target} was just created by something else; retry.") from None
     try:
-        result = _run(argv, timeout=timeout)
+        result = _run(argv, timeout=timeout, clone_target=target)
     except FileNotFoundError:
         _cleanup(target, existed, created_root)
         raise CloneError(f"`{argv[0]}` is not installed or not on PATH.") from None

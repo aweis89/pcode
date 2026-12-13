@@ -188,19 +188,28 @@ def test_git_env_prevents_ssh_prompts(monkeypatch: pytest.MonkeyPatch, command: 
     assert project_create._git_env()["GIT_SSH_COMMAND"] == f"{command or 'ssh'} -o BatchMode=yes"
 
 
+@pytest.mark.parametrize("conditional", [False, True])
 def test_clone_preserves_git_ssh_precedence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conditional: bool
 ) -> None:
+    target = tmp_path / "my project"
     config = tmp_path / "gitconfig"
+    wrapper = tmp_path / "my ssh"
+    wrapper.write_text('#!/bin/sh\necho "received: $*" >&2\nexit 1\n')
+    wrapper.chmod(0o755)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
-    monkeypatch.setenv("GIT_SSH", "/my ssh")
-    assert project_create._git_env()["GIT_SSH_COMMAND"] == "'/my ssh' -o BatchMode=yes"
-    config.write_text("[core]\nsshCommand = ssh -i identity\n")
-    assert project_create._git_env()["GIT_SSH_COMMAND"] == "ssh -i identity -o BatchMode=yes"
-    monkeypatch.setenv("GIT_SSH_COMMAND", "ssh -v")
-    assert project_create._git_env()["GIT_SSH_COMMAND"] == "ssh -v -o BatchMode=yes"
+    monkeypatch.setenv("GIT_SSH", str(wrapper))
+    monkeypatch.setenv("GIT_SSH_VARIANT", "ssh")
+    if conditional:
+        config.write_text(f'[includeIf "gitdir:{target.resolve()}/"]\npath = identity\n')
+        (tmp_path / "identity").write_text(f"[core]\nsshCommand = '{wrapper}' -i key\n")
+    with pytest.raises(project_create.CloneError) as exc:
+        create_project(git_url="git@example.invalid:o/r.git", path=str(target))
+    prefix = "-i key " if conditional else ""
+    assert f"received: {prefix}-o BatchMode=yes" in str(exc.value)
+    assert "git@example.invalid" in str(exc.value)
 
 
 def test_auth_failure_is_reported_redacted_and_cleaned_up(
@@ -208,7 +217,7 @@ def test_auth_failure_is_reported_redacted_and_cleaned_up(
 ) -> None:
     seen: dict = {}
 
-    def fake_run(argv, *, cwd=None, timeout):
+    def fake_run(argv, *, cwd=None, timeout, clone_target=None):
         seen["argv"] = argv
         seen["env"] = project_create._git_env()
         (Path(argv[-1]) / ".git").mkdir()  # git leaves a partial clone behind
@@ -238,7 +247,7 @@ def test_timeout_empties_but_keeps_a_preexisting_empty_target(
     target = tmp_path / "empty"
     target.mkdir()
 
-    def slow(argv, *, cwd=None, timeout):
+    def slow(argv, *, cwd=None, timeout, clone_target=None):
         (target / "partial").mkdir()
         (target / "partial" / "pack").write_text("x")
         raise subprocess.TimeoutExpired(argv, timeout)
@@ -290,7 +299,7 @@ def test_gh_shorthand_reuse_requires_github_host(tmp_path: Path) -> None:
 def test_gh_shorthand_uses_gh_repo_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
 
-    def fake_run(argv, *, cwd=None, timeout):
+    def fake_run(argv, *, cwd=None, timeout, clone_target=None):
         calls.append(argv)
         assert Path(argv[4]).is_dir()
         return subprocess.CompletedProcess(argv, 0, "", "")
@@ -361,7 +370,7 @@ async def test_tool_error_mapping_and_worker_refusal(
     with pytest.raises(ModelRetry, match="Provide a git_url"):
         await tool(PARENT)
 
-    def auth_fail(argv, *, cwd=None, timeout):
+    def auth_fail(argv, *, cwd=None, timeout, clone_target=None):
         return subprocess.CompletedProcess(argv, 128, "", "Permission denied (publickey).")
 
     monkeypatch.setattr(project_create, "_run", auth_fail)
