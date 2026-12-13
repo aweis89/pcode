@@ -10667,12 +10667,18 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
+    @Namespace private var sessionMoves
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("PCodeSidebarUnreadCollapsed") private var unreadCollapsed = false
     @AppStorage("PCodeSidebarRunningCollapsed") private var runningCollapsed = false
     @AppStorage("PCodeSidebarPinnedCollapsed") private var pinnedCollapsed = false
     @AppStorage("PCodeSidebarIdleCollapsed") private var idleCollapsed = false
     // Never restore a hidden request for input across launches or view switches.
     @State private var attentionCollapsed = false
+
+    private func rowKeys(in kind: PCodeSidebarFlatSectionKind) -> Set<String> {
+        Set(sections.first { $0.kind == kind }?.entries.map { $0.row.key } ?? [])
+    }
 
     private func collapsed(_ kind: PCodeSidebarFlatSectionKind) -> Binding<Bool> {
         switch kind {
@@ -10711,7 +10717,10 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         let selected = workspace.selected
         let selectedKey = workspace.selectedRowKey
         let selectedKind = sections.first { $0.entries.contains { $0.row.key == selectedKey } }?.kind
-        let requests = Set(sections.first { $0.kind == .needsYou }?.entries.map { $0.row.key } ?? [])
+        let requests = rowKeys(in: .needsYou)
+        // Track membership, not recency or hover updates. Keep the two queues distinct
+        // so pinning the only unread session still triggers a move.
+        let movingQueues = [rowKeys(in: .pinned), rowKeys(in: .unread)]
         VStack(alignment: .leading, spacing: 10) {
             ForEach(sections, id: \.kind) { section in
                 let folded = collapsed(section.kind).wrappedValue
@@ -10741,6 +10750,8 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                             menu: rowMenu
                         )
                         .equatable()
+                        .matchedGeometryEffect(id: entry.row.key, in: sessionMoves, properties: .position)
+                        .transition(.identity)
                     }
                     if section.kind == .idle && !folded {
                         if visible.count < count {
@@ -10756,6 +10767,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
             }
         }
         .padding(.top, 2)
+        .animation(reduceMotion ? nil : PCodeSidebarMotion.reorder, value: movingQueues)
         .onChange(of: workspace.starredSessionIDs) { [previous = workspace.starredSessionIDs] current in
             let added = current.subtracting(previous)
             // This onChange captures the old sections, before the row moved.
