@@ -2506,7 +2506,7 @@ final class PCodeWorkspace: ObservableObject {
             if sidebarGroupMode != oldValue {
                 UserDefaults.standard.set(sidebarGroupMode.rawValue, forKey: Self.sidebarGroupModeKey)
                 statusGroupSticky = nil
-                if sidebarGroupMode == .project || oldValue == .project { publishHistory() }
+                publishHistory()
             }
         }
     }
@@ -4449,12 +4449,11 @@ final class PCodeWorkspace: ObservableObject {
             .union(detachedHostStatuses.keys)
             .union(hostedOnly)
             .union(activeDisk)
-        // The project view's five-row cap must not cut a busy project's rows
-        // out of the cross-project preview. Keep paging independent of folders.
-        let folders = sidebarGroupMode == .project
+        // Preserve the project slice for folder discovery, but also load the newest
+        // global page. A busy project's 13th row can outrank every other project's first.
         let slice = Self.sliceHistory(
-            allHistory, keep: keep, recentLimits: folders ? recentLimits : flatRecentLimits,
-            defaultLimit: folders ? Self.initialRecentLimit : PCodeIdlePreview.limit)
+            allHistory, keep: keep, recentLimits: recentLimits, defaultLimit: Self.initialRecentLimit,
+            globalLimit: sidebarHistoryLimit, hidden: hiddenFolders)
         if slice.sessions != history { history = slice.sessions }
         if slice.remaining != remainingRecentCounts { remainingRecentCounts = slice.remaining }
         syncActivityTracker()
@@ -4521,10 +4520,13 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Of `all` (newest first), every session in `keep` plus each project's
     /// newest `recentLimits[project]` (else `defaultLimit`) others, in order,
-    /// and per project the exact count of the others left out.
+    /// plus the first `globalLimit` visible non-kept rows across projects.
+    /// Return the exact count of the others left out per project.
     static func sliceHistory(
-        _ all: [PCodeSessionInfo], keep: Set<String>, recentLimits: [String: Int], defaultLimit: Int
+        _ all: [PCodeSessionInfo], keep: Set<String>, recentLimits: [String: Int], defaultLimit: Int,
+        globalLimit: Int = 0, hidden: Set<String> = []
     ) -> (sessions: [PCodeSessionInfo], remaining: [String: Int]) {
+        var globalRemaining = globalLimit
         var sessions: [PCodeSessionInfo] = []
         var shown: [String: Int] = [:]
         var remaining: [String: Int] = [:]
@@ -4535,7 +4537,9 @@ final class PCodeWorkspace: ObservableObject {
             }
             let project = info.normalizedProjectPath
             let count = shown[project, default: 0]
-            if count < recentLimits[project] ?? defaultLimit {
+            let inPage = globalRemaining > 0 && !hidden.contains(project)
+            if inPage { globalRemaining -= 1 }
+            if inPage || count < (recentLimits[project] ?? defaultLimit) {
                 shown[project] = count + 1
                 sessions.append(info)
             } else {
@@ -4545,22 +4549,34 @@ final class PCodeWorkspace: ObservableObject {
         return (sessions, remaining)
     }
 
-    private var flatRecentLimits: [String: Int] = [:]
+    @Published private var idleHistoryLimit = PCodeSidebarPreview.limit
+    @Published private var recentHistoryLimit = PCodeWorkspace.recentPageSize
 
-    var hasOlderSidebarSessions: Bool {
-        remainingRecentCounts.keys.contains { !hiddenFolders.contains($0) }
+    var sidebarHistoryLimit: Int {
+        switch sidebarGroupMode {
+        case .project: return 0
+        case .status: return idleHistoryLimit
+        case .none: return recentHistoryLimit
+        }
     }
 
-    /// Pull one page across projects, not a whole page per project. Preserve
-    /// each project's independent position in the Projects view.
+    var olderSidebarCount: Int {
+        remainingRecentCounts.reduce(0) { total, entry in
+            total + (hiddenFolders.contains(entry.key) ? 0 : entry.value)
+        }
+    }
+
     func showOlderSidebarSessions() {
-        let loaded = Set(history.map(\.id))
-        let older = allHistory.lazy.filter {
-            !loaded.contains($0.id) && !self.hiddenFolders.contains($0.normalizedProjectPath)
+        switch sidebarGroupMode {
+        case .project: return
+        case .status: idleHistoryLimit += Self.recentPageSize
+        case .none: recentHistoryLimit += Self.recentPageSize
         }
-        for session in older.prefix(Self.recentPageSize) {
-            flatRecentLimits[session.normalizedProjectPath, default: PCodeIdlePreview.limit] += 1
-        }
+        publishHistory()
+    }
+
+    func resetSidebarHistory() {
+        idleHistoryLimit = PCodeSidebarPreview.limit
         publishHistory()
     }
 
@@ -9748,15 +9764,20 @@ private struct PCodeSidebarView: View {
                     } else if workspace.sidebarGroupMode == .status {
                         flatList(now: now)
                     } else if workspace.sidebarGroupMode == .none {
+                        let rows = workspace.ungroupedSidebarRows
+                        let selectedKey = workspace.selectedRowKey
+                        let visible = PCodeSidebarPreview.rows(
+                            rows, budget: workspace.sidebarHistoryLimit,
+                            priority: { _ in false }, selected: { $0.row.key == selectedKey })
                         PCodeCrossFolderRowsView(
                             workspace: workspace,
                             peekTarget: workspace.peekTargetMirror,
                             pendingSelection: workspace.pendingSelection,
-                            rows: workspace.ungroupedSidebarRows,
+                            rows: visible,
                             now: now,
                             rowMenu: { rowMenu($0) }
                         )
-                        if workspace.hasOlderSidebarSessions {
+                        if visible.count < rows.count || workspace.olderSidebarCount > 0 {
                             PCodeSidebarHistoryButton(title: "Show older sessions", action: workspace.showOlderSidebarSessions)
                         }
                     } else {
@@ -10121,11 +10142,11 @@ private struct PCodeNudge: ViewModifier {
 
 /// Keep drafts and pins above the history budget. A selection made via search or
 /// another view should never disappear behind Show More.
-enum PCodeIdlePreview {
+enum PCodeSidebarPreview {
     static let limit = 12
 
-    static func rows<T>(_ rows: [T], priority: (T) -> Bool, selected: (T) -> Bool) -> [T] {
-        let prefix = rows.prefix(while: priority).count + limit
+    static func rows<T>(_ rows: [T], budget: Int = limit, priority: (T) -> Bool, selected: (T) -> Bool) -> [T] {
+        let prefix = rows.prefix(while: priority).count + budget
         guard rows.count > prefix else { return rows }
         return Array(rows.prefix(prefix)) + rows.dropFirst(prefix).filter(selected)
     }
@@ -10159,7 +10180,6 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @AppStorage("PCodeSidebarIdleCollapsed") private var idleCollapsed = false
     // Never restore a hidden request for input across launches or view switches.
     @State private var attentionCollapsed = false
-    @State private var showAllIdle = false
 
     private func collapsed(_ kind: PCodeSidebarFlatSectionKind) -> Binding<Bool> {
         switch kind {
@@ -10196,21 +10216,22 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     var body: some View {
         let selected = workspace.selected
         let selectedKey = workspace.selectedRowKey
+        let selectedKind = sections.first { $0.entries.contains { $0.row.key == selectedKey } }?.kind
         let requests = Set(sections.first { $0.kind == .needsYou }?.entries.map { $0.row.key } ?? [])
         VStack(alignment: .leading, spacing: 10) {
             ForEach(sections, id: \.kind) { section in
                 let folded = collapsed(section.kind).wrappedValue
-                let preview = section.kind == .idle && !folded ? PCodeIdlePreview.rows(
-                    section.entries,
+                let count = section.entries.count + (section.kind == .idle ? workspace.olderSidebarCount : 0)
+                let visible = section.kind == .idle && !folded ? PCodeSidebarPreview.rows(
+                    section.entries, budget: workspace.sidebarHistoryLimit,
                     priority: { entry in
                         if case .pane(let pane) = entry.row, pane.isBlank { return true }
                         return workspace.isStarred(entry.row.sessionID)
                     },
                     selected: { $0.row.key == selectedKey }
                 ) : section.entries
-                let visible = section.kind == .idle && showAllIdle ? section.entries : preview
                 VStack(alignment: .leading, spacing: 2) {
-                    header(section.kind, count: section.entries.count)
+                    header(section.kind, count: count)
                     ForEach(folded ? [] : visible, id: \.row.id) { entry in
                         PCodeSidebarRowView(
                             workspace: workspace,
@@ -10228,18 +10249,12 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                         .equatable()
                     }
                     if section.kind == .idle && !folded {
-                        if preview.count < section.entries.count && !showAllIdle {
-                            PCodeSidebarHistoryButton(title: "Show \(section.entries.count - preview.count) more") {
-                                showAllIdle = true
-                            }
-                        } else if workspace.hasOlderSidebarSessions {
-                            PCodeSidebarHistoryButton(title: "Show older sessions") {
-                                showAllIdle = true
-                                workspace.showOlderSidebarSessions()
-                            }
+                        if visible.count < count {
+                            let next = min(count - visible.count, PCodeWorkspace.recentPageSize)
+                            PCodeSidebarHistoryButton(title: "Show \(next) more", action: workspace.showOlderSidebarSessions)
                         }
-                        if showAllIdle && preview.count < section.entries.count {
-                            PCodeSidebarHistoryButton(title: "Show fewer") { showAllIdle = false }
+                        if workspace.sidebarHistoryLimit > PCodeSidebarPreview.limit {
+                            PCodeSidebarHistoryButton(title: "Show fewer", action: workspace.resetSidebarHistory)
                         }
                     }
                 }
@@ -10249,10 +10264,12 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         .onChange(of: requests) { [requests] current in
             if !current.isSubset(of: requests) { attentionCollapsed = false }
         }
-        .onChange(of: selectedKey) { key in
-            if let section = sections.first(where: { $0.entries.contains { $0.row.key == key } }) {
-                collapsed(section.kind).wrappedValue = false
-            }
+        .onAppear { if let selectedKind { collapsed(selectedKind).wrappedValue = false } }
+        .onChange(of: selectedKind) { kind in
+            if let kind { collapsed(kind).wrappedValue = false }
+        }
+        .onChange(of: selectedKey) { _ in
+            if let selectedKind { collapsed(selectedKind).wrappedValue = false }
         }
     }
 }

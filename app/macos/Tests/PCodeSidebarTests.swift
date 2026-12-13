@@ -477,6 +477,23 @@ struct PCodeSidebarTests {
         #expect(groups[1].recentCount == 3)
     }
 
+    @Test func globalHistoryPageDoesNotSkipBusyProjectsOrSpendSlotsOnPins() throws {
+        let busy = PCodeWorkspace.normalizePath("/tmp/busy")
+        let quiet = PCodeWorkspace.normalizePath("/tmp/quiet")
+        let hidden = PCodeWorkspace.normalizePath("/tmp/hidden")
+        let all = try (0..<100).map { index in
+            try makeInfo("r\(index)", workspace: index == 0 ? hidden : (index > 95 ? quiet : busy),
+                         updated: "2026-01-01T00:00:00+00:00")
+        }
+        for size in [12, 62] {
+            let slice = PCodeWorkspace.sliceHistory(
+                all, keep: ["r1"], recentLimits: [:], defaultLimit: 5, globalLimit: size, hidden: [hidden])
+            #expect(slice.sessions.filter { $0.normalizedProjectPath == busy }.count == size + 1)
+            #expect(slice.remaining[busy] == 94 - size)
+            #expect(slice.sessions.last?.id == "r99")
+        }
+    }
+
     @Test func showingMoreReslicesFromMemoryWithExactRemaining() throws {
         let proj = PCodeWorkspace.normalizePath("/tmp/more-proj")
         let all = try (0..<120).map { i in

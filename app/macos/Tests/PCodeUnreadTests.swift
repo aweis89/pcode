@@ -7,10 +7,10 @@ import Testing
 struct PCodeUnreadTests {
     @Test func idlePreviewKeepsDraftsPinsAndAnOlderSelection() {
         let rows = Array(0..<20)
-        let visible = PCodeIdlePreview.rows(rows, priority: { $0 < 3 }, selected: { $0 == 17 })
+        let visible = PCodeSidebarPreview.rows(rows, priority: { $0 < 3 }, selected: { $0 == 17 })
         #expect(visible == Array(0..<15) + [17])
         let short = Array(0..<12)
-        #expect(PCodeIdlePreview.rows(short, priority: { _ in false }, selected: { $0 == 1 }) == short)
+        #expect(PCodeSidebarPreview.rows(short, priority: { _ in false }, selected: { $0 == 1 }) == short)
     }
 
     @Test func keyPrefersSessionIDOverPaneID() {
