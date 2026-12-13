@@ -63,7 +63,12 @@ final class PCodeComposerTextView: NSTextView {
     var onPasteImage: ((NSPasteboard) -> Bool)?
     /// Every edit, with the caret: where `@` and `/` completion (phase 3) will listen.
     var onTextChange: ((_ text: String, _ caret: NSRange) -> Void)?
-    var placeholder = "" { didSet { needsDisplay = true } }
+    var placeholder = "" {
+        didSet {
+            setAccessibilityPlaceholderValue(placeholder)
+            needsDisplay = true
+        }
+    }
     var placeholderColor = NSColor.placeholderTextColor { didSet { needsDisplay = true } }
     /// Moved into a window: the session may have asked for focus before it was mounted.
     var onWindowChange: (() -> Void)?
@@ -396,7 +401,13 @@ final class PCodeComposerTextView: NSTextView {
         let origin = NSPoint(
             x: textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 0),
             y: textContainerOrigin.y)
-        (placeholder as NSString).draw(at: origin, withAttributes: [.font: font, .foregroundColor: placeholderColor])
+        let width = bounds.width - 2 * origin.x
+        guard width > 0 else { return }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        (placeholder as NSString).draw(
+            in: NSRect(origin: origin, size: NSSize(width: width, height: bounds.height)),
+            withAttributes: [.font: font, .foregroundColor: placeholderColor, .paragraphStyle: style])
     }
 }
 
@@ -450,7 +461,7 @@ extension PCodeComposerTextView: PCodeViBuffer {
 /// The composer's scroll view and text view, made once per session and kept by it, so the
 /// draft survives switching panes (the pane's SwiftUI views are rebuilt each time).
 final class PCodeComposerEditorView: NSScrollView {
-    static let placeholder = "Message pcode…"
+    static let placeholder = "Message pcode… @ for files"
     static let newlineHint = "Shift-Return (⇧↩) for a new line"
     let textView: PCodeComposerTextView
     /// The text's own height changed (typing, wrapping, a font change).
@@ -513,12 +524,35 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.insertionPointColor = accent
         textView.placeholderColor = foreground.withAlphaComponent(0.38)
         textView.typingAttributes[.foregroundColor] = foreground
+        refreshCommandColor()
+    }
+
+    private var commandRange: NSRange?
+
+    func updateCommandColor(for mode: PCodeComposerDraftMode) {
+        guard mode == .command || commandRange != nil else { return }
+        let text = textView.string
+        let token = mode == .command ? text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first : nil
+        commandRange = token.map { NSRange($0.startIndex..<$0.endIndex, in: text) }
+        refreshCommandColor()
+    }
+
+    // Draw the accent without changing the plain-text draft, undo stack or typing attributes.
+    private func refreshCommandColor() {
+        guard let layout = textView.textLayoutManager else { return }
+        layout.removeRenderingAttribute(.foregroundColor, for: layout.documentRange)
+        guard let commandRange, let lastAccent, let content = layout.textContentManager,
+              let start = content.location(layout.documentRange.location, offsetBy: commandRange.location),
+              let end = content.location(start, offsetBy: commandRange.length),
+              let range = NSTextRange(location: start, end: end) else { return }
+        layout.addRenderingAttribute(.foregroundColor, value: lastAccent, for: range)
     }
 
     private func applyFont(_ snapshot: PCodeTypographySnapshot) {
         let font = snapshot.proseNSFont()
         textView.font = font
         textView.typingAttributes[.font] = font
+        refreshCommandColor()
         reportHeight()
     }
 
@@ -701,9 +735,7 @@ struct PCodeNativeSessionPaneContent: View {
         switch draftMode {
         case .shell:
             return Color.orange.opacity(theme.isDark ? 0.50 : 0.55)
-        case .command:
-            return Color(nsColor: theme.accent).opacity(theme.isDark ? 0.48 : 0.42)
-        case .normal:
+        case .normal, .command:
             if isFocused {
                 return Color(nsColor: theme.accent).opacity(contrast == .increased ? 0.85 : 0.32)
             }
@@ -1043,7 +1075,6 @@ struct PCodeNativeSessionPaneContent: View {
         DispatchQueue.main.async {
             switch pending {
             case .model: session.openModelPicker()
-            case .file: session.openFilePicker()
             case .effort: effortPopoverShown = true
             case .sandbox: sandboxPopoverShown = true
             case .mcp: mcpPopoverShown = true
@@ -1073,6 +1104,7 @@ struct PCodeNativeSessionPaneContent: View {
                         ? PCodeConductor.composerPlaceholder
                         : PCodeComposerEditorView.placeholder
                     Text(draft.isEmpty ? placeholder : draft)
+                        .lineLimit(draft.isEmpty ? 1 : nil)
                         .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
                         .foregroundStyle(
                             draft.isEmpty
@@ -1084,6 +1116,26 @@ struct PCodeNativeSessionPaneContent: View {
                 }
             }
             .frame(height: editorHeight)
+            .background(alignment: .topLeading) {
+                if interactive, !session.isConductor {
+                    // Floating cards consume clicks on their anchor. Keep it out of the text.
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .onAppear { session.filePickerAnchors += 1 }
+                        .onDisappear {
+                            session.filePickerAnchors -= 1
+                            DispatchQueue.main.async {
+                                if session.filePickerAnchors == 0 { session.dismissFilePicker() }
+                            }
+                        }
+                        .pickerPopover(session.filePicker, dismiss: { session.dismissFilePicker() }) { picker in
+                            PCodeNativePickerView(
+                                picker: picker, title: "Insert File", icon: "at", shortcut: "⌘⇧A",
+                                placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
+                                .frame(width: 380)
+                        }
+                }
+            }
 
             composerToolbar
         }
@@ -1112,40 +1164,6 @@ struct PCodeNativeSessionPaneContent: View {
         let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(activeContext)
 
         return HStack(spacing: 6) {
-            if interactive, !session.isConductor {
-                Button { session.openFilePicker() } label: {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: "at")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("File")
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(.secondary.opacity(0.85))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3.5)
-                    .contentShape(Capsule())
-                }
-                .modifier(PCodeComposerControl())
-                .layoutPriority(1)
-                .help("Insert a file reference (⌘⇧A)")
-                // Gone with its pill (another pane selected): closed, not left open.
-                .onAppear { session.filePillAnchors += 1 }
-                .onDisappear {
-                    session.filePillAnchors -= 1
-                    DispatchQueue.main.async {
-                        if session.filePillAnchors == 0 { session.dismissFilePicker() }
-                    }
-                }
-                .pickerPopover(session.filePicker, dismiss: { session.dismissFilePicker() }) { picker in
-                    PCodeNativePickerView(
-                        picker: picker, title: "Insert File", icon: "at", shortcut: "⌘⇧A",
-                        placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
-                        .frame(width: 380)
-                }
-            }
-
             if !modelParts.name.isEmpty {
                 let fallbackFrom = activeRateLimitFallbackFrom
                 let isRateLimitFallback = !fallbackFrom.isEmpty
@@ -1247,9 +1265,6 @@ struct PCodeNativeSessionPaneContent: View {
 
             if draftMode == .shell {
                 modeBadge(icon: "terminal", title: "Shell", tint: .orange)
-                    .layoutPriority(1)
-            } else if draftMode == .command {
-                modeBadge(icon: "slash.circle", title: "Command", tint: Color(nsColor: theme.accent))
                     .layoutPriority(1)
             }
 
@@ -3003,7 +3018,6 @@ struct PCodeEffortPopover: View {
 /// so waking the session immediately focuses or opens that exact control.
 enum PCodePeekWakeAction: Equatable {
     case focusEditor
-    case openFilePicker
     case openModelPicker
     case openEffortPopover
     case openSandboxPopover
@@ -3104,6 +3118,7 @@ struct PCodeClosedSessionComposerTray: View {
             // Composer card matching `PCodeNativeSessionPaneContent.composerCard`.
             VStack(spacing: 0) {
                 Text(PCodeComposerEditorView.placeholder)
+                    .lineLimit(1)
                     .help(PCodeComposerEditorView.newlineHint)
                     .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
                     .foregroundStyle(ghostty.config.foregroundColor.opacity(0.38))
@@ -3115,24 +3130,6 @@ struct PCodeClosedSessionComposerTray: View {
                     .onTapGesture { onWake(.focusEditor) }
 
                 HStack(spacing: 6) {
-                    Button { onWake(.openFilePicker) } label: {
-                        HStack(spacing: 3.5) {
-                            Image(systemName: "at")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text("File")
-                                .font(.system(size: 11, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(.secondary.opacity(0.85))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .contentShape(Capsule())
-                    }
-                    .modifier(PCodeComposerControl())
-                    .layoutPriority(1)
-                    .help("Insert a file reference (⌘⇧A)")
-
                     if !modelParts.name.isEmpty {
                         let isRateLimitFallback = !seed.rateLimitFallbackFrom.isEmpty
                         let team = seed.team

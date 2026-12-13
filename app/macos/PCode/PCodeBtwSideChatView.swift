@@ -894,7 +894,7 @@ struct PCodeBtwSideChatCard: View {
 
     // MARK: File, model and effort pills
 
-    /// The main composer's File, model and effort pills, for this side chat: a file is
+    /// The side chat's File, model and effort pills: a file is
     /// named in its input, and the model and effort go along with what it sends next.
     private var composerPills: some View {
         let modelParts = PCodeSessionMetadataDisplay.splitModel(effectiveModel)
@@ -1009,7 +1009,7 @@ struct PCodeBtwSideChatCard: View {
         Date().timeIntervalSince(popoverDismissedAt[pill] ?? .distantPast) < 0.3
     }
 
-    /// The workspace's files, as the main composer's File pill lists them; the pick is
+    /// The workspace's files, as the main composer's picker lists them; the pick is
     /// named at the side chat input's caret.
     private func openFilePicker() {
         if let open = filePicker {

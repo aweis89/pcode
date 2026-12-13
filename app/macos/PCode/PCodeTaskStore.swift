@@ -1068,6 +1068,10 @@ struct PCodeBoardSessionSnapshot: Equatable, Sendable {
         self.attention = attention
     }
 
+    var canAutoComplete: Bool {
+        activity == .idle && attention?.isActionable != true && planCompleted >= planTotal
+    }
+
     var planLabel: String? {
         guard planTotal > 0 else { return nil }
         return "\(planCompleted)/\(planTotal)"
@@ -1090,6 +1094,8 @@ struct PCodeBoardCard: Identifiable, Equatable, Sendable {
     let planHeadline: String?
     let updatedDate: Date?
 
+    var completionReason: String? = nil
+
     var isBlocked: Bool { !blockerIDs.isEmpty }
     var sessionID: String? {
         if let s = session?.sessionID, !s.isEmpty { return s }
@@ -1101,7 +1107,28 @@ struct PCodeBoardCard: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Pure rules turning a project's task files + live session snapshots into the five columns.
+/// Local board decisions. An empty reason pins a manually reopened card in Inbox
+/// until the next turn. A manual task completion without a record stays authoritative.
+struct PCodeBoardDecision: Codable, Equatable, Sendable {
+    let sessionID: String
+    let date: Date
+    let reason: String
+
+    func applies(to session: PCodeBoardSessionSnapshot) -> Bool {
+        sessionID == session.sessionID && session.activity == .idle && (session.updatedDate ?? .distantPast) <= date
+    }
+
+    static func key(_ project: String) -> String {
+        "PCodeBoardDecisions." + PCodeTaskStore.projectKey(for: project)
+    }
+
+    static func load(_ project: String) -> [String: Self] {
+        guard let data = UserDefaults.standard.data(forKey: key(project)) else { return [:] }
+        return (try? JSONDecoder().decode([String: Self].self, from: data)) ?? [:]
+    }
+}
+
+/// Pure rules turning a project's task files + live session snapshots into the four columns.
 enum PCodeTaskBoard {
     static func activeBlockers(for task: PCodeTask, in tasksByID: [String: PCodeTask]) -> [PCodeTask] {
         task.blockedBy.compactMap { blockerID in
@@ -1131,13 +1158,23 @@ enum PCodeTaskBoard {
     static func buildColumns(
         tasks: [PCodeTask],
         sessions: [PCodeBoardSessionSnapshot],
-        startingTaskIDs: Set<String> = []
+        startingTaskIDs: Set<String> = [],
+        decisions: [String: PCodeBoardDecision] = [:]
     ) -> [PCodeTaskColumn: [PCodeBoardCard]] {
         var columns: [PCodeTaskColumn: [PCodeBoardCard]] = Dictionary(
             uniqueKeysWithValues: PCodeTaskColumn.allCases.map { ($0, []) }
         )
-        let tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let sessionsByID = Dictionary(sessions.map { ($0.sessionID, $0) }, uniquingKeysWith: { first, _ in first })
+        func stale(_ task: PCodeTask) -> Bool {
+            guard task.done, let decision = decisions["task:\(task.id)"], !decision.reason.isEmpty,
+                  decision.sessionID == task.sessionID, let session = sessionsByID[task.sessionID] else { return false }
+            return !session.canAutoComplete || !decision.applies(to: session)
+        }
+        let tasksByID = Dictionary(tasks.map { task in
+            var effective = task
+            if stale(task) { effective.done = false }
+            return (task.id, effective)
+        }, uniquingKeysWith: { first, _ in first })
         var claimedSessions = Set<String>()
 
         for task in tasks {
@@ -1154,7 +1191,9 @@ enum PCodeTaskBoard {
 
             let column: PCodeTaskColumn
             let reason: PCodeNeedsYouReason?
-            if task.done {
+            let decision = decisions["task:\(task.id)"]
+            let automatic = decision?.sessionID == task.sessionID && decision?.reason.isEmpty == false
+            if task.done && !stale(task) {
                 column = .done
                 reason = nil
             } else if !task.sessionID.isEmpty {
@@ -1189,7 +1228,8 @@ enum PCodeTaskBoard {
                 worktreeName: linkedSession?.worktreeName,
                 planLabel: linkedSession?.planLabel,
                 planHeadline: linkedSession?.planHeadline,
-                updatedDate: updated
+                updatedDate: updated,
+                completionReason: column == .done && automatic ? decision?.reason : nil
             )
             columns[column, default: []].append(card)
         }
@@ -1214,23 +1254,27 @@ enum PCodeTaskBoard {
                     updatedDate: session.updatedDate
                 )
                 columns[.running, default: []].append(card)
-            } else if session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true {
+            } else {
+                let decision = decisions["session:\(session.sessionID)"]
+                let done = session.canAutoComplete && decision?.applies(to: session) == true && decision?.reason.isEmpty == false
+                guard decision?.applies(to: session) == true || session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true else { continue }
                 let card = PCodeBoardCard(
                     id: "session:\(session.sessionID)",
                     task: nil,
                     session: session,
-                    column: .needsYou,
+                    column: done ? .done : .needsYou,
                     title: session.title,
                     bodyPreview: nil,
                     blockerIDs: [],
                     blockerTitles: [],
-                    needsYouReason: needsYouReason(for: session),
+                    needsYouReason: done ? nil : needsYouReason(for: session),
                     worktreeName: session.worktreeName,
                     planLabel: session.planLabel,
                     planHeadline: session.planHeadline,
-                    updatedDate: session.updatedDate
+                    updatedDate: session.updatedDate,
+                    completionReason: done ? decision?.reason : nil
                 )
-                columns[.needsYou, default: []].append(card)
+                columns[card.column, default: []].append(card)
             }
         }
 

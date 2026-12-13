@@ -22,14 +22,32 @@ Each card carries a clickable **from a1b2c3** chip linking straight back to the 
 | **Backlog** | Unstarted tasks | Created by you or an agent, or reopened from Done |
 | **Running** | Active sessions working right now | A task started, or a session began a new turn |
 | **Inbox** | Sessions waiting for a look | The session finished a turn, asked a question, or failed |
-| **Done** | Finished work | Marked done, or its worktree was merged |
+| **Done** | Finished work | Marked done, finished with `/worktree finish`, or met the project's completion rule |
 
 Only **Backlog** is yours to arrange. **Running**, **Inbox**, and **Done** track live sessions automatically, including sessions that never started from a task.
 
-Inbox cards carry a status chip and sort by urgency: **Waiting** (needs input), **Question** / **Blocked** / **Incomplete** (flagged for attention with the agent's message on the card), **Failed**, **Unread**, and **Review** (seen and idle, still open until you mark it done or merge it).
+Inbox cards carry a status chip and sort by urgency: **Waiting** (needs input), **Question** / **Blocked** / **Incomplete** (flagged for attention with the agent's message on the card), **Failed**, **Unread**, and **Review** (seen and idle, not yet marked or verified done).
 
 - **Merge**: Any card whose session has a worktree gets a **Merge** button that opens the session and runs `/worktree finish`. When that succeeds, the task moves to **Done** automatically.
 - **Summarize Inbox**: Hands the project's Inbox column to [Conductor](conductor.md) scoped to that project, which checks transcripts and real git/PR state to separate sessions that need you from ones that aren't actually done or are ready to mark done.
+
+## Choose when work moves to Done
+
+Open the sliders button in the board toolbar, choose **Move to Done**, and click **Save**. The setting is local to this project. While the board is open, it checks existing and new Inbox cards in batches. Changing the rule doesn't undo past completions.
+
+| Rule | What the board checks |
+| --- | --- |
+| **Committed** | The session's changes are committed and reachable in Git. |
+| **Pushed** | A branch on `origin` contains the session commits. |
+| **PR opened** | An open or merged GitHub PR targets the baseline and matches the session tip. |
+| **Merged** (default) | The local baseline contains the session commits, even if you merged outside the app. |
+| **Manual** | Skip automatic checks. You can still mark cards done or finish a worktree. |
+
+Leave the baseline blank to use `origin/HEAD`'s branch name, falling back to `main` or `master`, or enter a local branch name. **Require push** adds a live `origin` check (on the baseline for Merged). **Require passing CI** checks GitHub Actions on the relevant commit, or the baseline tip for Merged. PR and CI checks need an authenticated `gh`. The board doesn't fetch or push. If your local refs are stale, update them before relying on the check.
+
+A dedicated worktree must be clean. In a shared checkout, unrelated dirty files don't count against you. The board looks for evidence of the session's own commits and edits, not just a clean checkout. Missing evidence, rewritten commits such as squash merges, unresolved requests, and failures can leave a card in Inbox for review. **Auto-complete read-only sessions** separately covers successful questions and investigations with no detected write activity.
+
+Done cards show why they moved and keep their unread badge. Starting a new turn reopens an automatically completed card. To keep a result in Inbox for review, right-click it and choose **Reopen** or **Reopen Task**.
 
 ## Starting tasks, taking them here, or launching in batches
 
