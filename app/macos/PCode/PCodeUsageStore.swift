@@ -240,11 +240,49 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
 
     /// True when the limit has actually been reached (uses exact spend amounts when present
     /// so near-100% rounding like `$797 / $800` does not falsely report "Limit reached").
-    private var isAtLimit: Bool {
+    var isAtLimit: Bool {
         if isSpendLimit, let usedAmount, let limitAmount {
             return usedAmount >= limitAmount
         }
         return usedPercent >= 100
+    }
+
+    /// Remaining allowance and the rate that would spread it evenly until reset.
+    func budgetDescription(now: Date = Date()) -> String? {
+        guard !hasReset(now: now), !isAtLimit else { return nil }
+        func money(_ amount: Double) -> String {
+            let minimum = Self.zeroDecimalCurrencies.contains(Self.normalizedCurrency(currency)) ? 1.0 : 0.01
+            if amount < minimum / 2 { return "<" + Self.formatMoney(minimum, currency: currency) }
+            return Self.formatMoney(amount, currency: currency)
+        }
+        let balance: Double
+        let left: String
+        if isSpendLimit, let usedAmount, let limitAmount {
+            balance = limitAmount - usedAmount
+            left = money(balance)
+        } else {
+            balance = 100 - Double(max(0, usedPercent))
+            left = "\(isEstimated ? "~" : "")\(Int(balance))%"
+        }
+        let summary = "\(left) left"
+        guard let length, let resetAt, evenPacePercent(now: now) != nil else { return summary }
+        let hourly = length < 86_400
+        let rate = balance / (resetAt - now.timeIntervalSince1970) * (hourly ? 3_600 : 86_400)
+        guard rate.isFinite else { return summary }
+        let available = isSpendLimit
+            ? money(rate)
+            : (rate < 0.1 ? "<0.1%" : "\(Self.formatDecimal(rate, fractionDigits: 1))%")
+        return "\(summary) · \(available)/\(hourly ? "hour" : "day") available"
+    }
+
+    /// Extrapolate average usage since the start, ignoring bursts in the first 10% of a window.
+    func forecastDescription(now: Date = Date()) -> String? {
+        guard !isAtLimit, let length, let resetAt, let pace = pace(now: now), pace != .onTrack,
+              fillRatio > 0 else { return nil }
+        let elapsed = length - (resetAt - now.timeIntervalSince1970)
+        guard elapsed >= length * 0.1,
+              let early = Self.readableDuration(length - elapsed / fillRatio) else { return nil }
+        return "May run out \(early) early"
     }
 
     /// Usage relative to even pace; nil when the pace is unknown.
@@ -414,6 +452,10 @@ struct PCodeProviderUsage: Equatable, Codable {
 
     /// The quota windows that apply to `model` (selecting the matching group for Antigravity).
     func windows(forModel model: String) -> [PCodeUsageWindow] {
+        group(forModel: model)?.windows ?? windows
+    }
+
+    func group(forModel model: String) -> PCodeUsageGroup? {
         if provider == "antigravity", let groups, !groups.isEmpty {
             let modelName = PCodeSessionMetadataDisplay.splitModel(model).name.lowercased()
             if modelName.contains("claude") || modelName.contains("gpt") {
@@ -421,19 +463,17 @@ struct PCodeProviderUsage: Equatable, Codable {
                     let name = $0.name.lowercased()
                     return name.contains("claude") || name.contains("gpt")
                 }), !match.windows.isEmpty {
-                    return match.windows
+                    return match
                 }
             } else if modelName.contains("gemini") {
                 if let match = groups.first(where: { $0.name.lowercased().contains("gemini") }),
                    !match.windows.isEmpty {
-                    return match.windows
+                    return match
                 }
             }
-            if let first = groups.first(where: { !$0.windows.isEmpty }) {
-                return first.windows
-            }
+            return groups.first(where: { !$0.windows.isEmpty })
         }
-        return windows
+        return nil
     }
 
     /// Windows to render in the compact titlebar pill: omits `extra_usage` overage rows
@@ -887,10 +927,12 @@ final class PCodeUsageStore: ObservableObject {
 
     func titleBarWindows(forProvider provider: String, activeModel: String? = nil) -> [PCodeUsageWindow] {
         guard let usage = displayUsage(forProvider: provider) else { return [] }
-        if let activeModel, Self.provider(forModel: activeModel) == provider {
-            return usage.titleBarWindows(forModel: activeModel)
-        }
-        return usage.titleBarWindows(forModel: lastModelByProvider[provider] ?? "")
+        return usage.titleBarWindows(forModel: usageModel(forProvider: provider, activeModel: activeModel))
+    }
+
+    func usageModel(forProvider provider: String, activeModel: String?) -> String {
+        if let activeModel, Self.provider(forModel: activeModel) == provider { return activeModel }
+        return lastModelByProvider[provider] ?? ""
     }
 
     func email(forProvider provider: String) -> String? {

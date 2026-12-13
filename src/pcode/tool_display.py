@@ -1272,5 +1272,7 @@ def delegation_detail(args: dict, outcome: str) -> tuple[str, bool]:
         "budget": "Usage budget exhausted",
         "failed": "Failed",
         "contained": "Child failed",
+        "cancelled": "Cancelled",
+        "error": "Error",
     }.get(outcome, "Did not complete")
     return f"{target('delegate_task', args)} → {state}", outcome != "ok"

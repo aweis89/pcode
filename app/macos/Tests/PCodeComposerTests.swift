@@ -6,6 +6,20 @@ import Testing
 
 /// The native composer's host protocol: RPC framing, mirrored state, spawn output and keys.
 struct PCodeComposerTests {
+    @Test @MainActor func composerLabelsKeepDetailsAvailableWithoutExtraChrome() {
+        let editor = PCodeComposerEditorView()
+        #expect(editor.textView.placeholder == "Message pcode…")
+        #expect(editor.textView.toolTip?.contains("⇧↩") == true)
+        #expect(PCodeNativeSessionPaneContent.modelLabel("gpt-6.3-astra") == "GPT-6.3 Astra")
+        #expect(PCodeNativeSessionPaneContent.modelLabel("custom-local") == "custom-local")
+        #expect(PCodeNativeSessionPaneContent.contextLabel("33.9k/?") == "33.9k tokens")
+        #expect(PCodeNativeSessionPaneContent.contextLabel("~42k/200k") == "~42k/200k")
+        let tooltip = PCodeNativeSessionPaneContent.modelPillTooltip(
+            model: "provider:short", team: nil, rateLimitFallbackFrom: "other:original", interactive: true)
+        #expect(tooltip.contains("provider:short"))
+        #expect(tooltip.contains("other:original"))
+    }
+
     private func wire(_ line: String) throws -> [String: Any] {
         try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
     }
@@ -281,6 +295,30 @@ struct PCodeComposerTests {
         state.startupPending = true
         state.busy = true
         #expect(state.phase == "Starting")
+    }
+
+    @Test func liveAgentsReplaceOnlyGenericTurnPhases() {
+        var state = PCodeHostClientState()
+        state.promptState = "running"
+        state.status = "Waiting for model…"
+        #expect(state.activityPhase(activeAgents: 0, needsApproval: false) == "Waiting for model")
+        #expect(state.activityPhase(activeAgents: 1, needsApproval: false) == "Working with 1 agent")
+        #expect(state.activityPhase(activeAgents: 2, needsApproval: false) == "Working with 2 agents")
+        #expect(state.activityPhase(activeAgents: 2, needsApproval: true) == "Waiting for approval")
+        state.status = "Waiting for 2 sub-agents…"
+        #expect(state.activityPhase(activeAgents: 2, needsApproval: false) == "Working with 2 agents")
+        for label in ["Retrying", "Session host failed", "Waiting for trust", "Reading", "Responding"] {
+            state.status = label
+            #expect(state.activityPhase(activeAgents: 2, needsApproval: false) == label)
+        }
+        state.promptKind = "command"
+        state.prompt = "/compact"
+        #expect(state.activityPhase(activeAgents: 2, needsApproval: true) == "/compact")
+    }
+
+    @Test @MainActor func planMeterRespectsReduceMotion() {
+        #expect(PCodePlanProgressBar.animation(reduceMotion: true) == nil)
+        #expect(PCodePlanProgressBar.animation(reduceMotion: false) != nil)
     }
 
     @Test func startingIsInvisibleUntilAMessageWaitsOnIt() {

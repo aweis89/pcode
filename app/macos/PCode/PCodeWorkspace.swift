@@ -4086,10 +4086,19 @@ final class PCodeWorkspace: ObservableObject {
         guard let pane = existing ?? notificationInfo(sessionID: sessionID).flatMap({ open($0, select: false) }),
               pane.sessionID == sessionID else { return false }
         if let composer = pane.composer {
-            // Unlike submitPrompt, a request confirms host acceptance, not just local enqueueing.
-            if case .needsTrust = composer.connection { return false }
+            // Never queue an answer behind a trust prompt or reconnect. A newly opened
+            // pane can take a few seconds to attach, during which the question can change.
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while composer.connection == .starting && ContinuousClock.now < deadline {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+            }
+            guard composer.connection == .attached, pane.composer === composer,
+                  panes.contains(where: { $0 === pane }), pane.sessionID == sessionID,
+                  sessionAttention[sessionID]?.id == event.id,
+                  PCodeSessionAttention.load(sessionID: sessionID)?.id == event.id else { return false }
+            // Keep the composer's one-shot override for the user's next typed prompt.
             let accepted: Bool = await withCheckedContinuation { continuation in
-                composer.request("submit", [answer, composer.nextSendMode]) { _, error in
+                composer.request("submit", [answer, composer.sendMode]) { _, error in
                     continuation.resume(returning: error == nil)
                 }
             }

@@ -21,24 +21,6 @@ enum PCodeUsageStyle {
         }
     }
 
-    /// Higher-contrast numeric value color for the side-rail Usage panel so percentages
-    /// stay crisp and scannable in peripheral vision while sessions run.
-    static func panelValueColor(for window: PCodeUsageWindow, now: Date) -> Color {
-        switch pace(for: window, now: now) {
-        case .wellOver: return .red.opacity(0.92)
-        case .over: return .orange.opacity(0.92)
-        case .onTrack: return .primary.opacity(0.9)
-        }
-    }
-
-    static func barFillColor(for window: PCodeUsageWindow, now: Date) -> Color {
-        switch pace(for: window, now: now) {
-        case .wellOver: return .red.opacity(0.85)
-        case .over: return .orange.opacity(0.85)
-        case .onTrack: return .accentColor.opacity(0.82)
-        }
-    }
-
     static func relativeUpdatedText(from date: Date?, now: Date) -> String? {
         guard let date else { return nil }
         let elapsed = max(0, Int(now.timeIntervalSince(date)))
@@ -60,6 +42,21 @@ struct PCodeTitleBarUsageEntry: Identifiable, Equatable {
     let isStale: Bool
 
     var id: String { provider }
+
+    @MainActor
+    static func recent(store usageStore: PCodeUsageStore, activeModel: String, now clock: Date) -> [Self] {
+        let activeProvider = PCodeUsageStore.provider(forModel: activeModel)
+        return usageStore.recentProviders(activeModel: activeModel, now: clock).compactMap { provider in
+            let windows = usageStore.titleBarWindows(forProvider: provider, activeModel: activeModel)
+            guard !windows.isEmpty else { return nil }
+            return PCodeTitleBarUsageEntry(
+                provider: provider,
+                shortName: PCodeUsageStore.shortName(for: provider),
+                windows: windows,
+                isActive: provider == activeProvider,
+                isStale: usageStore.isStale(provider: provider, now: clock))
+        }
+    }
 }
 
 /// How `PCodeTitleBarUsageButton` renders in the window title bar.
@@ -82,7 +79,9 @@ enum PCodeTitleBarUsageDisplayMode: String, CaseIterable, Equatable {
 /// Compact single-pill summary derived from the active/recent provider entries.
 struct PCodeTitleBarCompactSummary: Equatable {
     let providerShortName: String
-    let valueText: String
+    let provider: String
+    let window: PCodeUsageWindow
+    var valueText: String { window.titleBarValue(verbose: true) }
     let pace: PCodeUsagePace
     let isStale: Bool
 
@@ -96,33 +95,78 @@ struct PCodeTitleBarCompactSummary: Equatable {
 
     static func make(entries: [PCodeTitleBarUsageEntry], now: Date) -> PCodeTitleBarCompactSummary? {
         guard let primary = entries.first(where: \.isActive) ?? entries.first,
-              let firstWindow = primary.windows.first
+              let firstWindow = primary.windows.first(where: { !$0.hasReset(now: now) }) ?? primary.windows.first
         else { return nil }
 
         // Surface the most urgent window on the active provider (falling back to the first).
         var chosen = firstWindow
         var chosenPace = PCodeUsageStyle.pace(for: firstWindow, now: now)
-        for window in primary.windows.dropFirst() {
+        for window in primary.windows where !window.hasReset(now: now) {
             let pace = PCodeUsageStyle.pace(for: window, now: now)
-            if severity(of: pace) > severity(of: chosenPace) {
+            let exhausted = window.isAtLimit && !window.hasReset(now: now)
+            let chosenExhausted = chosen.isAtLimit && !chosen.hasReset(now: now)
+            if (exhausted && !chosenExhausted) || severity(of: pace) > severity(of: chosenPace) {
                 chosen = window
                 chosenPace = pace
             }
         }
         return PCodeTitleBarCompactSummary(
             providerShortName: primary.shortName,
-            valueText: chosen.titleBarValue(verbose: true),
+            provider: primary.provider,
+            window: chosen,
             pace: chosenPace,
             isStale: primary.isStale
         )
     }
 
-    var accentColor: Color {
-        switch pace {
-        case .wellOver: return .red.opacity(0.9)
-        case .over: return .orange.opacity(0.9)
-        case .onTrack: return .secondary
+}
+
+/// Both surfaces use the full allowance as the scale, never the current pace.
+struct PCodeUsageMeter {
+    let used: Double
+    let tick: Double?
+    let warningStart: Double
+
+    init(_ window: PCodeUsageWindow, now: Date) {
+        used = window.fillRatio
+        tick = window.evenPacePercent(now: now).map { $0 / 100 }
+        if PCodeUsageStyle.pace(for: window, now: now) == .onTrack {
+            warningStart = used
+        } else {
+            warningStart = window.isAtLimit ? 0 : min(used, tick ?? 0)
         }
+    }
+}
+
+private struct UsageTrack: View {
+    let window: PCodeUsageWindow
+    let now: Date
+    let inline: Bool
+
+    var body: some View {
+        let meter = PCodeUsageMeter(window, now: now)
+        GeometryReader { geo in
+            let width = geo.size.width
+            let end = meter.used > 0 ? max(2, width * meter.used) : 0
+            let split = meter.warningStart == meter.used ? end : width * meter.warningStart
+            ZStack(alignment: .leading) {
+                Color.primary.opacity(0.07)
+                Color.primary.opacity(inline ? 0.13 : 0.32).frame(width: split)
+                PCodeUsageStyle.accentColor(for: window, now: now)
+                    .opacity(inline ? 0.32 : 1)
+                    .frame(width: max(0, end - split)).offset(x: split)
+            }
+            .clipShape(Capsule())
+            .overlay(alignment: .leading) {
+                if let tick = meter.tick {
+                    Capsule().fill(Color.primary.opacity(inline ? 0.45 : 0.8))
+                        .frame(width: 1.5, height: inline ? 4 : 9)
+                        .offset(x: max(0, min(width - 1.5, width * tick - 0.75)),
+                                y: inline ? geo.size.height / 2 - 2 : 0)
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -142,21 +186,8 @@ struct PCodeTitleBarUsageButton: View {
         PCodeTitleBarUsageDisplayMode.resolve(displayModeRaw)
     }
 
-    private var activeProvider: String? {
-        PCodeUsageStore.provider(forModel: activeModel)
-    }
-
     private var entries: [PCodeTitleBarUsageEntry] {
-        usageStore.recentProviders(activeModel: activeModel, now: clock).compactMap { provider in
-            let windows = usageStore.titleBarWindows(forProvider: provider, activeModel: activeModel)
-            guard !windows.isEmpty else { return nil }
-            return PCodeTitleBarUsageEntry(
-                provider: provider,
-                shortName: PCodeUsageStore.shortName(for: provider),
-                windows: windows,
-                isActive: provider == activeProvider,
-                isStale: usageStore.isStale(provider: provider, now: clock))
-        }
+        PCodeTitleBarUsageEntry.recent(store: usageStore, activeModel: activeModel, now: clock)
     }
 
     private var compactSummary: PCodeTitleBarCompactSummary? {
@@ -185,8 +216,8 @@ struct PCodeTitleBarUsageButton: View {
                     }
                 }
             }
-            .padding(.horizontal, entries.isEmpty ? 7 : 8)
-            .padding(.vertical, 2.5)
+            .padding(.horizontal, entries.isEmpty ? 7 : displayMode == .compact ? 0 : 5)
+            .padding(.vertical, entries.isEmpty ? 2.5 : 1)
             .background(
                 Capsule(style: .continuous)
                     .fill(
@@ -213,23 +244,41 @@ struct PCodeTitleBarUsageButton: View {
                     : PCodeTitleBarUsageDisplayMode.inline).rawValue
             }
         }
-        .help("Plan usage (⌘⇧U / /usage)")
+        .help(usageHelp)
         .accessibilityLabel("Plan usage")
+        .accessibilityValue(usageHelp)
+    }
+
+    private var usageHelp: String {
+        guard let summary = compactSummary else { return "Plan usage (⌘⇧U / /usage)" }
+        let window = summary.window
+        return ["\(summary.providerShortName) · \(window.popoverLabel) · \(summary.valueText)",
+                window.resetDescription(now: clock), window.paceDescription(now: clock),
+                summary.isStale ? "Stale usage" : nil, "Plan usage (⌘⇧U / /usage)"]
+            .compactMap { $0 }.joined(separator: "\n")
     }
 
     private func compactPillLabel(_ summary: PCodeTitleBarCompactSummary) -> some View {
+        meterLabel(summary.window, verbose: true)
+            .opacity(summary.isStale ? 0.65 : 1)
+    }
+
+    private func meterLabel(_ window: PCodeUsageWindow, verbose: Bool) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: "gauge.medium")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(summary.pace == .onTrack ? Color.secondary.opacity(0.8) : summary.accentColor)
-            Text(summary.valueText)
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(summary.accentColor)
+            if !window.isSpendLimit {
+                Text(window.key == "weekly" ? "7d" : window.label)
+                    .foregroundStyle(.primary.opacity(0.78))
+            }
+            Text(window.titleBarValue(verbose: verbose))
+                .foregroundStyle(window.isAtLimit && !window.hasReset(now: clock) ? Color.red : Color.primary)
         }
-        .frame(height: 14)
-        .opacity(summary.isStale ? 0.65 : 1.0)
+        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+        .padding(.horizontal, 6)
+        .frame(minWidth: window.isSpendLimit ? 86 : 68, minHeight: 17)
+        .background(UsageTrack(window: window, now: clock, inline: true))
         .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize()
+        .help(window.rowTooltip(now: clock))
     }
 
     private var compactIconLabel: some View {
@@ -273,26 +322,8 @@ struct PCodeTitleBarUsageButton: View {
                 .font(.system(size: 10.5, weight: entry.isActive ? .semibold : .medium))
                 .foregroundStyle(entry.isActive ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.75))
 
-            HStack(spacing: verbose ? 4.5 : 3) {
-                ForEach(Array(entry.windows.enumerated()), id: \.offset) { index, window in
-                    if index > 0 {
-                        Text("·")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.45))
-                    }
-                    HStack(spacing: 2.5) {
-                        // Compact entries drop the static names but keep the weekly
-                        // countdown, which a percent alone cannot be read without.
-                        if let label = window.titleBarLabel(verbose: verbose, now: clock) {
-                            Text(label)
-                                .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                                .foregroundStyle(.secondary.opacity(0.75))
-                        }
-                        Text(window.titleBarValue(verbose: verbose))
-                            .font(.system(size: 11, weight: entry.isActive ? .medium : .regular).monospacedDigit())
-                            .foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock))
-                    }
-                }
+            ForEach(entry.windows) { window in
+                meterLabel(window, verbose: verbose)
             }
         }
         .opacity(entry.isStale ? 0.65 : 1.0)
@@ -453,7 +484,6 @@ struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
     let activeModel: String
     let directory: String
@@ -683,6 +713,11 @@ struct PCodeUsagePopoverView: View {
         let isHidden = usageStore.isHidden(provider)
         let isLoading = usageStore.loadingProviders.contains(provider)
         let usage = usageStore.displayUsage(forProvider: provider)
+        let stale = usageStore.isStale(provider: provider, now: clock)
+        let summary = PCodeTitleBarCompactSummary.make(
+            entries: PCodeTitleBarUsageEntry.recent(store: usageStore, activeModel: activeModel, now: clock),
+            now: clock)
+        let selected = summary?.provider == provider ? summary?.window : nil
         let error = usageStore.errorByProvider[provider]
         let cardShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
@@ -703,6 +738,7 @@ struct PCodeUsagePopoverView: View {
                     }
 
                     Text(PCodeUsageStore.displayName(for: provider))
+                        .help(usageStore.email(forProvider: provider) ?? PCodeUsageStore.displayName(for: provider))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(isHidden ? Color.secondary : Color.primary.opacity(0.92))
                         .lineLimit(1)
@@ -742,18 +778,15 @@ struct PCodeUsagePopoverView: View {
                     }
                 }
 
-                if let email = usageStore.email(forProvider: provider) {
-                    Text(email)
-                        .font(.system(size: 10))
-                        .foregroundStyle(isHidden ? Color.secondary.opacity(0.68) : Color.secondary.opacity(0.78))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(email)
+                if stale && usage != nil {
+                    Text("Stale usage").font(.caption2).foregroundStyle(.secondary)
                 }
             }
 
             if let usage {
                 if provider == "antigravity", let groups = usage.groups, !groups.isEmpty {
+                    let model = usageStore.usageModel(forProvider: provider, activeModel: activeModel)
+                    let selectedGroup = usage.group(forModel: model)?.id
                     VStack(alignment: .leading, spacing: 9) {
                         ForEach(groups) { group in
                             VStack(alignment: .leading, spacing: 6) {
@@ -761,7 +794,7 @@ struct PCodeUsagePopoverView: View {
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(.secondary.opacity(0.85))
                                 ForEach(group.windows) { window in
-                                    windowRow(window)
+                                    windowRow(window, selected: group.id == selectedGroup && selected == window, stale: stale)
                                 }
                             }
                         }
@@ -769,7 +802,7 @@ struct PCodeUsagePopoverView: View {
                 } else if !usage.windows.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(usage.windows) { window in
-                            windowRow(window)
+                            windowRow(window, selected: selected == window, stale: stale)
                         }
                     }
                 } else {
@@ -810,13 +843,16 @@ struct PCodeUsagePopoverView: View {
         .opacity(isHidden ? 0.72 : 1.0)
     }
 
-    private func windowRow(_ window: PCodeUsageWindow) -> some View {
-        let ratio = window.fillRatio
+    private func windowRow(_ window: PCodeUsageWindow, selected: Bool, stale: Bool) -> some View {
         let resetText = window.resetDescription(now: clock)
         let detailText = window.spendDescription ?? window.apiEquivalentDescription(now: clock)
 
         return VStack(alignment: .leading, spacing: 4.5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if selected {
+                    Capsule().fill(Color.accentColor).frame(width: 3, height: 10)
+                        .accessibilityLabel("Shown in compact meter")
+                }
                 Text(window.popoverLabel)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.primary.opacity(0.84))
@@ -827,54 +863,36 @@ struct PCodeUsagePopoverView: View {
                 Text("\(window.isEstimated ? "~" : "")\(window.usedPercent)% used")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .fixedSize()
-                    .foregroundStyle(PCodeUsageStyle.panelValueColor(for: window, now: clock))
+                    .foregroundStyle(window.isAtLimit && !window.hasReset(now: clock) ? Color.red : Color.primary)
             }
 
-            GeometryReader { geo in
-                let barWidth = geo.size.width
-                let fillWidth = ratio > 0 ? max(3, barWidth * ratio) : 0
-                ZStack(alignment: .leading) {
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(isDark ? 0.11 : 0.09))
-                    if fillWidth > 0 {
-                        Capsule(style: .continuous)
-                            .fill(PCodeUsageStyle.barFillColor(for: window, now: clock))
-                            .frame(width: fillWidth)
-                            .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: ratio)
-                    }
-                    // Where even spending would be by now: fill short of the tick is
-                    // headroom, fill past it is burning faster than the window allows.
-                    if let expected = window.evenPacePercent(now: clock) {
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(0.68))
-                            .frame(width: 1.5, height: 9)
-                            .offset(x: min(barWidth - 1.5, max(0, barWidth * expected / 100 - 0.75)))
-                    }
-                }
-                .frame(height: geo.size.height)
-            }
-            .frame(height: 5)
+            UsageTrack(window: window, now: clock, inline: false).frame(height: 5)
 
-            if resetText != nil || detailText != nil {
-                let reset = resetText.map { Text($0).foregroundStyle(.secondary) }
-                let detail = detailText.map {
-                    Text($0).foregroundStyle(Color.secondary.opacity(window.isSpendLimit ? 1 : 0.85))
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                let pace = window.paceDescription(now: clock)?.replacingOccurrences(of: "even pace", with: "pace")
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        reset
-                        if resetText != nil && detailText != nil { Spacer(minLength: 6) }
-                        detail
+                    HStack(spacing: 4) {
+                        if let pace { Text(pace).foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock)) }
+                        if let resetText { Spacer(minLength: 0); Text(resetText) }
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        reset
-                        detail
+                        if let pace { Text(pace) }
+                        if let resetText { Text(resetText) }
                     }
                 }
-                .font(.system(size: 9.5).monospacedDigit())
-                .fixedSize(horizontal: false, vertical: true)
+                if !stale {
+                    if let budget = window.budgetDescription(now: clock) { Text(budget) }
+                    if let forecast = window.forecastDescription(now: clock) {
+                        Text(forecast).foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock))
+                    }
+                }
+                if let detailText { Text(detailText) }
             }
+            .font(.system(size: 10).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
+        .opacity(stale ? 0.65 : 1)
         // On the whole row: the 5pt bar alone is too thin a hover target.
         .contentShape(Rectangle())
         .help(window.rowTooltip(now: clock))

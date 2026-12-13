@@ -5,6 +5,31 @@ import Testing
 @testable import Ghostty
 
 struct PCodeChromeTests {
+    @Test func usageMeterSplitsOnlyWarningExcess() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func meter(_ percent: Int) -> PCodeUsageMeter {
+            let window = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: percent,
+                                          resetAt: now.timeIntervalSince1970 + 9000)
+            return PCodeUsageMeter(window, now: now)
+        }
+        #expect(meter(35).tick == 0.5)
+        #expect(meter(35).warningStart == 0.35)
+        #expect(meter(54).warningStart == 0.54)
+        #expect(meter(55).warningStart == 0.5)
+        #expect(meter(82).used == 0.82)
+        #expect(meter(82).warningStart == 0.5)
+        #expect(meter(100).warningStart == 0)
+    }
+
+    @Test func compactUsageSkipsExpiredWindow() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expired = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 100, resetAt: now.timeIntervalSince1970)
+        let live = makeWindow(key: "weekly", label: "wk", usedPercent: 20)
+        let entry = PCodeTitleBarUsageEntry(provider: "test", shortName: "Test", windows: [expired, live],
+                                           isActive: true, isStale: false)
+        #expect(PCodeTitleBarCompactSummary.make(entries: [entry], now: now)?.window == live)
+    }
+
     private func makeWindow(key: String, label: String, usedPercent: Int) -> PCodeUsageWindow {
         PCodeUsageWindow(
             key: key,

@@ -387,8 +387,9 @@ extension PCodeTranscriptDocumentView {
             return (.group, "Diff", "\(payload.displayToolName) \(payload.path) (\(state))", !payload.patch.isEmpty)
         case .thinking(let thinking):
             return (.group, "Thinking", PCodeThinkingCardView.accessibilityTitle(for: thinking), false)
-        case .note(_, let tone):
+        case .note(let text, let tone):
             switch tone {
+            case .agentHeading: return (.staticText, "Sub-agents", text, false)
             case .info: return (.staticText, "Note", "System note", false)
             case .warning: return (.staticText, "Warning", "Warning", false)
             case .error: return (.staticText, "Error", "Error", false)

@@ -15,6 +15,50 @@ extension PCodeTranscriptTests {
             depth: 0)
     }
 
+    @Test @MainActor func compactDelegatePreservesRoleAndOutcome() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        for (summary, title, status) in [
+            ("worker · Audit A → B → Completed", "Audit A → B", PCodeRowDisclosureGlyph.Status.succeeded),
+            ("reviewer · Check tests → Timed out", "reviewer · Check tests → Timed out", .failed),
+            ("worker · Check tests → Cancelled", "Check tests → Cancelled", .stopped),
+            ("worker · Check tests → Did not complete", "Check tests → Did not complete", .stopped),
+        ] {
+            let call = PCodePeekToolCall(
+                id: 1, name: "delegate_task", detail: summary, failed: status != .succeeded,
+                elapsedSeconds: 1, command: "")
+            let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
+            #expect(text.string == title)
+            #expect(PCodeToolCardView.glyphStatus(for: call) == status)
+        }
+    }
+
+    @Test @MainActor func delegateTickerDoesNotMoveClockOrChangeRowHeight() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let card = PCodeToolCardView()
+        func render(_ ticker: String) -> CGFloat {
+            let call = PCodePeekToolCall(
+                id: 1, name: "delegate_task", detail: "worker · Audit", failed: false,
+                elapsedSeconds: nil, command: "", isRunning: true, startedAt: Date(timeIntervalSinceNow: -3),
+                nestedSummary: .init(totalCount: 1, failedCount: 0, runningCount: 1, activeTicker: ticker))
+            let text = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
+            #expect(!text.string.contains("\n"))
+            return card.configure(call: call, isExpanded: false, attributedText: text, width: 340,
+                                  theme: theme, selectedRange: nil, onToggle: {}, onInspect: {})
+        }
+        let height = render("Reading a")
+        let edge = card.elapsedLabel.frame.maxX
+        #expect(!card.elapsedLabel.isHidden)
+        #expect(edge > 290)
+        let nextHeight = render(String(repeating: "Reading long.swift ", count: 12) + "\nline two")
+        #expect(nextHeight == height)
+        #expect(card.elapsedLabel.frame.maxX == edge)
+        card.setHovered(true)
+        #expect(card.elapsedLabel.frame.maxX == edge)
+        #expect(card.inspectButton.frame.minX > edge)
+    }
+
     @Test func groupSummaryNamesTheTopTwoKindsAndFoldsTheRest() {
         var entries: [PCodeToolGroupEntry] = []
         var n = 0

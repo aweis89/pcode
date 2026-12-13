@@ -46,6 +46,16 @@ struct PCodeActivitySpinnerTests {
         #expect(PCodeActivityState.classify("Streaming response") == .responding)
     }
 
+    @Test func distinguishesParallelWorkAndInputFromModelWait() {
+        #expect(PCodeActivityState.classify("Working with 2 agents") == .executing)
+        #expect(PCodeActivityState.isParallel("Working with 2 agents"))
+        #expect(PCodeActivityState.isParallel("Running 3 tools"))
+        #expect(!PCodeActivityState.isParallel("Working"))
+        #expect(!PCodeActivityState.needsInput("Waiting for model"))
+        #expect(PCodeActivityState.needsInput("Waiting for approval"))
+        #expect(PCodeStatusPhaseStabilizer.isImmediate("Waiting for approval"))
+    }
+
     @Test func detectsAttentionPhases() {
         #expect(PCodeActivityState.isAttention("Retrying · 429"))
         #expect(PCodeActivityState.isAttention("Waiting for trust"))
