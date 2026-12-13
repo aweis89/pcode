@@ -43,7 +43,9 @@ enum PCodeBrowserPointPolicy {
         isClosed: Bool,
         agentBusy: Bool,
         handoffActive: Bool,
-        magnified: Bool
+        magnified: Bool,
+        isPDF: Bool = false,
+        inReaderMode: Bool = false
     ) -> Availability {
         if isClosed { return .unavailable("This tab is closed") }
         guard profileAllowsAgent else { return .unavailable("This browser profile doesn't allow the agent") }
@@ -54,6 +56,8 @@ enum PCodeBrowserPointPolicy {
         if url.user != nil || url.password != nil || hasLoginForm || isSensitivePath(url) {
             return .unavailable("Not available on sign-in or verification pages")
         }
+        if isPDF { return .unavailable("Not available in PDF viewer") }
+        if inReaderMode { return .unavailable("Exit reader mode to point at elements") }
         if handoffActive { return .unavailable("Not available while you have control of this tab") }
         if agentBusy { return .unavailable("The agent is using this tab") }
         if magnified { return .unavailable("Reset pinch zoom to point at elements") }
@@ -330,7 +334,8 @@ final class PCodeBrowserPointSession: ObservableObject {
     func start(tab: PCodeBrowserTab, isStillAllowed: @escaping () -> Bool, onPick: @escaping (String) -> Void) {
         cancel()
         let webView = tab.webView
-        guard isStillAllowed(), let window = webView.window, let url = webView.url else { return }
+        guard tab.pdfDocument == nil, tab.readerArticle == nil,
+              isStillAllowed(), let window = webView.window, let url = webView.url else { return }
         generation += 1
         self.tab = tab
         self.startURL = url
@@ -362,6 +367,8 @@ final class PCodeBrowserPointSession: ObservableObject {
         tab.$isPausedByUser.dropFirst().sink(receiveValue: end).store(in: &cancellables)
         tab.$pageHasLoginForm.dropFirst().sink(receiveValue: end).store(in: &cancellables)
         tab.$currentURLString.dropFirst().removeDuplicates().sink { [weak self] _ in self?.cancel() }.store(in: &cancellables)
+        tab.$pdfDocument.dropFirst().sink { [weak self] doc in if doc != nil { self?.cancel() } }.store(in: &cancellables)
+        tab.$readerArticle.dropFirst().sink { [weak self] article in if article != nil { self?.cancel() } }.store(in: &cancellables)
     }
 
     func cancel() {
@@ -469,7 +476,7 @@ final class PCodeBrowserPointSession: ObservableObject {
     private func isCurrent(_ token: Int) -> Bool {
         guard token == generation, isPointing, let tab, !tab.isClosed,
               let view = tab._webViewIfLoaded, view.url == startURL else { return false }
-        guard isStillAllowed() else {
+        guard tab.pdfDocument == nil, tab.readerArticle == nil, isStillAllowed() else {
             cancel()
             return false
         }
@@ -693,7 +700,9 @@ struct BrowserPointButton: View {
             isClosed: tab.isClosed,
             agentBusy: tab.isAgentDriving || tab.agentActionLockHeld,
             handoffActive: tab.isPausedOrWaiting,
-            magnified: (view?.magnification ?? 1) != 1
+            magnified: (view?.magnification ?? 1) != 1,
+            isPDF: tab.pdfDocument != nil,
+            inReaderMode: tab.readerArticle != nil
         )
     }
 }

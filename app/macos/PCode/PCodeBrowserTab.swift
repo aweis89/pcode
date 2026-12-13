@@ -269,7 +269,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private struct OpenDialog {
         let sheet: NSWindow
         let parent: NSWindow
-        let webView: ObjectIdentifier
+        let webView: ObjectIdentifier?
     }
 
     /// JS dialogs and file pickers showing now, so they can be ended with a default answer.
@@ -2272,6 +2272,10 @@ extension PCodeBrowserTab: WKUIDelegate {
         } else {
             originURL = webView.url
         }
+        return externalAppSource(for: originURL)
+    }
+
+    private func externalAppSource(for originURL: URL?) -> (key: String?, display: String) {
         if let originURL,
            let scheme = originURL.scheme?.lowercased(),
            scheme == "http" || scheme == "https",
@@ -2285,6 +2289,21 @@ extension PCodeBrowserTab: WKUIDelegate {
         return (nil, "This page")
     }
 
+    /// Hands a non-WebKit URL clicked in a native overlay (such as the PDF viewer) to macOS
+    /// through the same external-app confirmation sheet used for WebKit navigations.
+    func handleExternalAppURL(_ url: URL, from window: NSWindow? = nil) {
+        guard !isClosed, Self.isExternalAppURL(url) else { return }
+        handleExternalAppURL(
+            url,
+            source: externalAppSource(for: committedURL ?? _webView?.url),
+            webView: _webView,
+            sourceWindow: window,
+            popup: nil,
+            isMainTabMainFrame: false,
+            alreadyApprovedByAgentGate: false
+        )
+    }
+
     /// Hands a non-WebKit URL (`slack://`, `com.okta.authenticator://`, `mailto:`, etc.) to macOS
     /// after confirming with the user (or immediately if already approved for this site & scheme
     /// or via the agent's trusted-sites gate). Closes a redirect-only popup that never committed
@@ -2294,6 +2313,28 @@ extension PCodeBrowserTab: WKUIDelegate {
         navigationAction: WKNavigationAction,
         in webView: WKWebView,
         popup: PCodeBrowserPopupWindow?,
+        alreadyApprovedByAgentGate: Bool
+    ) {
+        let source = externalAppSource(for: navigationAction, in: webView)
+        let isMainTabMainFrame = popup == nil && webView === _webView && (navigationAction.targetFrame?.isMainFrame ?? false)
+        handleExternalAppURL(
+            url,
+            source: source,
+            webView: webView,
+            sourceWindow: nil,
+            popup: popup,
+            isMainTabMainFrame: isMainTabMainFrame,
+            alreadyApprovedByAgentGate: alreadyApprovedByAgentGate
+        )
+    }
+
+    private func handleExternalAppURL(
+        _ url: URL,
+        source: (key: String?, display: String),
+        webView: WKWebView?,
+        sourceWindow: NSWindow?,
+        popup: PCodeBrowserPopupWindow?,
+        isMainTabMainFrame: Bool,
         alreadyApprovedByAgentGate: Bool
     ) {
         let scheme = url.scheme?.lowercased() ?? "unknown"
@@ -2307,10 +2348,8 @@ extension PCodeBrowserTab: WKUIDelegate {
             return
         }
         let appName = externalAppName(for: appURL)
-        let source = externalAppSource(for: navigationAction, in: webView)
         let allowKey = source.key.map { "\($0)|\(scheme)" }
         let dedupeKey = "\(source.key ?? "opaque")|\(scheme)"
-        let isMainTabMainFrame = popup == nil && webView === _webView && (navigationAction.targetFrame?.isMainFrame ?? false)
 
         if alreadyApprovedByAgentGate || (allowKey.map { allowedExternalApps.contains($0) } ?? false) {
             _ = externalURLOpener(url)
@@ -2331,7 +2370,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         }
 
         let previous = lastExternalAppTask
-        let task = Task { @MainActor [weak self, weak webView, weak popup] in
+        let task = Task { @MainActor [weak self, weak webView, weak sourceWindow, weak popup] in
             if let previous {
                 _ = await previous.value
             }
@@ -2352,22 +2391,24 @@ extension PCodeBrowserTab: WKUIDelegate {
             }
 
             let targetWindow: NSWindow? = {
+                if let w = sourceWindow, w.isVisible { return w }
                 if let w = webView?.window, w.isVisible { return w }
                 if let w = self._webView?.window, w.isVisible { return w }
+                if let w = self.pdfView?.window, w.isVisible { return w }
                 return nil
             }()
 
             let choice: ExternalAppChoice
             if let customPrompt = self.externalAppPrompt {
                 choice = await customPrompt(url, appName, source.display, targetWindow)
-            } else if let targetWindow, let webView {
+            } else if let targetWindow {
                 choice = await self.presentExternalAppSheet(
                     appName: appName,
                     scheme: scheme,
                     source: source.display,
                     canAlwaysAllow: allowKey != nil,
                     on: targetWindow,
-                    for: webView
+                    for: webView ?? self._webView
                 )
             } else {
                 choice = ExternalAppChoice(allow: false)
@@ -2393,7 +2434,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         source: String,
         canAlwaysAllow: Bool,
         on window: NSWindow,
-        for webView: WKWebView
+        for webView: WKWebView?
     ) async -> ExternalAppChoice {
         await withCheckedContinuation { cont in
             let alert = NSAlert()
@@ -2659,8 +2700,8 @@ extension PCodeBrowserTab: WKUIDelegate {
         return true
     }
 
-    private func trackDialog(_ sheet: NSWindow, on parent: NSWindow, for webView: WKWebView) {
-        openDialogs.append(OpenDialog(sheet: sheet, parent: parent, webView: ObjectIdentifier(webView)))
+    private func trackDialog(_ sheet: NSWindow, on parent: NSWindow, for webView: WKWebView?) {
+        openDialogs.append(OpenDialog(sheet: sheet, parent: parent, webView: webView.map(ObjectIdentifier.init)))
     }
 
     private func untrackDialog(_ sheet: NSWindow) {

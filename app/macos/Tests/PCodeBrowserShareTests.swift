@@ -112,6 +112,53 @@ struct PCodeBrowserShareTests {
         #expect(Picker.outcomeMessage(nil, title: "", enabling: false) == "Stopped sharing the browser.")
         #expect(Picker.outcomeMessage(nil, title: "Docs", enabling: true, alreadyShared: true)
             == "Docs is already shared with this session.")
-        #expect(Picker.header(.on, shared: nil).contains("isn't shared"))
+        #expect(Picker.header(.on, shared: []).contains("no tab is shared"))
+    }
+
+    @Test func multipleSharedTabsAreAllMarkedInPicker() {
+        let first = candidate("Docs", here: true, active: true, priority: 0)
+        let second = candidate("App", here: true, active: true, priority: 0)
+        let unshared = candidate("Notes", here: true, active: false, priority: 0)
+        let list = Picker.list([first, second, unshared], status: .on)
+        let rows = items(list)
+        #expect(rows[0]["marker"] as? String == "current")
+        #expect(rows[1]["marker"] as? String == "current")
+        #expect(rows[2]["marker"] as? String == "")
+        #expect((rows[0]["detail"] as? String)?.hasPrefix("Shared") == true)
+        #expect((rows[1]["detail"] as? String)?.hasPrefix("Shared") == true)
+        #expect((rows[2]["detail"] as? String)?.hasPrefix("In this session") == true)
+        #expect((list["header"] as? String)?.contains("2 tabs") == true)
+        #expect((list["header"] as? String)?.contains("Docs and 1 other") == true)
+    }
+
+    @Test @MainActor func shareCandidatesMarkEveryAllowedTabEvenWhenInactive() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", requiresTabConsent: true, settings: settings)
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        defer { session.teardown(); global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        let paneID = UUID()
+        registry.sync(global: global, sessions: [(paneID, { "Work" }, session)])
+
+        let first = session.newTab()
+        let second = session.newTab()
+        let third = session.newTab()
+        first.pageTitle = "First"
+        second.pageTitle = "Second"
+        third.pageTitle = "Third"
+        session.setAgentAllowed(true, for: first)
+        session.setAgentAllowed(true, for: second)
+        session.selectTab(third.id)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+
+        let candidates = registry.shareCandidates(for: session, sessionID: paneID, projectPath: "/tmp/demo")
+        let sharedIDs = Set(candidates.filter(\.isShared).map(\.id))
+        #expect(sharedIDs == [first.id, second.id])
+
+        let list = Picker.list(candidates, status: .on)
+        let markedIDs = Set(items(list).filter { ($0["marker"] as? String) == "current" }.compactMap { $0["id"] as? String })
+        #expect(markedIDs == [first.id.uuidString, second.id.uuidString])
     }
 }

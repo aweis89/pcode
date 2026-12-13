@@ -14,6 +14,27 @@ extension PCodeBrowserRegistry {
         assign(tab.id, projectPath: project)
         move(tab.id, toFolder: entry?.folder)
     }
+
+    /// Every open tab as the `/browser` picker lists it for a session's browser store.
+    func shareCandidates(
+        for store: PCodeInspectorBrowserStore,
+        sessionID: UUID,
+        projectPath: String?
+    ) -> [PCodeBrowserSharePicker.Candidate] {
+        let order = PCodeBrowserTabOrder(sessionID: sessionID, projectPath: projectPath)
+        return entries.map { entry in
+            let here = entry.store === store
+            return PCodeBrowserSharePicker.Candidate(
+                id: entry.id,
+                title: entry.title.isEmpty ? entry.tab.displayTitle : entry.title,
+                url: entry.url,
+                profileName: entry.profileName,
+                sessionName: here ? nil : entry.sessionName,
+                isHere: here,
+                isShared: here && store.isAgentAllowed(entry.tab),
+                priority: here ? 0 : order.priority(sessionID: entry.sessionID, projectPath: entry.projectPath))
+        }
+    }
 }
 
 /// Choosing a presentation never transfers control. Only Connect changes the RPC store.
@@ -105,19 +126,7 @@ extension PCodeWorkspace {
 
     /// Every open tab as the `/browser` picker lists it for `pane`.
     func browserShareCandidates(for pane: PCodeSessionPane) -> [PCodeBrowserSharePicker.Candidate] {
-        let order = PCodeBrowserTabOrder(sessionID: pane.id, projectPath: pane.projectPath)
-        return browserRegistry.entries.map { entry in
-            let here = entry.store === pane.browserStore
-            return PCodeBrowserSharePicker.Candidate(
-                id: entry.id,
-                title: entry.title.isEmpty ? entry.tab.displayTitle : entry.title,
-                url: entry.url,
-                profileName: entry.profileName,
-                sessionName: here ? nil : entry.sessionName,
-                isHere: here,
-                isShared: here && pane.browserStore.activeTabID == entry.id && pane.browserStore.isAgentAllowed(entry.tab),
-                priority: here ? 0 : order.priority(sessionID: entry.sessionID, projectPath: entry.projectPath))
-        }
+        browserRegistry.shareCandidates(for: pane.browserStore, sessionID: pane.id, projectPath: pane.projectPath)
     }
 
     /// Bare `/browser`: the open tabs in a picker; choosing one shares it in one step.

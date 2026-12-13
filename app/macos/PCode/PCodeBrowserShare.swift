@@ -57,7 +57,7 @@ enum PCodeBrowserSharePicker {
         let sessionName: String?
         /// Already in this session's browser pane.
         let isHere: Bool
-        /// The tab this session's agent drives: its pane's active tab, with agent consent.
+        /// Shared with this session's agent (in this pane, with agent consent).
         let isShared: Bool
         /// `PCodeBrowserTabOrder` priority: this session, its project, the rest.
         let priority: Int
@@ -79,13 +79,19 @@ enum PCodeBrowserSharePicker {
     }
 
     /// The header line: what is shared now, in words a reader can act on.
-    static func header(_ status: PCodeBrowserShareStatus, shared: Candidate?) -> String {
+    static func header(_ status: PCodeBrowserShareStatus, shared: [Candidate]) -> String {
         switch status {
         case .on:
-            guard let shared else {
-                return "Sharing is on, but the active tab isn't shared. Pick a tab to share it."
+            switch shared.count {
+            case 0:
+                return "Sharing is on, but no tab is shared. Pick a tab to share it."
+            case 1:
+                return "Shared with this session: \(shared[0].title). Pick another tab to share it too."
+            default:
+                let extra = shared.count - 1
+                let others = extra == 1 ? "1 other" : "\(extra) others"
+                return "Shared with this session (\(shared.count) tabs): \(shared[0].title) and \(others). Pick another tab to share it too."
             }
-            return "Shared with this session: \(shared.title). Pick another tab to switch."
         case .off:
             return "Not shared. Pick a tab to let this session's agent use it."
         case .pending(let enabling):
@@ -101,27 +107,29 @@ enum PCodeBrowserSharePicker {
             ($0.element.priority, $0.offset) < ($1.element.priority, $1.offset)
         }.map(\.element)
         let isOn = status == .on || status == .pending(enabling: true)
-        let shared = isOn ? ordered.first(where: \.isShared) : nil
+        let shared = isOn ? ordered.filter(\.isShared) : []
         var items = ordered.map { candidate in
-            PCodeNativeCommands.pickItem(
+            let isShared = isOn && candidate.isShared
+            return PCodeNativeCommands.pickItem(
                 id: candidate.id.uuidString,
                 label: candidate.title,
-                detail: detail(candidate, shared: candidate.id == shared?.id),
-                marker: candidate.id == shared?.id ? "current" : "",
+                detail: detail(candidate, shared: isShared),
+                marker: isShared ? "current" : "",
                 search: [candidate.title, candidate.url, candidate.profileName, candidate.sessionName ?? ""])
         }
         items.append(PCodeNativeCommands.pickItem(
             id: newTabID, label: "New tab", detail: "Open a blank tab and share it", search: ["new tab"]))
         if isOn {
             items.append(PCodeNativeCommands.pickItem(
-                id: stopID, label: "Stop sharing", detail: "The tab stays open; the agent loses access",
+                id: stopID, label: "Stop sharing",
+                detail: shared.count > 1 ? "The tabs stay open; the agent loses access" : "The tab stays open; the agent loses access",
                 search: ["stop sharing", "off"]))
         }
         return PCodeNativeCommands.pickList(
             title: "Share a browser tab",
             header: header(status, shared: shared),
             empty: "No matching tabs.",
-            selected: shared?.id.uuidString ?? ordered.first?.id.uuidString,
+            selected: shared.first?.id.uuidString ?? ordered.first?.id.uuidString,
             items: items,
             enterLabel: "Share")
     }
