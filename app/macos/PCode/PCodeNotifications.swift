@@ -3,7 +3,6 @@ import Combine
 import Darwin
 import Foundation
 import SwiftUI
-import UserNotifications
 
 // MARK: - Persisted Attention & Live Notification Models
 
@@ -11,9 +10,9 @@ import UserNotifications
 /// drop-box notification event written to `<notification_dir>/<ms>-<id>.json`
 /// by `src/pcode/notifications.py` (`notify_user` tool).
 struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
-    let id: String
+    private(set) var id: String
     let sessionID: String
-    /// One of `"question"`, `"blocked"`, `"incomplete"`, or `"info"`.
+    /// Agent attention kind or an app-generated approval, failed or completed event.
     let kind: String
     let message: String
     let question: String
@@ -69,8 +68,16 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
     }
 
+    func identified(by fallback: String) -> Self {
+        var event = self
+        if event.id.isEmpty { event.id = fallback }
+        return event
+    }
+
     /// True for kinds that pin the session in Inbox until answered or dismissed.
-    var isActionable: Bool {
+    var isActionable: Bool { isPersistentAttention || kind == "approval" || kind == "failed" }
+
+    var isPersistentAttention: Bool {
         kind == "question" || kind == "blocked" || kind == "incomplete"
     }
 
@@ -86,6 +93,9 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         case "blocked": return "Blocked"
         case "incomplete": return "Incomplete"
         case "info": return "Notice"
+        case "failed": return "Failed"
+        case "completed": return "Completed"
+        case "approval": return "Approval"
         default: return "Needs you"
         }
     }
@@ -96,6 +106,9 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         case "blocked": return "hand.raised.fill"
         case "incomplete": return "exclamationmark.triangle.fill"
         case "info": return "bell.fill"
+        case "failed": return "xmark.circle.fill"
+        case "completed": return "checkmark.circle.fill"
+        case "approval": return "lock.shield.fill"
         default: return "exclamationmark.circle.fill"
         }
     }
@@ -106,6 +119,9 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         case "blocked": return .red
         case "incomplete": return .yellow
         case "info": return .accentColor
+        case "failed": return .red
+        case "completed": return .green
+        case "approval": return .orange
         default: return .orange
         }
     }
@@ -177,7 +193,7 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
               let data = try? Data(contentsOf: url),
               let parsed = try? JSONDecoder().decode(PCodeSessionAttention.self, from: data),
               !parsed.message.isEmpty,
-              parsed.isActionable
+              parsed.isPersistentAttention
         else { return nil }
         return parsed
     }
@@ -266,11 +282,17 @@ struct PCodeSessionTraffic: Decodable {
 
 // MARK: - Native macOS + In-App Notification Watcher
 
-/// Watches `<state>/pcode/notifications` for `notify_user` events and routes each
-/// new notification to either:
-/// - a native macOS `UNUserNotificationCenter` alert when Pcode.app is in the background, or
-/// - an interactive in-app toast overlay when Pcode.app is frontmost.
-final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+/// Directory scans run on the watcher queue. Presentation and history live on the main actor.
+final class PCodeNotificationWatcher: ObservableObject {
+    @Published private(set) var history: [PCodeSessionAttention] = []
+    @Published private(set) var readIDs: Set<String> = []
+    @Published private(set) var resolvedIDs: Set<String> = []
+    @Published private(set) var mutedSessions: Set<String> = []
+    @Published var showHistory = false
+    private let native = PCodeNativeNotifications()
+    private let defaults: UserDefaults
+    private var settings: PCodeNotificationSettings { PCodeNotificationSettings(defaults: defaults) }
+    private var reminders: [String: DispatchWorkItem] = [:]
     @Published private(set) var activeToasts: [PCodeSessionAttention] = []
 
     let directory: URL
@@ -281,8 +303,8 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
     var isViewingSession: ((String) -> Bool)?
     /// Called on the main actor when the user clicks a native notification or in-app toast.
     var onOpenSession: ((PCodeSessionAttention) -> Void)?
-    /// Called on the main actor when the user clicks a one-click suggested answer on a toast.
-    var onReplyOption: ((PCodeSessionAttention, String) -> Void)?
+    var onSendReply: (@MainActor (PCodeSessionAttention, String, Bool) async -> Bool)?
+    var onPeek: ((PCodeSessionAttention) -> Void)?
 
     private let queue = DispatchQueue(label: "com.pcode.notifications.watcher", qos: .utility)
     private var dirSource: DispatchSourceFileSystemObject?
@@ -291,25 +313,13 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
     private var dismissTimers: [String: DispatchWorkItem] = [:]
     private var hoveredToastIDs: Set<String> = []
     private let startTime: Date
-    private var requestedNativeAuth = false
-    /// Existing `UNUserNotificationCenter.delegate` (Ghostty's AppDelegate), chained so
-    /// Ghostty's OSC 9/777 terminal notifications keep working alongside `notify_user`.
-    private weak var previousNotificationDelegate: (any UNUserNotificationCenterDelegate)?
-
-    private static let maxVisibleToasts = 3
-    private static let toastDuration: TimeInterval = 10.0
     private static let pollInterval: TimeInterval = 2.0
 
-    private static var canUseNativeNotifications: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-            && Bundle.main.bundleIdentifier != nil
-    }
-
-    init(directory: URL = PCodeSessionAttention.notificationRoot()) {
+    init(directory: URL = PCodeSessionAttention.notificationRoot(), defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.directory = directory
         // Ignore stale events written before this launch (keep a 2s grace window for races).
         self.startTime = Date().addingTimeInterval(-2.0)
-        super.init()
     }
 
     deinit {
@@ -320,19 +330,19 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
         source?.cancel()
         timer?.cancel()
         for work in timers.values { work.cancel() }
+        for work in reminders.values { work.cancel() }
     }
 
-    private func installNotificationDelegateIfNeeded() {
-        guard Self.canUseNativeNotifications else { return }
-        let center = UNUserNotificationCenter.current()
-        if center.delegate !== self {
-            previousNotificationDelegate = center.delegate
-            center.delegate = self
-        }
-    }
-
+    @MainActor
     func start() {
-        installNotificationDelegateIfNeeded()
+        native.onOpen = { [weak self] event in self?.open(event) }
+        native.onReply = { [weak self] event, answer in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !(await self.reply(event, answer: answer)) { self.open(event) }
+            }
+        }
+        native.start()
         queue.async { [weak self] in
             guard let self else { return }
             self.seedExisting()
@@ -341,14 +351,11 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
         }
     }
 
+    @MainActor
     func stop() {
-        if Self.canUseNativeNotifications {
-            let center = UNUserNotificationCenter.current()
-            if center.delegate === self {
-                center.delegate = previousNotificationDelegate
-            }
-            previousNotificationDelegate = nil
-        }
+        native.stop()
+        for work in reminders.values { work.cancel() }
+        reminders.removeAll()
         queue.async { [weak self] in
             guard let self else { return }
             self.dirSource?.cancel()
@@ -384,42 +391,136 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
         }
     }
 
-    /// Inject a notification directly (used by unit tests and debug tooling).
-    @MainActor
-    func deliver(_ event: PCodeSessionAttention, isAppActive: Bool? = nil) {
-        onEvent?(event)
-        let active = isAppActive ?? NSApp.isActive
-        if active {
-            // Actionable kinds already show the inline banner inside the active session;
-            // non-actionable `info` notices have no banner, so still show a toast.
-            if event.isActionable, !event.sessionID.isEmpty, isViewingSession?(event.sessionID) == true {
-                return
-            }
-            enqueueToast(event)
-        } else {
-            postNativeNotification(event)
+    enum NativeDelivery { case none, silent, alert }
+
+    func nativeDelivery(for event: PCodeSessionAttention, active: Bool) -> NativeDelivery {
+        switch settings.mode {
+        case .inAppOnly: return .none
+        case .always: return active ? .silent : .alert
+        case .smart: return active ? (event.isActionable ? .silent : .none) : .alert
         }
     }
 
     @MainActor
-    private func enqueueToast(_ event: PCodeSessionAttention) {
-        let replaced = activeToasts.filter {
-            $0.id == event.id || (!event.sessionID.isEmpty && $0.sessionID == event.sessionID)
+    func deliver(_ event: PCodeSessionAttention, isAppActive: Bool? = nil) {
+        guard !history.contains(where: { $0.id == event.id }) else { return }
+        if event.isPersistentAttention && !event.sessionID.isEmpty {
+            // Only one attention.json can be current. Old suggestions must not answer a new question.
+            if let old = history.first(where: { $0.sessionID == event.sessionID && $0.isPersistentAttention }) {
+                resolve(sessionID: old.sessionID, id: old.id)
+            }
         }
-        for old in replaced {
-            dismissTimers.removeValue(forKey: old.id)?.cancel()
-            hoveredToastIDs.remove(old.id)
+        onEvent?(event)
+        history.insert(event, at: 0)
+        // Keep notification text in memory only. Never evict an outstanding reminder.
+        if history.count > 100, let index = history.lastIndex(where: {
+            $0.id != event.id && reminders[$0.id] == nil && (!$0.isActionable || resolvedIDs.contains($0.id))
+        }) {
+            let old = history.remove(at: index)
+            readIDs.remove(old.id)
+            resolvedIDs.remove(old.id)
+            dismissToast(id: old.id)
         }
-        activeToasts.removeAll {
-            $0.id == event.id || (!event.sessionID.isEmpty && $0.sessionID == event.sessionID)
+        present(event, active: isAppActive ?? NSApp.isActive)
+    }
+
+    @MainActor
+    private func present(_ event: PCodeSessionAttention, active: Bool) {
+        guard settings.allows(event.kind), event.isActionable || !mutedSessions.contains(event.sessionID) else {
+            readIDs.insert(event.id)
+            return
+        }
+        let viewed = active && !event.sessionID.isEmpty && isViewingSession?(event.sessionID) == true
+        if viewed { readIDs.insert(event.id) }
+        switch nativeDelivery(for: event, active: active) {
+        case .none: break
+        case .silent: native.post(event, silent: true)
+        case .alert: native.post(event, silent: false)
+        }
+        guard active, !viewed || event.kind == "info" else { return }
+        if settings.groupBySession && !event.sessionID.isEmpty {
+            for old in activeToasts where old.sessionID == event.sessionID && !hoveredToastIDs.contains(old.id) {
+                if old.isActionable && !event.isActionable { return }
+                dismissToast(id: old.id)
+            }
         }
         activeToasts.insert(event, at: 0)
-        if activeToasts.count > Self.maxVisibleToasts {
-            let dropped = activeToasts.removeLast()
-            dismissTimers.removeValue(forKey: dropped.id)?.cancel()
-            hoveredToastIDs.remove(dropped.id)
+        scheduleAutoDismiss(id: event.id, delay: settings.duration(for: event.kind))
+    }
+
+    @MainActor
+    func markAllRead() { readIDs = Set(history.map(\.id)) }
+
+    @MainActor
+    func open(_ event: PCodeSessionAttention) {
+        showHistory = false
+        readIDs.insert(event.id)
+        dismissToast(id: event.id)
+        native.remove(event)
+        onOpenSession?(event)
+    }
+
+    @MainActor
+    func peek(_ event: PCodeSessionAttention) {
+        showHistory = false
+        readIDs.insert(event.id)
+        onPeek?(event)
+    }
+
+    @Published private(set) var replyingIDs: Set<String> = []
+
+    @MainActor
+    func reply(_ event: PCodeSessionAttention, answer: String, inline: Bool = false) async -> Bool {
+        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, event.isPersistentAttention, !resolvedIDs.contains(event.id),
+              let onSendReply, replyingIDs.insert(event.id).inserted else { return false }
+        defer { replyingIDs.remove(event.id) }
+        guard await onSendReply(event, text, inline) else { return false }
+        resolve(sessionID: event.sessionID, id: event.id)
+        if activeToasts.contains(where: { $0.id == event.id }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.dismissToast(id: event.id) }
         }
-        scheduleAutoDismiss(id: event.id, delay: Self.toastDuration)
+        return true
+    }
+
+    @MainActor
+    func resolve(sessionID: String, id: String? = nil) {
+        guard !sessionID.isEmpty else { return }
+        for event in history where event.sessionID == sessionID && (id == nil || event.id == id) && !resolvedIDs.contains(event.id) {
+            resolvedIDs.insert(event.id)
+            readIDs.insert(event.id)
+            reminders.removeValue(forKey: event.id)?.cancel()
+            native.remove(event)
+            if !replyingIDs.contains(event.id) { dismissToast(id: event.id) }
+        }
+    }
+
+    @MainActor
+    func snooze(_ event: PCodeSessionAttention, minutes: Int) {
+        guard !resolvedIDs.contains(event.id) else { return }
+        dismissToast(id: event.id)
+        native.remove(event)
+        readIDs.insert(event.id)
+        reminders.removeValue(forKey: event.id)?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.reminders.removeValue(forKey: event.id)
+            self.readIDs.remove(event.id)
+            self.present(event, active: NSApp.isActive)
+        }
+        reminders[event.id] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(minutes * 60), execute: work)
+    }
+
+    @MainActor
+    func toggleMute(_ event: PCodeSessionAttention) {
+        guard !event.sessionID.isEmpty else { return }
+        if mutedSessions.remove(event.sessionID) == nil {
+            mutedSessions.insert(event.sessionID)
+            for toast in activeToasts where toast.sessionID == event.sessionID && !toast.isActionable {
+                dismissToast(id: toast.id)
+            }
+        }
     }
 
     @MainActor
@@ -431,93 +532,6 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
         }
         dismissTimers[id] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
-    private func postNativeNotification(_ event: PCodeSessionAttention) {
-        guard Self.canUseNativeNotifications else { return }
-        installNotificationDelegateIfNeeded()
-        let center = UNUserNotificationCenter.current()
-        let send = {
-            let content = UNMutableNotificationContent()
-            content.title = "\(event.displayTitle) · \(event.label)"
-            content.body = event.summaryLine
-            content.sound = .default
-            content.userInfo = [
-                "pcode_notify": true,
-                "id": event.id,
-                "session_id": event.sessionID,
-                "workspace": event.workspace,
-                "kind": event.kind,
-                "message": event.message,
-                "question": event.question,
-                "title": event.title,
-            ]
-            let requestID = event.id.isEmpty ? UUID().uuidString : "pcode-notify-\(event.id)"
-            let request = UNNotificationRequest(identifier: requestID, content: content, trigger: nil)
-            center.add(request, withCompletionHandler: nil)
-        }
-        if !requestedNativeAuth {
-            requestedNativeAuth = true
-            center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-                if granted { send() }
-            }
-        } else {
-            send()
-        }
-    }
-
-    // MARK: UNUserNotificationCenterDelegate
-
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification,
-        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-        let info = notification.request.content.userInfo
-        if (info["pcode_notify"] as? Bool) == true {
-            // When frontmost, the custom in-app toast handles display cleanly.
-            completionHandler([])
-            return
-        }
-        if let previous = previousNotificationDelegate,
-           previous.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:)))
-        {
-            previous.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
-            return
-        }
-        completionHandler([.banner, .sound])
-    }
-
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse,
-        withCompletionHandler completionHandler: @escaping () -> Void
-    ) {
-        let info = response.notification.request.content.userInfo
-        guard (info["pcode_notify"] as? Bool) == true else {
-            if let previous = previousNotificationDelegate,
-               previous.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:)))
-            {
-                previous.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
-                return
-            }
-            completionHandler()
-            return
-        }
-        let event = PCodeSessionAttention(
-            id: (info["id"] as? String) ?? "",
-            sessionID: (info["session_id"] as? String) ?? "",
-            kind: (info["kind"] as? String) ?? "question",
-            message: (info["message"] as? String) ?? "",
-            question: (info["question"] as? String) ?? "",
-            workspace: (info["workspace"] as? String) ?? "",
-            title: (info["title"] as? String) ?? ""
-        )
-        DispatchQueue.main.async { [weak self] in
-            NSApp.activate(ignoringOtherApps: true)
-            self?.onOpenSession?(event)
-            completionHandler()
-        }
     }
 
     // MARK: Filesystem Watcher
@@ -617,7 +631,7 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
             else { continue }
             let key = parsed.id.isEmpty ? url.lastPathComponent : parsed.id
             guard seenIDs.insert(key).inserted else { continue }
-            fresh.append(parsed)
+            fresh.append(parsed.identified(by: key))
         }
         guard !fresh.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
@@ -625,142 +639,6 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
             for event in fresh {
                 self.deliver(event)
             }
-        }
-    }
-}
-
-// MARK: - In-App Notification Toast Stack
-
-/// Floating top-right clickable notification cards shown when Pcode.app is frontmost.
-struct PCodeInAppNotificationOverlay: View {
-    @EnvironmentObject var ghostty: Ghostty.App
-    @ObservedObject var watcher: PCodeNotificationWatcher
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var isDark: Bool {
-        !NSColor(ghostty.config.backgroundColor).isLightColor
-    }
-
-    private var cardBackground: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
-        let tint: NSColor = isDark ? .white : .black
-        let fraction: CGFloat = isDark ? 0.07 : 0.025
-        return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
-    }
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            Spacer(minLength: 0)
-            ForEach(watcher.activeToasts) { event in
-                PCodeInAppNotificationCard(
-                    event: event,
-                    background: cardBackground,
-                    borderColor: ghostty.config.splitDividerColor,
-                    isDark: isDark,
-                    onOpen: {
-                        watcher.dismissToast(id: event.id)
-                        watcher.onOpenSession?(event)
-                    },
-                    onSelectOption: { option in
-                        watcher.dismissToast(id: event.id)
-                        watcher.onReplyOption?(event, option)
-                    },
-                    onDismiss: {
-                        watcher.dismissToast(id: event.id)
-                    },
-                    onHover: { hovered in
-                        watcher.setToastHovered(id: event.id, hovered: hovered)
-                    }
-                )
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        .padding(.bottom, 16)
-        .padding(.trailing, 14)
-        .animation(
-            PCodeMotion.panel(reduceMotion: reduceMotion),
-            value: watcher.activeToasts.map(\.id)
-        )
-        .environment(\.colorScheme, isDark ? .dark : .light)
-    }
-}
-
-private struct PCodeInAppNotificationCard: View {
-    let event: PCodeSessionAttention
-    let background: Color
-    let borderColor: Color
-    let isDark: Bool
-    let onOpen: () -> Void
-    let onSelectOption: (String) -> Void
-    let onDismiss: () -> Void
-    let onHover: (Bool) -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 6) {
-                Image(systemName: event.symbolName)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(event.tintColor)
-                Text(event.displayTitle)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                Text(event.label)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(event.tintColor)
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 1.5)
-                    .background(event.tintColor.opacity(0.14), in: Capsule())
-                Spacer(minLength: 4)
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss notification")
-            }
-
-            Text(event.message)
-                .font(.system(size: 12))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !event.question.isEmpty && event.question != event.message {
-                Text(event.question)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !event.options.isEmpty {
-                PCodeOptionChipWrap(options: event.options, tint: event.tintColor, onSelect: onSelectOption)
-                    .padding(.top, 2)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(width: 340, alignment: .leading)
-        .background(background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    hovering ? event.tintColor.opacity(0.6) : borderColor.opacity(0.9),
-                    lineWidth: 1
-                )
-        )
-        .shadow(color: .black.opacity(isDark ? 0.45 : 0.16), radius: 14, x: 0, y: 6)
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onTapGesture(perform: onOpen)
-        .onHover { inside in
-            hovering = inside
-            onHover(inside)
         }
     }
 }
@@ -781,14 +659,10 @@ struct PCodeSessionAttentionHost: View {
             PCodeSessionAttentionBanner(
                 attention: attention,
                 onSelectOption: { option in
-                    workspace.replyToSessionAttention(
-                        sessionID: sid,
-                        workspacePath: attention.workspace,
-                        answer: option
-                    )
+                    Task { _ = await workspace.notificationWatcher.reply(attention, answer: option, inline: true) }
                 },
                 onDismiss: {
-                    workspace.dismissAttention(for: sid)
+                    if workspace.attention(for: sid)?.id == attention.id { workspace.dismissAttention(for: sid) }
                 }
             )
         }
@@ -820,13 +694,13 @@ struct PCodeSessionAttentionBanner: View {
                         Text(attention.label)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(attention.tintColor)
-                        Text(attention.message)
-                            .font(.system(size: 12, weight: .medium))
+                        Text(attention.question.isEmpty ? attention.message : attention.question)
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if !attention.question.isEmpty && attention.question != attention.message {
-                        Text(attention.question)
+                        Text(attention.message)
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

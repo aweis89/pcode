@@ -960,6 +960,36 @@ struct PCodeComposerTests {
         }
     }
 
+    @Test @MainActor func projectSwitchCarriesCheckoutEvenBeforeTyping() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func composer(_ name: String) throws -> PCodeComposerSession {
+            let repo = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+            return PCodeComposerSession(directory: repo.path, resumeSessionID: nil, launchHostID: name)
+        }
+        let source = try composer("deadbeef")
+        let destination = try composer("cafebabe")
+        defer { source.stop(); destination.stop() }
+        source.worktreeChoice = .new
+        source.moveDraft(to: destination)
+        #expect(destination.worktreeChoice == .new)
+        source.worktreeChoice = .main
+        source.editor.textView.string = "review"
+        source.moveDraft(to: destination)
+        #expect(destination.worktreeChoice == .main)
+        #expect(destination.textView?.string == "review")
+        source.worktreeChoice = .new
+        source.moveDraft(to: destination)
+        #expect(destination.worktreeChoice == .main)
+        destination.clearDraft()
+        source.worktreeChoice = .automatic
+        source.editor.textView.string = "check"
+        source.moveDraft(to: destination)
+        #expect(destination.worktreeChoice == .automatic)
+        destination.clearDraft()
+    }
+
     @Test @MainActor func projectSwitchMovesDraftIntoUnmountedEditorWithoutOverwritingAnotherDraft() {
         func composer(_ id: String) -> PCodeComposerSession {
             PCodeComposerSession(

@@ -1888,7 +1888,8 @@ struct PCodePeekOverlay: View {
 
         ZStack {
             if let target = peek.target, showsBackdrop(for: target) {
-                Color.black.opacity(0.28)
+                Color.black.opacity(peek.pinned ? 0.28 : 0.14)
+                    .animation(animation, value: peek.pinned)
                     .contentShape(Rectangle())
                     .onTapGesture { peek.dismiss() }
                     .transition(.opacity)
