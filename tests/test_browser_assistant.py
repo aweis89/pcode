@@ -224,12 +224,12 @@ async def test_history_carries_across_turns_and_reset_clears_it():
     assistant = BrowserAssistant(
         emitted.append, "m", lambda name: SimpleNamespace(model=model, settings=None)
     )
-    assistant.handle({"type": "send", "turn_id": "a", "text": "hi", "tab_ids": ["t"]})
+    await assistant.handle({"type": "send", "turn_id": "a", "text": "hi", "tab_ids": ["t"]})
     await assistant.turn
-    assistant.handle({"type": "send", "turn_id": "b", "text": "again", "tab_ids": ["t"]})
+    await assistant.handle({"type": "send", "turn_id": "b", "text": "again", "tab_ids": ["t"]})
     await assistant.turn
     assert len(seen[1][0]) > len(seen[0][0])
-    assistant.handle({"type": "reset"})
+    await assistant.handle({"type": "reset"})
     assert assistant.history == []
 
 
@@ -241,18 +241,17 @@ async def test_cancel_abandons_pending_browser_action():
     assistant = BrowserAssistant(
         emitted.append, "m", lambda name: SimpleNamespace(model=model, settings=None)
     )
-    assistant.handle({"type": "send", "turn_id": "a", "text": "hi", "tab_ids": ["t"]})
+    await assistant.handle({"type": "send", "turn_id": "a", "text": "hi", "tab_ids": ["t"]})
     for _ in range(100):
         if assistant.pending:
             break
         await asyncio.sleep(0.01)
     (call_id,) = assistant.pending
-    assistant.handle({"type": "cancel", "turn_id": "a"})
-    await asyncio.gather(assistant.turn, return_exceptions=True)
+    await assistant.handle({"type": "cancel", "turn_id": "a"})
     assert emitted[-1] == {"type": "done", "turn_id": "a", "text": "", "cancelled": True}
     assert assistant.pending == {} and assistant.turn is None
     # A late result is ignored.
-    assistant.handle({"type": "browser_result", "call_id": call_id, "result": {"ok": True}})
+    await assistant.handle({"type": "browser_result", "call_id": call_id, "result": {"ok": True}})
 
 
 async def test_parallel_tool_calls_reach_the_app_one_at_a_time():
@@ -267,13 +266,15 @@ async def test_parallel_tool_calls_reach_the_app_one_at_a_time():
     assistant = BrowserAssistant(
         emitted.append, "m", lambda name: SimpleNamespace(model=model, settings=None)
     )
-    assistant.handle({"type": "send", "turn_id": "a", "text": "hi", "tab_ids": ["t"]})
+    await assistant.handle({"type": "send", "turn_id": "a", "text": "hi", "tab_ids": ["t"]})
     answered = 0
     while assistant.turn is not None:
         await asyncio.sleep(0.01)
         assert len(assistant.pending) <= 1
         for call_id in list(assistant.pending):
-            assistant.handle({"type": "browser_result", "call_id": call_id, "result": {"ok": True}})
+            await assistant.handle(
+                {"type": "browser_result", "call_id": call_id, "result": {"ok": True}}
+            )
             answered += 1
     assert answered == 2
     assert emitted[-1]["type"] == "done" and emitted[-1]["text"] == "done"
@@ -282,10 +283,10 @@ async def test_parallel_tool_calls_reach_the_app_one_at_a_time():
 async def test_send_validation_errors():
     emitted: list[dict] = []
     assistant = BrowserAssistant(emitted.append, "m", lambda name: None)
-    assistant.handle({"type": "send", "turn_id": "a", "text": "hi", "tab_ids": []})
-    assistant.handle({"type": "send", "turn_id": "b", "text": "hi"})
-    assistant.handle({"type": "send", "text": "hi", "tab_ids": ["t"]})
-    assistant.handle({"type": "bogus"})
+    await assistant.handle({"type": "send", "turn_id": "a", "text": "hi", "tab_ids": []})
+    await assistant.handle({"type": "send", "turn_id": "b", "text": "hi"})
+    await assistant.handle({"type": "send", "text": "hi", "tab_ids": ["t"]})
+    await assistant.handle({"type": "bogus"})
     assert [m["type"] for m in emitted] == ["error"] * 4
     assert assistant.turn is None
 
@@ -319,3 +320,244 @@ async def test_serve_handles_large_lines_and_bad_json():
     await asyncio.wait_for(serve(reader, emitted.append, None), 5)
     assert [m["type"] for m in emitted] == ["ready", "error"]
     assert emitted[1]["message"] == "Invalid JSON."
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "antigravity:gemini-4-neon",
+        " antigravity:gemini-4-neon ",
+        "ANTIGRAVITY:gemini-4-neon",
+        "antigravity@default:gemini-4-neon",
+        "antigravity@*:gemini-4-neon",
+    ],
+)
+def test_resolve_model_rejects_antigravity_specs_before_side_model(monkeypatch, spec):
+    from pcode import agent
+    from pcode.browser_assistant import _resolve_model
+
+    called = False
+
+    def fail_if_called(name):
+        nonlocal called
+        called = True
+        raise AssertionError("side_model should not be called for antigravity specs")
+
+    monkeypatch.setattr(agent, "side_model", fail_if_called)
+    with pytest.raises(ValueError, match="Browser assistant"):
+        _resolve_model(spec)
+    assert not called
+
+
+def test_resolve_model_rejects_chains_with_antigravity(monkeypatch, tmp_path):
+    from pcode import agent
+    from pcode.browser_assistant import _resolve_model
+    from pcode.fallback_chains import save_chain
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    save_chain("inner", ["openai:gpt-5", "antigravity:gemini-4-neon"])
+    save_chain("outer", ["claude:claude-sonnet-4-6", "chain:inner"])
+
+    def fail_if_called(name):
+        raise AssertionError("side_model should not be called for chains containing antigravity")
+
+    monkeypatch.setattr(agent, "side_model", fail_if_called)
+    with pytest.raises(ValueError, match="antigravity:gemini-4-neon"):
+        _resolve_model("chain:inner")
+    with pytest.raises(ValueError, match="antigravity:gemini-4-neon"):
+        _resolve_model("chain:outer")
+
+
+def test_resolve_model_rejects_antigravity_objects_direct_wrapped_and_chained(monkeypatch):
+    from pydantic_ai.models.fallback import FallbackModel
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    from pcode import agent
+    from pcode.antigravity import AntigravityModel
+    from pcode.browser_assistant import _resolve_model
+    from pcode.fallback_chains import FailoverCandidate, FailoverModel
+
+    safe_model, _ = _script(_text("ok"))
+    ag = AntigravityModel("gemini-4-neon", side=True)
+    cases = [
+        ag,
+        WrapperModel(ag),
+        FallbackModel(safe_model, ag),
+        FallbackModel(safe_model, WrapperModel(ag)),
+        FailoverModel.from_models(
+            "chain:demo", [("openai:gpt-5", safe_model), ("antigravity:gemini-4-neon", ag)]
+        ),
+        # Even if `agy` was absent and only the safe model built, a chain candidate naming
+        # antigravity must still be rejected.
+        FailoverModel(
+            "chain:demo",
+            [
+                FailoverCandidate("openai:gpt-5", 0),
+                FailoverCandidate("antigravity:gemini-4-neon", 1),
+            ],
+            [safe_model],
+            prebound_models={0: safe_model},
+        ),
+    ]
+    for model_obj in cases:
+        monkeypatch.setattr(
+            agent, "side_model", lambda name, m=model_obj: SimpleNamespace(model=m, settings=None)
+        )
+        with pytest.raises(ValueError, match="Browser assistant"):
+            _resolve_model("custom:alias")
+
+
+def test_resolve_model_allows_isolated_claude_and_safe_chains(monkeypatch, tmp_path):
+    from pcode import agent
+    from pcode.browser_assistant import _resolve_model
+    from pcode.claude_sdk.model import ClaudeModel, ClaudeProvider
+    from pcode.fallback_chains import FailoverModel, save_chain
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    save_chain("safe", ["claude:claude-sonnet-4-6", "openai:gpt-5"])
+
+    claude = ClaudeModel("claude-sonnet-4-6", provider=ClaudeProvider())
+    safe_model, _ = _script(_text("ok"))
+    chain_model = FailoverModel.from_models(
+        "chain:safe", [("claude:claude-sonnet-4-6", claude), ("openai:gpt-5", safe_model)]
+    )
+
+    monkeypatch.setattr(
+        agent,
+        "side_model",
+        lambda name: SimpleNamespace(
+            model=chain_model if name == "chain:safe" else claude, settings=None
+        ),
+    )
+    assert _resolve_model("claude:claude-sonnet-4-6").model is claude
+    assert _resolve_model("chain:safe").model is chain_model
+
+
+async def test_model_for_rejects_antigravity_without_caching():
+    from pcode.antigravity import AntigravityModel
+
+    emitted: list[dict] = []
+    ag = AntigravityModel("gemini-4-neon", side=True)
+    assistant = BrowserAssistant(
+        emitted.append,
+        "antigravity:gemini-4-neon",
+        lambda name: SimpleNamespace(model=ag, settings=None),
+    )
+    assistant.ready()
+    assert "Browser assistant" in emitted[0]["error"]
+    assert assistant._models == {}
+
+
+async def test_pipelined_cancel_then_send_succeeds_without_running_error():
+    started = asyncio.Event()
+    calls = 0
+
+    async def stream(messages, info: AgentInfo):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await asyncio.sleep(60)
+            yield "never"
+        else:
+            yield "second answer"
+
+    model = FunctionModel(stream_function=stream)
+    reader = asyncio.StreamReader()
+    out: list[dict] = []
+
+    def feed(message: dict) -> None:
+        reader.feed_data((json.dumps(message) + "\n").encode())
+
+    def emit(message: dict) -> None:
+        out.append(message)
+        if message.get("type") == "done" and message.get("turn_id") == "t2":
+            feed({"type": "shutdown"})
+
+    task = asyncio.create_task(
+        serve(reader, emit, "test:model", lambda name: SimpleNamespace(model=model, settings=None))
+    )
+    feed({"type": "send", "turn_id": "t1", "text": "first", "tab_ids": ["tab-1"]})
+    await asyncio.wait_for(started.wait(), 5)
+    # Feed cancel and the next send back-to-back in one buffer (outbox flush / fast resend).
+    feed({"type": "cancel", "turn_id": "t1"})
+    feed({"type": "send", "turn_id": "t2", "text": "second", "tab_ids": ["tab-1"]})
+    await asyncio.wait_for(task, 5)
+
+    assert [m for m in out if m["type"] == "error"] == []
+    dones = [m for m in out if m["type"] == "done"]
+    assert dones == [
+        {"type": "done", "turn_id": "t1", "text": "", "cancelled": True},
+        {"type": "done", "turn_id": "t2", "text": "second answer", "cancelled": False},
+    ]
+
+
+async def test_immediate_cancel_before_turn_starts_allows_next_send():
+    model, _ = _script(_text("second answer"))
+    reader = asyncio.StreamReader()
+    out: list[dict] = []
+
+    def feed(message: dict) -> None:
+        reader.feed_data((json.dumps(message) + "\n").encode())
+
+    def emit(message: dict) -> None:
+        out.append(message)
+        if message.get("type") == "done" and message.get("turn_id") == "t2":
+            feed({"type": "shutdown"})
+
+    # All three messages buffered before the first turn task has even run a step.
+    feed({"type": "send", "turn_id": "t1", "text": "first", "tab_ids": ["tab-1"]})
+    feed({"type": "cancel", "turn_id": "t1"})
+    feed({"type": "send", "turn_id": "t2", "text": "second", "tab_ids": ["tab-1"]})
+    await asyncio.wait_for(
+        serve(reader, emit, "test:model", lambda name: SimpleNamespace(model=model, settings=None)),
+        5,
+    )
+
+    assert [m for m in out if m["type"] == "error"] == []
+    dones = [m for m in out if m["type"] == "done"]
+    assert dones == [
+        {"type": "done", "turn_id": "t1", "text": "", "cancelled": True},
+        {"type": "done", "turn_id": "t2", "text": "second answer", "cancelled": False},
+    ]
+
+
+async def test_reset_prevents_finishing_turn_from_overwriting_history():
+    started = asyncio.Event()
+    seen_history_lengths: list[int] = []
+
+    async def stream(messages, info: AgentInfo):
+        seen_history_lengths.append(len(messages))
+        if len(seen_history_lengths) == 1:
+            started.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                # Simulate a turn that finishes just as reset cancels it.
+                yield "late finish"
+                return
+        yield "fresh answer"
+
+    model = FunctionModel(stream_function=stream)
+    emitted: list[dict] = []
+    assistant = BrowserAssistant(
+        emitted.append, "m", lambda name: SimpleNamespace(model=model, settings=None)
+    )
+    await assistant.handle({"type": "send", "turn_id": "t1", "text": "old", "tab_ids": ["t"]})
+    await asyncio.wait_for(started.wait(), 5)
+    await assistant.handle({"type": "reset"})
+    assert assistant.turn is None
+    assert assistant.history == []
+
+    # Immediately starting a new turn must see an empty history and no running-turn error.
+    await assistant.handle({"type": "send", "turn_id": "t2", "text": "new", "tab_ids": ["t"]})
+    assert assistant.turn is not None
+    await assistant.turn
+    assert seen_history_lengths == [1, 1]
+    assert [m for m in emitted if m["type"] == "error"] == []
+    assert emitted[-1] == {
+        "type": "done",
+        "turn_id": "t2",
+        "text": "fresh answer",
+        "cancelled": False,
+    }

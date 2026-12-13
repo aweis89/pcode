@@ -441,11 +441,112 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
     )
 
 
+def _is_unsafe_model_spec(spec: str) -> bool:
+    """Whether `spec` names a backend that runs its own agent loop with outside tools.
+
+    `antigravity:` spawns `agy acp`, which owns shell/file/MCP tools and ignores
+    `scoped_browser_capability`. Other CLI-backed providers (`claude:`) disable
+    built-in tools/settings and serve only pcode's scoped browser tools, so they
+    stay allowed.
+    """
+    cleaned = spec.strip()
+    if not cleaned:
+        return False
+    from pcode.accounts import parse_model_spec
+    from pcode.models import runs_own_loop
+
+    if runs_own_loop(cleaned):
+        return True
+    parsed = parse_model_spec(cleaned)
+    if parsed.provider.lower() == "antigravity":
+        return True
+    head, sep, _ = cleaned.partition(":")
+    return bool(sep and head.partition("@")[0].strip().lower() == "antigravity")
+
+
+def _reject_unsafe_model_spec(name: str) -> None:
+    cleaned = name.strip()
+    if _is_unsafe_model_spec(cleaned):
+        raise ValueError(
+            f"Cannot use {name} in Browser assistant: Antigravity models run their own "
+            "agent loop with outside tools instead of the scoped browser tools."
+        )
+    from pcode.fallback_chains import expand_failover_plan, is_chain_spec
+
+    if is_chain_spec(cleaned):
+        try:
+            candidates = expand_failover_plan(cleaned)
+        except ValueError:
+            return
+        unsafe = [c.spec for c in candidates if _is_unsafe_model_spec(c.spec)]
+        if unsafe:
+            joined = ", ".join(unsafe)
+            raise ValueError(
+                f"Cannot use {name} in Browser assistant: fallback chain includes "
+                f"{joined}, which runs its own agent loop with outside tools."
+            )
+
+
+def _iter_nested_models(root: Any):
+    """Yield `root` and every nested model inside wrappers and fallback/failover chains."""
+    from pydantic_ai.models.fallback import FallbackModel
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    stack = [root]
+    seen: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        if isinstance(current, WrapperModel):
+            stack.append(current.wrapped)
+        elif (wrapped := getattr(current, "wrapped", None)) is not None:
+            stack.append(wrapped)
+        if isinstance(current, FallbackModel):
+            stack.extend(current.models)
+        prebound = getattr(current, "prebound_models", None)
+        if isinstance(prebound, dict):
+            stack.extend(prebound.values())
+
+
+def _reject_unsafe_model(name: str, model: Any) -> None:
+    """Reject any resolved model (direct, wrapped, or chained) that runs its own loop."""
+    if model is None:
+        return
+    from pcode.antigravity import AntigravityModel
+    from pcode.models import runs_own_loop
+
+    for inner in _iter_nested_models(model):
+        if isinstance(inner, AntigravityModel) or runs_own_loop(inner):
+            raise ValueError(
+                f"Cannot use {name} in Browser assistant: Antigravity models run their own "
+                "agent loop with outside tools instead of the scoped browser tools."
+            )
+        candidates = getattr(inner, "candidates", None)
+        if candidates is not None:
+            unsafe = [
+                c.spec
+                for c in candidates
+                if isinstance(getattr(c, "spec", None), str) and _is_unsafe_model_spec(c.spec)
+            ]
+            if unsafe:
+                joined = ", ".join(unsafe)
+                raise ValueError(
+                    f"Cannot use {name} in Browser assistant: fallback chain includes "
+                    f"{joined}, which runs its own agent loop with outside tools."
+                )
+
+
 def _resolve_model(name: str):
     """The `SideModel` for `name`: pcode's own logins, defaults and saved /effort."""
     from pcode.agent import side_model
 
-    return side_model(name)
+    _reject_unsafe_model_spec(name)
+    chosen = side_model(name)
+    _reject_unsafe_model(name, chosen.model)
+    return chosen
 
 
 def _args(part: Any) -> Any:
@@ -480,10 +581,13 @@ class BrowserAssistant:
         # One browser action at a time, even when the model calls tools in parallel.
         self._browser_lock = asyncio.Lock()
         self._models: dict[str, Any] = {}
+        self._reset_generation = 0
 
     def model_for(self, name: str):
         if name not in self._models:
-            self._models[name] = self.resolve_model(name)
+            chosen = self.resolve_model(name)
+            _reject_unsafe_model(name, getattr(chosen, "model", None))
+            self._models[name] = chosen
         return self._models[name]
 
     def ready(self) -> None:
@@ -498,7 +602,25 @@ class BrowserAssistant:
                 message["error"] = str(error) or type(error).__name__
         self.emit(message)
 
-    def handle(self, message: dict[str, Any]) -> bool:
+    async def _cancel_turn(self) -> None:
+        turn = self.turn
+        turn_id = self.turn_id
+        if turn is None:
+            return
+        turn.cancel()
+        results = await asyncio.gather(turn, return_exceptions=True)
+        # If cancelled before `_run` entered its `try`/`finally`, clean up and emit
+        # the cancelled `done` event here so a pipelined `send` never sees a stale turn.
+        if self.turn is turn:
+            for future in self.pending.values():
+                future.cancel()
+            self.pending.clear()
+            self.turn = None
+            self.turn_id = None
+            if turn_id is not None and results and isinstance(results[0], asyncio.CancelledError):
+                self.emit({"type": "done", "turn_id": turn_id, "text": "", "cancelled": True})
+
+    async def handle(self, message: dict[str, Any]) -> bool:
         """Act on one message from the app; False once it asks to shut down."""
         kind = message.get("type")
         if kind == "send":
@@ -510,11 +632,11 @@ class BrowserAssistant:
                 future.set_result(result if isinstance(result, dict) else {"ok": False})
         elif kind == "cancel":
             if self.turn is not None and message.get("turn_id") in (None, self.turn_id):
-                self.turn.cancel()
+                await self._cancel_turn()
         elif kind == "reset":
-            if self.turn is not None:
-                self.turn.cancel()
+            self._reset_generation += 1
             self.history = []
+            await self._cancel_turn()
         elif kind == "shutdown":
             return False
         else:
@@ -545,8 +667,11 @@ class BrowserAssistant:
         if not isinstance(model, str):
             self.emit({"type": "error", "turn_id": turn_id, "message": "No model chosen."})
             return
+        generation = self._reset_generation
         self.turn_id = turn_id
-        self.turn = asyncio.get_running_loop().create_task(self._run(turn_id, text, scope, model))
+        self.turn = asyncio.get_running_loop().create_task(
+            self._run(turn_id, text, scope, model, generation)
+        )
 
     async def _browser(self, turn_id: str, action: str, params: dict[str, Any]) -> dict:
         async with self._browser_lock:
@@ -586,7 +711,9 @@ class BrowserAssistant:
             capabilities=[scoped_browser_capability(request, scope)],
         )
 
-    async def _run(self, turn_id: str, text: str, scope: TabScope, model: str) -> None:
+    async def _run(
+        self, turn_id: str, text: str, scope: TabScope, model: str, generation: int
+    ) -> None:
         from pydantic_ai.messages import (
             FunctionToolCallEvent,
             FunctionToolResultEvent,
@@ -631,7 +758,7 @@ class BrowserAssistant:
         try:
             agent = self.agent(turn_id, scope, model)
             result = await agent.run(
-                text, message_history=self.history, event_stream_handler=on_events
+                text, message_history=list(self.history), event_stream_handler=on_events
             )
         except asyncio.CancelledError:
             self.emit({"type": "done", "turn_id": turn_id, "text": "", "cancelled": True})
@@ -641,15 +768,17 @@ class BrowserAssistant:
             message = redact(str(error)) or type(error).__name__
             self.emit({"type": "error", "turn_id": turn_id, "message": message})
         else:
-            self.history = result.all_messages()
+            if self._reset_generation == generation:
+                self.history = result.all_messages()
             output = result.output if isinstance(result.output, str) else str(result.output)
             self.emit({"type": "done", "turn_id": turn_id, "text": output, "cancelled": False})
         finally:
             for future in self.pending.values():
                 future.cancel()
             self.pending.clear()
-            self.turn = None
-            self.turn_id = None
+            if self.turn is asyncio.current_task():
+                self.turn = None
+                self.turn_id = None
 
     def _delta(self, turn_id: str, text: str) -> None:
         self.emit({"type": "text_delta", "turn_id": turn_id, "text": text})
@@ -683,12 +812,10 @@ async def serve(
             if not isinstance(message, dict):
                 emit({"type": "error", "turn_id": None, "message": "Expected an object."})
                 continue
-            if not assistant.handle(message):
+            if not await assistant.handle(message):
                 break
     finally:
-        if assistant.turn is not None:
-            assistant.turn.cancel()
-            await asyncio.gather(assistant.turn, return_exceptions=True)
+        await assistant._cancel_turn()
 
 
 def _protocol_writer() -> Emit:
