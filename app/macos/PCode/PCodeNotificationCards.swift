@@ -145,7 +145,7 @@ private struct NotificationCard: View {
                     }
                 }
                 if toast {
-                    Button { watcher.dismissToast(id: event.id) } label: {
+                    Button { watcher.closeCard(id: event.id) } label: {
                         Image(systemName: "xmark").frame(width: 22, height: 22)
                             .background(.primary.opacity(hovering ? 0.1 : 0), in: Circle())
                             .contentShape(Rectangle())

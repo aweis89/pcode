@@ -290,6 +290,12 @@ final class PCodeNotificationWatcher: ObservableObject {
     @Published private(set) var mutedSessions: Set<String> = []
     @Published var showHistory = false
     private let native = PCodeNativeNotifications()
+    var isForeground: @MainActor () -> Bool = { NSApp.isActive && !NSApp.isHidden }
+    @MainActor lazy var postNative: (PCodeSessionAttention) -> Void = native.post
+    private var focusObservers: Set<AnyCancellable> = []
+    private var escalationCandidates: Set<String> = []
+    private var escalation: DispatchWorkItem?
+    let escalationDelay: TimeInterval
     private let defaults: UserDefaults
     private var settings: PCodeNotificationSettings { PCodeNotificationSettings(defaults: defaults) }
     private var reminders: [String: DispatchWorkItem] = [:]
@@ -315,7 +321,9 @@ final class PCodeNotificationWatcher: ObservableObject {
     private let startTime: Date
     private static let pollInterval: TimeInterval = 2.0
 
-    init(directory: URL = PCodeSessionAttention.notificationRoot(), defaults: UserDefaults = .standard) {
+    init(directory: URL = PCodeSessionAttention.notificationRoot(), defaults: UserDefaults = .standard,
+         escalationDelay: TimeInterval = 60) {
+        self.escalationDelay = escalationDelay
         self.defaults = defaults
         self.directory = directory
         // Ignore stale events written before this launch (keep a 2s grace window for races).
@@ -329,6 +337,7 @@ final class PCodeNotificationWatcher: ObservableObject {
         let timers = dismissTimers
         source?.cancel()
         timer?.cancel()
+        escalation?.cancel()
         for work in timers.values { work.cancel() }
         for work in reminders.values { work.cancel() }
     }
@@ -342,7 +351,17 @@ final class PCodeNotificationWatcher: ObservableObject {
                 if !(await self.reply(event, answer: answer)) { self.open(event) }
             }
         }
+        native.isForeground = { [weak self] in self?.isForeground() ?? true }
         native.start()
+        focusObservers.removeAll()
+        for name in [NSApplication.didResignActiveNotification, NSApplication.didBecomeActiveNotification,
+                     NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            NotificationCenter.default.publisher(for: name)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.focusChanged() }
+                .store(in: &focusObservers)
+        }
         queue.async { [weak self] in
             guard let self else { return }
             self.seedExisting()
@@ -354,6 +373,10 @@ final class PCodeNotificationWatcher: ObservableObject {
     @MainActor
     func stop() {
         native.stop()
+        focusObservers.removeAll()
+        escalation?.cancel()
+        escalation = nil
+        escalationCandidates.removeAll()
         for work in reminders.values { work.cancel() }
         reminders.removeAll()
         queue.async { [weak self] in
@@ -391,14 +414,46 @@ final class PCodeNotificationWatcher: ObservableObject {
         }
     }
 
-    enum NativeDelivery { case none, silent, alert }
-
-    func nativeDelivery(for event: PCodeSessionAttention, active: Bool) -> NativeDelivery {
-        switch settings.mode {
-        case .inAppOnly: return .none
-        case .always: return active ? .silent : .alert
-        case .smart: return active ? (event.isActionable ? .silent : .none) : .alert
+    /// Count a continuous minute away, not a minute since the original toast.
+    /// Only foreground cards qualify: background arrivals already got a native alert.
+    @MainActor
+    func focusChanged() {
+        if isForeground() {
+            escalation?.cancel()
+            escalation = nil
+            return
         }
+        guard escalation == nil, !escalationCandidates.isEmpty else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.escalation = nil
+            guard !self.isForeground() else { return }
+            let ids = self.escalationCandidates
+            self.escalationCandidates.removeAll()
+            let preferences = self.settings
+            guard preferences.native else { return }
+            for event in self.history where ids.contains(event.id) && preferences.allows(event.kind)
+                && !self.readIDs.contains(event.id) && !self.resolvedIDs.contains(event.id)
+                && !self.replyingIDs.contains(event.id) && self.reminders[event.id] == nil {
+                self.postNative(event)
+            }
+        }
+        escalation = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + escalationDelay, execute: work)
+    }
+
+    @MainActor
+    func acknowledge(sessionID: String) {
+        for event in history where event.sessionID == sessionID && !readIDs.contains(event.id) {
+            readIDs.insert(event.id)
+            escalationCandidates.remove(event.id)
+        }
+    }
+
+    @MainActor
+    func closeCard(id: String) {
+        escalationCandidates.remove(id)
+        dismissToast(id: id)
     }
 
     @MainActor
@@ -421,7 +476,7 @@ final class PCodeNotificationWatcher: ObservableObject {
             resolvedIDs.remove(old.id)
             dismissToast(id: old.id)
         }
-        present(event, active: isAppActive ?? NSApp.isActive)
+        present(event, active: isAppActive ?? isForeground())
     }
 
     @MainActor
@@ -432,12 +487,12 @@ final class PCodeNotificationWatcher: ObservableObject {
         }
         let viewed = active && !event.sessionID.isEmpty && isViewingSession?(event.sessionID) == true
         if viewed { readIDs.insert(event.id) }
-        switch nativeDelivery(for: event, active: active) {
-        case .none: break
-        case .silent: native.post(event, silent: true)
-        case .alert: native.post(event, silent: false)
+        let preferences = settings
+        if preferences.native && (!active || !preferences.backgroundOnly) { postNative(event) }
+        guard active, preferences.inApp, !viewed || event.kind == "info" else { return }
+        if preferences.native && preferences.backgroundOnly && event.isActionable {
+            escalationCandidates.insert(event.id)
         }
-        guard active, !viewed || event.kind == "info" else { return }
         if settings.groupBySession && !event.sessionID.isEmpty {
             for old in activeToasts where old.sessionID == event.sessionID && !hoveredToastIDs.contains(old.id) {
                 if old.isActionable && !event.isActionable { return }
@@ -449,7 +504,10 @@ final class PCodeNotificationWatcher: ObservableObject {
     }
 
     @MainActor
-    func markAllRead() { readIDs = Set(history.map(\.id)) }
+    func markAllRead() {
+        readIDs = Set(history.map(\.id))
+        escalationCandidates.removeAll()
+    }
 
     @MainActor
     func open(_ event: PCodeSessionAttention) {
@@ -487,6 +545,7 @@ final class PCodeNotificationWatcher: ObservableObject {
     func resolve(sessionID: String, id: String? = nil) {
         guard !sessionID.isEmpty else { return }
         for event in history where event.sessionID == sessionID && (id == nil || event.id == id) && !resolvedIDs.contains(event.id) {
+            escalationCandidates.remove(event.id)
             resolvedIDs.insert(event.id)
             readIDs.insert(event.id)
             reminders.removeValue(forKey: event.id)?.cancel()
@@ -498,7 +557,7 @@ final class PCodeNotificationWatcher: ObservableObject {
     @MainActor
     func snooze(_ event: PCodeSessionAttention, minutes: Int) {
         guard !resolvedIDs.contains(event.id) else { return }
-        dismissToast(id: event.id)
+        closeCard(id: event.id)
         native.remove(event)
         readIDs.insert(event.id)
         reminders.removeValue(forKey: event.id)?.cancel()
@@ -506,7 +565,7 @@ final class PCodeNotificationWatcher: ObservableObject {
             guard let self else { return }
             self.reminders.removeValue(forKey: event.id)
             self.readIDs.remove(event.id)
-            self.present(event, active: NSApp.isActive)
+            self.present(event, active: self.isForeground())
         }
         reminders[event.id] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(minutes * 60), execute: work)
