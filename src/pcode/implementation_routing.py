@@ -361,8 +361,11 @@ async def _is_worker_usable(worker: str, session) -> bool:
     return True
 
 
-async def resolve_worker(ctx) -> str | None:
-    """Select and verify the routed worker for a delegation, or None on fallback."""
+async def resolve_worker(ctx) -> RouteDecision | None:
+    """Select and verify the routed worker for a delegation, or None on fallback.
+
+    Returns the whole decision so callers can record why a worker was chosen.
+    """
     decision = select_route(ctx)
     if decision is None:
         return None
@@ -377,4 +380,4 @@ async def resolve_worker(ctx) -> str | None:
         )
     else:
         logger.info("Implementation routing selected %s (mode=%s)", decision.worker, decision.mode)
-    return decision.worker
+    return decision

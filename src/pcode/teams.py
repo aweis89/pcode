@@ -265,7 +265,8 @@ class TeamCapability(AbstractCapability):
         if _explicit_model(call, args):
             return args
         team = _current_team(self.team)
-        worker = await routing.resolve_worker(ctx) or (team.worker if team else None)
+        routed = await routing.resolve_worker(ctx)
+        worker = routed.worker if routed else (team.worker if team else None)
         return {**args, "model": worker} if worker else args
 
     async def before_model_request(self, ctx, request_context):
