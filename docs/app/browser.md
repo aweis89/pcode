@@ -65,6 +65,16 @@ Run `/browser` in [the composer](composer.md). Pick an open tab to show it besid
 
 Run `/browser` again to share another tab or choose **Stop sharing**. Stopping revokes access to all shared tabs in that session and leaves the pages open. To revoke just one tab, disconnect it from the session using its connection menu.
 
+## Fix what you see in a project
+
+Click the point button (the crosshair) and pick an element. Choose **Ask Browser Assistant** to ask about it, or **Fix in Project…** to hand it to a coding session. Describe what's wrong, then review what goes with it:
+
+- The element, the page address without its query string or credentials, and the tab's latest console errors and failed requests (up to five each, with tokens scrubbed).
+- A screenshot of the element, with password and payment fields masked like the agent's own screenshots. It's saved privately where pasted images go, so the session can read it.
+- On a local dev server (`localhost`, `*.localhost`, loopback), hints about where the element comes from, such as framework source attributes and entry modules, when the page exposes them.
+
+Pick the session to receive it. Sessions that already show this tab or belong to its project come first, or choose **New Session in…** a project. **Add to Prompt** puts the brief in that session's composer as a draft, with the page details labeled as untrusted. Nothing is sent until you send it. Leave **Share this tab** on (the default for local pages) to share the tab as `/browser` does, and the draft asks the agent to check its fix there. Tabs whose profile blocks the agent can't be pointed at, so they never reach this step.
+
 ### Automatic sign-in pause and redacted password fill
 
 You never need to paste a password, 2FA code, or session cookie into chat:

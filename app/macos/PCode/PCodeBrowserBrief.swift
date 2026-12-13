@@ -20,9 +20,15 @@ enum PCodeBrowserBrief {
             scalars.append(scalar)
         }
         var cleaned = String(scalars)
-        for label in [header, footer] {
-            cleaned = cleaned.replacingOccurrences(of: label, with: "")
-        }
+        // Until nothing changes: removing one copy can join its neighbours into another
+        // (`[End of untrusted ` + footer + `browser text]`).
+        var previous: String
+        repeat {
+            previous = cleaned
+            for label in [header, footer] {
+                cleaned = cleaned.replacingOccurrences(of: label, with: "")
+            }
+        } while cleaned != previous
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
