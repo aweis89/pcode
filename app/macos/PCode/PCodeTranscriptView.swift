@@ -7839,6 +7839,38 @@ private final class PCodeBottomDissolveView: NSView {
     }
 }
 
+/// The pinned knob barely moves in long transcripts. Run light down its trailing
+/// end using the actual glide distance, even when AppKit fades the overlay out.
+final class PCodeStreamingThumb: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private var accent = NSColor.controlAccentColor
+    private let pitch: CGFloat = 24
+    private(set) var phase: CGFloat = 0
+
+    func show(in knob: CGRect, offset: CGFloat, accent: NSColor) {
+        let height = min(72, knob.height)
+        frame = CGRect(x: knob.midX - 2.5, y: knob.maxY - height, width: 5, height: height)
+        self.accent = accent
+        phase = (offset / 4).truncatingRemainder(dividingBy: pitch)
+        isHidden = false
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.width / 2
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).addClip()
+        accent.setFill()
+        bounds.fill()
+        NSColor.white.withAlphaComponent(0.8).setFill()
+        for y in stride(from: phase - pitch, to: bounds.height, by: pitch) {
+            let dash = CGRect(x: 1, y: y, width: bounds.width - 2, height: 9)
+            NSBezierPath(roundedRect: dash, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+    }
+}
+
 /// Native `NSScrollView` hosting `PCodeTranscriptDocumentView` with live-scroll observation
 /// (without overriding `scrollWheel`, preserving AppKit responsive scrolling), a soft bottom-edge
 /// dissolve during conveyor glides, and a floating "Jump to bottom" pill when scrolled up.
@@ -7847,6 +7879,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     let textFinder = NSTextFinder()
     let jumpToBottomButton = PCodeJumpToBottomButton()
     private let bottomDissolveView = PCodeBottomDissolveView()
+    let streamingThumb = PCodeStreamingThumb(frame: .zero)
 
     /// AppKit sees each new block's full height immediately. While following, size the
     /// overlay thumb to the content that has actually glided into view instead. Never
@@ -7856,12 +7889,17 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         guard clip === contentView, scrollerStyle == .overlay,
               transcriptDocumentView.followsStreamingGrowth,
               let thumb = verticalScroller, thumb.hitPart == .noPart,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              clip.bounds.height > contentInsets.top + contentInsets.bottom else {
+            streamingThumb.isHidden = true
+            return
+        }
         let height = clip.bounds.height - contentInsets.top - contentInsets.bottom
         let revealed = max(0, clip.bounds.minY + contentInsets.top)
-        guard height > 0 else { return }
         thumb.knobProportion = height / (height + revealed)
         thumb.doubleValue = 1
+        let knob = convert(thumb.rect(for: .knob), from: thumb)
+        streamingThumb.show(in: knob, offset: revealed, accent: transcriptDocumentView.theme.accent)
     }
     private var observers: [NSObjectProtocol] = []
     private var windowObservers: [NSObjectProtocol] = []
@@ -8031,6 +8069,8 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
 
         bottomDissolveView.applyTheme(theme)
         addSubview(bottomDissolveView)
+        streamingThumb.isHidden = true
+        addSubview(streamingThumb)
 
         jumpToBottomButton.isHidden = true
         jumpToBottomButton.target = self

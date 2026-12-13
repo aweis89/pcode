@@ -53,12 +53,19 @@ extension PCodeTranscriptTests {
         let clip = view.contentView
         view.reflectScrolledClipView(clip)
         let initial = thumb.knobProportion
+        let cue = view.streamingThumb
+        let initialPhase = cue.phase
         for _ in 0..<10 { doc.stepDisplayLinkForTesting(dt: 1.0 / 60) }
         let moving = thumb.knobProportion
         #expect(moving < initial)
+        #expect(!cue.isHidden)
+        #expect(cue.phase != initialPhase)
+        #expect(cue.frame.height > 0 && view.bounds.contains(cue.frame))
+        #expect(cue.hitTest(cue.frame.origin) == nil)
         #expect(thumb.doubleValue == 1)
         let origin = clip.bounds.origin
         doc.handleWillStartLiveScroll()
+        #expect(cue.isHidden)
         #expect(thumb.knobProportion < moving)
         #expect(thumb.doubleValue < 1)
         #expect(clip.bounds.origin == origin)
