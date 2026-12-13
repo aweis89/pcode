@@ -1547,21 +1547,25 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                pane.filesStore.willNavigate?(path, nil, nil, .diff)
+                let displayPath: String
+                let scope: PCodeDiffScope
+                if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {
+                    displayPath = single.path
+                    scope = .singleEdit(callID: callID)
+                } else {
+                    displayPath = PCodePathNormalizer.normalize(
+                        rawPath: path,
+                        sessionDirectory: pane.changesStore.sessionDirectory
+                    ).displayPath
+                    scope = .session
+                }
+                pane.filesStore.willNavigate?(.diff(displayPath, scope: scope))
                 if let workspace = PCodeWorkspaceController.existing?.workspace,
                    workspace.selectedPane === pane
                 {
                     workspace.dismissDockedConductorIfNeeded()
                 }
-                if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {
-                    pane.inspectorState.openChanges(filePath: single.path, scope: .singleEdit(callID: callID))
-                } else {
-                    let normalized = PCodePathNormalizer.normalize(
-                        rawPath: path,
-                        sessionDirectory: pane.changesStore.sessionDirectory
-                    ).displayPath
-                    pane.inspectorState.openChanges(filePath: normalized, scope: .session)
-                }
+                pane.inspectorState.openChanges(filePath: displayPath, scope: scope)
             }
         }
         scrollView.transcriptDocumentView.onInspectFile = { path, startLine, endLine in

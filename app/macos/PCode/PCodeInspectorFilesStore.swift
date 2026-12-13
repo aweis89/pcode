@@ -275,8 +275,27 @@ final class PCodeInspectorFilesStore: ObservableObject {
     private var hasLoadedInitialTree = false
     private var lspStatusSubscription: AnyCancellable?
 
+    enum Destination {
+        case source(String, line: Int? = nil, endLine: Int? = nil)
+        case diff(String, scope: PCodeDiffScope)
+
+        @MainActor
+        func isVisible(in pane: PCodeSessionPane) -> Bool {
+            let state = pane.inspectorState
+            guard state.isOpen, state.activeTab == .files else { return false }
+            switch self {
+            case let .diff(path, scope):
+                return state.viewerMode == .diff && state.focusedFilePath == path && state.diffScope == scope
+            case let .source(path, line, endLine):
+                guard state.viewerMode == .source, let buffer = pane.filesStore.activeBuffer,
+                      buffer.path == pane.filesStore.resolvePath(path) else { return false }
+                return line.map { buffer.highlightedLineRange == $0...max($0, endLine ?? $0) } ?? true
+            }
+        }
+    }
+
     /// Only user gestures call this; automatic read_file previews use openFile directly.
-    var willNavigate: ((String, Int?, Int?, PCodeFileViewerMode) -> Void)?
+    var willNavigate: ((Destination) -> Void)?
 
     /// Language servers for the open buffers (jump to definition, completion).
     let lsp: PCodeLSPManager
@@ -286,7 +305,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
         self.sessionDirectory = standardized
         self.lsp = lsp ?? PCodeLSPManager(sessionDirectory: standardized)
         self.lsp.openLocation = { [weak self] path, line in
-            self?.willNavigate?(path, line, nil, .source)
+            self?.willNavigate?(.source(path, line: line))
             _ = self?.openFile(path: path, line: line)
         }
         // Views observing the store re-render when a server comes up, pauses, or goes away
@@ -531,7 +550,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
 
     func selectFile(path: String) {
         guard openBuffers.contains(where: { $0.path == path }) else { return }
-        willNavigate?(path, nil, nil, .source)
+        willNavigate?(.source(path))
         activeFilePath = path
         recheckFileOnDisk(path: path)
     }

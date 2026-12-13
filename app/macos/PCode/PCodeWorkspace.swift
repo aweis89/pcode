@@ -1353,7 +1353,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     @MainActor
     func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil) {
-        filesStore.willNavigate?(path, line, endLine, .source)
+        filesStore.willNavigate?(.source(path, line: line, endLine: endLine))
         if let workspace = PCodeWorkspaceController.existing?.workspace,
            workspace.selectedPane === self
         {
@@ -2252,6 +2252,12 @@ final class PCodeWorkspace: ObservableObject {
         guard let alongsideID, alongsideID != selected else { return nil }
         return panes.first { $0.id == alongsideID }
     }
+
+    func dismissAlongside() {
+        alongsideID = nil
+        selectedPane?.focusInput()
+    }
+
     /// When true (and not popped out), shows the Browser full-width in the main window.
     @Published var showingGlobalBrowser = false {
         didSet {
@@ -7392,16 +7398,17 @@ final class PCodeWorkspace: ObservableObject {
 
     private func adopt(_ pane: PCodeSessionPane) {
         MainActor.assumeIsolated {
-            pane.filesStore.willNavigate = { [weak self, weak pane] path, line, endLine, mode in
-                guard let self, let pane, self.selectedPane === pane, !self.showingBoard else { return }
-                let state = pane.inspectorState
-                if !self.showingConductor, state.isOpen, state.activeTab == .files, state.viewerMode == mode {
-                    if mode == .diff, state.focusedFilePath == path { return }
-                    if mode == .source, let buffer = pane.filesStore.activeBuffer,
-                       buffer.path == pane.filesStore.resolvePath(path),
-                       line.map({ buffer.highlightedLineRange == $0...max($0, endLine ?? $0) }) ?? true { return }
+            pane.filesStore.willNavigate = { [weak self, weak pane] destination in
+                guard let self, let pane, !self.showingBoard else { return }
+                if self.alongsidePane === pane {
+                    // Only the main pane mounts an inspector. Selection records the split for Back.
+                    self.select(pane)
+                    return
                 }
-                self.leaveNavigationLocation()
+                guard self.selectedPane === pane else { return }
+                if self.showingConductor || !destination.isVisible(in: pane) {
+                    self.leaveNavigationLocation()
+                }
             }
         }
         if let id = pane.sessionID {
@@ -9741,8 +9748,7 @@ struct PCodeWorkspaceView: View {
                                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                                 }.help("Show as Main Session")
                                 Button {
-                                    workspace.alongsideID = nil
-                                    workspace.selectedPane?.focusInput()
+                                    workspace.dismissAlongside()
                                 } label: { Image(systemName: "xmark") }.help("Dismiss Split")
                             }
                             .buttonStyle(.borderless)
@@ -14726,6 +14732,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     /// ⌘W: a picker or popup with the keyboard closes itself; otherwise the
     /// focused shell, or the session (the docked editor stands for its session).
     @IBAction func close(_ sender: Any) {
+        if PCodeWorkspacePreview.dismissActive(in: window) { return }
         if let picker = PCode.keyboardPicker(in: window) {
             picker.cancel()
             return
@@ -14746,14 +14753,20 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
             }
             return
         }
-        guard let pane = workspace.selectedPane else { return }
+        let side = workspace.alongsidePane
+        let closingSplit = side?.ownsFocus(window?.firstResponder) == true
+        guard let pane = closingSplit ? side : workspace.selectedPane else { return }
         if pane.shellVisible, let shell = pane.shell, let surface = shell.surface,
            let responder = window?.firstResponder as? NSView,
            responder === shell || responder.isDescendant(of: shell) {
             workspace.ghostty.requestClose(surface: surface)
             return
         }
-        workspace.requestClose(pane)
+        if closingSplit {
+            workspace.dismissAlongside()
+        } else {
+            workspace.requestClose(pane)
+        }
     }
 
     @IBAction func closeWindow(_ sender: Any) {
