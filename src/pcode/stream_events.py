@@ -457,6 +457,7 @@ class EventTranslator:
             review=event.review,
             status=event.status,
             workspace=event.workspace,
+            model=event.model,
         )
 
     def on_shell(

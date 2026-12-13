@@ -158,7 +158,8 @@ def test_a_dropped_child_request_is_resent_without_rerunning_its_tools(tmp_path,
         ended = delegations(events)
         assert ended["parent-0"].outcome == "ok"
         assert ended["parent-0"].result == (
-            "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nChild answer"
+            "---\nworker_id: w1\nworkspace_mode: shared\n"
+            "model: function:function::model\n---\n\nChild answer"
         )
         reads = [e for e in events if isinstance(e, ToolSummary) and e.name == "read_file"]
         assert len(reads) == 1
@@ -1261,7 +1262,8 @@ def test_resumable_agent_resets_retry_budgets_after_progress(tmp_path, monkeypat
         ended = delegations(events)
         assert ended["parent-0"].outcome == "ok"
         assert ended["parent-0"].result == (
-            "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nChild answer"
+            "---\nworker_id: w1\nworkspace_mode: shared\n"
+            "model: function:function::model\n---\n\nChild answer"
         )
         activities = {
             e.activity

@@ -134,6 +134,8 @@ class WorkerUpdate(CapabilityEvent, namespace="pcode_workers", name="update"):
     status: str | None = None
     # "isolated" or "shared", once delegation has decided.
     workspace: str | None = None
+    # Resolved `provider:model` spec once delegation has picked or qualified it.
+    model: str | None = None
 
 
 @dataclass(eq=False)
@@ -734,6 +736,8 @@ def labelled(handle: WorkerHandle, result: Any) -> str:
     if isinstance(result, dict):
         body = str(result.get("summary") or "")
         fields: dict[str, Any] = {"worker_id": handle.id}
+        if handle.model:
+            fields["model"] = handle.model
         for key, value in result.items():
             if key in _FRONTMATTER_SKIP_KEYS:
                 continue
@@ -744,6 +748,8 @@ def labelled(handle: WorkerHandle, result: Any) -> str:
             "worker_id": handle.id,
             "workspace_mode": handle.workspace_mode or "shared",
         }
+        if handle.model:
+            fields["model"] = handle.model
     lines = ["---", *(f"{key}: {_yaml_scalar(value)}" for key, value in fields.items()), "---"]
     header = "\n".join(lines)
     if not body:

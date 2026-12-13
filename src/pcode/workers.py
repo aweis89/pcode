@@ -111,6 +111,8 @@ class Worker:
             self.review = event.review
         if event.workspace:
             self.workspace_mode = event.workspace
+        if event.model:
+            self.model = event.model
         if event.status in SETTLED and self.running:
             self.settled = monotonic()
             self.failed = event.status != "done"
