@@ -81,11 +81,11 @@ struct PCodeBrowserAssistantTests {
     @MainActor
     private func makeStore(
         requiresTabConsent: Bool = true, supportsAgent: Bool = true,
-        settings: PCodeBrowserSettingsStore = PCodeBrowserProfileTrustTests.makeSettings()
+        settings: PCodeBrowserSettingsStore? = nil
     ) -> PCodeInspectorBrowserStore {
         PCodeInspectorBrowserStore(
             projectPath: "/proj", supportsAgent: supportsAgent, requiresTabConsent: requiresTabConsent,
-            settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory(),
+            settings: settings ?? PCodeBrowserProfileTrustTests.makeSettings(), history: PCodeBrowserProfileTrustTests.makeHistory(),
             trustPrompt: { _, _ in .allowOnce })
     }
 

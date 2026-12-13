@@ -4,7 +4,7 @@ import Foundation
 
 // The browser assistant: a projectless agent the user points at their own browser tabs.
 // `pcode --browser-assistant` runs the model and speaks newline-delimited JSON on
-// stdin/stdout (`tmp/browser-protocol-a4eb.md` until documented); this side owns everything the user
+// stdin/stdout (see src/pcode/browser_assistant.py); this side owns everything the user
 // sees and every gate on the page: which tabs a request may touch (captured at Send),
 // approval for actions that change a page, and pausing.
 
@@ -419,7 +419,7 @@ final class PCodeBrowserAssistant: ObservableObject {
     }
 
     private let source: TabSource
-    private let makeTransport: () -> PCodeBrowserAssistantTransport
+    private let makeTransport: @MainActor () -> PCodeBrowserAssistantTransport
     private var transport: PCodeBrowserAssistantTransport?
     /// Messages written before `ready` arrives.
     private var outbox: [[String: Any]] = []
@@ -435,7 +435,7 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// The backend lost its history (it restarted): told to the user on the next request.
     private var historyLost = false
 
-    init(source: TabSource, makeTransport: @escaping () -> PCodeBrowserAssistantTransport = { PCodeBrowserAssistantProcess() }) {
+    init(source: TabSource, makeTransport: @escaping @MainActor () -> PCodeBrowserAssistantTransport = { PCodeBrowserAssistantProcess() }) {
         self.source = source
         self.makeTransport = makeTransport
     }

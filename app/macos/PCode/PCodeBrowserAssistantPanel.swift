@@ -7,11 +7,15 @@ import SwiftUI
 struct BrowserAssistantPanel: View {
     @ObservedObject private var assistant: PCodeBrowserAssistant
 
+    private let workspace: PCodeWorkspace?
+
     init(workspace: PCodeWorkspace) {
+        self.workspace = workspace
         _assistant = ObservedObject(wrappedValue: workspace.browserAssistant)
     }
 
     init(assistant: PCodeBrowserAssistant) {
+        workspace = nil
         _assistant = ObservedObject(wrappedValue: assistant)
     }
 
@@ -24,7 +28,7 @@ struct BrowserAssistantPanel: View {
             if showingHistory {
                 BrowserAssistantHistory(assistant: assistant, isShown: $showingHistory)
             } else {
-                BrowserAssistantTranscript(assistant: assistant)
+                BrowserAssistantTranscript(assistant: assistant, workspace: workspace)
             }
             if let approval = assistant.pendingApproval, !assistant.isPaused {
                 BrowserAssistantApprovalCard(approval: approval) { assistant.respond($0) }
@@ -109,6 +113,7 @@ private struct BrowserAssistantHeader: View {
 
 private struct BrowserAssistantTranscript: View {
     @ObservedObject var assistant: PCodeBrowserAssistant
+    let workspace: PCodeWorkspace?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -120,6 +125,10 @@ private struct BrowserAssistantTranscript: View {
                     ForEach(assistant.turns) { turn in
                         BrowserAssistantTurnView(turn: turn, isPaused: assistant.isPaused && turn.id == assistant.activeTurnID)
                             .id(turn.id)
+                        if let workspace, turn.state == .done, !turn.answer.isEmpty, !workspace.panes.isEmpty {
+                            BrowserBriefButton(workspace: workspace, text: turn.answer)
+                                .controlSize(.small)
+                        }
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }

@@ -49,6 +49,7 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
 extension PCodeInspectorBrowserView where TrailingControls == EmptyView {
     init(
         store: PCodeInspectorBrowserStore,
+        tab: PCodeBrowserTab? = nil,
         agentEnabled: Bool = false,
         canToggleAgent: Bool = false,
         onSetAgentEnabled: ((Bool) -> Void)? = nil,
@@ -56,6 +57,7 @@ extension PCodeInspectorBrowserView where TrailingControls == EmptyView {
     ) {
         self.init(
             store: store,
+            tab: tab,
             agentEnabled: agentEnabled,
             canToggleAgent: canToggleAgent,
             onSetAgentEnabled: onSetAgentEnabled,

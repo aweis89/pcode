@@ -15,7 +15,7 @@ enum PCodeBrowserSelection {
         guard let raw else { return nil }
         var text = raw.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\u{00A0}", with: " ")
-            .replacingOccurrences(of: #"\n[ \t]*\n(?:[ \t]*\n)+"#, with: "\n\n", options: .regularExpression)
+            .replacingOccurrences(of: #"\n(?:[ \t]*\n)+[ \t]*"#, with: "\n\n", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if text.count > maxCharacters {

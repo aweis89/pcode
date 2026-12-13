@@ -95,7 +95,8 @@ struct PCodeBrowserPageToolsTests {
 
     @Test @MainActor
     func lockedPDFsStayInWebKit() throws {
-        let source = try #require(PDFDocument(data: try #require(Self.samplePDF())))
+        let sample = try #require(Self.samplePDF())
+        let source = try #require(PDFDocument(data: sample))
         let locked = try #require(source.dataRepresentation(options: [
             PDFDocumentWriteOption.userPasswordOption: "secret",
             PDFDocumentWriteOption.ownerPasswordOption: "owner",
