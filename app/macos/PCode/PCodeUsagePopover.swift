@@ -209,7 +209,12 @@ struct PCodeTitleBarUsageButton: View {
                 if entries.isEmpty {
                     compactIconLabel
                 } else if displayMode == .compact, let summary = compactSummary {
-                    compactPillLabel(summary)
+                    ViewThatFits(in: .horizontal) {
+                        compactPillLabel(summary)
+                        meterLabel(summary.window, verbose: false, valueOnly: true)
+                            .opacity(summary.isStale ? 0.65 : 1)
+                        compactIconLabel.padding(.horizontal, 5)
+                    }
                 } else {
                     ViewThatFits(in: .horizontal) {
                         multiProviderLabel(entries)
@@ -270,16 +275,16 @@ struct PCodeTitleBarUsageButton: View {
             .opacity(summary.isStale ? 0.65 : 1)
     }
 
-    private func meterLabel(_ window: PCodeUsageWindow, verbose: Bool) -> some View {
+    private func meterLabel(_ window: PCodeUsageWindow, verbose: Bool, valueOnly: Bool = false) -> some View {
         HStack(spacing: 4) {
-            if let label = window.titleBarLabel {
+            if !valueOnly, let label = window.titleBarLabel {
                 Text(label)
                     .foregroundStyle(.primary.opacity(0.78))
             }
             Text(window.titleBarValue(verbose: verbose) + (window.isSpendLimit ? "" : " used"))
                 .fontWeight(.semibold)
                 .foregroundStyle(PCodeUsageStyle.warningInk(for: window, now: clock, scheme: colorScheme) ?? .primary)
-            if let remaining = window.titleBarTimeLeft(now: clock) {
+            if !valueOnly, let remaining = window.titleBarTimeLeft(now: clock) {
                 Text("· \(remaining)").foregroundStyle(.primary.opacity(0.78))
             }
         }
