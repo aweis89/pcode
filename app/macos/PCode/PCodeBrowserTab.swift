@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import PDFKit
 import Security
 import WebKit
 
@@ -97,6 +98,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
+    /// The committed main-frame PDF, shown natively in PDFKit over the web view; nil otherwise.
+    @Published private(set) var pdfDocument: PDFDocument?
+    /// Reader mode's article for the committed page; nil when reader mode is off.
+    @Published private(set) var readerArticle: PCodeBrowserReaderArticle?
+    /// Set by the views showing `pdfDocument` and `readerArticle`, for selection reads.
+    weak var pdfView: PDFView?
+    weak var readerWebView: WKWebView?
+    /// Set by the pane: hands selected text to the agent. Nil where no agent can be asked.
+    var onAskAgent: ((String) -> Void)?
+    /// Bumped on every main-frame commit, so page reads that finish late are dropped.
+    private var documentSerial = 0
     private var activity = PCodeBrowserDiagnostics()
     @Published var pageHasLoginForm = false
 
@@ -430,9 +442,18 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         )
         controller.addUserScript(bridgeScript)
 
+        // The user's page tools (link peek) get their own world, apart from the agent's.
+        controller.addUserScript(WKUserScript(
+            source: PCodeBrowserSelection.contextLinkTrackerJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: PCodeBrowserSelection.world
+        ))
+
         config.userContentController = controller
 
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = PCodeBrowserWebView(frame: .zero, configuration: config)
+        view.browserTab = self
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
@@ -480,6 +501,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             view.stopLoading()
             view.navigationDelegate = nil
             view.uiDelegate = nil
+            (view as? PCodeBrowserWebView)?.browserTab = nil
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
             view.configuration.userContentController.removeScriptMessageHandler(
                 forName: Self.frameHandlerName,
@@ -508,6 +530,94 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         openInNewTab = nil
         pendingUserLoad = nil
         recordedURL = nil
+        onAskAgent = nil
+        resetPageTools()
+    }
+
+    // MARK: - PDF, Reader Mode and Ask Agent
+
+    /// Whether "Ask Agent About Selection" can go anywhere from this tab.
+    var canAskAgent: Bool { !isClosed && onAskAgent != nil }
+
+    /// Whether reader mode can be offered: a committed web page, not a PDF.
+    var canUseReaderMode: Bool {
+        !isClosed && pdfDocument == nil
+            && (readerArticle != nil || URL(string: currentURLString).map(PCodeBrowserLinkTarget.isWebLink) == true)
+    }
+
+    /// A new document (or a closed tab): the PDF overlay and reader article belong to the old one.
+    private func resetPageTools() {
+        documentSerial += 1
+        if pdfDocument != nil { pdfDocument = nil }
+        if readerArticle != nil { readerArticle = nil }
+    }
+
+    /// The text the user selected on screen: in the PDF, the reader article, or the page.
+    func selectedText() async -> String? {
+        guard !isClosed else { return nil }
+        if pdfDocument != nil {
+            return PCodeBrowserSelection.normalized(pdfView?.currentSelection?.string)
+        }
+        guard let view = readerArticle != nil ? readerWebView : _webView else { return nil }
+        let raw = await PCodeBrowserSelection.run(PCodeBrowserSelection.selectedTextJS, in: view)
+        return PCodeBrowserSelection.normalized(raw as? String)
+    }
+
+    /// Sends the current selection to the agent. False when there is none or no agent to ask.
+    @discardableResult
+    func askAgentAboutSelection() async -> Bool {
+        guard canAskAgent else { return false }
+        return askAgent(about: await selectedText())
+    }
+
+    /// Sends `text` (already selected by the caller) to the agent.
+    @discardableResult
+    func askAgent(about text: String?) -> Bool {
+        guard canAskAgent, let onAskAgent, let text = PCodeBrowserSelection.normalized(text) else { return false }
+        onAskAgent(text)
+        return true
+    }
+
+    /// Turns reader mode off, or on when the page has an article. False when it has none.
+    @discardableResult
+    func toggleReaderMode() async -> Bool {
+        if readerArticle != nil {
+            exitReaderMode()
+            return true
+        }
+        guard canUseReaderMode, let view = _webView, let url = view.url, PCodeBrowserLinkTarget.isWebLink(url)
+        else { return false }
+        let serial = documentSerial
+        let raw = await PCodeBrowserSelection.run(PCodeBrowserReaderArticle.extractJS, in: view)
+        guard serial == documentSerial, !isClosed, let result = raw as? [String: Any],
+              let article = PCodeBrowserReaderArticle(result, url: url)
+        else { return false }
+        readerArticle = article
+        return true
+    }
+
+    func exitReaderMode() {
+        readerArticle = nil
+    }
+
+    /// After a main-frame load: when it is a PDF, re-read its bytes and show them in PDFKit.
+    /// Anything that can't be shown natively (too large, locked, unreadable) stays in WebKit.
+    private func loadNativePDFIfNeeded(_ view: WKWebView) async {
+        guard !isClosed, pdfDocument == nil, view === _webView, let url = view.url else { return }
+        let serial = documentSerial
+        let data: Data?
+        if url.isFileURL {
+            data = await PCodeBrowserPDF.localData(at: url)
+        } else {
+            let raw = await PCodeBrowserSelection.run(
+                PCodeBrowserPDF.loadJS, in: view, arguments: ["maxBytes": PCodeBrowserPDF.maxBytes])
+            data = (raw as? String).flatMap { Data(base64Encoded: $0) }
+        }
+        guard serial == documentSerial, !isClosed, view.url == url, let data,
+              let document = PCodeBrowserPDF.document(from: data)
+        else { return }
+        readerArticle = nil
+        pdfDocument = document
     }
 
     // MARK: - User Chrome Controls
@@ -1948,6 +2058,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.suppressedDialogViews.remove(ObjectIdentifier(webView))
             self.userLoadInFlight = false
             self.committedURL = webView.url
+            self.resetPageTools()
             if self.resumeOnNavigation {
                 if let url = webView.url, url == self.handoff?.destination {
                     self.handoff?.committedNavigation = navigation
@@ -1994,6 +2105,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             if !self.isPausedOrWaiting && self.detectsLoginForms() {
                 await self.refreshLoginFormState()
             }
+            await self.loadNativePDFIfNeeded(webView)
         }
     }
 
