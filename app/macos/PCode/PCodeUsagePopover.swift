@@ -561,12 +561,11 @@ private struct PCodeUsageRoutingControl: View {
             }
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(active ? Color.accentColor : Color.secondary)
-            .frame(width: 26, height: 20)
-            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
+        // AppKit sizes the menu to the native label. Reserve both glyphs even when off.
+        .frame(width: 38, height: 20)
         .help("Implementation Routing: \(routing.mode.capitalized) · All sessions\n\(routing.summary)")
         .accessibilityLabel("Implementation Routing for all sessions")
         .accessibilityValue(routing.mode.capitalized)
