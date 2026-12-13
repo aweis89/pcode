@@ -250,11 +250,16 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     /// Remaining allowance and the rate that would spread it evenly until reset.
     func budgetDescription(now: Date = Date()) -> String? {
         guard !hasReset(now: now), !isAtLimit else { return nil }
+        func money(_ amount: Double) -> String {
+            let minimum = Self.zeroDecimalCurrencies.contains(Self.normalizedCurrency(currency)) ? 1.0 : 0.01
+            if amount < minimum / 2 { return "<" + Self.formatMoney(minimum, currency: currency) }
+            return Self.formatMoney(amount, currency: currency)
+        }
         let balance: Double
         let left: String
         if isSpendLimit, let usedAmount, let limitAmount {
             balance = limitAmount - usedAmount
-            left = Self.formatMoney(balance, currency: currency)
+            left = money(balance)
         } else {
             balance = 100 - Double(max(0, usedPercent))
             left = "\(isEstimated ? "~" : "")\(Int(balance))%"
@@ -265,7 +270,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         let rate = balance / (resetAt - now.timeIntervalSince1970) * (hourly ? 3_600 : 86_400)
         guard rate.isFinite else { return summary }
         let available = isSpendLimit
-            ? Self.formatMoney(rate, currency: currency)
+            ? money(rate)
             : (rate < 0.1 ? "<0.1%" : "\(Self.formatDecimal(rate, fractionDigits: 1))%")
         return "\(summary) · \(available)/\(hourly ? "hour" : "day") available"
     }

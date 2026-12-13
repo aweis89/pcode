@@ -27,6 +27,7 @@ struct PCodeUsageEstimateTests {
         }
         #expect(!window(797).isAtLimit)
         #expect(window(797).budgetDescription(now: now) == "$3.00 left · $1.50/day available")
+        #expect(window(799.99).budgetDescription(now: now.addingTimeInterval(-86_400)) == "$0.01 left · <$0.01/day available")
         #expect(window(800).isAtLimit)
         #expect(window(800).budgetDescription(now: now) == nil)
         #expect(window(800).forecastDescription(now: now) == nil)
