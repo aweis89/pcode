@@ -1174,7 +1174,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return result
     }
 
-    private func takeScreenshot(annotate: Bool) async -> [String: Any] {
+    /// A PNG of `rect` (web-view points) with sensitive fields masked exactly as for the
+    /// agent's screenshots; nil when masking or capture fails (never an unmasked image).
+    func maskedSnapshotPNG(of rect: CGRect) async -> Data? {
+        guard !isClosed, rect.width >= 1, rect.height >= 1 else { return nil }
+        let result = await takeScreenshot(annotate: false, rect: rect)
+        guard result["ok"] as? Bool == true, let encoded = result["png_base64"] as? String else { return nil }
+        return Data(base64Encoded: encoded)
+    }
+
+    private func takeScreenshot(annotate: Bool, rect: CGRect? = nil) async -> [String: Any] {
         let view = webView
         // If the Browser tab was just opened by this RPC call, give SwiftUI a brief moment to lay out.
         for _ in 0..<6 where view.bounds.width <= 0 || view.bounds.height <= 0 {
@@ -1207,6 +1216,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = true
+        if let rect { config.rect = rect }
 
         let output: [String: Any]
         do {

@@ -118,6 +118,16 @@ struct PCodeBrowserPointElement: Equatable {
     }
 }
 
+/// A successful pick: the sanitized snippet plus what "Fix in Project" needs.
+struct PCodeBrowserPointPick: Equatable {
+    var snippet: String
+    /// The element's frame in web-view points at pick time, for a region screenshot.
+    var rect: CGRect?
+    var pageURL: URL?
+    /// Sanitized source hints; empty except on local dev servers.
+    var sourceHints: [String] = []
+}
+
 enum PCodeBrowserPointSnippet {
     /// Attributes worth showing. Never `value`, inline handlers, `style` or arbitrary `data-*`.
     static let allowedAttributes: [String] = [
@@ -300,7 +310,37 @@ enum PCodeBrowserPointScript {
         path.unshift(part.slice(0, 80));
         if (n === document.body) break;
       }
-      return Object.assign(base, { attrs, text: text.slice(0, 1200), path, sensitive: false, editable });
+      const extra = { attrs, text: text.slice(0, 1200), path, sensitive: false, editable };
+      // Source hints for local dev servers only (the caller passes `hints` for those).
+      if (hints) {
+        const names = ["data-source-file","data-source-line","data-source","data-inspector-relative-path",
+                       "data-inspector-line","data-astro-source-file","data-astro-source-loc","data-v-inspector",
+                       "data-component","data-component-name"];
+        const found = [];
+        for (let n = el, i = 0; n && n.nodeType === Node.ELEMENT_NODE && i < 8 && found.length < 12; n = n.parentElement, i++) {
+          for (const h of names) { const v = n.getAttribute(h); if (v) found.push([h, String(v).slice(0, 300)]); }
+        }
+        const fw = [];
+        if (document.getElementById("__next")) fw.push("next");
+        if (document.getElementById("__nuxt")) fw.push("nuxt");
+        if (document.querySelector("[data-v-app]")) fw.push("vue");
+        if (document.querySelector("[ng-version]")) fw.push("angular");
+        if (document.querySelector("astro-island")) fw.push("astro");
+        if (document.querySelector("[data-svelte-h]")) fw.push("svelte");
+        if (document.querySelector("[data-reactroot]")) fw.push("react");
+        const modules = [];
+        for (const s of document.querySelectorAll("script[src]")) {
+          if (modules.length >= 6) break;
+          try {
+            const u = new URL(s.getAttribute("src"), location.href);
+            if (u.origin !== location.origin) continue;
+            if (u.pathname.includes("/@vite/client")) fw.push("vite");
+            else if (/\/src\//.test(u.pathname)) modules.push(u.pathname.slice(0, 200));
+          } catch (e) {}
+        }
+        Object.assign(extra, { hints: found, frameworks: fw, modules });
+      }
+      return Object.assign(base, extra);
     })()
     """#
 }
@@ -325,11 +365,14 @@ final class PCodeBrowserPointSession: ObservableObject {
     private var picking = false
     private var cancellables: Set<AnyCancellable> = []
     private var urlObservation: NSKeyValueObservation?
-    private var onPick: ((String) -> Void)?
+    private var onPick: ((PCodeBrowserPointPick) -> Void)?
     private var isStillAllowed: () -> Bool = { false }
 
-    /// Starts pointing; `onPick` receives the sanitized snippet once, and only on success.
-    func start(tab: PCodeBrowserTab, isStillAllowed: @escaping () -> Bool, onPick: @escaping (String) -> Void) {
+    /// Starts pointing; `onPick` receives the sanitized pick once, and only on success.
+    func start(
+        tab: PCodeBrowserTab, isStillAllowed: @escaping () -> Bool,
+        onPick: @escaping (PCodeBrowserPointPick) -> Void
+    ) {
         cancel()
         let webView = tab.webView
         guard tab.pdfDocument == nil,
@@ -400,7 +443,10 @@ final class PCodeBrowserPointSession: ObservableObject {
         startURL = nil
     }
 
-    func toggle(tab: PCodeBrowserTab, isStillAllowed: @escaping () -> Bool, onPick: @escaping (String) -> Void) {
+    func toggle(
+        tab: PCodeBrowserTab, isStillAllowed: @escaping () -> Bool,
+        onPick: @escaping (PCodeBrowserPointPick) -> Void
+    ) {
         if isPointing { cancel() } else { start(tab: tab, isStillAllowed: isStillAllowed, onPick: onPick) }
     }
 
@@ -415,10 +461,12 @@ final class PCodeBrowserPointSession: ObservableObject {
         guard isPointing, !picking, let css = cssPoint(point) else { return }
         picking = true
         let token = generation
+        let localDev = PCodeBrowserFixBrief.isLocalDevPage(startURL)
         Task { @MainActor [weak self] in
             guard let self, let tab = self.tab else { return }
             let result = await tab.evalBridge(
-                PCodeBrowserPointScript.source, arguments: ["x": css.x, "y": css.y, "details": true])
+                PCodeBrowserPointScript.source,
+                arguments: ["x": css.x, "y": css.y, "details": true, "hints": localDev])
             guard self.isCurrent(token), let tab = self.tab else { return }
             self.picking = false
             guard let element = PCodeBrowserPointElement(script: result) else {
@@ -431,9 +479,19 @@ final class PCodeBrowserPointSession: ObservableObject {
                 self.overlay?.flashRejected()
                 return
             }
+            var rect: CGRect?
+            if let view = tab._webViewIfLoaded {
+                rect = PCodeBrowserAgentOverlay.viewRect(
+                    cssX: Self.number(result["x"]), cssY: Self.number(result["y"]),
+                    width: Self.number(result["width"]), height: Self.number(result["height"]),
+                    zoom: Double(view.pageZoom), viewSize: view.bounds.size)
+            }
+            let pick = PCodeBrowserPointPick(
+                snippet: snippet, rect: rect, pageURL: self.startURL,
+                sourceHints: PCodeBrowserFixSourceHints.lines(from: result, pageURL: self.startURL))
             let onPick = self.onPick
             self.cancel()
-            onPick?(snippet)
+            onPick?(pick)
         }
     }
 
@@ -448,7 +506,8 @@ final class PCodeBrowserPointSession: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self, let tab = self.tab else { return }
             let result = await tab.evalBridge(
-                PCodeBrowserPointScript.source, arguments: ["x": css.x, "y": css.y, "details": false])
+                PCodeBrowserPointScript.source,
+                arguments: ["x": css.x, "y": css.y, "details": false, "hints": false])
             guard self.isCurrent(token), let view = tab._webViewIfLoaded else { return }
             self.hoverInFlight = false
             var highlight: PCodeBrowserPointOverlayView.Highlight?
@@ -646,6 +705,9 @@ struct BrowserPointButton: View {
     let workspace: PCodeWorkspace
     @ObservedObject var tab: PCodeBrowserTab
     @StateObject private var session = PCodeBrowserPointSession()
+    /// The element just picked, while choosing between asking and "Fix in Project".
+    @State private var pick: PCodeBrowserPointPick?
+    @State private var reviewingFix = false
 
     init(workspace: PCodeWorkspace, tab: PCodeBrowserTab) {
         self.workspace = workspace
@@ -655,8 +717,15 @@ struct BrowserPointButton: View {
     var body: some View {
         let availability = currentAvailability()
         Button {
-            session.toggle(tab: tab, isStillAllowed: { currentAvailability().isAvailable }) { snippet in
-                workspace.askBrowserAgent(tabIDs: [tab.id], selection: snippet)
+            pick = nil
+            session.toggle(tab: tab, isStillAllowed: { currentAvailability().isAvailable }) { picked in
+                // With nowhere to hand a fix, asking is the only choice.
+                if workspace.panes.isEmpty && workspace.browserProjectPaths.isEmpty {
+                    workspace.askBrowserAgent(tabIDs: [tab.id], selection: picked.snippet)
+                } else {
+                    reviewingFix = false
+                    pick = picked
+                }
             }
         } label: {
             Image(systemName: "scope")
@@ -672,11 +741,54 @@ struct BrowserPointButton: View {
         .disabled(!session.isPointing && !availability.isAvailable)
         .help(helpText(availability))
         .accessibilityLabel(session.isPointing ? "Cancel pointing" : "Point at an element and ask")
-        .onChange(of: availability) { _, next in
-            if !next.isAvailable { session.cancel() }
+        .popover(isPresented: Binding(get: { pick != nil }, set: { if !$0 { pick = nil } }), arrowEdge: .bottom) {
+            if let pick {
+                if reviewingFix {
+                    PCodeBrowserFixReview(
+                        workspace: workspace, tab: tab, pick: pick,
+                        isStillAllowed: { currentAvailability().isAvailable }
+                    ) { self.pick = nil }
+                } else {
+                    choice(pick)
+                }
+            }
         }
-        .onChange(of: tab.id) { _, _ in session.cancel() }
+        .onChange(of: availability) { _, next in
+            if !next.isAvailable {
+                session.cancel()
+                pick = nil
+            }
+        }
+        .onChange(of: tab.id) { _, _ in
+            session.cancel()
+            pick = nil
+        }
         .onDisappear { session.cancel() }
+    }
+
+    /// After a pick: ask the browser assistant (the default) or hand a fix to a session.
+    private func choice(_ picked: PCodeBrowserPointPick) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Element selected").font(.headline)
+            Button {
+                pick = nil
+                workspace.askBrowserAgent(tabIDs: [tab.id], selection: picked.snippet)
+            } label: {
+                Label("Ask Browser Assistant", systemImage: "sparkles")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .keyboardShortcut(.defaultAction)
+            Button {
+                reviewingFix = true
+            } label: {
+                Label("Fix in Project\u{2026}", systemImage: "hammer")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .help("Describe what's wrong and hand it to a coding session as an unsent draft")
+            .disabled(workspace.panes.isEmpty && workspace.browserProjectPaths.isEmpty)
+        }
+        .padding(12)
+        .frame(width: 240)
     }
 
     private func helpText(_ availability: PCodeBrowserPointPolicy.Availability) -> String {
