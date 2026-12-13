@@ -8,6 +8,35 @@ import Testing
 /// plus tests CRUD and pure Kanban board column derivation.
 @Suite
 struct PCodeTaskStoreTests {
+    @Test func completionFollowsTheTurnNotTheUnreadBadge() throws {
+        let now = Date()
+        func snapshot(_ activity: PCodeSessionPane.Activity, date: Date, remaining: Int = 0) -> PCodeBoardSessionSnapshot {
+            PCodeBoardSessionSnapshot(
+                sessionID: "s", paneID: nil, title: "Session", activity: activity,
+                failureReason: nil, isUnread: true, isOpenPane: false, isHosted: true,
+                worktreeName: nil, planCompleted: 0, planTotal: remaining, planHeadline: nil, updatedDate: date
+            )
+        }
+        let decision = PCodeBoardDecision(sessionID: "s", date: now, reason: "Merged into main")
+        for linked in [false, true] {
+            let tasks = linked ? [PCodeTask(id: "linked01", title: "Task", done: true, sessionID: "s")] : []
+            let key = linked ? "task:linked01" : "session:s"
+            func column(_ session: PCodeBoardSessionSnapshot) throws -> PCodeBoardCard {
+                let columns = PCodeTaskBoard.buildColumns(tasks: tasks, sessions: [session], decisions: [key: decision])
+                return try #require(columns.values.flatMap { $0 }.first)
+            }
+            let card = try column(snapshot(.idle, date: now))
+            #expect(card.column == .done)
+            #expect(card.session?.isUnread == true)
+            #expect(card.completionReason == decision.reason)
+            #expect(try column(snapshot(.idle, date: now.addingTimeInterval(1))).column == .needsYou)
+            #expect(try column(snapshot(.idle, date: now, remaining: 1)).column == .needsYou)
+            #expect(try column(snapshot(.failed, date: now)).column == .needsYou)
+            #expect(try column(snapshot(.waiting, date: now)).column == .needsYou)
+            #expect(try column(snapshot(.running, date: now)).column == .running)
+        }
+    }
+
     struct ProjectKeyCase: Decodable, Sendable, CustomTestStringConvertible {
         let path: String
         let key: String
