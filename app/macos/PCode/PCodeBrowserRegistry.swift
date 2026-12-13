@@ -72,6 +72,24 @@ final class PCodeBrowserRegistry: ObservableObject {
     private var refreshPending = false
     private var pendingSave: DispatchWorkItem?
     private var snapshot: [SavedTab] = []
+    /// Closed tabs for ⇧⌘T, newest last.
+    private(set) var closedTabs: [PCodeBrowserClosedTab] = []
+    /// The sidebar's visible rows, top to bottom, as the navigator last drew them (for ⌘1–9).
+    /// Before a navigator has drawn, pinned tabs then the Tabs view's opening order.
+    var sidebarRows: [UUID] {
+        get {
+            let live = Set(entries.map(\.id))
+            let drawn = drawnSidebarRows.filter(live.contains)
+            if !drawn.isEmpty { return drawn }
+            return entries.sorted { ($0.pinned ? 1 : 0, $0.order) > ($1.pinned ? 1 : 0, $1.order) }.map(\.id)
+        }
+        set { drawnSidebarRows = newValue }
+    }
+    private var drawnSidebarRows: [UUID] = []
+
+    func popClosedTab() -> PCodeBrowserClosedTab? {
+        closedTabs.popLast()
+    }
 
     init(file: URL? = PCodeBrowserRegistry.defaultFile) {
         self.file = file
@@ -273,6 +291,15 @@ final class PCodeBrowserRegistry: ObservableObject {
         draining.removeAll { !$0.tabs.contains(where: \.agentActionLockHeld) }
         for store in draining { collect(store, sessionID: nil, sessionName: nil) }
         activations.removeAll()
+        // Only a closed tab can come back with ⇧⌘T; one moving between stores stays live, and
+        // tabs torn down with a closed session's store weren't closed by the user.
+        let tracked = [global] + sessions.map(\.store)
+        for entry in entries where !live.contains(entry.id) && entry.tab.isClosed
+            && tracked.contains(where: { $0 === entry.store }) {
+            guard let closed = PCodeBrowserClosedTab(entry: entry, profileID: entry.tab.historyProfileID) else { continue }
+            closedTabs.append(closed)
+            if closedTabs.count > PCodeBrowserClosedTab.limit { closedTabs.removeFirst() }
+        }
         tabSubscriptions = tabSubscriptions.filter { live.contains($0.key) }
         metadata = metadata.filter { live.contains($0.key) }
         result.sort { (metadata[$0.id]?.recency ?? 0) > (metadata[$1.id]?.recency ?? 0) }

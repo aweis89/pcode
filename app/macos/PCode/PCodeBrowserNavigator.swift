@@ -247,6 +247,7 @@ struct PCodeBrowserNavigator: View {
         .background(.bar)
         .onExitCommand { selection.clear() }
         .onChange(of: registry.entries.map(\.id)) { _, ids in selection.prune(keeping: Set(ids)) }
+        .onChange(of: shown, initial: true) { _, rows in registry.sidebarRows = rows }
     }
 
     /// Mirrors `folders` so a Shift range in Projects skips collapsed projects.

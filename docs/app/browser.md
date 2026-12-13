@@ -18,7 +18,7 @@ The browser assistant can use browser tools, not your terminal, project files or
 
 ## Compare pages side by side
 
-Use the split button in Browser to choose a second tab or open a new one. Click either side to focus it. Choosing another tab in the sidebar replaces the focused side. Drag the divider to resize or double-click it to reset. Swap the two pages, choose **Compare both** to ask about the pair, or exit the split to keep the focused page in view.
+Use the split button in Browser to choose a second tab or open a new one, or drag a tab from the sidebar onto the left or right edge of the page to open it on that side. Dropping a tab on a page that's already split replaces that side. Click either side to focus it. Choosing another tab in the sidebar replaces the focused side. Drag the divider to resize or double-click it to reset. Swap the two pages, choose **Compare both** to ask about the pair, or exit the split to keep the focused page in view.
 
 ## Tabs, folders, and projects
 
@@ -33,6 +33,23 @@ To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's c
 Switch to **Projects** to group tabs by project instead. This view follows the session sidebar's project order but keeps its own collapsed folders. It hides empty projects except the current one. Use **Show All Projects** to see them all. Use a project's **+** to open a tab with its default profile, or **Unsorted** for an unrelated tab. Browser remembers which view you last used.
 
 A detached Browser stays on the page you're reading when you switch sessions. Turn on **Follow active project** in its toolbar to switch to each project's most recent tab instead. If a project has no tabs, Browser stays on the current page.
+
+## Keyboard shortcuts
+
+These work while you're using Browser: on the page, in the address field, or in the find bar. In the composer, a terminal or the Browser agent's prompt, the same keys keep their usual meaning.
+
+| Keys | Action |
+| --- | --- |
+| `⇧⌘T` | Reopen the last closed tab with its profile, project, and folder. Press it again for earlier tabs. Elsewhere `⇧⌘T` stays **Quick Add Task**. |
+| `⇧⌘C` | Copy the page's URL |
+| `⌘1` – `⌘8` | Go to that tab in the sidebar, counting from the top |
+| `⌘9` | Go to the last tab in the sidebar |
+| `⌘F` | Find on the page. Return and Shift-Return step through matches, Esc closes the bar. On a PDF, `⌘F` moves to the PDF's own find field |
+| `⌘+` / `⌘-` / `⌘0` | Zoom the page in, out, or back to 100%. Browser remembers the zoom for each site (host and port) in each profile. Elsewhere these keys still change the app's font size |
+
+Reopened tabs are remembered until you quit. Pcode stores the address without its `#` fragment, credentials, or token parameters.
+
+While a download runs, a download icon appears in Browser's toolbar. Click it to follow progress, cancel a download, or show a finished file in Finder. The list lasts until you quit, and **Clear** removes finished entries.
 
 ## Projects, profiles, and sessions
 

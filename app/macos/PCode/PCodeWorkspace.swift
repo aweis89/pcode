@@ -14877,6 +14877,9 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                 }
                 if dismissed { return nil }
             }
+            // While the Browser has the keyboard, ⌘+/⌘-/⌘0 zoom the page and the Browser's
+            // own shortcuts (⇧⌘T, ⇧⌘C, ⌘1–9, ⌘F) act; anywhere else they pass on.
+            if MainActor.assumeIsolated({ self.workspace.handleBrowserShortcut(event) }) { return nil }
             guard let action = PCodeFontSizeShortcut.match(event) else { return event }
             switch action {
             case .increase: self.increaseFontSize(self)
