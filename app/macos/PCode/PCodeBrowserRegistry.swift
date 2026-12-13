@@ -140,17 +140,68 @@ final class PCodeBrowserRegistry: ObservableObject {
         refresh()
     }
 
-    func assign(_ id: UUID, projectPath: String?) {
+    func setPinned(_ ids: [UUID], _ pinned: Bool) {
         if refreshPending { refresh() }
-        metadata[id]?.projectPath = projectPath
+        for id in ids { metadata[id]?.pinned = pinned }
+        refresh()
+    }
+
+    func assign(_ id: UUID, projectPath: String?) {
+        assign([id], projectPath: projectPath)
+    }
+
+    func assign(_ ids: [UUID], projectPath: String?) {
+        if refreshPending { refresh() }
+        for id in ids { metadata[id]?.projectPath = projectPath }
         refresh()
     }
 
     /// Blank or whitespace names clear the folder.
     func move(_ id: UUID, toFolder folder: String?) {
+        move([id], toFolder: folder)
+    }
+
+    func move(_ ids: [UUID], toFolder folder: String?) {
         if refreshPending { refresh() }
-        metadata[id]?.folder = Self.folderName(folder)
+        let name = Self.folderName(folder)
+        for id in ids { metadata[id]?.folder = name }
         refresh()
+    }
+
+    /// Put `ids` directly above `target` in the Tabs view (or at the bottom for nil),
+    /// in the given top-to-bottom order. Folders and pins are left to the caller.
+    func reorder(_ ids: [UUID], before target: UUID?) {
+        if refreshPending { refresh() }
+        var seen = Set<UUID>()
+        let moving = ids.filter { $0 != target && metadata[$0] != nil && seen.insert($0).inserted }
+        guard !moving.isEmpty else { return }
+        var ordered = metadata.filter { !seen.contains($0.key) }
+            .sorted { $0.value.order > $1.value.order }.map(\.key)
+        let index = target.flatMap { ordered.firstIndex(of: $0) } ?? ordered.count
+        ordered.insert(contentsOf: moving, at: index)
+        // The Tabs view sorts by descending order, so the top row gets the highest number.
+        for (position, id) in ordered.enumerated() { metadata[id]?.order = ordered.count - position }
+        opened = max(opened, ordered.count)
+        refresh()
+    }
+
+    /// Arc-style tidy: file tabs that share a site into a folder named after it.
+    /// A lone tab from a site stays where it is.
+    func groupBySite(_ ids: [UUID]) {
+        if refreshPending { refresh() }
+        let wanted = Set(ids)
+        let bySite = Dictionary(grouping: entries.filter { wanted.contains($0.id) }) { Self.siteFolder($0.url) }
+        for (site, members) in bySite where members.count > 1 {
+            guard let site else { continue }
+            for entry in members { metadata[entry.id]?.folder = site }
+        }
+        refresh()
+    }
+
+    static func siteFolder(_ url: String) -> String? {
+        guard var host = URL(string: url)?.host?.lowercased(), !host.isEmpty else { return nil }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        return host
     }
 
     /// Folders exist only while they hold tabs, so renaming moves every member.
