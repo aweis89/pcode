@@ -120,6 +120,7 @@ OWN_HELPERS = {
         "_add_model",
         "_answer_worker",
         "_delegate",
+        "_isolated",
         "_message_worker",
         "_stop_worker",
     },
