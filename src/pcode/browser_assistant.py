@@ -599,7 +599,9 @@ class BrowserAssistant:
             try:
                 self.model_for(self.model)
             except Exception as error:  # noqa: BLE001 - reported; a later send may name another.
-                message["error"] = str(error) or type(error).__name__
+                from pcode.diagnostics import redact
+
+                message["error"] = redact(str(error)) or type(error).__name__
         self.emit(message)
 
     async def _cancel_turn(self) -> None:
