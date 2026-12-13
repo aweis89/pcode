@@ -112,7 +112,9 @@ def test_lazy_resume_honors_pointer_lock_and_reset(tmp_path):
 
 
 @pytest.mark.parametrize("resume", [True, False])
-def test_app_selection_sets_next_agent_resume(spawn, resume):
+def test_app_selection_sets_next_agent_resume(spawn, resume, monkeypatch):
+    monkeypatch.setenv("PROJECT_ONLY", "ignored")
+    monkeypatch.setenv("PATH", "/project/.venv/bin:" + os.environ["PATH"])
     workspace = conductor_state_dir(DEFAULT_PROFILE_ID).resolve()
     session = SavedSession.create("test", workspace)
     session.close()
@@ -130,6 +132,8 @@ def test_app_selection_sets_next_agent_resume(spawn, resume):
         no_sandbox=False,
     )
     assert not app_spawn.spawn_for_app(args)["existing"]
+    env = spawn.call_args.kwargs["env"]
+    assert "PROJECT_ONLY" not in env and "/project/.venv/bin" not in env["PATH"]
     assert spawn.call_args.kwargs["resume"] == selector
     assert spawn.call_args.kwargs["model"] == ("test" if resume else "other")
     assert start._resume(workspace, None) == ((selector, "test") if resume else (None, None))
@@ -182,7 +186,7 @@ async def test_child_registration_wins_and_transient_peek_retries(spawn):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure", ["exit", "timeout", "startup_error"])
-async def test_failed_owned_launch_cleans_up_without_exposing_logs(spawn, failure):
+async def test_launch_failure_preserves_live_reservation_without_exposing_logs(spawn, failure):
     _, process, log = spawn.return_value
     log.write_text("private diagnostic")
     if failure == "exit":
@@ -198,8 +202,8 @@ async def test_failed_owned_launch_cleans_up_without_exposing_logs(spawn, failur
     with pytest.raises(HostError) as exc:
         await start.ensure_conductor(DEFAULT_PROFILE_ID, timeout=0.2)
     assert "private diagnostic" not in str(exc.value)
-    assert not list_hosts(include_conductor=True)
-    assert process.terminate.called == (failure != "exit")
+    assert bool(list_hosts(include_conductor=True)) == (failure != "exit")
+    process.terminate.assert_not_called()
 
 
 @pytest.mark.anyio

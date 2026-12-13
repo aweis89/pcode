@@ -26,7 +26,7 @@ from pcode.spare_host import AdoptedProcess
 # An agent runs inside a project. Never pass its direnv, proxy, credentials or
 # Python environment into a global session. Apply the profile to a copy below.
 _BASE_ENV = frozenset(
-    "HOME USER LOGNAME SHELL PATH TMPDIR TERM LANG LANGUAGE TZ __CFBundleIdentifier "
+    "HOME USER LOGNAME SHELL TMPDIR TERM LANG LANGUAGE TZ __CFBundleIdentifier "
     "SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE XDG_CONFIG_HOME XDG_CACHE_HOME "
     "XDG_STATE_HOME XDG_DATA_HOME PCODE_CONFIG_DIR PCODE_SESSION_DIR PCODE_HOST_DIR "
     "PCODE_TASK_DIR PCODE_SPARE_HOST PCODE_NO_UPDATE_CHECK PCODE_WORKTREE_SWEEP "
@@ -95,10 +95,11 @@ def _start(
     profile_id: str, *, app: argparse.Namespace | None = None, timeout: float = 30
 ) -> tuple[HostEntry, _Process | None]:
     """Discover or reserve one host. Never hold the cross-process lock during readiness."""
-    env = (
-        os.environ.copy()
-        if app
-        else {k: v for k, v in os.environ.items() if k in _BASE_ENV or k.startswith("LC_")}
+    # Either caller may win the race. Use the same profile credentials and tool
+    # search path regardless of which process starts this shared host.
+    env = {k: v for k, v in os.environ.items() if k in _BASE_ENV or k.startswith("LC_")}
+    env["PATH"] = os.pathsep.join(
+        (str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", os.defpath)
     )
     resolved = profiles.apply_profile_env(profile_id=profile_id, strict=app is None, env=env)
     if resolved:
@@ -129,7 +130,6 @@ def _start(
         sandbox = None
         if app:
             sandbox = True if app.sandbox else (False if app.no_sandbox else None)
-            env.pop(remote.APP_HOST_ID_ENV, None)
         identity, process, log = remote.spawn_host(
             identity=remote.app_host_id() if app else None,
             model=model or None,
@@ -224,12 +224,11 @@ async def ensure_conductor(profile_id: str, *, timeout: float = 30) -> HostEntry
             async with asyncio.timeout_at(deadline):
                 return await _ready(entry, process)
         except (HostError, TimeoutError) as error:
-            if process is not None:
-                with suppress(OSError):
-                    if process.poll() is None:
-                        process.terminate()
+            # Publication made this a shared host. Even its launcher must not kill
+            # a slow boot or remove the reservation while another client attaches.
+            if process is not None and process.poll() is not None:
                 remove_entry(entry.id)
-            elif not attempt and not remote._running(entry.pid):
+            elif process is None and not attempt and not remote._running(entry.pid):
                 continue  # A concurrent launcher lost its host. Re-check under the lock.
             if isinstance(error, TimeoutError):
                 raise HostError("Conductor did not become ready in time.") from error
