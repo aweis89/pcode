@@ -2183,10 +2183,11 @@ extension PCodeSidebarTests {
             makeGroupCandidate("running-later", activity: .running, isUnread: true, runningSince: t2),
             makeGroupCandidate("unread-older", isUnread: true, finishedAt: t1),
             makeGroupCandidate("waiting-later", activity: .waiting, waitingSince: t3),
-            makeGroupCandidate("running-earlier", activity: .running, runningSince: t1),
+            makeGroupCandidate("running-earlier", isStarred: true, activity: .running, runningSince: t1),
             makeGroupCandidate("failed-later", activity: .failed, isUnread: true, finishedAt: t2),
             makeGroupCandidate("idle-pinned", isStarred: true, recencyDate: t1),
-            makeGroupCandidate("unread-newer", isUnread: true, finishedAt: t3),
+            makeGroupCandidate("pinned-new", isStarred: true, recencyDate: t3),
+            makeGroupCandidate("unread-newer", isStarred: true, isUnread: true, finishedAt: t3),
             makeGroupCandidate("waiting-earlier", isStarred: true, activity: .waiting, waitingSince: t2),
             makeGroupCandidate("failed-earlier", activity: .failed, finishedAt: t1),
             makeGroupCandidate("idle-new", recencyDate: t3),
@@ -2196,7 +2197,8 @@ extension PCodeSidebarTests {
             .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
             .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
             .init(kind: .running, ids: ["running-earlier", "running-later"]),
-            .init(kind: .idle, ids: ["draft", "idle-pinned", "idle-new", "idle-old"]),
+            .init(kind: .pinned, ids: ["pinned-new", "idle-pinned"]),
+            .init(kind: .idle, ids: ["draft", "idle-new", "idle-old"]),
         ])
     }
 
@@ -2241,6 +2243,14 @@ extension PCodeSidebarTests {
         ])
     }
 
+    @Test func foldedPinsStayClosedDuringSelectionRestore() {
+        let pins = PCodeSidebarFlatSectionKind.pinned
+        #expect(!pins.shouldRevealSelection())
+        #expect(!pins.shouldRevealSelection(previousKey: nil))
+        #expect(pins.shouldRevealSelection(previousKey: "s:another"))
+        #expect(PCodeSidebarFlatSectionKind.running.shouldRevealSelection())
+    }
+
     @Test func flatSectionsOmitEmptyBuckets() {
         let candidates: [PCodeSidebarGrouping.Candidate<String>] = [
             .init(
@@ -2263,7 +2273,7 @@ extension PCodeSidebarTests {
         #expect(PCodeSidebarGroupMode(rawValue: "none") == PCodeSidebarGroupMode.none)
         #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Status", "Projects", "Recent"])
         #expect(PCodeSidebarSortMode.allCases.map(\.title) == ["Status", "Recent"])
-        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Unread", "Running", "Idle"])
+        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Unread", "Running", "Pinned", "Idle"])
     }
 
     @Test func sortControlHelpNamesSortOnlyForProjects() {

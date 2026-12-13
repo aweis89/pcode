@@ -10407,6 +10407,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
 
     @AppStorage("PCodeSidebarUnreadCollapsed") private var unreadCollapsed = false
     @AppStorage("PCodeSidebarRunningCollapsed") private var runningCollapsed = false
+    @AppStorage("PCodeSidebarPinnedCollapsed") private var pinnedCollapsed = false
     @AppStorage("PCodeSidebarIdleCollapsed") private var idleCollapsed = false
     // Never restore a hidden request for input across launches or view switches.
     @State private var attentionCollapsed = false
@@ -10416,6 +10417,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         case .needsYou: return $attentionCollapsed
         case .unread: return $unreadCollapsed
         case .running: return $runningCollapsed
+        case .pinned: return $pinnedCollapsed
         case .idle: return $idleCollapsed
         }
     }
@@ -10456,7 +10458,7 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                     section.entries, budget: workspace.sidebarHistoryLimit,
                     priority: { entry in
                         if case .pane(let pane) = entry.row, pane.isBlank { return true }
-                        return workspace.isStarred(entry.row.sessionID)
+                        return false
                     },
                     selected: { $0.row.key == selectedKey }
                 ) : section.entries
@@ -10495,12 +10497,16 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         .onChange(of: requests) { [requests] current in
             if !current.isSubset(of: requests) { attentionCollapsed = false }
         }
-        .onAppear { if let selectedKind { collapsed(selectedKind).wrappedValue = false } }
-        .onChange(of: selectedKind) { kind in
-            if let kind { collapsed(kind).wrappedValue = false }
+        .onAppear {
+            if let selectedKind, selectedKind.shouldRevealSelection() { collapsed(selectedKind).wrappedValue = false }
         }
-        .onChange(of: selectedKey) { _ in
-            if let selectedKind { collapsed(selectedKind).wrappedValue = false }
+        .onChange(of: selectedKind) { kind in
+            if let kind, kind.shouldRevealSelection() { collapsed(kind).wrappedValue = false }
+        }
+        .onChange(of: selectedKey) { [selectedKey] _ in
+            if let selectedKind, selectedKind.shouldRevealSelection(previousKey: selectedKey) {
+                collapsed(selectedKind).wrappedValue = false
+            }
         }
     }
 }
