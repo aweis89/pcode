@@ -198,6 +198,14 @@ struct PCodeBrowserRegistryTests {
         #expect(list.sessions.first?.entries.map(\.id) == [agent.id])
         #expect(registry.entries.first { $0.id == filed.id }?.matches("release") == true)
 
+        global.selectTab(second.id)
+        registry.move(second.id, toFolder: "Release")
+        registry.newTab(in: global, inheritingFrom: global)
+        #expect(registry.entries.first { $0.id == global.activeTabID }?.folder == "Release")
+        global.closeTab(global.activeTabID)
+        registry.move(second.id, toFolder: nil)
+        await settle()
+
         registry.renameFolder("Release", to: "Ship")
         #expect(PCodeBrowserTabList(registry.entries).folders.map(\.name) == ["Ship"])
         registry.renameFolder("Ship", to: nil)

@@ -12,6 +12,7 @@ extension PCodeBrowserRegistry {
         let project = entry.map { $0.projectPath } ?? source.projectPath
         let tab = destination.newTab(profileID: source.profile(for: opener).id)
         assign(tab.id, projectPath: project)
+        move(tab.id, toFolder: entry?.folder)
     }
 }
 
@@ -79,6 +80,7 @@ extension PCodeWorkspace {
             .flatMap { URL(string: $0) }
         let copy = globalBrowserStore.newTab(url: url, profileID: profileID)
         browserRegistry.assign(copy.id, projectPath: entry.projectPath)
+        browserRegistry.move(copy.id, toFolder: entry.folder)
         browserFocusStore = nil
         openGlobalBrowser()
     }

@@ -138,7 +138,9 @@ struct PCodeBrowserNavigator: View {
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = registry.entries.filter { search.isEmpty || $0.matches(search) }
-        let pinned = matches.filter(\.pinned)
+        // Projects keeps recency for pins; the Tabs view never moves a tab because you used it.
+        let pins = matches.filter(\.pinned)
+        let pinned = byProject ? pins : pins.sorted { $0.order > $1.order }
         let rest = matches.filter { !$0.pinned }
         let groups = Dictionary(grouping: rest, by: \.projectPath)
         let selected = registry.entries.first { $0.id == selectedID }
@@ -288,10 +290,16 @@ struct PCodeBrowserNavigator: View {
                 .contextMenu {
                     Button("Rename Folder…") {
                         if let name = Self.askFolderName(title: "Rename Folder", initial: folder.name) {
+                            if collapsedGroups.remove(folder.key) != nil {
+                                collapsedGroups.insert(PCodeBrowserTabList.folderKey(name))
+                            }
                             registry.renameFolder(folder.name, to: name)
                         }
                     }
-                    Button("Ungroup Tabs") { registry.renameFolder(folder.name, to: nil) }
+                    Button("Ungroup Tabs") {
+                        collapsedGroups.remove(folder.key)
+                        registry.renameFolder(folder.name, to: nil)
+                    }
                 }
         }
         ForEach(list.sessions, id: \.key) { session in
