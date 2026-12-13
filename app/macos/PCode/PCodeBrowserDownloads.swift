@@ -88,9 +88,19 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         let transfer = Transfer(download)
         transfers[ObjectIdentifier(download)] = transfer
         download.delegate = self
-        list.started(id: transfer.id, progress: download.progress) { [weak download] in
-            download?.cancel { _ in }
+        list.started(id: transfer.id, progress: download.progress) { [weak self, weak download] in
+            guard let download else { return }
+            self?.cancel(download)
         }
+    }
+
+    /// Cancel from the downloads popover. WebKit reports nothing after an explicit cancel,
+    /// so this settles the transfer itself, as `cancelAll` does.
+    func cancel(_ download: WKDownload) {
+        guard let transfer = transfers.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        record(transfer, .cancelled)
+        download.cancel { _ in }
+        transfer.cleanUp()
     }
 
     func cancelAll() {

@@ -291,8 +291,11 @@ final class PCodeBrowserRegistry: ObservableObject {
         draining.removeAll { !$0.tabs.contains(where: \.agentActionLockHeld) }
         for store in draining { collect(store, sessionID: nil, sessionName: nil) }
         activations.removeAll()
-        // Only a closed tab can come back with ⇧⌘T; one moving between stores stays live.
-        for entry in entries where !live.contains(entry.id) && entry.tab.isClosed {
+        // Only a closed tab can come back with ⇧⌘T; one moving between stores stays live, and
+        // tabs torn down with a closed session's store weren't closed by the user.
+        let tracked = [global] + sessions.map(\.store)
+        for entry in entries where !live.contains(entry.id) && entry.tab.isClosed
+            && tracked.contains(where: { $0 === entry.store }) {
             guard let closed = PCodeBrowserClosedTab(entry: entry, profileID: entry.tab.historyProfileID) else { continue }
             closedTabs.append(closed)
             if closedTabs.count > PCodeBrowserClosedTab.limit { closedTabs.removeFirst() }
