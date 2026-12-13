@@ -18,7 +18,7 @@ def check(project: Path, session_id: str, policy: dict[str, object]) -> str | No
     session = evidence(project, session_id)
     if session is None:
         return None
-    if not session.commits:
+    if not session.commits and not session.merge_candidates:
         if session.read_only and not session.paths and policy.get("readOnly") is True:
             return "Read-only session"
         return None
@@ -29,6 +29,9 @@ def check(project: Path, session_id: str, policy: dict[str, object]) -> str | No
         session.paths,
         policy,
         unscoped=session.unscoped,
+        session_id=session_id,
+        merge_candidates=session.merge_candidates,
+        withdrawn=session.withdrawn,
     )
 
 
