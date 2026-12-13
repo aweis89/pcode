@@ -38,6 +38,53 @@ extension PCodeTranscriptTests {
         return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
     }
 
+    private static func activity(_ id: String, running: Bool) -> PCodeTranscriptItem {
+        let shell = id == "job"
+        let call = PCodePeekToolCall(
+            id: shell ? 2 : 3, name: shell ? "shell" : "delegate_task", detail: "Checking changes",
+            failed: false, elapsedSeconds: running ? nil : 1, command: shell ? "make test" : "",
+            isRunning: running, isBackgroundJob: shell)
+        return PCodeTranscriptItem(id: id, payload: .tool(call, isExpanded: false))
+    }
+
+    @Test @MainActor func switchingActivityDockRestoresInlineRowsAndNestedHistory() {
+        let (_, doc) = Self.stabilityDoc()
+        let foreground = PCodeTranscriptItem(id: "fg", payload: .tool(Self.liveShell(running: true), isExpanded: false))
+        doc.setItems([Self.activity("job", running: true), foreground], pinToBottom: true)
+        #expect(doc.items.map(\.id) == ["job", "fg"])
+        doc.dockActivity = true
+        doc.upsertItem(Self.activity("agent", running: true))
+        doc.upsertItem(Self.prose("answer", "Result"))
+        doc.upsertItem(PCodeTranscriptItem(id: "child", payload: foreground.payload, depth: 1), insertAt: 3)
+        #expect(doc.items.map(\.id) == ["fg", "answer"])
+        doc.dockActivity = false
+        #expect(doc.items.map(\.id) == ["job", "fg", "agent", "child", "answer"])
+        doc.dockActivity = true
+        doc.upsertItem(Self.activity("job", running: false), reveal: true)
+        doc.upsertItem(Self.activity("agent", running: false), reveal: true)
+        #expect(doc.items.map(\.id) == ["job", "fg", "agent", "child", "answer"])
+    }
+
+    @Test @MainActor func dockedActivitySettlesWithoutMovingAnswerUp() throws {
+        let (view, doc) = Self.stabilityDoc()
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.dockActivity = true
+        doc.minimumLiveCardSeconds = 5
+        doc.setItems([Self.prose("before", String(repeating: "Earlier work\n\n", count: 32))], pinToBottom: true)
+        for id in ["job", "agent"] { doc.upsertItem(Self.activity(id, running: true)) }
+        doc.upsertItem(Self.prose("answer", "Here is the result."))
+        view.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.kind) == [.narration, .prose])
+        let original = try #require(Self.screenY("answer", doc, view))
+        for id in ["job", "agent"] {
+            doc.upsertItem(Self.activity(id, running: false), reveal: true)
+            view.layoutSubtreeIfNeeded()
+            #expect(try #require(Self.screenY("answer", doc, view)) >= original - 0.5)
+        }
+        #expect(doc.items.suffix(3).map(\.id) == ["job", "agent", "answer"])
+    }
+
     @Test @MainActor func siblingAgentsSettleWithoutShiftingTheAnswer() throws {
         let (view, doc) = Self.stabilityDoc()
         doc.groupTools = true

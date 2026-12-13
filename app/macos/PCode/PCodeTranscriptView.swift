@@ -919,6 +919,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var onInspectCommand: ((_ callID: String, _ command: String) -> Void)?
     /// In the `/btw` drawer, `q` hands focus back to the composer without forwarding `q` (`btw_tail`).
     var swallowsQToReturnFocus = false
+    /// Opt in only for transcripts whose native composer hosts the activity dock.
+    var dockActivity = false {
+        didSet {
+            guard dockActivity != oldValue else { return }
+            clearActiveFoldGhostLayers()
+            syncProjectedItems(
+                revealNewIDs: [], foldSnapshot: nil, animateShift: false, settlePresentationToggle: true)
+        }
+    }
     /// When `true` (default), consecutive settled tools/edits fold into an expandable summary pill
     /// above any currently running tools.
     var groupTools: Bool = PCodeTranscriptPreferences.shared.groupTools {
@@ -2307,6 +2316,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         guard canDefer,
               let rawIdx = rawItemIndexByID[item.id],
               PCodeToolGrouper.isActive(rawItems[rawIdx]),
+              !(dockActivity && PCodeToolGrouper.isDockedActivity(rawItems[rawIdx])),
               let shownSince = activeSinceByRawID[item.id]
         else { return nil }
         let remaining = minimumRunningLookSeconds - (CACurrentMediaTime() - shownSince)
@@ -2492,7 +2502,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) -> Int {
         let existingRawIdx = rawItemIndexByID[item.id]
         let existingRaw = existingRawIdx.map { rawItems[$0] }
-        let wasActiveBefore = existingRaw.map { PCodeToolGrouper.isActive($0) } ?? false
+        // A docked row has no running card to hold open or animate into a group.
+        let wasDocked = dockActivity && existingRaw.map(PCodeToolGrouper.isDockedActivity) == true
+        let wasActiveBefore = !wasDocked && existingRaw.map(PCodeToolGrouper.isActive) == true
         let isActiveAfter = PCodeToolGrouper.isActive(item)
         let isGroupableItem = PCodeToolGrouper.isGroupable(item) || (existingRaw.map { PCodeToolGrouper.isGroupable($0) } ?? false)
 
@@ -2607,6 +2619,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return max(0, items.count - 1)
         }
 
+        let isDocked = dockActivity && PCodeToolGrouper.isDockedActivity(item)
+        if wasDocked && isDocked {
+            // Output ticks change only the canonical row until the call settles.
+            return max(0, items.count - 1)
+        }
+
         // A parent heading nested calls (e.g. a sub-agent) drives both its tucked child
         // spacing and whether its nested group shows a live preview line, so any grouped
         // update must re-project instead of taking the direct in-place fast path.
@@ -2637,11 +2655,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         } else {
             needsProjection = demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item)
         }
-        if (!groupTools && !demoteNotes && (insertAt == nil || showThinking))
-            || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
-                && groupIDByRawItemID[item.id] == nil
-                && narrationIDByRawItemID[item.id] == nil
-                && (existingRawIdx != nil ? itemIndexByID[item.id] != nil : insertAt == nil)) {
+        // A hidden subtree offsets raw insertion indices even in fully ungrouped mode.
+        let requiresDockProjection = dockActivity && (isDocked || wasDocked || item.depth > 0 || insertAt != nil)
+        let directMode = !groupTools && !demoteNotes && (insertAt == nil || showThinking)
+        let standalone = !isGroupableItem && !hasRawNestedChildren && !needsProjection
+            && groupIDByRawItemID[item.id] == nil
+            && narrationIDByRawItemID[item.id] == nil
+            && (existingRawIdx != nil ? itemIndexByID[item.id] != nil : insertAt == nil)
+        if !requiresDockProjection && (directMode || standalone) {
             let updatedItem = rawItems[finalRawIdx]
             return upsertDisplayItemDirectly(updatedItem, insertAt: groupTools ? nil : insertAt, reveal: reveal)
         }
@@ -2754,7 +2775,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             absorbPulses: absorbPulseByGroupID,
             heldOpenIDs: heldOpenIDs,
             demoteNotes: demoteNotes,
-            expandedNoteIDs: expandedNoteIDs)
+            expandedNoteIDs: expandedNoteIDs,
+            dockActivity: dockActivity)
     }
 
     /// Fold every held-open card into its group, in one motion: the batch's fold timer ran
@@ -3600,7 +3622,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             upsertItem(item, reveal: false)
             return
         }
-        guard groupTools || demoteNotes else {
+        guard groupTools || demoteNotes || dockActivity else {
             let shownSince = activeSinceByRawID[oldID]
             removeItem(id: oldID)
             upsertItem(item, insertAt: rawIdx, reveal: false)
@@ -3630,7 +3652,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         activeSinceByRawID.removeValue(forKey: id)
         removeHeldOpen(id)
         deferredSettles.removeValue(forKey: id)
-        if groupTools || demoteNotes {
+        if groupTools || demoteNotes || dockActivity {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
             return
         }
