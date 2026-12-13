@@ -177,7 +177,7 @@ private struct NotificationCard: View {
             } else if resolved {
                 Label("Resolved", systemImage: "checkmark.circle").foregroundStyle(.secondary)
             } else if event.isPersistentAttention {
-                replyControls
+                replyControls.disabled(watcher.replyingIDs.contains(event.id))
             }
             actions
         }
@@ -217,11 +217,13 @@ private struct NotificationCard: View {
 
     private func send(_ text: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        sent = watcher.reply(event, answer: text)
-        failed = !sent
-        if sent {
-            focused = false
-            answer = ""
+        Task {
+            sent = await watcher.reply(event, answer: text)
+            failed = !sent
+            if sent {
+                focused = false
+                answer = ""
+            }
         }
     }
 

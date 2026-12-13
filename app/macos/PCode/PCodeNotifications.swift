@@ -303,7 +303,7 @@ final class PCodeNotificationWatcher: ObservableObject {
     var isViewingSession: ((String) -> Bool)?
     /// Called on the main actor when the user clicks a native notification or in-app toast.
     var onOpenSession: ((PCodeSessionAttention) -> Void)?
-    var onSendReply: ((PCodeSessionAttention, String) -> Bool)?
+    var onSendReply: (@MainActor (PCodeSessionAttention, String, Bool) async -> Bool)?
     var onPeek: ((PCodeSessionAttention) -> Void)?
 
     private let queue = DispatchQueue(label: "com.pcode.notifications.watcher", qos: .utility)
@@ -337,8 +337,10 @@ final class PCodeNotificationWatcher: ObservableObject {
     func start() {
         native.onOpen = { [weak self] event in self?.open(event) }
         native.onReply = { [weak self] event, answer in
-            guard let self else { return }
-            if !self.reply(event, answer: answer) { self.open(event) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !(await self.reply(event, answer: answer)) { self.open(event) }
+            }
         }
         native.start()
         queue.async { [weak self] in
@@ -412,7 +414,7 @@ final class PCodeNotificationWatcher: ObservableObject {
         history.insert(event, at: 0)
         // Keep notification text in memory only. Never evict an outstanding reminder.
         if history.count > 100, let index = history.lastIndex(where: {
-            $0.id != event.id && reminders[$0.id] == nil && (!($0.isActionable) || resolvedIDs.contains($0.id))
+            $0.id != event.id && reminders[$0.id] == nil && (!$0.isActionable || resolvedIDs.contains($0.id))
         }) {
             let old = history.remove(at: index)
             readIDs.remove(old.id)
@@ -465,15 +467,15 @@ final class PCodeNotificationWatcher: ObservableObject {
         onPeek?(event)
     }
 
-    private var replyingID: String?
+    @Published private(set) var replyingIDs: Set<String> = []
 
     @MainActor
-    func reply(_ event: PCodeSessionAttention, answer: String) -> Bool {
+    func reply(_ event: PCodeSessionAttention, answer: String, inline: Bool = false) async -> Bool {
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, event.isPersistentAttention, !resolvedIDs.contains(event.id), replyingID == nil else { return false }
-        replyingID = event.id
-        defer { replyingID = nil }
-        guard onSendReply?(event, text) == true else { return false }
+        guard !text.isEmpty, event.isPersistentAttention, !resolvedIDs.contains(event.id),
+              let onSendReply, replyingIDs.insert(event.id).inserted else { return false }
+        defer { replyingIDs.remove(event.id) }
+        guard await onSendReply(event, text, inline) else { return false }
         resolve(sessionID: event.sessionID, id: event.id)
         if activeToasts.contains(where: { $0.id == event.id }) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.dismissToast(id: event.id) }
@@ -489,7 +491,7 @@ final class PCodeNotificationWatcher: ObservableObject {
             readIDs.insert(event.id)
             reminders.removeValue(forKey: event.id)?.cancel()
             native.remove(event)
-            if replyingID != event.id { dismissToast(id: event.id) }
+            if !replyingIDs.contains(event.id) { dismissToast(id: event.id) }
         }
     }
 
@@ -657,14 +659,10 @@ struct PCodeSessionAttentionHost: View {
             PCodeSessionAttentionBanner(
                 attention: attention,
                 onSelectOption: { option in
-                    workspace.replyToSessionAttention(
-                        sessionID: sid,
-                        workspacePath: attention.workspace,
-                        answer: option
-                    )
+                    Task { _ = await workspace.notificationWatcher.reply(attention, answer: option, inline: true) }
                 },
                 onDismiss: {
-                    workspace.dismissAttention(for: sid)
+                    if workspace.attention(for: sid)?.id == attention.id { workspace.dismissAttention(for: sid) }
                 }
             )
         }

@@ -270,7 +270,7 @@ struct PCodeNotificationsTests {
         #expect(watcher.history == [question, info])
     }
 
-    @Test @MainActor func historyAndRepliesAreIndependentOfDismissal() {
+    @Test @MainActor func historyAndRepliesAreIndependentOfDismissal() async {
         let watcher = PCodeNotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let q = PCodeSessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
         let next = PCodeSessionAttention(id: "next", sessionID: "s", kind: "blocked", message: "Need access")
@@ -284,13 +284,13 @@ struct PCodeNotificationsTests {
         watcher.deliver(next, isAppActive: true)
         #expect(watcher.history == [next, q])
         #expect(watcher.resolvedIDs == [q.id])
-        #expect(!watcher.reply(next, answer: "no handler"))
+        #expect(await watcher.reply(next, answer: "no handler") == false)
         var answers: [String] = []
-        watcher.onSendReply = { _, text in answers.append(text); return true }
-        #expect(!watcher.reply(q, answer: "stale"))
-        #expect(!watcher.reply(next, answer: "  "))
-        #expect(watcher.reply(next, answer: " retry "))
-        #expect(!watcher.reply(next, answer: "again"))
+        watcher.onSendReply = { _, text, _ in answers.append(text); return true }
+        #expect(await watcher.reply(q, answer: "stale") == false)
+        #expect(await watcher.reply(next, answer: "  ") == false)
+        #expect(await watcher.reply(next, answer: " retry "))
+        #expect(await watcher.reply(next, answer: "again") == false)
         #expect(answers == ["retry"])
         #expect(watcher.resolvedIDs == [q.id, next.id])
     }

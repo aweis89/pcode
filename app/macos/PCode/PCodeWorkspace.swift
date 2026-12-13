@@ -2748,10 +2748,8 @@ final class PCodeWorkspace: ObservableObject {
                 self.peek.peekFromMenu(self.peekTarget(for: info))
             }
         }
-        notificationWatcher.onSendReply = { [weak self] event, answer in
-            MainActor.assumeIsolated {
-                self?.replyToSessionAttention(sessionID: event.sessionID, answer: answer, eventID: event.id) ?? false
-            }
+        notificationWatcher.onSendReply = { [weak self] event, answer, inline in
+            await self?.replyToSessionAttention(event, answer: answer, inline: inline) ?? false
         }
         MainActor.assumeIsolated { notificationWatcher.start() }
         reconcileTimer = Timer.scheduledTimer(
@@ -2982,16 +2980,18 @@ final class PCodeWorkspace: ObservableObject {
 
         // Open panes announce their own transitions. A first host snapshot (or a host
         // restart) is a baseline, never a newly completed turn.
-        for (id, host) in newDetached {
-            guard let old = prevDetached[id], old.hostID == host.hostID else { continue }
-            if old.waitingForUser && !host.waitingForUser {
+        for (id, old) in prevDetached where old.waitingForUser {
+            if newDetached[id]?.hostID != old.hostID || newDetached[id]?.waitingForUser != true {
                 resolveAlerts(sessionID: id, kinds: ["approval"])
             }
+        }
+        for (id, host) in newDetached {
+            guard let old = prevDetached[id], old.hostID == host.hostID else { continue }
             if !old.waitingForUser && host.waitingForUser {
                 announceTransition(sessionID: id, title: host.title, kind: "approval")
             } else if !host.isWorking, old.isWorking || host.turns > old.turns,
-                      hostReportsUnseen(host), host.outcome == "done" || host.outcome == "failed" {
-                announceTransition(sessionID: id, title: host.title, kind: host.outcome == "failed" ? "failed" : "completed")
+                      hostReportsUnseen(host), host.outcome == "done" || host.isFailedOutcome {
+                announceTransition(sessionID: id, title: host.title, kind: host.isFailedOutcome ? "failed" : "completed")
             }
         }
 
@@ -4020,24 +4020,30 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     @discardableResult
-    func replyToSessionAttention(
-        sessionID: String, workspacePath: String = "", answer: String, eventID: String? = nil
-    ) -> Bool {
-        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !sessionID.isEmpty,
+    private func replyToSessionAttention(_ event: PCodeSessionAttention, answer: String, inline: Bool) async -> Bool {
+        let sessionID = event.sessionID
+        guard !answer.isEmpty, !sessionID.isEmpty,
               let current = sessionAttention[sessionID], current.isPersistentAttention,
-              eventID == nil || current.id == eventID,
+              current.id == event.id,
               PCodeSessionAttention.load(sessionID: sessionID)?.id == current.id else { return false }
         let existing = panes.first { $0.sessionID == sessionID }
         guard existing != nil || PCodeNativeComposer.enabled else { return false }
         guard let pane = existing ?? notificationInfo(sessionID: sessionID).flatMap({ open($0, select: false) }),
               pane.sessionID == sessionID else { return false }
         if let composer = pane.composer {
-            guard composer.submitPrompt(trimmed) else { return false }
-        } else if eventID == nil, existing != nil, let surfaceModel = pane.surface?.surfaceModel {
+            // Unlike submitPrompt, a request confirms host acceptance, not just local enqueueing.
+            if case .needsTrust = composer.connection { return false }
+            let accepted: Bool = await withCheckedContinuation { continuation in
+                composer.request("submit", [answer, composer.nextSendMode]) { _, error in
+                    continuation.resume(returning: error == nil)
+                }
+            }
+            guard accepted else { return false }
+            composer.onUserSubmit?()
+        } else if inline, existing != nil, let surfaceModel = pane.surface?.surfaceModel {
             // Preserve inline chips for a live terminal. Raw keystrokes have no acceptance
             // signal, so never use them for a notification's background reply.
-            surfaceModel.sendText(trimmed + "\r")
+            surfaceModel.sendText(answer + "\r")
         } else {
             return false
         }
