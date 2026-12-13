@@ -82,7 +82,8 @@ final class PCodeRowSwipeRegion: NSView {
         guard event.hasPreciseScrollingDeltas, !event.phase.isEmpty,
               event.momentumPhase.isEmpty else { return event }
         if event.phase.contains(.began) {
-            tracking = region(at: event)
+            tracking = event.window?.contentView?.subviews.contains(where: { $0 is PCodeWorkspacePreview }) == true
+                ? nil : region(at: event)
             gesture = PCodeRowSwipe()
             if tracking !== revealed { dismiss() }
         }

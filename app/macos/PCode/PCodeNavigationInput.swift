@@ -146,6 +146,7 @@ private struct PCodeNavigationInput: NSViewRepresentable {
         private var activeWorkspace: PCodeWorkspace? {
             guard let workspace, let window, window === workspace.window, window.isKeyWindow,
                   window.attachedSheet == nil, NSApp.modalWindow == nil,
+                  window.contentView?.subviews.contains(where: { $0 is PCodeWorkspacePreview }) != true,
                   !workspace.showingDirectoryPicker, !workspace.showingQuickAddTask,
                   !workspace.peek.isShowing, !workspace.sessionSearchActive,
                   PCode.keyboardPicker(in: window) == nil, PCode.keyboardOverlay(in: window) == nil
