@@ -4,10 +4,11 @@ import UserNotifications
 
 /// Read a fresh snapshot when deciding how to deliver each event.
 struct PCodeNotificationSettings: Sendable {
-    enum Mode: String, Sendable { case smart, always, inAppOnly }
     enum Position: String, Sendable { case topRight, topLeft, bottomRight, bottomLeft }
 
-    static let modeKey = "PCodeNotificationMode"
+    static let inAppKey = "PCodeNotificationInApp"
+    static let nativeKey = "PCodeNotificationNative"
+    static let backgroundOnlyKey = "PCodeNotificationBackgroundOnly"
     static let soundsKey = "PCodeNotificationSounds"
     static let badgeKey = "PCodeNotificationBadge"
     static let previewsKey = "PCodeNotificationPreviews"
@@ -19,7 +20,9 @@ struct PCodeNotificationSettings: Sendable {
     static let positionKey = "PCodeNotificationPosition"
     static let durationKey = "PCodeNotificationDuration"
 
-    let mode: Mode
+    let inApp: Bool
+    let native: Bool
+    let backgroundOnly: Bool
     let sounds: Bool
     let badge: Bool
     let previews: Bool
@@ -33,7 +36,11 @@ struct PCodeNotificationSettings: Sendable {
 
     init(defaults: UserDefaults = .standard) {
         func enabled(_ key: String) -> Bool { defaults.object(forKey: key) as? Bool ?? true }
-        mode = Mode(rawValue: defaults.string(forKey: Self.modeKey) ?? "") ?? .smart
+        // Use the old delivery selection until the corresponding toggle is set.
+        let legacy = defaults.string(forKey: "PCodeNotificationMode")
+        inApp = enabled(Self.inAppKey)
+        native = defaults.object(forKey: Self.nativeKey) as? Bool ?? (legacy != "inAppOnly")
+        backgroundOnly = defaults.object(forKey: Self.backgroundOnlyKey) as? Bool ?? (legacy != "always")
         sounds = enabled(Self.soundsKey)
         badge = enabled(Self.badgeKey)
         previews = enabled(Self.previewsKey)
@@ -70,7 +77,9 @@ struct PCodeNotificationSettingsPane: View {
     static let tab = "notifications"
     private typealias Settings = PCodeNotificationSettings
 
-    @AppStorage(Settings.modeKey) private var mode = Settings.Mode.smart
+    @AppStorage(Settings.inAppKey) private var inApp = true
+    @AppStorage(Settings.nativeKey) private var native = Settings().native
+    @AppStorage(Settings.backgroundOnlyKey) private var backgroundOnly = Settings().backgroundOnly
     @AppStorage(Settings.soundsKey) private var sounds = true
     @AppStorage(Settings.badgeKey) private var badge = true
     @AppStorage(Settings.previewsKey) private var previews = true
@@ -88,19 +97,20 @@ struct PCodeNotificationSettingsPane: View {
     var body: some View {
         Form {
             Section {
-                Picker("Delivery", selection: $mode) {
-                    Text("Smart").tag(Settings.Mode.smart)
-                    Text("Always mirror").tag(Settings.Mode.always)
-                    Text("In-app only").tag(Settings.Mode.inAppOnly)
-                }
-                .pickerStyle(.segmented)
+                Toggle("Show in-app notifications", isOn: $inApp)
+                Toggle("Send macOS notifications", isOn: $native)
+                Toggle("Only when Pcode is in the background", isOn: $backgroundOnly)
+                    .padding(.leading, 18)
+                    .disabled(!native)
                 Toggle("Play sounds", isOn: $sounds)
                 Toggle("Show Dock badge", isOn: $badge)
             } footer: {
-                switch mode {
-                case .smart: Text("Use in-app banners while working in Pcode and macOS alerts when away.")
-                case .always: Text("Send macOS alerts even while working in Pcode.")
-                case .inAppOnly: Text("Show banners in Pcode without sending macOS alerts.")
+                if native && backgroundOnly && inApp {
+                    Text("After a minute away, macOS reminds you once about unread requests that still need you.")
+                } else if native && !backgroundOnly && inApp {
+                    Text("Both Pcode and macOS show alerts while you’re working in Pcode.")
+                } else {
+                    Text("You can always review recent notifications from the bell in the title bar.")
                 }
             }
             Section("Notify me about") {

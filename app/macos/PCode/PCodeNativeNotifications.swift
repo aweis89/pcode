@@ -8,6 +8,7 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
     private static let notice = "pcode.notice"
     private static let attention = "pcode.attention"
 
+    @MainActor var isForeground: () -> Bool = { NSApp.isActive }
     @MainActor var onOpen: ((PCodeSessionAttention) -> Void)?
     @MainActor var onReply: ((PCodeSessionAttention, String) -> Void)?
     private weak var previousDelegate: (any UNUserNotificationCenterDelegate)?
@@ -61,7 +62,7 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
         "pcode-notify-" + (event.id.isEmpty ? event.sessionID : event.id)
     }
 
-    @MainActor func post(_ event: PCodeSessionAttention, silent: Bool) {
+    @MainActor func post(_ event: PCodeSessionAttention) {
         guard let center else { return }
         if center.delegate !== self { start() }
         if authorization == nil {
@@ -77,13 +78,15 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
             await registration?.value
             guard await authorization?.value == true, !Task.isCancelled else { return }
             let settings = PCodeNotificationSettings()
+            // The user may have returned while the authorization sheet was open.
+            guard settings.native, settings.allows(event.kind),
+                  !settings.backgroundOnly || self?.isForeground() == false else { return }
             let content = UNMutableNotificationContent()
             content.title = settings.previews ? "\(event.displayTitle) · \(event.label)" : "Pcode"
             content.body = settings.previews ? event.summaryLine : event.label
             content.categoryIdentifier = event.isPersistentAttention ? Self.attention : Self.notice
             if settings.groupBySession { content.threadIdentifier = event.sessionID }
-            if silent { content.interruptionLevel = .passive }
-            if !silent && settings.sounds && event.isActionable { content.sound = .default }
+            if settings.sounds && event.isActionable { content.sound = .default }
             content.userInfo = [
                 "pcode_notify": true, "id": event.id, "session_id": event.sessionID,
                 "workspace": event.workspace, "kind": event.kind,
@@ -121,8 +124,14 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
         if info["pcode_test"] as? Bool == true {
             completionHandler([.banner, .sound])
         } else if info["pcode_notify"] as? Bool == true {
-            // The in-app toast already handles foreground presentation.
-            completionHandler([.list])
+            DispatchQueue.main.async { [weak self] in
+                let settings = PCodeNotificationSettings()
+                guard settings.native, !settings.backgroundOnly || self?.isForeground() == false else {
+                    completionHandler([])
+                    return
+                }
+                completionHandler([.list, .banner, .sound])
+            }
         } else if let previous = previousDelegate,
                   previous.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
             previous.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)

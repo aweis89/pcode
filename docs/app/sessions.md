@@ -46,11 +46,11 @@ Pcode.app tracks approvals, failures and completions. Agents can also raise four
 | **Incomplete** | Only part of the request finished, a rule could not be met, or a scheduled run failed | Yes |
 | **Notice** | Heads-up that requires no action | No |
 
-In **Settings → Notifications**, choose how alerts reach you:
+By default, Pcode shows cards while you're working in the app and sends macOS alerts when you switch apps, hide Pcode, or minimize its window. If you're already looking at the session, answer in the transcript instead. The bell keeps a history regardless of where the alert appeared.
 
-- **Smart** (default): while you're in Pcode, cards appear in the app and requests that need you also go quietly to Notification Center. If you're already looking at the session, answer in the transcript instead. When you're away, macOS delivers alerts, with sound only for items that need attention.
-- **Always mirror**: also send routine updates to Notification Center while you're in Pcode, without a second banner.
-- **In-app only**: keep alerts inside Pcode.
+If you leave an actionable card unanswered and unread, macOS reminds you once after **60 continuous seconds away**. Returning resets the countdown. Reading the request, closing its card, answering it, or snoozing it stops that reminder. Completions and informational updates never escalate.
+
+In **Settings → Notifications**, turn in-app cards and macOS alerts on or off independently. Turn off **Only when Pcode is in the background** to get macOS alerts even while using Pcode. Leave in-app cards enabled too if you want both.
 
 Informational alerts are off by default. You can filter alerts by kind, hide macOS previews, adjust the Dock badge, change the corner and duration of cards, or send a test alert to check macOS permissions. Filtering an alert doesn't clear the session's Inbox flag.
 
