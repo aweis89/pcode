@@ -197,16 +197,13 @@ enum PCodeSidebarRowLayout {
     }
 }
 
-/// Pins the selected row in `Inbox` while the user is reading or resolving it so it
-/// does not jump out from under the cursor when dwell marks it read or an error is cleared.
+/// Keep selected requests and failures in Needs You while they are being resolved.
 struct PCodeSidebarStickyRow: Equatable {
     var key: String
     /// Preserves the row's sub-priority inside `Inbox` if it was waiting when selected.
     let wasWaiting: Bool
     /// Preserves the row's queue arrival timestamp while sticky.
     let arrivedAt: Date?
-    /// Keep a cleared error in Needs You rather than moving it to Unread.
-    var wasFailed = false
 }
 
 /// Pure conveyor-belt bucketing and sorting rules for one folder's sidebar rows.
@@ -283,12 +280,11 @@ enum PCodeSidebarGrouping {
         let memberTiers: [ID: Int]
     }
 
-    /// Return a sticky pin when selecting a row that is currently in `Inbox`; nil otherwise.
+    /// Ordinary unread rows must move as soon as they are read.
     static func sticky(
         forSelectedKey key: String?,
         isDraft: Bool,
         activity: PCodeSessionPane.Activity,
-        isUnread: Bool,
         waitingSince: Date?,
         finishedAt: Date?
     ) -> PCodeSidebarStickyRow? {
@@ -296,15 +292,8 @@ enum PCodeSidebarGrouping {
         if activity == .waiting {
             return PCodeSidebarStickyRow(key: key, wasWaiting: true, arrivedAt: waitingSince ?? finishedAt)
         }
-        if activity == .running {
-            return nil
-        }
-        if activity == .failed || isUnread {
-            return PCodeSidebarStickyRow(
-                key: key, wasWaiting: false, arrivedAt: finishedAt, wasFailed: activity == .failed
-            )
-        }
-        return nil
+        guard activity == .failed else { return nil }
+        return PCodeSidebarStickyRow(key: key, wasWaiting: false, arrivedAt: finishedAt)
     }
 
     /// Shared by Status and project folders. Missing dates sort last; ties keep input order.
@@ -336,10 +325,10 @@ enum PCodeSidebarGrouping {
         }
         let date = pin?.arrivedAt ?? candidate.finishedAt ?? candidate.recencyDate
         if pin?.wasWaiting == true { return Attention(reason: .waiting, date: date, offset: offset) }
-        if candidate.activity == .failed || pin?.wasFailed == true {
+        if candidate.activity == .failed || pin != nil {
             return Attention(reason: .failed, date: date, offset: offset)
         }
-        guard candidate.isUnread || pin != nil else { return nil }
+        guard candidate.isUnread else { return nil }
         return Attention(reason: .unread, date: date, offset: offset)
     }
 
@@ -608,7 +597,8 @@ enum PCodeSidebarGrouping {
                 idleEntries.append((offset, true, false, candidate.recencyDate, candidate.id))
                 continue
             }
-            if let priority = attention(for: candidate, offset: offset, sticky: sticky) {
+            if let priority = attention(for: candidate, offset: offset, sticky: sticky),
+               priority.reason != .unread || !candidate.isStarred {
                 attentionEntries.append((priority, candidate.id))
                 continue
             }

@@ -2579,8 +2579,7 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
     }
-    /// Pins the selected row inside `Inbox` so dwell-read or clearing an error does not
-    /// move it out from under the cursor until the user selects another session or sends a prompt.
+    /// Preserve selected requests and failures, but not ordinary unread replies.
     @Published private(set) var statusGroupSticky: PCodeSidebarStickyRow?
     /// Keep Idle recency across pane hibernation without bumping ordinary revisits.
     private var unreadOpenedAt: [String: Date] = [:]
@@ -7578,7 +7577,6 @@ final class PCodeWorkspace: ObservableObject {
                 self.markUnseen(pane)
                 // Watching it with something older unread: reading starts counting now.
                 if pane.id == self.selected {
-                    self.pinSelectedIfInNeedsYou()
                     self.restartDwell()
                 }
             }
@@ -7721,9 +7719,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Pin the currently selected pane inside `Inbox` when it enters that section while
-    /// already selected (e.g. finished while unfocused, failed, or paused for approval), so
-    /// dwell-reading or clearing the error does not jump it out from under the cursor.
+    /// Preserve a request or failure that arrives while the pane is already selected.
     private func pinSelectedIfInNeedsYou() {
         guard showsStatusSections, let pane = selectedPane else { return }
         let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
@@ -7732,13 +7728,12 @@ final class PCodeWorkspace: ObservableObject {
             forSelectedKey: key,
             isDraft: pane.isBlank,
             activity: activity(for: row),
-            isUnread: isUnread(row),
             waitingSince: activityTracker.waitingSince[key],
             finishedAt: responseDate(for: row)
         ) else { return }
         if let current = statusGroupSticky, current.key == key {
             // Upgrade urgency without resetting the arrival time on every refresh.
-            guard !current.wasWaiting, pin.wasWaiting || (pin.wasFailed && !current.wasFailed) else { return }
+            guard !current.wasWaiting, pin.wasWaiting else { return }
         }
         statusGroupSticky = pin
     }
@@ -7826,8 +7821,7 @@ final class PCodeWorkspace: ObservableObject {
         if !unread, let id = row.sessionID {
             MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
         }
-        // Explicit Mark as Read clears a sticky pin on this row so the user sees immediate
-        // feedback and ⌥⌘U toggles symmetrically; automatic dwell reading leaves sticky intact.
+        // Explicit Mark as Read also releases a resolved request or failure.
         if !unread, statusGroupSticky?.key == row.key {
             statusGroupSticky = nil
         }
@@ -8636,7 +8630,6 @@ final class PCodeWorkspace: ObservableObject {
                     forSelectedKey: selectedKey,
                     isDraft: pane.isBlank,
                     activity: activity(for: row),
-                    isUnread: isUnread(row),
                     waitingSince: activityTracker.waitingSince[selectedKey],
                     finishedAt: responseDate(for: row)
                 )
@@ -10763,6 +10756,13 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
             }
         }
         .padding(.top, 2)
+        .onChange(of: workspace.starredSessionIDs) { [previous = workspace.starredSessionIDs] current in
+            let added = current.subtracting(previous)
+            guard let pins = sections.first(where: { $0.kind == .pinned }) else { return }
+            if pins.entries.contains(where: { $0.row.sessionID.map(added.contains) == true }) {
+                pinnedCollapsed = false
+            }
+        }
         .onChange(of: requests) { [requests] current in
             if !current.isSubset(of: requests) { attentionCollapsed = false }
         }
