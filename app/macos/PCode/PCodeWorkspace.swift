@@ -2407,7 +2407,7 @@ final class PCodeWorkspace: ObservableObject {
     let pendingSelection = PCodePendingSelection()
     /// Transient handoff when a peeked session is clicked/opened into the active scrollback.
     @Published private(set) var peekPromotion: PCodePeekPromotion?
-    let usageStore = PCodeUsageStore()
+    let usageStore = PCodeUsageStore(routing: { .shared })
 
     func clearPeekPromotion(token: UUID) {
         if peekPromotion?.token == token {

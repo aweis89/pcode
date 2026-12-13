@@ -525,3 +525,94 @@ struct PCodeUsageEstimateTests {
         #expect(reader.cost(profileID: PCodeProfile.defaultID, provider: "claude", from: 0, to: 2000) == 3.5)
     }
 }
+
+struct PCodeImplementationRoutingTests {
+    @Test @MainActor func autoUsesFreshQuotaAndRecoversOnReset() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let store = PCodeUsageStore(cacheDefaults: nil, profileResolver: { _ in PCodeProfile.defaultID }) { provider, _, done in
+            let window: PCodeUsageWindow
+            switch provider {
+            case "claude":
+                window = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 90, resetAt: now.timeIntervalSince1970 + 120)
+            case "openai-codex":
+                window = PCodeUsageWindow(key: "weekly", label: "wk", usedPercent: 50, resetAt: now.timeIntervalSince1970 + 6 * 86400)
+            default:
+                window = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 8)
+            }
+            done(.success(PCodeProviderUsage(provider: provider, windows: [window], groups: nil)))
+        }
+        store.refreshAll(directory: "/tmp", now: now)
+        let pool = ["claude:a", "google:b", "openai-codex:c", "antigravity:d", "antigravity:e"]
+        func decision(_ elapsed: Double, models: [String]) -> PCodeImplementationRouting.Decision? {
+            PCodeImplementationRouting.decide(usage: store, models: models, reserve: 15, now: now.addingTimeInterval(elapsed))
+        }
+        #expect(decision(30, models: pool)?.routes == ["claude": "antigravity:d", "openai-codex": "antigravity:d"])
+        #expect(decision(30, models: pool)?.updatedAt == now.timeIntervalSince1970)
+        #expect(decision(120, models: pool)?.routes == ["openai-codex": "antigravity:d"])
+        #expect(decision(900, models: pool) == nil)
+        #expect(decision(0, models: ["claude:a", "openai-codex:c"]) == nil)
+        #expect(decision(0, models: ["google:b", "openai:x"])?.routes["claude"] == "google:b")
+    }
+
+    @Test @MainActor func autoRanksWorkersByTheirTightestWindow() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let store = PCodeUsageStore(cacheDefaults: nil, profileResolver: { _ in PCodeProfile.defaultID }) { provider, _, done in
+            // Halfway through each window. Codex has 45 points to spare on the
+            // short window but only 5 on weekly, versus 20 on both for Antigravity.
+            let windows = [
+                PCodeUsageWindow(key: "5h", label: "5h", usedPercent: provider == "openai-codex" ? 5 : 30,
+                                 resetAt: now.timeIntervalSince1970 + 9_000),
+                PCodeUsageWindow(key: "weekly", label: "wk", usedPercent: provider == "claude" ? 99 : (provider == "openai-codex" ? 45 : 30),
+                                 resetAt: now.timeIntervalSince1970 + 302_400),
+            ]
+            done(.success(PCodeProviderUsage(provider: provider, windows: windows, groups: nil)))
+        }
+        store.refreshAll(directory: "/tmp", now: now)
+        let decision = PCodeImplementationRouting.decide(
+            usage: store, models: ["openai-codex:a", "antigravity:b", "antigravity:c"], reserve: 20, now: now)
+        #expect(decision?.routes == ["claude": "antigravity:b"])
+    }
+
+    @Test @MainActor func preferencesRoundTripAndProfilesStaySeparate() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let routing = PCodeImplementationRouting(directory: dir)
+        routing.mode = "auto"
+        #expect(routing.mode == "off")
+        routing.models = ["google:b", "claude:a"]
+        routing.reserve = 25
+        routing.mode = "manual"
+        routing.expiry = Date().addingTimeInterval(3600)
+        let copy = PCodeImplementationRouting(directory: dir)
+        #expect(copy.models == routing.models)
+        #expect(copy.mode == "manual")
+        #expect(copy.expiry != nil)
+        #expect(copy.reserve == 25)
+        routing.expiry = Date().addingTimeInterval(-1)
+        #expect(routing.mode == "off")
+        routing.mode = "auto"
+        let other = UUID()
+        let store = PCodeUsageStore(
+            routing: { routing }, cacheDefaults: nil,
+            profileResolver: { $0 == "/other" ? other : PCodeProfile.defaultID }
+        ) { provider, _, done in
+            let window = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 100)
+            done(.success(PCodeProviderUsage(provider: provider, windows: [window], groups: nil)))
+        }
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        store.refreshIfNeeded(forModel: "claude:a", directory: "/default", now: now)
+        store.refreshIfNeeded(forModel: "openai-codex:c", directory: "/other", now: now)
+        let file = dir.appendingPathComponent("implementation-routing.json")
+        let data = try Data(contentsOf: file)
+        // A file cannot be used as a config directory; failed saves must not appear applied.
+        let broken = PCodeImplementationRouting(directory: file)
+        broken.models = ["google:b"]
+        #expect(broken.saveError != nil)
+        #expect(!broken.canEnable)
+        let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let profiles = try #require(root["profiles"] as? [String: [String: Any]])
+        #expect(profiles[PCodeProfile.defaultID.uuidString.lowercased()]?["routes"] as? [String: String] == ["claude": "google:b"])
+        #expect(profiles[other.uuidString.lowercased()]?["routes"] as? [String: String] == ["openai-codex": "google:b"])
+        #expect(profiles[other.uuidString.lowercased()]?["updated_at"] as? Double == now.timeIntervalSince1970)
+    }
+}
