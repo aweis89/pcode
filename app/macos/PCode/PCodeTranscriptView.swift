@@ -1761,6 +1761,34 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         updateVisibleTurnIfNeeded()
     }
 
+    /// Keep the visible rows (including their scroll position and nonempty state) until
+    /// the replacement is ready. Replay can write directly to the displayed items and
+    /// layout engine, so batching projection alone doesn't isolate it from the old rows.
+    func replaceHostHistory(showThinking thinking: Bool?, replay: (PCodeTranscriptDocumentView) -> Void) {
+        guard !items.isEmpty else {
+            if let thinking { setShowThinking(thinking, animate: false) }
+            reloadHistory { replay(self) }
+            return
+        }
+        let staging = PCodeTranscriptDocumentView(typography: typography, theme: theme, highlighter: highlighter)
+        staging.isReloadingHistory = true
+        staging.streamingTurnCounter = streamingTurnCounter
+        staging.streamingMessageCounter = streamingMessageCounter
+        staging.showThinking = thinking ?? showThinking
+        staging.groupTools = groupTools
+        staging.demoteNotes = demoteNotes
+        replay(staging)
+
+        streamingTurnCounter = staging.streamingTurnCounter
+        streamingMessageCounter = staging.streamingMessageCounter
+        isReloadingHistory = true
+        setShowThinking(staging.showThinking, animate: false)
+        isReloadingHistory = false
+        setItems(staging.rawItems, pinToBottom: true)
+        scrollToBottomAndPin()
+        revealNewDivider()
+    }
+
     /// Replace the transcript with a whole conversation that `replay` builds through the usual
     /// upserts, then land on its bottom. While it runs, rows change only in `rawItems`;
     /// projection, layout and mounting happen once at the end, where per-event they made a

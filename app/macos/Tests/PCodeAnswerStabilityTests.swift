@@ -17,6 +17,23 @@ extension PCodeTranscriptTests {
         return (scrollView, doc)
     }
 
+    @Test @MainActor func replacingHostHistoryNeverPublishesAnEmptyFrame() {
+        let (scroll, doc) = Self.stabilityDoc()
+        doc.setItems([Self.prose("old", "Already visible")], pinToBottom: true)
+        var changes: [Bool] = []
+        doc.onHasItemsChange = { changes.append($0) }
+        doc.replaceHostHistory(showThinking: false) { target in
+            target.upsertItem(Self.prose("new", "Replacement"), reveal: false)
+            #expect(doc.items.map(\.id) == ["old"])
+            #expect(scroll.transcriptDocumentView.reportedHasItems)
+        }
+        #expect(doc.items.map(\.id) == ["new"])
+        #expect(changes.isEmpty)
+        #expect(!doc.showThinking)
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory([])
+        #expect(changes == [false])
+    }
+
     private static func prose(_ id: String, _ text: String) -> PCodeTranscriptItem {
         PCodeTranscriptItem(
             id: id,

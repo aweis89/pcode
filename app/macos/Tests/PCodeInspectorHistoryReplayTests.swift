@@ -286,6 +286,42 @@ struct PCodeParkedTranscriptTests {
         PCodeLiveTranscriptController(retryInterval: 60, resolveSocketPath: { _, _ in nil }, sessionRoot: root)
     }
 
+    @Test @MainActor func bootReplayKeepsPreloadedRowsUntilHistoryChanges() async throws {
+        let root = try Self.tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "boot-\(UUID().uuidString.prefix(8))"
+        try Self.writeJournal(root, sid, prompts: ["one"])
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: Self.theme)
+        let controller = Self.controller(root)
+        defer { controller.detach() }
+        controller.attach(sessionID: sid, documentView: doc)
+        try await Self.waitUntil { !doc.items.isEmpty }
+        let initial = doc.items.map(\.id)
+        try #require(!initial.isEmpty)
+        let history: [PCodeHostEvent] = [
+            .turnStarted(prompt: "one", isSide: false, runID: "run-0"),
+            .message(markdown: "answer 0"), .turnEnded(status: .complete),
+        ]
+        controller.receiveHostEvent(.history(history))
+        #expect(doc.items.map(\.id) == initial)
+
+        let replacement: [PCodeHostEvent] = [
+            .turnStarted(prompt: "two", isSide: false, runID: "run-1"),
+            .message(markdown: "new answer"), .turnEnded(status: .complete),
+        ]
+        controller.receiveHostEvent(.history(replacement))
+        let changed = doc.items.map(\.id)
+        #expect(changed != initial)
+        #expect(doc.items.first?.turnID == "run-1")
+        controller.receiveHostEvent(.history(replacement))
+        #expect(doc.items.map(\.id) == changed)
+        controller.receiveHostEvent(.turnStarted(prompt: "live", isSide: false, runID: "run-2"))
+        #expect(doc.items.last?.turnID == "run-2")
+        controller.receiveHostEvent(.history(replacement))
+        #expect(doc.items.count == changed.count)
+        #expect(doc.items.first?.turnID == "run-1")
+    }
+
     @Test @MainActor func parkedTranscriptResumesWithItsRowsAndRedrawsWhenTheJournalMovedOn() async throws {
         let root = try Self.tempRoot()
         defer { try? FileManager.default.removeItem(at: root) }
