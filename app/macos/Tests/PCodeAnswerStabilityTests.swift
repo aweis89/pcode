@@ -65,6 +65,20 @@ extension PCodeTranscriptTests {
         doc.handleDidEndLiveScroll()
     }
 
+    @Test @MainActor func idlePeekResumesOnExternalPrompt() {
+        let (view, doc) = Self.stabilityDoc()
+        view.pausePolicy = .peek
+        doc.beginStreamingTurn(prompt: "Explain")
+        doc.beginStreamingMessage(id: "answer")
+        for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i).\n\n") }
+        doc.finishStreamingMessage()
+        doc.openPeek(running: false)
+        view.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        doc.beginStreamingTurn(prompt: "Follow up", forcePin: false)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+    }
+
     @Test @MainActor func livePeekFollowsWithoutFocusUntilTheReaderScrolls() {
         let (view, doc) = Self.stabilityDoc()
         doc.holdsAtAnswers = true

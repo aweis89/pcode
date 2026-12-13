@@ -3659,6 +3659,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         lastTurnAnswer = nil
         streamingTurnCounter += 1
         failedTurnTail = nil
+        if isMainTurn && !isSide { resumeLivePeekIfHeld() }
         let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
         let resolvedLabel = !label.isEmpty
             ? label
@@ -3690,6 +3691,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         lastTurnAnswer = nil
         streamingTurnCounter += 1
         failedTurnTail = nil
+        resumeLivePeekIfHeld()
         let item = PCodeTranscriptItem(
             id: "stream-turn-\(streamingTurnCounter)-continuation",
             payload: .continuation(kind),
@@ -4365,6 +4367,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func releaseAnswerHoldForReader() {
         heldAnswerID = nil
         answerRevealPending = false
+    }
+
+    /// An external prompt can arrive while an idle Peek is showing the previous answer.
+    private func resumeLivePeekIfHeld() {
+        guard heldAnswerID != nil || answerRevealPending,
+              (enclosingScrollView as? PCodeTranscriptScrollView)?.pausePolicy == .peek else { return }
+        openPeek(running: true)
     }
 
     /// A running Peek is a live tail, not a request to read the answer from the start.
