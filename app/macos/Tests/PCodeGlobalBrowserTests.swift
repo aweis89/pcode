@@ -1,9 +1,50 @@
 import Foundation
 import Testing
+import WebKit
 @testable import Ghostty
 
 @MainActor
 struct PCodeGlobalBrowserTests {
+    @Test func webKitChildKeepsBackgroundOpenersProject() throws {
+        let store = PCodeInspectorBrowserStore(settings: PCodeBrowserProfileTrustTests.makeSettings())
+        let registry = PCodeBrowserRegistry(file: nil)
+        defer { registry.stop(); store.teardown() }
+        registry.sync(global: store, sessions: [])
+        let opener = store.newTab()
+        registry.assign(opener.id, projectPath: "/a")
+        let selected = store.newTab()
+        registry.assign(selected.id, projectPath: "/b")
+        _ = try #require(opener.openInNewTab?(WKWebViewConfiguration()))
+        let child = try #require(store.tabs.last)
+        #expect(child.id != selected.id)
+        #expect(store.activeTabID == selected.id)
+        #expect(registry.entries.first { $0.id == child.id }?.projectPath == "/a")
+    }
+
+    @Test func projectRestoreUsesCurrentAssignmentAndLatestSelectionAcrossStores() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/a", settings: settings)
+        let registry = PCodeBrowserRegistry(file: nil)
+        defer { registry.stop(); session.teardown(); global.teardown() }
+        registry.sync(global: global, sessions: [(UUID(), { "A" }, session)])
+        let first = global.newTab()
+        registry.assign(first.id, projectPath: "/a")
+        let second = session.newTab()
+        #expect(registry.mostRecentTab(in: "/a")?.id == second.id)
+        _ = global.newTab()
+        global.selectTab(first.id)
+        #expect(registry.mostRecentTab(in: "/a")?.id == first.id)
+        registry.assign(first.id, projectPath: "/b")
+        #expect(registry.mostRecentTab(in: "/a")?.id == second.id)
+        #expect(registry.mostRecentTab(in: "/b")?.id == first.id)
+        #expect(registry.mostRecentTab(in: "/empty") == nil)
+        session.isAgentDriving = true
+        #expect(registry.mostRecentTab(in: "/a")?.canAutomaticallySelect == true)
+        _ = session.newTab()
+        #expect(registry.entries.first { $0.id == second.id }?.canAutomaticallySelect == false)
+    }
+
     @Test func grantingConsentDuringCredentialLookupRequiresResume() {
         let store = PCodeInspectorBrowserStore(requiresTabConsent: true,
                                                settings: PCodeBrowserProfileTrustTests.makeSettings())
@@ -12,6 +53,7 @@ struct PCodeGlobalBrowserTests {
         tab.currentURLString = "https://example.org/"
         store.beginFill()
         #expect(store.isFetchingCredentials)
+        #expect(!store.canAutomaticallySwitchTabs)
         store.setAgentAllowed(true, for: tab)
         #expect(tab.isPausedByUser)
     }

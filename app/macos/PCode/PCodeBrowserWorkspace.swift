@@ -1,6 +1,20 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+extension PCodeBrowserRegistry {
+    /// Copy the browsing context, not the session connection or pin.
+    func newTab(in destination: PCodeInspectorBrowserStore, inheritingFrom source: PCodeInspectorBrowserStore) {
+        let opener = source.activeTab
+        let entry = entries.first { $0.id == opener.id }
+        // A newly opened tab may not be indexed yet. An explicit nil assignment,
+        // on the other hand, must stay unrelated even inside a session.
+        let project = entry.map { $0.projectPath } ?? source.projectPath
+        let tab = destination.newTab(profileID: source.profile(for: opener).id)
+        assign(tab.id, projectPath: project)
+    }
+}
+
 /// Choosing a presentation never transfers control. Only Connect changes the RPC store.
 @MainActor
 extension PCodeWorkspace {
@@ -35,10 +49,17 @@ extension PCodeWorkspace {
         popOutGlobalBrowser()
     }
 
-    func newSideTab(_ pane: PCodeSessionPane, profileID: UUID?) {
-        if isGlobalBrowserPoppedOut && displayedBrowserStore === pane.browserStore { dockGlobalBrowser() }
-        pane.browserStore.newTab(profileID: profileID)
-        openBrowser(for: pane)
+    func newContextualBrowserTab(beside pane: PCodeSessionPane? = nil) {
+        if let pane {
+            // A borrowed preview must not bring another session's profile into this pane.
+            if isGlobalBrowserPoppedOut && displayedBrowserStore === pane.browserStore { dockGlobalBrowser() }
+            browserRegistry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
+            openBrowser(for: pane)
+        } else {
+            browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: displayedBrowserStore)
+            browserFocusStore = nil
+            openGlobalBrowser()
+        }
     }
 
     func newBrowserTab(projectPath: String?) {

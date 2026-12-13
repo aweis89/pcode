@@ -10,6 +10,46 @@ struct PCodeBrowserRegistryTests {
         }
     }
 
+    @Test func contextualGlobalTabKeepsActualProfileAndProjectButNotSessionOrPin() throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let profile = try #require(settings.addProfile(name: "Other"))
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        defer { session.teardown(); global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [(UUID(), { "Research" }, session)])
+        let opener = session.newTab(profileID: profile.id)
+        registry.assign(opener.id, projectPath: "/tmp/other")
+        registry.togglePin(opener.id)
+
+        registry.newTab(in: global, inheritingFrom: session)
+        let entry = try #require(registry.entries.first { $0.id == global.activeTabID })
+        #expect(entry.projectPath == "/tmp/other")
+        #expect(entry.tab.profileID == profile.id)
+        #expect(entry.sessionID == nil)
+        #expect(!entry.pinned)
+        #expect(session.activeTabID == opener.id)
+    }
+
+    @Test func contextualSideTabRespectsExplicitlyUnassignedProject() throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        defer { session.teardown(); global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        let paneID = UUID()
+        registry.sync(global: global, sessions: [(paneID, { "Research" }, session)])
+        let opener = session.newTab()
+        registry.assign(opener.id, projectPath: nil)
+
+        registry.newTab(in: session, inheritingFrom: session)
+        let entry = try #require(registry.entries.first { $0.id == session.activeTabID })
+        #expect(entry.id != opener.id)
+        #expect(entry.projectPath == nil)
+        #expect(entry.sessionID == paneID)
+    }
+
     @Test func tracksBackgroundTabsAndKeepsProjectAcrossTransfers() async throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)

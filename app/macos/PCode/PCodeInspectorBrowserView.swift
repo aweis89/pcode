@@ -410,12 +410,7 @@ private struct PCodeBrowserTabControls: View {
             connectionMenu
             if pane != nil { Spacer(minLength: 0) }
             Button {
-                // A tab borrowed from another session must not change where new tabs open.
-                if let pane {
-                    workspace.newSideTab(pane, profileID: nil)
-                } else {
-                    workspace.newBrowserTab(projectPath: nil)
-                }
+                workspace.newContextualBrowserTab(beside: pane)
             } label: {
                 Image(systemName: "plus").frame(width: 22, height: 22)
             }

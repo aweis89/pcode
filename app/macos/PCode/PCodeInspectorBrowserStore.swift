@@ -24,6 +24,8 @@ struct PCodeBrowserConsoleEntry: Identifiable, Equatable, Sendable {
 final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     static let agentWorld = WKContentWorld.world(name: "pcode.agent.browser")
 
+    let openedChildTab = PassthroughSubject<(opener: UUID, child: UUID), Never>()
+
     /// Stable per-store identity used to scope agent handoffs/waiters on shared pinned tabs.
     let storeID = UUID()
 
@@ -342,6 +344,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return tab
     }
 
+    /// Automatic navigation must not redirect untargeted actions or dismiss a credential picker.
+    var canAutomaticallySwitchTabs: Bool {
+        !hasAnyTabAgentDriving && !activeTab.isPausedOrWaiting && !isFetchingCredentials && pendingFill == nil
+    }
+
     /// Opens a link the user clicked elsewhere in the session as a user load (no agent
     /// trust prompt), in the untouched blank placeholder if that's all there is and it's
     /// in the project's current profile, else in a new tab in that profile. The tab isn't
@@ -581,6 +588,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 self.closeTab(newTab.id)
                 return nil
             }
+            self.openedChildTab.send((tab.id, newTab.id))
             return view
         }
         tab.onDocumentCommitted = { [weak self] url in

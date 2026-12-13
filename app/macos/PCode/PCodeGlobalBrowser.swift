@@ -216,6 +216,7 @@ private struct PCodeGlobalBrowserWindowView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
     @State private var switching = false
+    @AppStorage("browser.followActiveProject") private var followsProject = false
 
     private var colorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
@@ -229,6 +230,11 @@ private struct PCodeGlobalBrowserWindowView: View {
             PCodeInspectorBrowserView(
                 store: store, scopeMode: PCodeBrowserScopeMode(workspace: workspace, pane: nil)
             ) {
+                Toggle(isOn: $followsProject) {
+                    Label("Follow active project", systemImage: "scope").labelStyle(.iconOnly)
+                }
+                .toggleStyle(.button)
+                .help("Follow active project")
                 Button { workspace.dockGlobalBrowser() } label: {
                     Image(systemName: "dock.rectangle").frame(width: 22, height: 22)
                 }
@@ -237,6 +243,9 @@ private struct PCodeGlobalBrowserWindowView: View {
                 .accessibilityLabel("Dock in main window")
             }
             .id(store.storeID)
+        }
+        .onChange(of: followsProject ? workspace.browserCurrentProjectPath : nil) { _, path in
+            if let path, workspace.isGlobalBrowserPoppedOut { workspace.revealBrowserProject(path) }
         }
         .background(Button("") { switching = true }.keyboardShortcut("g", modifiers: [.command, .control]).hidden())
         .sheet(isPresented: $switching) {

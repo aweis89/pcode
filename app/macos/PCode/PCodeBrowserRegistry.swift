@@ -13,6 +13,10 @@ struct PCodeBrowserEntry: Identifiable {
     let sessionName: String?
     let pinned: Bool
 
+    @MainActor var canAutomaticallySelect: Bool {
+        store.activeTabID == id || store.canAutomaticallySwitchTabs
+    }
+
     func matches(_ query: String) -> Bool {
         let fields = [title, url, profileName, projectPath ?? "", sessionName ?? ""]
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
@@ -99,6 +103,10 @@ final class PCodeBrowserRegistry: ObservableObject {
         self.sessions = sessions
         subscriptions.removeAll()
         for store in [global] + sessions.map(\.store) {
+            store.openedChildTab.sink { [weak self] pair in
+                guard let self, let opener = self.metadata[pair.opener] else { return }
+                self.assign(pair.child, projectPath: opener.projectPath)
+            }.store(in: &subscriptions)
             store.$tabs.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
             store.$activeTabID.dropFirst().sink { [weak self] id in
                 self?.markRecent(id)
@@ -107,6 +115,12 @@ final class PCodeBrowserRegistry: ObservableObject {
         }
         global.settings.$settings.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
         refresh()
+    }
+
+    /// Selection and moves can arrive in the same run loop as a project switch.
+    func mostRecentTab(in projectPath: String) -> PCodeBrowserEntry? {
+        if refreshPending { refresh() }
+        return entries.first { $0.projectPath == projectPath }
     }
 
     func togglePin(_ id: UUID) {

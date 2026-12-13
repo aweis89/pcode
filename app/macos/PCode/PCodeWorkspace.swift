@@ -2229,6 +2229,11 @@ final class PCodeWorkspace: ObservableObject {
     @Published var isGlobalBrowserPoppedOut = false
     @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
     @Published var browserFocusStore: PCodeInspectorBrowserStore?
+    @Published var browserRevealID = UUID()
+
+    var browserCurrentProjectPath: String? {
+        selectedPane.map { projectPath(for: $0) }
+    }
     @Published var showingBrowserSwitcher = false
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
@@ -3111,8 +3116,38 @@ final class PCodeWorkspace: ObservableObject {
         if showingGlobalBrowser {
             dismissGlobalBrowser()
         } else {
-            openGlobalBrowser()
+            openBrowserDestination()
         }
+    }
+
+    /// Only the destination shortcut/sidebar infers a project. Explicit tab picks always win.
+    @MainActor
+    func openBrowserDestination() {
+        if !showingGlobalBrowser, !isGlobalBrowserPoppedOut, !showingBoard,
+           let path = browserCurrentProjectPath {
+            revealBrowserProject(path, opening: true)
+            return
+        }
+        openGlobalBrowser()
+    }
+
+    /// Passive following should neither raise the detached window nor create empty tabs.
+    @MainActor
+    func revealBrowserProject(_ path: String, opening: Bool = false) {
+        if displayedBrowserStore.canAutomaticallySwitchTabs {
+            browserRevealID = UUID()
+            if let entry = browserRegistry.mostRecentTab(in: path) {
+                if entry.canAutomaticallySelect {
+                    browserFocusStore = entry.store
+                    entry.store.selectTab(entry.id)
+                    browserRegistry.touch(entry.id)
+                }
+            } else if opening {
+                newBrowserTab(projectPath: path)
+                return
+            }
+        }
+        if opening { openGlobalBrowser() }
     }
 
     @MainActor
@@ -3124,14 +3159,16 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         showingBoard = false
-        if displayedBrowserStore.activeTab.isPlaceholder, let last = browserRegistry.entries.first {
-            browserFocusStore = last.store
-            last.store.selectTab(last.id)
-        } else if displayedBrowserStore.activeTab.isPlaceholder {
-            browserFocusStore = nil
-            let profile = globalBrowserStore.profileForNewTab(browserProfileID)
-            if globalBrowserStore.activeTab.historyProfileID != profile.id {
-                globalBrowserStore.newTab(profileID: profile.id)
+        if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
+            if let last = browserRegistry.entries.first(where: { $0.canAutomaticallySelect }) {
+                browserFocusStore = last.store
+                last.store.selectTab(last.id)
+            } else if globalBrowserStore.canAutomaticallySwitchTabs {
+                browserFocusStore = nil
+                let profile = globalBrowserStore.profileForNewTab(browserProfileID)
+                if globalBrowserStore.activeTab.historyProfileID != profile.id {
+                    globalBrowserStore.newTab(profileID: profile.id)
+                }
             }
         }
         showingGlobalBrowser = true
@@ -9010,7 +9047,11 @@ struct PCodeWorkspaceView: View {
         VStack(spacing: 0) {
             PCodeWindowTitleBar(workspace: workspace)
                 .sheet(isPresented: $workspace.showingBrowserSwitcher) {
-                    PCodeBrowserSwitcher(workspace: workspace, registry: workspace.browserRegistry, pane: nil) {
+                    PCodeBrowserSwitcher(
+                        workspace: workspace, registry: workspace.browserRegistry, pane: nil,
+                        newTabProject: workspace.isGlobalBrowserFullWidth || workspace.showingBoard
+                            ? nil : workspace.browserCurrentProjectPath
+                    ) {
                         workspace.showingBrowserSwitcher = false
                     }
                 }
@@ -9497,7 +9538,7 @@ private struct PCodeSidebarDestinations: View {
         HStack(spacing: 2) {
             destination("Browser", symbol: "globe", active: workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut,
                         help: "Browse all tabs (⌥⌘G) · Find a tab (⌃⌘G)", count: registry.entries.count) {
-                workspace.openGlobalBrowser()
+                workspace.openBrowserDestination()
             }
             if boardEnabled {
                 destination("Board", symbol: "rectangle.3.group", active: workspace.showingBoard,
@@ -13228,10 +13269,10 @@ private struct PCodeWindowTitleBar: View {
 
     /// Room for toggles at each end: the sidebar's after the traffic lights, and the
     /// views (shell, board, browser), Conductor and inspector toggles at the trailing edge.
-    private static let toggleWidth: CGFloat = 26
+    private static let toggleWidth: CGFloat = 30
     private static let trailingInset: CGFloat = 12
     /// Gap around the divider between the views toggles and Conductor + inspector.
-    private static let dividerWidth: CGFloat = 9
+    private static let dividerWidth: CGFloat = 13
 
     /// Shell, Task Board (unless turned off) and Browser.
     private var viewToggleCount: Int { taskBoard.enabled ? 3 : 2 }
@@ -13295,40 +13336,68 @@ private struct PCodeWindowTitleBar: View {
                 PCodeNotificationBell(watcher: workspace.notificationWatcher)
                     .frame(width: Self.toggleWidth)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
-                titleBarToggle("terminal", help: "Toggle the shell under this session (⌘J)") {
-                    workspace.toggleShell()
+                if let pane = workspace.selectedPane {
+                    PaneToggles(
+                        pane: pane,
+                        inspector: pane.inspectorState,
+                        drawer: pane.composer?.btwDrawer ?? .empty,
+                        content: trailingToggles
+                    )
+                } else {
+                    trailingToggles(false, false)
                 }
-                // Mirrors `toggleShell`'s guard; with the board up the shell would toggle unseen.
-                .disabled(workspace.selectedPane == nil || workspace.isGlobalBrowserFullWidth
-                    || workspace.showingBoard)
-                if taskBoard.enabled {
-                    titleBarToggle("rectangle.3.group", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
-                        workspace.toggleBoard()
-                    }
-                }
-                titleBarToggle("rectangle.stack", active: globalBrowserShowing, help: "Browse all tabs (⌥⌘G)") {
-                    workspace.toggleGlobalBrowser()
-                }
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.22))
-                    .frame(width: 1, height: 14)
-                    .padding(.horizontal, (Self.dividerWidth - 1) / 2)
-                    .accessibilityHidden(true)
-                conductorTitleBarToggle
-                    .padding(.trailing, 2)
-                titleBarToggle("sidebar.right", help: "Toggle Session Inspector (⌘I)") {
-                    workspace.toggleInspector()
-                }
-                // Mirrors `toggleInspector`: with no pane it only dismisses an in-window browser.
-                .disabled(workspace.selectedPane == nil
-                    && !(workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut))
-                .padding(.trailing, Self.trailingInset - 4)
             }
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
             .frame(maxHeight: .infinity)
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
+    }
+
+    // These changes are published by the pane and its panels, not by the workspace.
+    private struct PaneToggles<Content: View>: View {
+        @ObservedObject var pane: PCodeSessionPane
+        @ObservedObject var inspector: PCodeInspectorState
+        @ObservedObject var drawer: PCodeDrawer
+        let content: (Bool, Bool) -> Content
+
+        var body: some View {
+            content(pane.shellVisible, inspector.isOpen && !drawer.isOpen)
+        }
+    }
+
+    @ViewBuilder
+    private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
+        let sessionVisible = !workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
+        let conductorDocked = workspace.showingConductor && !workspace.isConductorPoppedOut
+        titleBarToggle("terminal", active: shellOpen && sessionVisible, help: "Toggle the shell under this session (⌘J)") {
+            workspace.toggleShell()
+        }
+        // Mirrors `toggleShell`'s guard; with the board up the shell would toggle unseen.
+        .disabled(workspace.selectedPane == nil || !sessionVisible)
+        if taskBoard.enabled {
+            titleBarToggle("rectangle.split.3x1", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
+                workspace.toggleBoard()
+            }
+        }
+        titleBarToggle("globe", active: globalBrowserShowing, help: "Browse all tabs (⌥⌘G)") {
+            workspace.toggleGlobalBrowser()
+        }
+        Rectangle()
+            .fill(Color.secondary.opacity(0.22))
+            .frame(width: 1, height: 14)
+            .padding(.horizontal, (Self.dividerWidth - 1) / 2)
+            .accessibilityHidden(true)
+        conductorTitleBarToggle
+            .padding(.trailing, 2)
+        titleBarToggle("sidebar.right", active: inspectorOpen && sessionVisible && !conductorDocked,
+                       help: "Toggle Session Inspector (⌘I)") {
+            workspace.toggleInspector()
+        }
+        // Mirrors `toggleInspector`: with no pane it only dismisses an in-window browser.
+        .disabled(workspace.selectedPane == nil
+            && !(workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut))
+        .padding(.trailing, Self.trailingInset - 4)
     }
 
     private var conductorTitleBarToggle: some View {
@@ -13339,44 +13408,59 @@ private struct PCodeWindowTitleBar: View {
         let help = unread > 0
             ? "\(base) — \(PCodeUnread.countDescription(unread))"
             : base
-        return Button {
-            workspace.toggleConductor()
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: PCodeConductor.systemImage)
-                    .font(.system(size: 12.5, weight: isOpen || isRunning ? .semibold : .regular))
-                    .foregroundStyle((isOpen || isRunning) ? Color.accentColor : Color.secondary)
-                    .frame(width: Self.toggleWidth, height: 22)
-                    .contentShape(Rectangle())
-                if unread > 0 && !isOpen {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 5, height: 5)
-                        .offset(x: -3, y: 3)
-                }
-            }
-        }
-        .buttonStyle(.borderless)
-        .help(help)
-        .accessibilityLabel("Toggle Conductor")
+        return titleBarToggle(
+            PCodeConductor.systemImage, active: isOpen, running: isRunning,
+            unread: unread > 0, help: help, label: "Toggle Conductor"
+        ) { workspace.toggleConductor() }
     }
 
     private func titleBarToggle(
         _ systemName: String,
         active: Bool = false,
+        running: Bool = false,
+        unread: Bool = false,
         help: String,
+        label: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 12.5, weight: .regular))
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                .frame(width: Self.toggleWidth, height: 22)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(active || running ? Color.accentColor : Color.secondary)
+                .frame(width: Self.toggleWidth, height: 26)
+                .overlay(alignment: .topTrailing) {
+                    if unread && !active {
+                        Circle().fill(Color.accentColor)
+                            .frame(width: 5, height: 5)
+                            .offset(x: -3, y: 3)
+                    }
+                }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(ToggleStyle(active: active))
         .help(help)
-        .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
+        .accessibilityLabel(label ?? PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
+    }
+
+    private struct ToggleStyle: ButtonStyle {
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+        let active: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let highlight = enabled && (hovering || configuration.isPressed)
+            return configuration.label
+                .background {
+                    ZStack {
+                        if active { Color.accentColor.opacity(0.16) }
+                        if highlight { Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07) }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(1)
+                }
+                .opacity(enabled ? 1 : 0.4)
+                .onHover { hovering = $0 }
+        }
     }
 }
 
@@ -14108,12 +14192,12 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                self.window?.attachedSheet == nil {
                 let handled = MainActor.assumeIsolated {
                     if self.workspace.isGlobalBrowserFullWidth {
-                        self.workspace.newBrowserTab(projectPath: nil)
+                        self.workspace.newContextualBrowserTab()
                         return true
                     }
                     guard !self.workspace.showingBoard, let pane = self.workspace.selectedPane,
                           pane.inspectorState.isOpen, pane.inspectorState.activeTab == .browser else { return false }
-                    self.workspace.newSideTab(pane, profileID: nil)
+                    self.workspace.newContextualBrowserTab(beside: pane)
                     return true
                 }
                 if handled { return nil }

@@ -2,6 +2,14 @@
 
 Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
 
+## Browsing by project
+
+Open Browser from a session to return to that project's most recent tab. If the project has no tabs, you get a new one with its default profile. Opening Browser without a session resumes your previous page.
+
+The **Projects** view follows the session sidebar's project order but keeps its own collapsed folders. It hides empty projects except the current one. Use **Show All Projects** to see them all. Press `⌘T` in Browser to keep the current tab's project and profile, use a folder's **+** for that project's default profile, or use **Unsorted** for an unrelated tab.
+
+A detached Browser stays on the page you're reading when you switch sessions. Turn on **Follow active project** in its toolbar to switch to each project's most recent tab instead. If a project has no tabs, Browser reveals the folder without opening a blank page or taking focus.
+
 ## Projects, profiles, and sessions
 
 - **Project** is where a tab appears. Drag a tab to a project or use its context menu. Pin frequently used tabs to keep them above the project groups, or switch to **Recent**. Use the plus beside a project to start a tab with its profile.
