@@ -6,6 +6,18 @@ import Testing
 
 /// The native composer's host protocol: RPC framing, mirrored state, spawn output and keys.
 struct PCodeComposerTests {
+    @Test @MainActor func composerLabelsKeepDetailsAvailableWithoutExtraChrome() {
+        let editor = PCodeComposerEditorView()
+        #expect(editor.textView.placeholder == "Message pcode…")
+        #expect(editor.textView.toolTip?.contains("⇧↩") == true)
+        #expect(PCodeNativeSessionPaneContent.contextLabel("33.9k/?") == "33.9k tokens")
+        #expect(PCodeNativeSessionPaneContent.contextLabel("~42k/200k") == "~42k/200k")
+        let tooltip = PCodeNativeSessionPaneContent.modelPillTooltip(
+            model: "provider:short", team: nil, rateLimitFallbackFrom: "other:original", interactive: true)
+        #expect(tooltip.contains("provider:short"))
+        #expect(tooltip.contains("other:original"))
+    }
+
     private func wire(_ line: String) throws -> [String: Any] {
         try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
     }
