@@ -315,11 +315,7 @@ struct PCodeBrowserSwitcher: View {
 
     private func newTab() {
         dismiss()
-        if let pane {
-            workspace.newSideTab(pane, profileID: nil)
-        } else {
-            workspace.newBrowserTab(projectPath: nil)
-        }
+        workspace.newContextualBrowserTab(beside: pane)
     }
 }
 

@@ -14048,12 +14048,12 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                self.window?.attachedSheet == nil {
                 let handled = MainActor.assumeIsolated {
                     if self.workspace.isGlobalBrowserFullWidth {
-                        self.workspace.newBrowserTab(projectPath: nil)
+                        self.workspace.newContextualBrowserTab()
                         return true
                     }
                     guard !self.workspace.showingBoard, let pane = self.workspace.selectedPane,
                           pane.inspectorState.isOpen, pane.inspectorState.activeTab == .browser else { return false }
-                    self.workspace.newSideTab(pane, profileID: nil)
+                    self.workspace.newContextualBrowserTab(beside: pane)
                     return true
                 }
                 if handled { return nil }
