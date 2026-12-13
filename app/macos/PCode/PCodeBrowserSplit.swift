@@ -129,6 +129,94 @@ final class PCodeBrowserSplit: ObservableObject {
     }
 }
 
+/// Tracks which tabs and stores are currently mounted in the global Browser's split view,
+/// keyed by the mounting view's owner ID so a stale `onDisappear` after pop-out/dock never
+/// wipes a newer window's split state.
+struct PCodeGlobalBrowserSplitState: Equatable {
+    private(set) var ownerID: UUID?
+    private(set) var tabIDs: Set<UUID> = []
+    private(set) var storeIDs: Set<UUID> = []
+
+    @MainActor
+    mutating func update(
+        tabIDs: Set<UUID>,
+        owner: UUID,
+        resolveStoreID: (UUID) -> UUID?
+    ) {
+        if tabIDs.isEmpty {
+            clear(owner: owner)
+            return
+        }
+        ownerID = owner
+        self.tabIDs = tabIDs
+        storeIDs = Set(tabIDs.compactMap(resolveStoreID))
+    }
+
+    mutating func clear(owner: UUID? = nil) {
+        if let owner, let current = ownerID, current != owner { return }
+        ownerID = nil
+        tabIDs = []
+        storeIDs = []
+    }
+
+    /// True when the popped-out global Browser currently mounts `store` or any live tab in it
+    /// (on either the focused or unfocused side of a split).
+    @MainActor
+    func isPoppedOutDisplaying(
+        store: PCodeInspectorBrowserStore,
+        isPoppedOut: Bool,
+        displayedStore: PCodeInspectorBrowserStore
+    ) -> Bool {
+        guard isPoppedOut else { return false }
+        if displayedStore === store { return true }
+        if tabIDs.isEmpty {
+            return storeIDs.contains(store.storeID)
+        }
+        return tabIDs.contains { id in
+            store.tabs.contains { $0.id == id && !$0.isClosed }
+        }
+    }
+
+    /// True when the popped-out global Browser currently mounts `tabID` (focused or unfocused).
+    @MainActor
+    func isPoppedOutDisplaying(
+        tabID: UUID,
+        isPoppedOut: Bool,
+        displayedStore: PCodeInspectorBrowserStore
+    ) -> Bool {
+        guard isPoppedOut else { return false }
+        if displayedStore.activeTabID == tabID { return true }
+        return tabIDs.contains(tabID)
+    }
+}
+
+/// Width constraints for the draggable Browser Assistant panel beside the global Browser.
+enum PCodeBrowserAssistantLayout {
+    static let defaultWidth: CGFloat = 340
+    static let minimumWidth: CGFloat = 200
+    static let maximumWidth: CGFloat = 560
+    static let minimumBrowserWidth: CGFloat = 240
+    static let dividerWidth: CGFloat = 7
+    static let storageKey = "browser.assistantWidth"
+
+    /// Clamps the assistant width so both the browser and assistant stay usable at narrow
+    /// window sizes without overflowing toolbars across panes.
+    static func clampedWidth(_ proposed: CGFloat, totalWidth: CGFloat) -> CGFloat {
+        let target = proposed.isFinite ? proposed : defaultWidth
+        guard totalWidth.isFinite else {
+            return min(max(target, minimumWidth), maximumWidth)
+        }
+        let available = totalWidth - dividerWidth
+        guard available > 0 else { return 0 }
+        let maxAllowed = min(maximumWidth, available - minimumBrowserWidth)
+        if maxAllowed >= minimumWidth {
+            return min(max(target, minimumWidth), maxAllowed).rounded()
+        }
+        let share = minimumWidth / (minimumWidth + minimumBrowserWidth)
+        return min(available, max(0, (available * share).rounded()))
+    }
+}
+
 /// Where a split tab lives right now. Tabs move between stores when connected to a session,
 /// so this is resolved on every use, never cached.
 struct PCodeBrowserSplitTab {
@@ -139,10 +227,13 @@ struct PCodeBrowserSplitTab {
 @MainActor
 extension PCodeWorkspace {
     /// Stores that can hold a tab shown in the global Browser. The registry indexes tabs
-    /// asynchronously, so the global and displayed stores are checked directly as well: a tab
-    /// created a moment ago must not look closed.
+    /// asynchronously, so the global, displayed, and pane stores are checked directly as well:
+    /// a tab created a moment ago must not look closed.
     private var browserSplitStores: [PCodeInspectorBrowserStore] {
         var stores = [globalBrowserStore, displayedBrowserStore]
+        for pane in panes where !stores.contains(where: { $0 === pane.browserStore }) {
+            stores.append(pane.browserStore)
+        }
         for entry in browserRegistry.entries where !stores.contains(where: { $0 === entry.store }) {
             stores.append(entry.store)
         }

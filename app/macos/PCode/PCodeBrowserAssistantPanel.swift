@@ -37,7 +37,14 @@ struct BrowserAssistantPanel: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             Divider()
-            BrowserAssistantComposer(assistant: assistant)
+            if let workspace {
+                BrowserAssistantWorkspaceComposer(assistant: assistant, workspace: workspace)
+            } else {
+                BrowserAssistantComposer(
+                    assistant: assistant,
+                    scope: BrowserAssistantScopeSnapshot(assistant: assistant)
+                )
+            }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(.easeOut(duration: 0.18), value: assistant.pendingApproval)
@@ -59,36 +66,43 @@ private struct BrowserAssistantHeader: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Browser Assistant")
                     .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(subtitle)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
+            .frame(minWidth: 0, alignment: .leading)
             Spacer(minLength: 4)
-            Button {
-                showingHistory.toggle()
-            } label: {
-                Image(systemName: "clock.arrow.circlepath")
+            HStack(spacing: 8) {
+                Button {
+                    showingHistory.toggle()
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+                .buttonStyle(.borderless)
+                .help("Earlier conversations")
+                .disabled(assistant.archive.isEmpty && !showingHistory)
+                Button {
+                    showingHistory = false
+                    assistant.newConversation()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .buttonStyle(.borderless)
+                .help("New conversation")
+                .disabled(assistant.turns.isEmpty)
+                Button {
+                    assistant.isPresented = false
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.borderless)
+                .help("Close")
             }
-            .buttonStyle(.borderless)
-            .help("Earlier conversations")
-            .disabled(assistant.archive.isEmpty && !showingHistory)
-            Button {
-                showingHistory = false
-                assistant.newConversation()
-            } label: {
-                Image(systemName: "square.and.pencil")
-            }
-            .buttonStyle(.borderless)
-            .help("New conversation")
-            .disabled(assistant.turns.isEmpty)
-            Button {
-                assistant.isPresented = false
-            } label: {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(.borderless)
-            .help("Close")
+            .layoutPriority(1)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -298,8 +312,27 @@ private struct BrowserAssistantTabChips: View {
     var body: some View {
         HStack(spacing: 4) {
             if let label {
-                Text(label).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Text(label)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
+            if tabs.count <= 1 {
+                chips
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    chips
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        chips
+                    }
+                }
+            }
+        }
+    }
+
+    private var chips: some View {
+        HStack(spacing: 4) {
             ForEach(tabs) { tab in
                 HStack(spacing: 3) {
                     Image(systemName: "globe").font(.system(size: 9))
@@ -347,13 +380,28 @@ private struct BrowserAssistantApprovalCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            HStack(spacing: 6) {
-                Button("Deny") { respond(.deny) }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Allow for This Request") { respond(.request) }
-                Button("Allow") { respond(.once) }
-                    .keyboardShortcut(.defaultAction)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Button("Deny") { respond(.deny) }
+                        .keyboardShortcut(.cancelAction)
+                        .fixedSize()
+                    Spacer(minLength: 4)
+                    Button("Allow for This Request") { respond(.request) }
+                        .fixedSize()
+                    Button("Allow") { respond(.once) }
+                        .keyboardShortcut(.defaultAction)
+                        .fixedSize()
+                }
+                VStack(alignment: .trailing, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Button("Deny") { respond(.deny) }
+                            .keyboardShortcut(.cancelAction)
+                        Spacer(minLength: 4)
+                        Button("Allow") { respond(.once) }
+                            .keyboardShortcut(.defaultAction)
+                    }
+                    Button("Allow for This Request") { respond(.request) }
+                }
             }
             .controlSize(.small)
         }
@@ -368,8 +416,73 @@ private struct BrowserAssistantApprovalCard: View {
 
 // MARK: - Composer
 
+/// Captures the live tab scope the next Send will share so SwiftUI re-renders the scope
+/// chips, blocked-profile notice, `+` menu, and Send button whenever the active store,
+/// active tab, tab metadata, registry, or profile permissions change.
+struct BrowserAssistantScopeSnapshot: Equatable {
+    let nextScope: [PCodeBrowserAssistant.TabRef]
+    let blockedScope: [PCodeBrowserAssistant.TabRef]
+    let shareableTabs: [PCodeBrowserAssistant.TabRef]
+    let isFollowingCurrentTab: Bool
+    let canSend: Bool
+
+    @MainActor
+    init(assistant: PCodeBrowserAssistant) {
+        nextScope = assistant.nextScope
+        blockedScope = assistant.blockedScope
+        shareableTabs = assistant.shareableTabs
+        isFollowingCurrentTab = assistant.isFollowingCurrentTab
+        canSend = assistant.canSend
+    }
+}
+
+private struct BrowserAssistantWorkspaceComposer: View {
+    let assistant: PCodeBrowserAssistant
+    @ObservedObject var workspace: PCodeWorkspace
+
+    var body: some View {
+        BrowserAssistantStoreComposer(
+            assistant: assistant,
+            registry: workspace.browserRegistry,
+            store: workspace.displayedBrowserStore
+        )
+    }
+}
+
+private struct BrowserAssistantStoreComposer: View {
+    let assistant: PCodeBrowserAssistant
+    let registry: PCodeBrowserRegistry
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        BrowserAssistantLiveComposer(
+            assistant: assistant,
+            registry: registry,
+            store: store,
+            tab: store.activeTab,
+            settings: store.settings
+        )
+    }
+}
+
+private struct BrowserAssistantLiveComposer: View {
+    @ObservedObject var assistant: PCodeBrowserAssistant
+    @ObservedObject var registry: PCodeBrowserRegistry
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ObservedObject var tab: PCodeBrowserTab
+    @ObservedObject var settings: PCodeBrowserSettingsStore
+
+    var body: some View {
+        BrowserAssistantComposer(
+            assistant: assistant,
+            scope: BrowserAssistantScopeSnapshot(assistant: assistant)
+        )
+    }
+}
+
 private struct BrowserAssistantComposer: View {
     @ObservedObject var assistant: PCodeBrowserAssistant
+    let scope: BrowserAssistantScopeSnapshot
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -429,7 +542,7 @@ private struct BrowserAssistantComposer: View {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 18))
                     }
                     .buttonStyle(.borderless)
-                    .disabled(!assistant.canSend)
+                    .disabled(!scope.canSend)
                     .help("Send (Return)")
                 }
             }
@@ -443,28 +556,32 @@ private struct BrowserAssistantComposer: View {
 
     private var scopeRow: some View {
         HStack(spacing: 4) {
-            let scope = assistant.nextScope
-            let blocked = assistant.blockedScope
-            if scope.isEmpty && !blocked.isEmpty {
+            let nextScope = scope.nextScope
+            let blocked = scope.blockedScope
+            if nextScope.isEmpty && !blocked.isEmpty {
                 Label("This tab's profile doesn't allow agents", systemImage: "lock.fill")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .help("Turn on agent control for the profile in Settings › Browser, or share another tab.")
-            } else if scope.isEmpty {
-                Text(assistant.isFollowingCurrentTab ? "No tab to share. Open a page first." : "No tabs shared. Add one.")
+            } else if nextScope.isEmpty {
+                Text(scope.isFollowingCurrentTab ? "No tab to share. Open a page first." : "No tabs shared. Add one.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
-            } else if assistant.isFollowingCurrentTab {
-                BrowserAssistantTabChips(tabs: scope, label: "Current tab")
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if scope.isFollowingCurrentTab {
+                BrowserAssistantTabChips(tabs: nextScope, label: "Current tab")
             } else {
-                BrowserAssistantTabChips(tabs: scope, onRemove: { assistant.removeFromScope($0) }, label: "Sharing")
+                BrowserAssistantTabChips(tabs: nextScope, onRemove: { assistant.removeFromScope($0) }, label: "Sharing")
             }
             Menu {
-                let shared = Set(scope.map(\.id))
-                ForEach(assistant.shareableTabs.filter { !shared.contains($0.id) && $0.agentAllowed }) { tab in
+                let shared = Set(nextScope.map(\.id))
+                ForEach(scope.shareableTabs.filter { !shared.contains($0.id) && $0.agentAllowed }) { tab in
                     Button(tab.title) { assistant.addToScope(tab.id) }
                 }
-                if !assistant.isFollowingCurrentTab {
+                if !scope.isFollowingCurrentTab {
                     Divider()
                     Button("Use Current Tab Only") { assistant.followCurrentTab() }
                 }
@@ -474,6 +591,7 @@ private struct BrowserAssistantComposer: View {
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .layoutPriority(1)
             .help("Share another tab")
             Spacer(minLength: 0)
         }
