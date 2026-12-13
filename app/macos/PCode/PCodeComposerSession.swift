@@ -1883,6 +1883,7 @@ final class PCodeComposerSession: ObservableObject {
         let title = nonEmpty ? PCodeBlankPane.draftTitle(text) : nil
         if draftTitle.title != title { draftTitle.title = title }
         let mode = PCodeComposerDraftMode.classify(text, catalog: completion.catalog)
+        if editorMade { editor.updateCommandColor(for: mode) }
         if draftMode != mode { draftMode = mode }
     }
 
