@@ -5,7 +5,7 @@ The native composer sits at the bottom of every session pane. You can type immed
 ![Native composer card with status strip above and toolbar controls below](../assets/screenshots/app/composer-light.png#only-light){ .shot-medium }
 ![Native composer card with status strip above and toolbar controls below](../assets/screenshots/app/composer-dark.png#only-dark){ .shot-medium }
 
-*The native composer: session title, Plan 4/4 meter, Side and Thinking toggles above; @ File, model, effort, context meter, Full access, and steering controls below.*
+*The native composer: session title, Plan 4/4 meter, Side and Thinking toggles above; model, effort, context meter, Full access, and steering controls below.*
 
 ## Per-turn `$model` / `+effort` overrides and model switching
 
