@@ -17,13 +17,12 @@ struct PCodeBrowserPointTests {
         busy: Bool = false,
         handoff: Bool = false,
         magnified: Bool = false,
-        isPDF: Bool = false,
-        inReaderMode: Bool = false
+        isPDF: Bool = false
     ) -> Policy.Availability {
         Policy.availability(
             url: url.flatMap(URL.init(string:)), profileAllowsAgent: allows, hasLoginForm: loginForm,
             isClosed: closed, agentBusy: busy, handoffActive: handoff, magnified: magnified,
-            isPDF: isPDF, inReaderMode: inReaderMode)
+            isPDF: isPDF)
     }
 
     // MARK: - Policy
@@ -56,11 +55,10 @@ struct PCodeBrowserPointTests {
         #expect(!availability("https://example.com", handoff: true).isAvailable)
         #expect(!availability("https://example.com", magnified: true).isAvailable)
         #expect(!availability("https://example.com", isPDF: true).isAvailable)
-        #expect(!availability("https://example.com", inReaderMode: true).isAvailable)
     }
 
     @Test @MainActor
-    func pointingCancelsWhenOverlayAppearsAndRefusesStartWhileActive() async throws {
+    func pointingCancelsOnNavigationAndCanRestart() async throws {
         let tab = PCodeBrowserTab(dataStore: .nonPersistent())
         defer { tab.teardown() }
         let window = NSWindow(
@@ -68,9 +66,8 @@ struct PCodeBrowserPointTests {
             styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = tab.webView
 
-        let paragraph = String(repeating: "Readable article text. ", count: 20)
         let target = URL(string: "https://example.com/post")!
-        tab.webView.loadHTMLString("<article><p>\(paragraph)</p></article>", baseURL: target)
+        tab.webView.loadHTMLString("<p>Some page text.</p>", baseURL: target)
         for _ in 0..<100 {
             try await Task.sleep(nanoseconds: 50_000_000)
             if !tab.webView.isLoading, tab.webView.url == target { break }
@@ -83,18 +80,16 @@ struct PCodeBrowserPointTests {
         #expect(session.isPointing)
         #expect(tab.webView.subviews.contains { $0 is PCodeBrowserPointOverlayView })
 
-        // Turning reader mode on cancels active pointing and removes the overlay.
-        #expect(await tab.toggleReaderMode())
-        #expect(tab.readerArticle != nil)
+        // A URL change cancels active pointing and removes the overlay.
+        tab.currentURLString = "https://example.com/elsewhere"
         #expect(!session.isPointing)
         #expect(!tab.webView.subviews.contains { $0 is PCodeBrowserPointOverlayView })
 
-        // Starting while reader mode is active is refused even if the caller passes true.
-        session.start(tab: tab, isStillAllowed: { true }, onPick: { _ in })
+        // Starting is refused when the caller no longer allows it.
+        session.start(tab: tab, isStillAllowed: { false }, onPick: { _ in })
         #expect(!session.isPointing)
 
-        // Leaving reader mode allows pointing again.
-        tab.exitReaderMode()
+        // Pointing can start again on the same page.
         session.start(tab: tab, isStillAllowed: { true }, onPick: { _ in })
         #expect(session.isPointing)
     }

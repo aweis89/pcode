@@ -11,6 +11,9 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
     var scopeMode: PCodeBrowserScopeMode?
     /// Shows this tab instead of the store's active one (split view's unfocused side).
     var tab: PCodeBrowserTab?
+    /// The window's title bar hosts the toolbar (`PCodeBrowserTitleBarChrome`), so the page
+    /// starts with its content instead of a toolbar row.
+    var toolbarInTitleBar: Bool
     let trailingControls: () -> TrailingControls
 
     init(
@@ -20,6 +23,7 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
         canToggleAgent: Bool = false,
         onSetAgentEnabled: ((Bool) -> Void)? = nil,
         scopeMode: PCodeBrowserScopeMode? = nil,
+        toolbarInTitleBar: Bool = false,
         @ViewBuilder trailingControls: @escaping () -> TrailingControls
     ) {
         self.store = store
@@ -28,6 +32,7 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
         self.canToggleAgent = canToggleAgent
         self.onSetAgentEnabled = onSetAgentEnabled
         self.scopeMode = scopeMode
+        self.toolbarInTitleBar = toolbarInTitleBar
         self.trailingControls = trailingControls
     }
 
@@ -40,6 +45,7 @@ struct PCodeInspectorBrowserView<TrailingControls: View>: View {
             canToggleAgent: canToggleAgent,
             onSetAgentEnabled: onSetAgentEnabled,
             scopeMode: scopeMode,
+            toolbarInTitleBar: toolbarInTitleBar,
             trailingControls: trailingControls
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -76,9 +82,8 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     var canToggleAgent: Bool
     var onSetAgentEnabled: ((Bool) -> Void)?
     var scopeMode: PCodeBrowserScopeMode?
+    var toolbarInTitleBar: Bool
     let trailingControls: () -> TrailingControls
-    @AppStorage("PCodeBrowserConsoleOpen") private var consoleOpen = false
-    @State private var consoleErrorsOnly = false
     @State private var toolbarWidth: CGFloat?
 
     private var hasTrailingControls: Bool {
@@ -92,7 +97,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         width += 66 + 18 // back, forward, reload + spacing
         width += 120 + 16 // usable address field + internal padding
         if let scope = scopeMode, scope.pane == nil { width += 28 } // BrowserPointButton
-        if tab.canUseReaderMode { width += 28 }
         width += 28 // overflow
         if showInlineFill { width += 28 } // fill
         if hasTrailingControls { width += 176 } // split, labeled assistant, window controls
@@ -126,24 +130,26 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PCodeBrowserToolbarWidthBox {
-                VStack(spacing: 0) {
-                    toolbar
+            if !toolbarInTitleBar {
+                PCodeBrowserToolbarWidthBox {
+                    VStack(spacing: 0) {
+                        toolbar
 
-                    if let scope = scopeMode, tabControlsInSecondRow {
-                        Divider()
-                        tabControls(scope, fullRow: true)
+                        if let scope = scopeMode, tabControlsInSecondRow {
+                            Divider()
+                            tabControls(scope, fullRow: true)
+                        }
                     }
                 }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                guard width.isFinite, width > 0 else { return }
-                if abs((toolbarWidth ?? -1) - width) >= 1 {
-                    toolbarWidth = width
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    guard width.isFinite, width > 0 else { return }
+                    if abs((toolbarWidth ?? -1) - width) >= 1 {
+                        toolbarWidth = width
+                    }
                 }
-            }
 
-            Divider()
+                Divider()
+            }
 
             if let scope = scopeMode, scope.pane?.browserStore === store, store.tabs.count > 1 {
                 PCodeBrowserTabStrip(store: store, settings: settings, scopeMode: scope)
@@ -166,9 +172,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 if let document = tab.pdfDocument {
                     PCodeBrowserPDFView(document: document, tab: tab)
                         .id(ObjectIdentifier(document))
-                } else if let article = tab.readerArticle, !tab.isAgentDriving {
-                    // Hidden while the agent acts, so the user sees what it does.
-                    PCodeBrowserReaderView(article: article, tab: tab)
                 }
 
                 if tab.currentURLString.isEmpty && !tab.isLoading {
@@ -180,12 +183,12 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             .onAppear(perform: connectAskAgent)
             .onChange(of: tab.id) { _, _ in connectAskAgent() }
 
-            if consoleOpen {
+            if tab.isConsoleOpen {
                 Divider()
                 PCodeBrowserConsoleDrawer(
                     tab: tab,
-                    errorsOnly: $consoleErrorsOnly,
-                    close: { consoleOpen = false }
+                    errorsOnly: $tab.consoleErrorsOnly,
+                    close: { tab.isConsoleOpen = false }
                 )
             } else if tab.errorCount > 0 {
                 Divider()
@@ -245,7 +248,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 }
             }
 
-            if !isCompactToolbar { inlineToolButtons }
+            if !isCompactToolbar && showInlineFill { fillButton }
             overflowMenu
 
             trailingControls()
@@ -264,121 +267,25 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         }
     }
 
-    @ViewBuilder
-    private var inlineToolButtons: some View {
-        if tab.canUseReaderMode {
-            toolbarButton(
-                tab.readerArticle != nil ? "doc.plaintext.fill" : "doc.plaintext",
-                help: tab.readerArticle != nil ? "Leave reader mode" : "Reader mode",
-                active: tab.readerArticle != nil
-            ) {
-                Task { if !(await tab.toggleReaderMode()) { NSSound.beep() } }
-            }
-        }
-
-        if showInlineFill { fillButton }
-    }
-
-    private var showInlineFill: Bool {
-        !store.credentialProviders.isEmpty && (store.canFill || store.isFetchingCredentials)
-    }
+    private var showInlineFill: Bool { PCodeBrowserFill.showsInline(store) }
 
     private var overflowMenu: some View {
         Menu {
             if isCompactToolbar {
-                Button(action: tab.goForward) {
-                    Label("Forward", systemImage: "chevron.right")
-                }
-                .disabled(!tab.canGoForward)
-
-                Button(action: tab.reloadOrStop) {
-                    Label(
-                        tab.isLoading ? "Stop Loading" : "Reload",
-                        systemImage: tab.isLoading ? "xmark" : "arrow.clockwise"
-                    )
-                }
-
+                PCodeBrowserNavigationMenuItems(tab: tab)
                 Divider()
             }
-
-            if isCompactToolbar && tab.canUseReaderMode {
-                Button {
-                    Task { if !(await tab.toggleReaderMode()) { NSSound.beep() } }
-                } label: {
-                    Label(
-                        tab.readerArticle != nil ? "Leave Reader Mode" : "Reader Mode",
-                        systemImage: tab.readerArticle != nil ? "doc.plaintext.fill" : "doc.plaintext"
-                    )
-                }
-            }
-
-            if scopeMode != nil {
-                Button {
-                    Task { if !(await tab.askAgentAboutSelection()) { NSSound.beep() } }
-                } label: {
-                    Label("Ask Agent About Selection", systemImage: "text.bubble")
-                }
-            }
-
-            Button {
-                tab.openInDefaultBrowser()
-            } label: {
-                Label("Open in Default Browser", systemImage: "safari")
-            }
-            .disabled(tab.defaultBrowserURL == nil)
-
-            Button {
-                if !consoleOpen { consoleErrorsOnly = false }
-                consoleOpen.toggle()
-            } label: {
-                let title = consoleOpen
-                    ? "Hide Console"
-                    : (tab.errorCount > 0 ? "Show Console (\(tab.errorCount))" : "Show Console")
-                Label(title, systemImage: "terminal")
-            }
-
-            if !store.credentialProviders.isEmpty && (isCompactToolbar || !showInlineFill) {
-                Divider()
-                Button {
-                    store.beginFill()
-                } label: {
-                    Label(fillLabel, systemImage: "key.fill")
-                }
-                .disabled(!store.canFill)
-            }
+            PCodeBrowserPageMenuItems(
+                store: store, tab: tab, asksAgent: scopeMode != nil,
+                includeFill: isCompactToolbar || !showInlineFill)
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(tab.errorCount > 0 && !consoleOpen ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
-                .frame(width: 22, height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity((consoleOpen || tab.readerArticle != nil) ? 0.1 : 0))
-                )
-                .contentShape(Rectangle())
+            PCodeBrowserOverflowLabel(tab: tab)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
         .help("More browser controls")
         .accessibilityLabel("More browser controls")
-    }
-
-    private func toolbarButton(
-        _ symbol: String, help: String, active: Bool, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .medium))
-                .frame(width: 22, height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(active ? 0.1 : 0))
-                )
-        }
-        .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(help)
     }
 
     /// Selected text from this tab (context menus, toolbar) goes to the workspace's agent.
@@ -511,35 +418,9 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         .background(Color.primary.opacity(0.04))
     }
 
-    private var fillLabel: String {
-        store.credentialProviders.count == 1
-            ? "Fill from \(store.credentialProviders[0].displayName)"
-            : "Fill"
-    }
+    private var fillLabel: String { PCodeBrowserFill.label(store) }
 
-    private var fillButton: some View {
-        Button {
-            store.beginFill()
-        } label: {
-            Group {
-                if store.isFetchingCredentials {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 11, weight: .medium))
-                }
-            }
-            .frame(width: 22, height: 22)
-        }
-        .buttonStyle(.plain)
-        .disabled(!store.canFill)
-        .help(
-            store.supportsAgent
-                ? fillLabel + " (pauses the agent on this tab; it never sees the filled values)"
-                : fillLabel
-        )
-    }
+    private var fillButton: some View { PCodeBrowserFillButton(store: store) }
 
     private var emptyStateOverlay: some View {
         VStack(spacing: 12) {
@@ -577,8 +458,8 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     private var consoleFooter: some View {
         HStack(spacing: 8) {
             Button {
-                consoleErrorsOnly = true
-                consoleOpen = true
+                tab.consoleErrorsOnly = true
+                tab.isConsoleOpen = true
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -643,8 +524,135 @@ struct PCodeBrowserToolbarWidthLayout: Layout {
     }
 }
 
+enum PCodeBrowserFill {
+    @MainActor static func label(_ store: PCodeInspectorBrowserStore) -> String {
+        store.credentialProviders.count == 1
+            ? "Fill from \(store.credentialProviders[0].displayName)"
+            : "Fill"
+    }
+
+    /// A fill button earns a toolbar slot only while the page has something to fill.
+    @MainActor static func showsInline(_ store: PCodeInspectorBrowserStore) -> Bool {
+        !store.credentialProviders.isEmpty && (store.canFill || store.isFetchingCredentials)
+    }
+}
+
+struct PCodeBrowserFillButton: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        let label = PCodeBrowserFill.label(store)
+        Button {
+            store.beginFill()
+        } label: {
+            Group {
+                if store.isFetchingCredentials {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 11, weight: .medium))
+                }
+            }
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!store.canFill)
+        .help(
+            store.supportsAgent
+                ? label + " (pauses the agent on this tab; it never sees the filled values)"
+                : label
+        )
+        .accessibilityLabel(label)
+    }
+}
+
+/// Forward and Reload, for menus that stand in for the inline buttons in narrow bars.
+struct PCodeBrowserNavigationMenuItems: View {
+    @ObservedObject var tab: PCodeBrowserTab
+
+    var body: some View {
+        Button(action: tab.goForward) {
+            Label("Forward", systemImage: "chevron.right")
+        }
+        .disabled(!tab.canGoForward)
+
+        Button(action: tab.reloadOrStop) {
+            Label(
+                tab.isLoading ? "Stop Loading" : "Reload",
+                systemImage: tab.isLoading ? "xmark" : "arrow.clockwise"
+            )
+        }
+    }
+}
+
+/// The less common page actions every browser toolbar keeps behind its ⋯ menu.
+struct PCodeBrowserPageMenuItems: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ObservedObject var tab: PCodeBrowserTab
+    /// Offer "Ask Agent About Selection" (surfaces with a workspace to ask).
+    let asksAgent: Bool
+    /// Offer Fill here because the toolbar has no inline fill button.
+    let includeFill: Bool
+
+    var body: some View {
+        if asksAgent {
+            Button {
+                Task { if !(await tab.askAgentAboutSelection()) { NSSound.beep() } }
+            } label: {
+                Label("Ask Agent About Selection", systemImage: "text.bubble")
+            }
+        }
+
+        Button {
+            tab.openInDefaultBrowser()
+        } label: {
+            Label("Open in Default Browser", systemImage: "safari")
+        }
+        .disabled(tab.defaultBrowserURL == nil)
+
+        Button {
+            if !tab.isConsoleOpen { tab.consoleErrorsOnly = false }
+            tab.isConsoleOpen.toggle()
+        } label: {
+            let title = tab.isConsoleOpen
+                ? "Hide Console"
+                : (tab.errorCount > 0 ? "Show Console (\(tab.errorCount))" : "Show Console")
+            Label(title, systemImage: "terminal")
+        }
+
+        if includeFill && !store.credentialProviders.isEmpty {
+            Divider()
+            Button {
+                store.beginFill()
+            } label: {
+                Label(PCodeBrowserFill.label(store), systemImage: "key.fill")
+            }
+            .disabled(!store.canFill)
+        }
+    }
+}
+
+/// The ⋯ glyph; red while console errors wait unseen, tinted while the console is open.
+struct PCodeBrowserOverflowLabel: View {
+    @ObservedObject var tab: PCodeBrowserTab
+
+    var body: some View {
+        Image(systemName: "ellipsis")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(tab.errorCount > 0 && !tab.isConsoleOpen ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
+            .frame(width: 22, height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.primary.opacity(tab.isConsoleOpen ? 0.1 : 0))
+            )
+            .contentShape(Rectangle())
+    }
+}
+
 /// In narrow panes these controls get their own row so the address field stays usable.
-private struct PCodeBrowserTabControls: View {
+struct PCodeBrowserTabControls: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
@@ -757,7 +765,7 @@ private struct PCodeBrowserTabControls: View {
     }
 }
 
-private struct PCodeBrowserConnectionActions: View {
+struct PCodeBrowserConnectionActions: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
@@ -793,7 +801,7 @@ private struct PCodeBrowserConnectionActions: View {
     }
 }
 
-private struct PCodeBrowserProfileActions: View {
+struct PCodeBrowserProfileActions: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
@@ -1152,7 +1160,7 @@ private struct PCodeBrowserWebViewContainer: NSViewRepresentable {
 }
 
 /// The logins Fill can use for the page, on the shared floating card.
-private struct PCodeBrowserCredentialPicker: View {
+struct PCodeBrowserCredentialPicker: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
 
     @State private var focused: Int?

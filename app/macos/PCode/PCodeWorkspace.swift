@@ -13945,7 +13945,14 @@ private struct PCodeWindowTitleBar: View {
             Group {
                 let leading = leadingClearance + 3 * Self.toggleWidth
                 let trailing = trailingClearance
-                if showingGlobalBrowserTitle {
+                if showingGlobalBrowserTitle && workspace.globalBrowserSplitTabIDs.isEmpty {
+                    PCodeBrowserTitleBarChrome(
+                        workspace: workspace,
+                        store: workspace.displayedBrowserStore,
+                        leadingClearance: leading + 4,
+                        trailingClearance: trailing
+                    )
+                } else if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
                         store: workspace.displayedBrowserStore,
                         leadingClearance: leading,

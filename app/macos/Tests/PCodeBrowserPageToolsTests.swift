@@ -7,7 +7,7 @@ import Testing
 import WebKit
 @testable import Ghostty
 
-/// PDF viewing, reader mode, link peek and "Ask Agent About Selection".
+/// PDF viewing, link peek and "Ask Agent About Selection".
 struct PCodeBrowserPageToolsTests {
     // MARK: - Selection
 
@@ -57,7 +57,6 @@ struct PCodeBrowserPageToolsTests {
         let view = tab.webView as? PCodeBrowserWebView
         #expect(view != nil)
         #expect(view?.browserTab === tab)
-        #expect(view?.offersLinkPeek == true)
         tab.teardown()
         #expect(view?.browserTab == nil)
     }
@@ -140,7 +139,6 @@ struct PCodeBrowserPageToolsTests {
         let document = try #require(tab.pdfDocument)
         #expect(document.pageCount == 1)
         #expect(document.string?.contains("Hello PDF") == true)
-        #expect(!tab.canUseReaderMode)
         #expect(server.hitCount(for: "/doc.pdf") == 1)
         #expect(tab.consoleEntries.isEmpty)
 
@@ -164,7 +162,6 @@ struct PCodeBrowserPageToolsTests {
 
         #expect(tab.pdfDocument == nil)
         #expect(tab.pdfView == nil)
-        #expect(tab.canUseReaderMode)
         #expect(await tab.selectedText() == nil)
         #expect(!(await tab.askAgentAboutSelection()))
         #expect(sent == ["Hello PDF"])
@@ -282,95 +279,6 @@ struct PCodeBrowserPageToolsTests {
         context.endPDFPage()
         context.closePDF()
         return data as Data
-    }
-
-    // MARK: - Reader mode
-
-    @Test
-    func readerArticleNeedsEnoughText() {
-        let url = URL(string: "https://example.com/post")!
-        #expect(PCodeBrowserReaderArticle(["html": "<p>x</p>", "textLength": 20], url: url) == nil)
-        #expect(PCodeBrowserReaderArticle(["html": "", "textLength": 900], url: url) == nil)
-        let article = PCodeBrowserReaderArticle(
-            ["html": "<p>x</p>", "textLength": 900, "title": " T ", "siteName": "Site"], url: url)
-        #expect(article?.title == "T")
-        #expect(article?.siteName == "Site")
-    }
-
-    @Test
-    func readerDocumentEscapesMetadataAndForbidsScripts() {
-        let article = PCodeBrowserReaderArticle(
-            url: URL(string: "https://example.com/post")!,
-            title: "<script>alert(1)</script>", byline: "A & B", siteName: "", html: "<p>Body</p>")
-        let html = article.document
-        #expect(!html.contains("<script>alert"))
-        #expect(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
-        #expect(html.contains("example.com · A &amp; B"))
-        #expect(html.contains("default-src 'none'"))
-        #expect(html.contains("<p>Body</p>"))
-    }
-
-    @Test
-    func readerAnchorsStayInTheArticle() {
-        let page = URL(string: "https://example.com/post?id=1")!
-        #expect(PCodeBrowserReaderArticle.isAnchor(URL(string: "https://example.com/post?id=1#s2")!, in: page))
-        #expect(!PCodeBrowserReaderArticle.isAnchor(URL(string: "https://example.com/post?id=1")!, in: page))
-        #expect(!PCodeBrowserReaderArticle.isAnchor(URL(string: "https://example.com/other#s2")!, in: page))
-    }
-
-    @Test @MainActor
-    func readerModeExtractsTheArticleAndSanitizesIt() async throws {
-        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
-        defer { tab.teardown() }
-        let paragraph = String(repeating: "Readable article text. ", count: 20)
-        try await load(tab, """
-            <title>Post</title>
-            <nav><a href="/a">Home</a><a href="/b">About</a></nav>
-            <article>
-              <h2 onclick="evil()">Heading</h2>
-              <p style="color:red">\(paragraph)</p>
-              <p><a href="/next" onmouseover="x()">Next</a> <a href="javascript:evil()">bad</a></p>
-              <script>evil()</script><form><input name=q></form>
-              <img data-src="/pic.png">
-            </article>
-            """)
-        tab.currentURLString = "https://example.com/"
-        #expect(tab.canUseReaderMode)
-        #expect(await tab.toggleReaderMode())
-        let article = try #require(tab.readerArticle)
-        #expect(article.title == "Post")
-        #expect(article.html.contains("Readable article text."))
-        #expect(article.html.contains("href=\"https://example.com/next\""))
-        #expect(article.html.contains("src=\"https://example.com/pic.png\""))
-        #expect(!article.html.contains("Home"))
-        for banned in ["onclick", "onmouseover", "style=", "<script", "<form", "<input", "javascript:"] {
-            #expect(!article.html.contains(banned), "reader HTML kept \(banned)")
-        }
-
-        #expect(await tab.toggleReaderMode())
-        #expect(tab.readerArticle == nil)
-    }
-
-    @Test @MainActor
-    func readerModeDeclinesPagesWithoutAnArticle() async throws {
-        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
-        defer { tab.teardown() }
-        try await load(tab, "<p>Short.</p>")
-        tab.currentURLString = "https://example.com/"
-        #expect(!(await tab.toggleReaderMode()))
-        #expect(tab.readerArticle == nil)
-    }
-
-    @Test @MainActor
-    func aNewDocumentLeavesReaderMode() async throws {
-        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
-        defer { tab.teardown() }
-        let paragraph = String(repeating: "Readable article text. ", count: 20)
-        try await load(tab, "<article><p>\(paragraph)</p></article>")
-        tab.currentURLString = "https://example.com/"
-        #expect(await tab.toggleReaderMode())
-        try await load(tab, "<p>Next page</p>", baseURL: "https://example.com/next")
-        #expect(tab.readerArticle == nil)
     }
 
     @MainActor

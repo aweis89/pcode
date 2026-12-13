@@ -6,7 +6,7 @@ enum PCodeBrowserSelection {
     /// Longest selection sent to the agent; longer text is cut and marked.
     static let maxCharacters = 20_000
 
-    /// Content world for the user's own page tools (selection, link peek, reader mode). Kept
+    /// Content world for the user's own page tools (selection, link peek). Kept
     /// apart from the agent bridge's world so these never touch agent refs or state.
     @MainActor static let world = WKContentWorld.world(name: "pcode.user.browser")
 
@@ -79,8 +79,6 @@ enum PCodeBrowserSelection {
 /// selection and "Peek Link" for a link.
 final class PCodeBrowserWebView: WKWebView {
     weak var browserTab: PCodeBrowserTab?
-    /// Off for the reader view, whose links aren't tracked.
-    var offersLinkPeek = true
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
@@ -90,7 +88,7 @@ final class PCodeBrowserWebView: WKWebView {
         if tab.canAskAgent, PCodeBrowserSelection.menuHasSelection(ids) {
             added.append(Self.item("Ask Agent About Selection", #selector(askAgentAboutSelection(_:)), self))
         }
-        if offersLinkPeek, PCodeBrowserSelection.menuHasLink(ids) {
+        if PCodeBrowserSelection.menuHasLink(ids) {
             let peek = Self.item("Peek Link", #selector(peekLink(_:)), self)
             peek.representedObject = NSValue(point: convert(event.locationInWindow, from: nil))
             added.append(peek)

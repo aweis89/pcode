@@ -2,9 +2,11 @@
 
 Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
 
+When a single page fills the main Browser window, its controls sit in the title bar. The address shows the site and port. Click it or press `⌘L` to select the full URL. Less-used controls move into **⋯** when space is tight. Split pages and the session inspector keep their own controls.
+
 ## Ask about a page without opening a project
 
-Open the assistant from the Browser toolbar. Ask about the current page, or type a question in the address bar and press **Shift-Return** to draft it in the panel. Plain Return still navigates. Check the page context before sending: the assistant targets the tabs you shared when you pressed Send. Switching tabs while it works won't redirect it.
+Choose **Ask agent** in Browser. Ask about the current page, or type a question in the address bar and press **Shift-Return** to draft it in the panel. Plain Return still navigates. Check the page context before sending: the assistant targets the tabs you shared when you pressed Send. Switching tabs while it works won't redirect it.
 
 To keep reading while the assistant browses elsewhere, choose **+ → New Background Tab for Agent** beside the prompt. This shares a fresh tab in the current profile instead of the page you're reading. Your draft stays, but any selection from the original page is removed.
 
@@ -92,12 +94,11 @@ To reuse a routine, ask the agent to start a named workflow, perform the steps a
 
 Before the agent opens or acts on an untrusted host, Pcode shows a confirmation sheet: **Block** (default, also auto-blocks after 5 minutes), **Allow Once** (current tab until the host changes), or **Always Allow** (adds the host and its subdomains to **Trusted**). `localhost`, `127.0.0.1`, and `[::1]` are always allowed so local dev servers work without prompts, and your own manual browsing is never gated.
 
-## PDFs, reader mode, and asking about a selection
+## PDFs, selections, and link previews
 
 - PDFs open in a native viewer with real text selection, find, zoom, and page controls along the bottom. Links in the PDF open in the same tab. Password-protected PDFs, files over 64 MB and documents the native viewer can't read from the cache stay in WebKit's built-in viewer.
-- Select text on a page, in a PDF, or in reader mode, then right-click and choose **Ask Agent About Selection** (or use the speech-bubble toolbar button) to preview it in the panel. It isn't sent until you submit a question. To ask about a web page element instead, use the pointer tool, click the element, and review the captured snippet. Press Esc to cancel.
+- Select text on a page or in a PDF, then right-click and choose **Ask Agent About Selection** to preview it in the panel. It isn't sent until you submit a question. To ask about a web page element instead, use the pointer tool, click the element, and review the captured snippet. Press Esc to cancel.
 - Right-click a link and choose **Peek Link** to preview it in a popover using the tab's profile, then **Open** to load it in the tab.
-- The reader-mode toolbar button shows the page's main article as clean, script-free text. A clicked link leaves reader mode and loads in the tab, and reader mode hides itself while the agent acts on the tab.
 
 ## Clean history, console debugging, and native auth
 

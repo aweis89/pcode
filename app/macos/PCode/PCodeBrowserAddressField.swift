@@ -137,6 +137,38 @@ extension PCodeBrowserSearchEngine {
     }
 }
 
+// MARK: - Idle display
+
+/// What an unfocused address field shows. In the title bar the field rests on the page's
+/// site (`github.com`) and expands to the full, editable URL when focused, so copying or
+/// editing always works on the real address.
+enum PCodeBrowserAddressDisplay {
+    /// The full host and port for web pages (`localhost:3000` and `localhost:5173` must stay
+    /// apart, as must `docs.example.com` and `www.example.com`), the file name for local
+    /// files, else the address itself.
+    static func compact(_ urlString: String) -> String {
+        guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased() else { return urlString }
+        switch scheme {
+        case "http", "https":
+            guard let host = url.host(percentEncoded: false), !host.isEmpty else { return urlString }
+            let shown = host.contains(":") ? "[\(host)]" : host // IPv6 literal
+            return url.port.map { "\(shown):\($0)" } ?? shown
+        case "file":
+            let name = url.lastPathComponent
+            return name.isEmpty || name == "/" ? urlString : name
+        default:
+            return urlString
+        }
+    }
+
+    /// The idle text: the compact site only while the field holds the page's own URL. Text the
+    /// user typed and left (or an empty new tab) is shown as is.
+    static func idleText(addressBarText: String, currentURL: String, compact: Bool) -> String {
+        guard compact, !currentURL.isEmpty, addressBarText == currentURL else { return addressBarText }
+        return Self.compact(currentURL)
+    }
+}
+
 // MARK: - Address field
 
 /// The browser toolbar's address field: an `NSTextField` (so it can catch ↑/↓/Return/Esc and
@@ -152,6 +184,13 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     /// tab (for example `workspace.askBrowserAgent(tabIDs: [tab.id], prompt:)`). Nil leaves
     /// Shift+Return behaving like Return.
     var askAgent: ((PCodeBrowserTab, String) -> Void)? = nil
+    /// Idle, show only the site (see `PCodeBrowserAddressDisplay`); focus shows the full URL.
+    var compactAtRest = false
+    /// Called (outside the SwiftUI update) when the field gains or loses editing focus.
+    var onFocusChange: ((Bool) -> Void)? = nil
+    /// When set, ⌘L in the field's window focuses the field whenever this returns true. A
+    /// local monitor, so it runs before menu and SwiftUI shortcuts that also use ⌘L.
+    var commandLEnabled: (() -> Bool)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -169,13 +208,27 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         context.coordinator.askAgent = askAgent
+        context.coordinator.compactAtRest = compactAtRest
+        context.coordinator.onFocusChange = onFocusChange
+        context.coordinator.commandLEnabled = commandLEnabled
         context.coordinator.attach(field, tab: tab)
         return field
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.askAgent = askAgent
-        field.toolTip = askAgent == nil ? nil : "Return opens · Shift-Return asks the browser assistant"
+        context.coordinator.compactAtRest = compactAtRest
+        context.coordinator.onFocusChange = onFocusChange
+        context.coordinator.commandLEnabled = commandLEnabled
+        let hint = askAgent == nil ? nil : "Return opens · Shift-Return asks the browser assistant"
+        if compactAtRest, !tab.currentURLString.isEmpty {
+            // The idle field shows only the site; the full address stays one hover away.
+            field.toolTip = [tab.currentURLString, hint].compactMap { $0 }.joined(separator: "\n")
+            field.setAccessibilityValueDescription(tab.currentURLString)
+        } else {
+            field.toolTip = hint
+            field.setAccessibilityValueDescription(nil)
+        }
         context.coordinator.show(tab)
     }
 
@@ -187,6 +240,8 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     /// only while editing, and tells the coordinator when it leaves its window.
     final class AddressTextField: NSTextField {
         var willLeaveWindow: (() -> Void)?
+        /// Editing focus arrived (`true`, before the field editor reads the text) or left.
+        var focusChanged: ((Bool) -> Void)?
 
         override class var cellClass: AnyClass? {
             get { AddressFieldCell.self }
@@ -206,7 +261,11 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             // Before the field editor is set up, which reads it: the caret can scroll a long
             // URL while editing, where idle it ends in "…".
             cell?.isScrollable = true
+            // Swap a compact idle site for the full URL first, so selection, editing and
+            // copying all act on the real address.
+            focusChanged?(true)
             let became = super.becomeFirstResponder()
+            if !became { focusChanged?(false) }
             if became {
                 justFocused = true
                 DispatchQueue.main.async { [weak self] in self?.justFocused = false }
@@ -229,6 +288,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         private func drawIdle() {
             cell?.isScrollable = false
             lineBreakMode = .byTruncatingTail
+            focusChanged?(false)
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -290,6 +350,17 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         private var mouseMonitor: Any?
         /// See `PCodeBrowserAddressField.askAgent`.
         var askAgent: ((PCodeBrowserTab, String) -> Void)?
+        /// See `PCodeBrowserAddressField.compactAtRest`.
+        var compactAtRest = false
+        /// See `PCodeBrowserAddressField.onFocusChange`.
+        var onFocusChange: ((Bool) -> Void)?
+        /// Whether the field is being edited (as last reported by the field).
+        private(set) var isEditing = false
+        /// See `PCodeBrowserAddressField.commandLEnabled`.
+        var commandLEnabled: (() -> Bool)? {
+            didSet { updateCommandLMonitor() }
+        }
+        private var commandLMonitor: Any?
 
         /// Whether the suggestion dropdown is showing.
         var isDropdownOpen: Bool { suggestions != nil }
@@ -307,11 +378,13 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             // child panel attached to the window or the monitor installed.
             nonisolated(unsafe) let panel = panel
             nonisolated(unsafe) let monitor = mouseMonitor
+            nonisolated(unsafe) let keyMonitor = commandLMonitor
             nonisolated(unsafe) let observers = observers
             let cleanUp: @Sendable () -> Void = {
                 MainActor.assumeIsolated {
                     panel?.dismiss()
                     if let monitor { NSEvent.removeMonitor(monitor) }
+                    if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
                     for observer in observers { NotificationCenter.default.removeObserver(observer) }
                 }
             }
@@ -322,13 +395,60 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             self.field = field
             self.tab = tab
             field.delegate = self
-            field.stringValue = tab.addressBarText
+            field.stringValue = idleText(tab)
             (field as? AddressTextField)?.willLeaveWindow = { [weak self] in self?.closeDropdown() }
+            (field as? AddressTextField)?.focusChanged = { [weak self] focused in self?.focusChanged(focused) }
         }
 
         func detach() {
             closeDropdown()
             (field as? AddressTextField)?.willLeaveWindow = nil
+            (field as? AddressTextField)?.focusChanged = nil
+            commandLEnabled = nil
+        }
+
+        private func updateCommandLMonitor() {
+            if commandLEnabled == nil {
+                if let commandLMonitor { NSEvent.removeMonitor(commandLMonitor) }
+                commandLMonitor = nil
+            } else if commandLMonitor == nil {
+                commandLMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    MainActor.assumeIsolated { self?.handleCommandL(event) ?? event }
+                }
+            }
+        }
+
+        /// ⌘L focuses (and selects) the address, like any browser.
+        func handleCommandL(_ event: NSEvent) -> NSEvent? {
+            guard Self.isCommandL(event), let field, let window = field.window,
+                  event.windowNumber == window.windowNumber,
+                  window.attachedSheet == nil, !field.isHiddenOrHasHiddenAncestor,
+                  commandLEnabled?() == true
+            else { return event }
+            if field.currentEditor() == nil {
+                window.makeFirstResponder(field)
+            }
+            field.currentEditor()?.selectAll(nil)
+            return nil
+        }
+
+        static func isCommandL(_ event: NSEvent) -> Bool {
+            event.type == .keyDown
+                && event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function]) == .command
+                && event.charactersIgnoringModifiers?.lowercased() == "l"
+        }
+
+        /// Focus shows the tab's full address-bar text; leaving goes back to the idle text.
+        func focusChanged(_ focused: Bool) {
+            guard focused != isEditing else { return }
+            isEditing = focused
+            if compactAtRest, let field, let tab {
+                let text = focused ? (tab === abandonedTab ? tab.currentURLString : tab.addressBarText) : idleText(tab)
+                if field.stringValue != text { field.stringValue = text }
+            }
+            guard let onFocusChange else { return }
+            // Reported from AppKit focus changes that can happen inside a SwiftUI update.
+            DispatchQueue.main.async { onFocusChange(focused) }
         }
 
         /// Points the field at `tab` (the active one) and shows its address.
@@ -360,7 +480,9 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         /// What the idle field shows for `tab`: its address-bar text, or its URL while an
         /// abandoned edit is still waiting to be reverted.
         private func idleText(_ tab: PCodeBrowserTab) -> String {
-            tab === abandonedTab ? tab.currentURLString : tab.addressBarText
+            let text = tab === abandonedTab ? tab.currentURLString : tab.addressBarText
+            return PCodeBrowserAddressDisplay.idleText(
+                addressBarText: text, currentURL: tab.currentURLString, compact: compactAtRest)
         }
 
         /// The tab forgets the text typed into it before a tab switch. Deferred: this runs

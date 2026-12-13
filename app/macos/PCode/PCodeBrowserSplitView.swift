@@ -22,6 +22,8 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var registry: PCodeBrowserRegistry
     @ViewBuilder let windowControls: () -> WindowControls
+    /// The main window's title bar carries the unsplit toolbar (`PCodeBrowserTitleBarChrome`).
+    let toolbarInTitleBar: Bool
     @StateObject private var split = PCodeBrowserSplit()
     @State private var splitOwner = UUID()
     @AppStorage(PCodeBrowserAssistantLayout.storageKey) private var savedAssistantWidth = Double(PCodeBrowserAssistantLayout.defaultWidth)
@@ -31,11 +33,13 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     init(
         workspace: PCodeWorkspace,
         store: PCodeInspectorBrowserStore,
+        toolbarInTitleBar: Bool = false,
         @ViewBuilder windowControls: @escaping () -> WindowControls
     ) {
         self.workspace = workspace
         self.store = store
         self.registry = workspace.browserRegistry
+        self.toolbarInTitleBar = toolbarInTitleBar
         self.windowControls = windowControls
     }
 
@@ -65,6 +69,10 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         .onChange(of: ActivationKey(store: store.storeID, tab: store.activeTabID)) { _, key in
             split.activated(key.tab)
             syncSplitToWorkspace()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: PCodeBrowserSplitRequest.notification)) { note in
+            guard toolbarInTitleBar, note.object as AnyObject? === workspace else { return }
+            beginSplit(with: note.userInfo?[PCodeBrowserSplitRequest.tabIDKey] as? UUID)
         }
         .onReceive(registry.$entries) { _ in reconcileSoon() }
         .onReceive(store.$tabs) { _ in reconcileSoon() }
@@ -135,7 +143,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
                 }
             }
         } else {
-            PCodeInspectorBrowserView(store: store, scopeMode: scope) {
+            PCodeInspectorBrowserView(store: store, scopeMode: scope, toolbarInTitleBar: toolbarInTitleBar) {
                 HStack(spacing: 4) {
                     PCodeBrowserSplitMenu(registry: registry, excluding: store.activeTabID, begin: beginSplit)
                     assistantToggle
@@ -242,6 +250,20 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     }
 }
 
+/// The title bar lives outside `PCodeGlobalBrowserContent`, which owns the split, so its split
+/// menu asks by notification.
+@MainActor
+enum PCodeBrowserSplitRequest {
+    static let notification = Notification.Name("PCodeBrowserSplitRequest")
+    static let tabIDKey = "tabID"
+
+    static func post(workspace: PCodeWorkspace, tabID: UUID?) {
+        NotificationCenter.default.post(
+            name: notification, object: workspace,
+            userInfo: tabID.map { [tabIDKey: $0] } ?? [:])
+    }
+}
+
 /// Toolbar toggle for the Browser agent panel.
 struct PCodeBrowserAssistantToggle: View {
     @ObservedObject var workspace: PCodeWorkspace
@@ -315,7 +337,7 @@ struct PCodeBrowserSplitMenu: View {
 }
 
 /// Menu items shared by the split picker and each side's tab menu. `nil` means a new tab.
-private struct PCodeBrowserSplitTabChoices: View {
+struct PCodeBrowserSplitTabChoices: View {
     @ObservedObject var registry: PCodeBrowserRegistry
     let excluding: Set<UUID>
     let choose: (UUID?) -> Void

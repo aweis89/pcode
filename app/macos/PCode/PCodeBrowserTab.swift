@@ -100,11 +100,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
     /// The committed main-frame PDF, shown natively in PDFKit over the web view; nil otherwise.
     @Published private(set) var pdfDocument: PDFDocument?
-    /// Reader mode's article for the committed page; nil when reader mode is off.
-    @Published private(set) var readerArticle: PCodeBrowserReaderArticle?
-    /// Set by the views showing `pdfDocument` and `readerArticle`, for selection reads.
+    /// Set by the view showing `pdfDocument`, for selection reads.
     weak var pdfView: PDFView?
-    weak var readerWebView: WKWebView?
     /// Set by the pane: hands selected text to the agent. Nil where no agent can be asked.
     var onAskAgent: ((String) -> Void)?
     /// Bumped on every main-frame commit, so page reads that finish late are dropped.
@@ -193,6 +190,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var errorCount: Int {
         consoleEntries.reduce(0) { $0 + ($1.isError ? 1 : 0) }
     }
+
+    /// Whether this tab's console drawer is open. Per tab and unsaved, so opening it for one
+    /// tab leaves the other split side and other windows alone.
+    @Published var isConsoleOpen = false
+    /// The open console shows only errors (opened from the error footer).
+    @Published var consoleErrorsOnly = false
 
     /// Sidebar title: the page title, else the host, else "New Tab".
     var displayTitle: String {
@@ -541,32 +544,25 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         resetPageTools()
     }
 
-    // MARK: - PDF, Reader Mode and Ask Agent
+    // MARK: - PDF and Ask Agent
 
     /// Whether "Ask Agent About Selection" can go anywhere from this tab.
     var canAskAgent: Bool { !isClosed && onAskAgent != nil }
 
-    /// Whether reader mode can be offered: a committed web page, not a PDF.
-    var canUseReaderMode: Bool {
-        !isClosed && pdfDocument == nil
-            && (readerArticle != nil || URL(string: currentURLString).map(PCodeBrowserLinkTarget.isWebLink) == true)
-    }
-
-    /// A new document (or a closed tab): the PDF overlay and reader article belong to the old one.
+    /// A new document (or a closed tab): the PDF overlay belongs to the old one.
     private func resetPageTools() {
         documentSerial += 1
         if pdfDocument != nil { pdfDocument = nil }
         if pdfView != nil { pdfView = nil }
-        if readerArticle != nil { readerArticle = nil }
     }
 
-    /// The text the user selected on screen: in the PDF, the reader article, or the page.
+    /// The text the user selected on screen: in the PDF or the page.
     func selectedText() async -> String? {
         guard !isClosed else { return nil }
         if pdfDocument != nil {
             return PCodeBrowserSelection.normalized(pdfView?.currentSelection?.string)
         }
-        guard let view = readerArticle != nil ? readerWebView : _webView else { return nil }
+        guard let view = _webView else { return nil }
         let raw = await PCodeBrowserSelection.run(PCodeBrowserSelection.selectedTextJS, in: view)
         return PCodeBrowserSelection.normalized(raw as? String)
     }
@@ -584,28 +580,6 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard canAskAgent, let onAskAgent, let text = PCodeBrowserSelection.normalized(text) else { return false }
         onAskAgent(text)
         return true
-    }
-
-    /// Turns reader mode off, or on when the page has an article. False when it has none.
-    @discardableResult
-    func toggleReaderMode() async -> Bool {
-        if readerArticle != nil {
-            exitReaderMode()
-            return true
-        }
-        guard canUseReaderMode, let view = _webView, let url = view.url, PCodeBrowserLinkTarget.isWebLink(url)
-        else { return false }
-        let serial = documentSerial
-        let raw = await PCodeBrowserSelection.run(PCodeBrowserReaderArticle.extractJS, in: view)
-        guard serial == documentSerial, !isClosed, let result = raw as? [String: Any],
-              let article = PCodeBrowserReaderArticle(result, url: url)
-        else { return false }
-        readerArticle = article
-        return true
-    }
-
-    func exitReaderMode() {
-        readerArticle = nil
     }
 
     /// After a main-frame load: when it is a PDF, read its cached bytes and show them in PDFKit.
@@ -629,7 +603,6 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard serial == documentSerial, !isClosed, view.url == url, let data,
               let document = PCodeBrowserPDF.document(from: data, maxBytes: maxBytes)
         else { return }
-        readerArticle = nil
         pdfDocument = document
     }
 

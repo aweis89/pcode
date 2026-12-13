@@ -137,7 +137,9 @@ struct PCodeGlobalBrowserView: View {
                 PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
                 Divider()
             }
-            PCodeGlobalBrowserContent(workspace: workspace, store: store) {
+            // Unsplit, the toolbar lives in the window's title bar (`PCodeBrowserTitleBarChrome`);
+            // these controls serve the split header.
+            PCodeGlobalBrowserContent(workspace: workspace, store: store, toolbarInTitleBar: true) {
                 HStack(spacing: 4) {
                     Button {
                         workspace.popOutGlobalBrowser()
@@ -177,7 +179,8 @@ struct PCodeGlobalBrowserView: View {
     }
 }
 
-/// Title bar content shown when viewing the Browser full-width in the main window.
+/// Title bar content shown over a split Browser in the main window (unsplit, the title bar
+/// holds the toolbar instead).
 struct PCodeGlobalBrowserTitleContent: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     let leadingClearance: CGFloat
