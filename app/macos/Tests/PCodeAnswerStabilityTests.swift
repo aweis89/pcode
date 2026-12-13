@@ -107,9 +107,9 @@ extension PCodeTranscriptTests {
         let retry = PCodePeekToolCall(
             id: 1, name: "delegate_task", detail: "agent unavailable · Review settings → Retry requested · Missing role",
             failed: true, elapsedSeconds: 0.1, command: "")
-        func rows(_ task: String, running: Bool = false, expanded: Bool = false) -> [PCodeTranscriptItem] {
+        func rows(_ task: String, running: Bool = false, expanded: Bool = false, outcome: String = "Completed") -> [PCodeTranscriptItem] {
             let replacement = PCodePeekToolCall(
-                id: 2, name: "delegate_task", detail: "worker · \(task) → Completed",
+                id: 2, name: "delegate_task", detail: "worker · \(task) → \(outcome)",
                 failed: false, elapsedSeconds: 1, command: "", output: "Report", isRunning: running)
             return PCodeToolGrouper.project(rawItems: [
                 .init(id: "retry", payload: .tool(retry, isExpanded: false)),
@@ -119,6 +119,7 @@ extension PCodeTranscriptTests {
         #expect(rows("Review settings").map(\.id) == ["result"])
         #expect(rows("Review settings", expanded: true).map(\.id) == ["result", "retry"])
         #expect(rows("Review settings", running: true).contains { $0.id == "retry" })
+        #expect(rows("Review settings", outcome: "Returned").contains { $0.id == "retry" })
         #expect(rows("Review code").contains { $0.id == "retry" })
     }
 

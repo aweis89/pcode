@@ -6874,7 +6874,8 @@ struct PCodeTranscriptTests {
         #expect(card.hugRect.maxX > width * 0.8)
         #expect(abs(card.hugRect.maxX - (card.elapsedLabel.frame.maxX + PCodeToolRowHeader.hugTrailingPad)) < 0.5)
         #expect(card.hoverRegionContains(CGPoint(x: card.hugRect.midX, y: card.hugRect.midY)))
-        #expect(!card.hoverRegionContains(CGPoint(x: width - 10, y: card.hugRect.midY)))
+        #expect(card.hoverRegionContains(CGPoint(x: width - 10, y: card.hugRect.midY)))
+        #expect(!card.hoverRegionContains(CGPoint(x: width + 1, y: card.hugRect.midY)))
         // The hover-only control sits right after the highlight and counts as hovering.
         #expect(card.inspectButton.isHidden)
         card.setHovered(true)

@@ -903,7 +903,10 @@ enum PCodeToolGrouper {
             guard let separator = subject.range(of: " · ") else { return false }
             let task = subject[separator.upperBound...]
             guard !task.isEmpty, task != "assignment unavailable" else { return false }
-            let title = replacement.detail.components(separatedBy: " → ").first ?? ""
+            // A normal return can also mean the request was rejected before launch.
+            let completion = " → Completed"
+            guard replacement.detail.hasSuffix(completion) else { return false }
+            let title = replacement.detail.dropLast(completion.count)
             return title == task || title.hasSuffix(" · " + task)
         }
 
