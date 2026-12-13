@@ -3108,7 +3108,7 @@ final class PCodeWorkspace: ObservableObject {
         if displayedBrowserStore.canAutomaticallySwitchTabs {
             browserRevealID = UUID()
             if let entry = browserRegistry.mostRecentTab(in: path) {
-                if entry.store.activeTabID == entry.id || entry.store.canAutomaticallySwitchTabs {
+                if entry.canAutomaticallySelect {
                     browserFocusStore = entry.store
                     entry.store.selectTab(entry.id)
                     browserRegistry.touch(entry.id)
@@ -3130,14 +3130,16 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         showingBoard = false
-        if displayedBrowserStore.activeTab.isPlaceholder, let last = browserRegistry.entries.first {
-            browserFocusStore = last.store
-            last.store.selectTab(last.id)
-        } else if displayedBrowserStore.activeTab.isPlaceholder {
-            browserFocusStore = nil
-            let profile = globalBrowserStore.profileForNewTab(browserProfileID)
-            if globalBrowserStore.activeTab.historyProfileID != profile.id {
-                globalBrowserStore.newTab(profileID: profile.id)
+        if displayedBrowserStore.activeTab.isPlaceholder, displayedBrowserStore.canAutomaticallySwitchTabs {
+            if let last = browserRegistry.entries.first(where: { $0.canAutomaticallySelect }) {
+                browserFocusStore = last.store
+                last.store.selectTab(last.id)
+            } else if globalBrowserStore.canAutomaticallySwitchTabs {
+                browserFocusStore = nil
+                let profile = globalBrowserStore.profileForNewTab(browserProfileID)
+                if globalBrowserStore.activeTab.historyProfileID != profile.id {
+                    globalBrowserStore.newTab(profileID: profile.id)
+                }
             }
         }
         showingGlobalBrowser = true
@@ -8954,7 +8956,11 @@ struct PCodeWorkspaceView: View {
         VStack(spacing: 0) {
             PCodeWindowTitleBar(workspace: workspace)
                 .sheet(isPresented: $workspace.showingBrowserSwitcher) {
-                    PCodeBrowserSwitcher(workspace: workspace, registry: workspace.browserRegistry, pane: nil) {
+                    PCodeBrowserSwitcher(
+                        workspace: workspace, registry: workspace.browserRegistry, pane: nil,
+                        newTabProject: workspace.isGlobalBrowserFullWidth || workspace.showingBoard
+                            ? nil : workspace.browserCurrentProjectPath
+                    ) {
                         workspace.showingBrowserSwitcher = false
                     }
                 }

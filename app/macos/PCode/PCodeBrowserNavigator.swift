@@ -357,6 +357,7 @@ struct PCodeBrowserSwitcher: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var registry: PCodeBrowserRegistry
     let pane: PCodeSessionPane?
+    var newTabProject: String? = nil
     let dismiss: () -> Void
     @State private var query = ""
     @State private var selection: UUID?
@@ -440,7 +441,11 @@ struct PCodeBrowserSwitcher: View {
 
     private func newTab() {
         dismiss()
-        workspace.newContextualBrowserTab(beside: pane)
+        if let newTabProject {
+            workspace.newBrowserTab(projectPath: newTabProject)
+        } else {
+            workspace.newContextualBrowserTab(beside: pane)
+        }
     }
 }
 

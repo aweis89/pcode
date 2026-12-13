@@ -39,6 +39,10 @@ struct PCodeGlobalBrowserTests {
         #expect(registry.mostRecentTab(in: "/a")?.id == second.id)
         #expect(registry.mostRecentTab(in: "/b")?.id == first.id)
         #expect(registry.mostRecentTab(in: "/empty") == nil)
+        session.isAgentDriving = true
+        #expect(registry.mostRecentTab(in: "/a")?.canAutomaticallySelect == true)
+        _ = session.newTab()
+        #expect(registry.entries.first { $0.id == second.id }?.canAutomaticallySelect == false)
     }
 
     @Test func grantingConsentDuringCredentialLookupRequiresResume() {

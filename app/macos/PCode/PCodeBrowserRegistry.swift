@@ -13,6 +13,10 @@ struct PCodeBrowserEntry: Identifiable {
     let sessionName: String?
     let pinned: Bool
 
+    @MainActor var canAutomaticallySelect: Bool {
+        store.activeTabID == id || store.canAutomaticallySwitchTabs
+    }
+
     func matches(_ query: String) -> Bool {
         let fields = [title, url, profileName, projectPath ?? "", sessionName ?? ""]
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
