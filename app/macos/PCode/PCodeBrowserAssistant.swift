@@ -413,6 +413,15 @@ final class PCodeBrowserAssistant: ObservableObject {
         case failed(String)
     }
 
+    enum ModelSelectionOutcome: Equatable {
+        /// Model updated (or unchanged) without resetting the active conversation.
+        case applied(model: String?)
+        /// Cross-provider switch archived the active conversation and sent `reset` with a warning.
+        case startedNewConversation(model: String?, warning: String)
+        /// Rejected as invalid or incompatible with Browser Assistant.
+        case rejected(String)
+    }
+
     /// Whether the panel is shown. The split view observes and toggles it.
     @Published var isPresented = false
     @Published var draft = ""
@@ -431,6 +440,15 @@ final class PCodeBrowserAssistant: ObservableObject {
     @Published private(set) var pendingApproval: Approval?
     @Published private(set) var isPaused = false
     @Published private(set) var connection: Connection = .idle
+    /// Explicit model override for Browser Assistant (`nil` uses the backend's saved default).
+    /// Kept separate from `preferences.json` so session defaults and logins stay untouched.
+    @Published private(set) var selectedModel: String?
+    /// The saved default model reported by `ready`, if any.
+    @Published private(set) var defaultModel: String?
+    /// Why the saved default model cannot be used (`ready.error`), if any.
+    @Published private(set) var defaultModelError: String?
+    /// Warning shown after a cross-provider model switch started a fresh conversation.
+    @Published private(set) var modelSwitchWarning: String?
     /// Bumped to move keyboard focus into the prompt field.
     @Published private(set) var focusToken = 0
 
@@ -473,6 +491,8 @@ final class PCodeBrowserAssistant: ObservableObject {
     private var turnCounter = 0
     /// The backend lost its history (it restarted): told to the user on the next request.
     private var historyLost = false
+    /// The effective model used by the active `turns` conversation, for provider-boundary checks.
+    private var conversationModel: String?
 
     init(source: TabSource, makeTransport: @escaping @MainActor () -> PCodeBrowserAssistantTransport = { PCodeBrowserAssistantProcess() }) {
         self.source = source
@@ -558,6 +578,188 @@ final class PCodeBrowserAssistant: ObservableObject {
         selectionSource = []
     }
 
+    // MARK: Model selection
+
+    /// The model the next request will use: the explicit override, else the backend's saved default.
+    var effectiveModel: String? { selectedModel ?? defaultModel }
+
+    /// True when the backend reported an unavailable/incompatible/missing default model and
+    /// no Browser Assistant override is set yet.
+    var needsModelOverride: Bool { defaultModelError != nil && selectedModel == nil }
+
+    /// Short display label (`anthropic:claude-sonnet-4-5` → `claude-sonnet-4-5`, keeping `chain:`).
+    nonisolated static func shortModelName(_ spec: String) -> String {
+        PCodeModelTeamInfo.shortModelName(spec)
+    }
+
+    /// Whether `spec` names a backend Browser Assistant cannot run (`antigravity:` runs its
+    /// own agent loop outside the scoped browser tools; `team:` is rejected by `side_model`).
+    nonisolated static func isUnsupportedModelSpec(_ spec: String) -> Bool {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasPrefix("team:") { return true }
+        guard let colon = trimmed.firstIndex(of: ":") else { return false }
+        let head = trimmed[..<colon]
+        let provider = head.split(separator: "@", maxSplits: 1).first.map(String.init) ?? String(head)
+        return provider == "antigravity"
+    }
+
+    /// Returns a user-facing error when `raw` is not a valid Browser Assistant model override,
+    /// or `nil` when it can be sent to `pcode --browser-assistant`.
+    nonisolated static func validateModelSpec(
+        _ raw: String,
+        knownProviders: Set<String> = PCodeProfileStore.knownProviderNames,
+        chains: [PCodeFallbackChainInfo] = []
+    ) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return "Enter a model as provider:model (for example claude:claude-sonnet-4-6 or openai:gpt-5)."
+        }
+        if trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
+            return "Model names can't contain spaces."
+        }
+        if trimmed.lowercased().hasPrefix("team:") {
+            return "Model teams can't be used in Browser Assistant. Pick a single model or chain:NAME."
+        }
+        if isUnsupportedModelSpec(trimmed) {
+            return "Antigravity models can't be used in Browser Assistant because they run outside its scoped browser tools."
+        }
+        if trimmed.hasPrefix("chain:") {
+            let name = String(trimmed.dropFirst("chain:".count))
+            guard PCodeProfileStore.isValidChainName(name) else {
+                return "Use chain:NAME with letters, digits, _ or -."
+            }
+            if let chain = chains.first(where: { $0.name == name }),
+               let unsafe = chain.members.first(where: { isUnsupportedModelSpec($0) })
+            {
+                return "Chain \(trimmed) includes \(unsafe), which can't be used in Browser Assistant."
+            }
+            return nil
+        }
+        guard PCodeProfileStore.isValidFallbackSpec(trimmed, knownProviders: knownProviders) else {
+            return "Use a known provider:model (for example claude:claude-sonnet-4-6, anthropic:claude-sonnet-4-5, or openai-codex:gpt-5.4) or chain:NAME."
+        }
+        return nil
+    }
+
+    /// Available models and chains Browser Assistant can safely run, preferring the live
+    /// profile catalog and falling back to cached catalog models when offline.
+    nonisolated static func compatibleModels(
+        catalog: PCodeFallbackCatalog?,
+        cachedModels: [String] = []
+    ) -> (models: [String], chains: [PCodeFallbackChainInfo], providers: [String: String]) {
+        var seen = Set<String>()
+        if let catalog {
+            let models = catalog.models.filter { spec in
+                !isUnsupportedModelSpec(spec) && !spec.hasPrefix("chain:") && seen.insert(spec).inserted
+            }
+            let chains = catalog.chains.filter { chain in
+                !chain.members.contains(where: { isUnsupportedModelSpec($0) })
+            }
+            return (models, chains, catalog.providers)
+        }
+        let models = cachedModels.filter { spec in
+            !isUnsupportedModelSpec(spec) && !spec.hasPrefix("chain:") && seen.insert(spec).inserted
+        }
+        return (models, [], PCodeNativeCommands.providerNames)
+    }
+
+    /// Provider/account boundary of a model spec, or `nil` when unknown (fail-closed).
+    nonisolated static func providerBoundary(for spec: String?) -> String? {
+        guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lowered = raw.lowercased()
+        if lowered.hasPrefix("chain:") { return lowered }
+        guard let colon = lowered.firstIndex(of: ":") else { return nil }
+        let head = String(lowered[..<colon])
+        return head.isEmpty ? nil : head
+    }
+
+    /// True when switching from `current` to `next` could send prior conversation history
+    /// to another provider or account.
+    nonisolated static func crossesProvider(from current: String?, to next: String?) -> Bool {
+        guard let from = providerBoundary(for: current),
+              let to = providerBoundary(for: next)
+        else {
+            return true
+        }
+        return from != to
+    }
+
+    /// True when choosing `model` (`nil` = saved default) would cross providers with an
+    /// active conversation and therefore requires starting a new chat.
+    func requiresNewConversationForModel(_ model: String?) -> Bool {
+        guard !turns.isEmpty else { return false }
+        let target = normalizedModelOverride(model) ?? defaultModel
+        let active = conversationModel ?? effectiveModel
+        if let active, let target, active == target { return false }
+        return Self.crossesProvider(from: active, to: target)
+    }
+
+    /// Sets or clears (`nil`/blank) the Browser Assistant model override.
+    /// Never shares existing conversation history across providers: a cross-provider switch
+    /// archives the current chat, sends `reset`, and records `modelSwitchWarning`.
+    @discardableResult
+    func selectModel(
+        _ raw: String?,
+        knownProviders: Set<String> = PCodeProfileStore.knownProviderNames,
+        chains: [PCodeFallbackChainInfo] = []
+    ) -> ModelSelectionOutcome {
+        let normalized = normalizedModelOverride(raw)
+        if let spec = normalized,
+           let error = Self.validateModelSpec(spec, knownProviders: knownProviders, chains: chains)
+        {
+            return .rejected(error)
+        }
+        let targetModel = normalized ?? defaultModel
+        if requiresNewConversationForModel(normalized) {
+            let label = targetModel.map(Self.shortModelName) ?? "the default model"
+            let warning = "Started a new chat for \(label) so earlier messages aren't shared with another provider."
+            newConversation()
+            selectedModel = normalized
+            modelSwitchWarning = warning
+            syncConnectionModelState()
+            return .startedNewConversation(model: targetModel, warning: warning)
+        }
+        selectedModel = normalized
+        syncConnectionModelState()
+        return .applied(model: targetModel)
+    }
+
+    func dismissModelSwitchWarning() {
+        modelSwitchWarning = nil
+    }
+
+    private func normalizedModelOverride(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func syncConnectionModelState() {
+        guard isReady else { return }
+        if let selectedModel {
+            connection = .ready(model: selectedModel)
+        } else if let defaultModelError {
+            connection = .failed(defaultModelError)
+        } else {
+            connection = .ready(model: defaultModel)
+        }
+    }
+
+    /// Defense-in-depth before sending: never share an active conversation across providers.
+    private func resetIfProviderChanged() {
+        guard !turns.isEmpty,
+              let active = conversationModel,
+              Self.crossesProvider(from: active, to: effectiveModel)
+        else { return }
+        let label = effectiveModel.map(Self.shortModelName) ?? "the new model"
+        newConversation()
+        modelSwitchWarning = "Started a new chat for \(label) so earlier messages aren't shared with another provider."
+    }
+
     // MARK: Conversation
 
     var canSend: Bool {
@@ -568,6 +770,7 @@ final class PCodeBrowserAssistant: ObservableObject {
     @discardableResult
     func submit() -> Bool {
         guard canSend else { return false }
+        resetIfProviderChanged()
         let tabs = nextScope
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         turnCounter += 1
@@ -585,10 +788,11 @@ final class PCodeBrowserAssistant: ObservableObject {
         }
         turns.append(turn)
         if turns.count > Self.maxTurns { turns.removeFirst(turns.count - Self.maxTurns) }
+        if conversationModel == nil { conversationModel = effectiveModel }
         let text = PCodeBrowserAssistantWire.promptText(prompt, selection: selection)
         draft = ""
         clearSelection()
-        write(PCodeBrowserAssistantWire.send(turnID: turnID, text: text, tabIDs: tabs.map(\.id)))
+        write(PCodeBrowserAssistantWire.send(turnID: turnID, text: text, tabIDs: tabs.map(\.id), model: selectedModel))
         return true
     }
 
@@ -621,6 +825,8 @@ final class PCodeBrowserAssistant: ObservableObject {
             if archive.count > Self.maxArchivedConversations { archive.removeLast(archive.count - Self.maxArchivedConversations) }
         }
         turns = []
+        conversationModel = nil
+        modelSwitchWarning = nil
         historyLost = false
         if transport != nil { write(PCodeBrowserAssistantWire.reset) }
         focusToken &+= 1
@@ -657,6 +863,8 @@ final class PCodeBrowserAssistant: ObservableObject {
         transport?.stop()
         transport = nil
         isReady = false
+        defaultModel = nil
+        defaultModelError = nil
         connection = .idle
     }
 
@@ -690,8 +898,13 @@ final class PCodeBrowserAssistant: ObservableObject {
                 return
             }
             isReady = true
-            // No usable default model: sends fail until the user fixes it, so say so now.
-            connection = error.map { Connection.failed($0) } ?? .ready(model: model)
+            defaultModel = model
+            defaultModelError = error
+            // No usable default model: sends fail until the user picks an override, so say so now.
+            syncConnectionModelState()
+            if conversationModel == nil, !turns.isEmpty {
+                conversationModel = effectiveModel
+            }
             let queued = outbox
             outbox.removeAll()
             for message in queued { transport?.send(message) }
@@ -737,6 +950,8 @@ final class PCodeBrowserAssistant: ObservableObject {
         let message = reason ?? "The browser assistant stopped."
         transport = nil
         isReady = false
+        defaultModel = nil
+        defaultModelError = nil
         outbox.removeAll()
         connection = .failed(message)
         if let active = activeTurnID { updateTurn(active) { $0.state = .failed(message) } }
