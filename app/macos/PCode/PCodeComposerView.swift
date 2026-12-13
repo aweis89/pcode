@@ -450,6 +450,8 @@ extension PCodeComposerTextView: PCodeViBuffer {
 /// The composer's scroll view and text view, made once per session and kept by it, so the
 /// draft survives switching panes (the pane's SwiftUI views are rebuilt each time).
 final class PCodeComposerEditorView: NSScrollView {
+    static let placeholder = "Message pcode…"
+    static let newlineHint = "Shift-Return (⇧↩) for a new line"
     let textView: PCodeComposerTextView
     /// The text's own height changed (typing, wrapping, a font change).
     var onContentHeightChange: ((CGFloat) -> Void)?
@@ -484,7 +486,9 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.textContainer?.widthTracksTextView = true
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.placeholder = "Message pcode… (⇧↩ for newline)"
+        textView.placeholder = Self.placeholder
+        textView.toolTip = Self.newlineHint
+        textView.setAccessibilityHelp(Self.newlineHint)
         textView.setAccessibilityLabel("Message")
         textView.configureVi(.load())
         documentView = textView
@@ -589,6 +593,25 @@ enum PCodeComposerDraftMode: Equatable {
     }
 }
 
+/// Keep native button focus and press feedback. Hover changes only the fill, without motion.
+private struct PCodeComposerControl: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .buttonStyle(.plain)
+            .background(Capsule().fill(Color.primary.opacity(enabled && hovering ? 0.09 : 0)))
+            .overlay {
+                if contrast == .increased {
+                    Capsule().strokeBorder(Color.secondary).allowsHitTesting(false)
+                }
+            }
+            .onHover { hovering = $0 }
+    }
+}
+
 /// A native-composer session pane: the transcript above, and below it an opaque composer
 /// tray with an elevated card, integrated toolbar (model, context, files, send mode,
 /// send/stop), and a quiet activity row that appears only while work or a plan is active.
@@ -672,6 +695,8 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var hasDraft: Bool { session.hasDraft }
 
+    @Environment(\.colorSchemeContrast) private var contrast
+
     private var cardBorderColor: Color {
         switch draftMode {
         case .shell:
@@ -680,7 +705,7 @@ struct PCodeNativeSessionPaneContent: View {
             return Color(nsColor: theme.accent).opacity(theme.isDark ? 0.48 : 0.42)
         case .normal:
             if isFocused {
-                return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.20 : 0.20)
+                return Color(nsColor: theme.accent).opacity(contrast == .increased ? 0.85 : 0.32)
             }
             return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.10 : 0.11)
         }
@@ -721,6 +746,20 @@ struct PCodeNativeSessionPaneContent: View {
         return pane.team
     }
 
+    /// Keep arbitrary model IDs intact; only style the versioned GPT family.
+    static func modelLabel(_ name: String) -> String {
+        guard name.hasPrefix("gpt-"), name.dropFirst(4).first?.isNumber == true else { return name }
+        let parts = name.split(separator: "-", maxSplits: 2)
+        guard parts.count == 3, parts[2].allSatisfy(\.isLetter) else { return "GPT-" + name.dropFirst(4) }
+        return "GPT-\(parts[1]) \(parts[2].capitalized)"
+    }
+
+    static func contextLabel(_ text: String) -> String {
+        guard text.hasSuffix("/?") else { return text }
+        let used = text.dropLast(2).trimmingCharacters(in: .whitespaces)
+        return used.isEmpty ? text : "\(used) tokens"
+    }
+
     static func modelPillTooltip(
         model: String,
         team: PCodeModelTeamInfo?,
@@ -730,14 +769,14 @@ struct PCodeNativeSessionPaneContent: View {
         let isFallback = !rateLimitFallbackFrom.isEmpty
         if let team {
             if isFallback {
-                let base = "Team \(team.spec) (\(team.lead) → \(team.worker)), switched from \(rateLimitFallbackFrom) due to rate limit"
+                let base = "Team \(team.spec) (\(team.lead) → \(team.worker)), now \(model), switched from \(rateLimitFallbackFrom) due to rate limit"
                 return interactive ? "\(base) — click to change model (⌘L / /model)" : base
             }
             let base = "Team \(team.spec): \(team.lead) → \(team.worker)"
             return interactive ? "\(base) — click to change model (⌘L / /model)" : base
         }
         if isFallback {
-            let base = "Switched from \(rateLimitFallbackFrom) due to rate limit"
+            let base = "\(model) — switched from \(rateLimitFallbackFrom) due to rate limit"
             return interactive ? "\(base) — click to change model (⌘L / /model)" : base
         }
         return interactive ? "Switch model (⌘L / /model) — \(model)" : model
@@ -1032,7 +1071,7 @@ struct PCodeNativeSessionPaneContent: View {
                     let draft = session.textView?.string ?? ""
                     let placeholder = session.isConductor
                         ? PCodeConductor.composerPlaceholder
-                        : "Message pcode… (⇧↩ for newline)"
+                        : PCodeComposerEditorView.placeholder
                     Text(draft.isEmpty ? placeholder : draft)
                         .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
                         .foregroundStyle(
@@ -1086,10 +1125,9 @@ struct PCodeNativeSessionPaneContent: View {
                     .foregroundStyle(.secondary.opacity(0.85))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3.5)
-                    .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.035)))
                     .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .modifier(PCodeComposerControl())
                 .layoutPriority(1)
                 .help("Insert a file reference (⌘⇧A)")
                 // Gone with its pill (another pane selected): closed, not left open.
@@ -1122,14 +1160,8 @@ struct PCodeNativeSessionPaneContent: View {
                         Image(systemName: "person.2")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.secondary.opacity(0.75))
-                    } else if let provider = modelParts.provider {
-                        Text(provider)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.65))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
                     }
-                    Text(modelParts.name)
+                    Text(Self.modelLabel(modelParts.name))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -1158,7 +1190,7 @@ struct PCodeNativeSessionPaneContent: View {
                         .fill(
                             isRateLimitFallback
                                 ? Color.orange.opacity(theme.isDark ? 0.10 : 0.08)
-                                : Color.primary.opacity(0.055)
+                                : Color.clear
                         )
                 )
                 .overlay(
@@ -1181,7 +1213,8 @@ struct PCodeNativeSessionPaneContent: View {
 
                 if interactive {
                     Button { session.openModelPicker() } label: { modelLabel }
-                        .buttonStyle(.plain)
+                        .modifier(PCodeComposerControl())
+                        .accessibilityLabel(team.map { "\($0.lead) → \($0.worker)" } ?? activeModel)
                         .help(modelHelp)
                         .onAppear { session.modelPillAnchors += 1 }
                         .onDisappear {
@@ -1277,7 +1310,7 @@ struct PCodeNativeSessionPaneContent: View {
         // The bar hangs under the numbers, as wide as they are, rather than
         // beside them. It is an overlay so the text stays on the toolbar's
         // centre line with the pills around it.
-        return Text(text)
+        return Text(PCodeNativeSessionPaneContent.contextLabel(text))
             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
             .foregroundStyle(tint.opacity(0.85))
             .lineLimit(1)
@@ -1320,17 +1353,11 @@ struct PCodeNativeSessionPaneContent: View {
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 7)
         .padding(.vertical, 3.5)
-        .background(
-            Capsule(style: .continuous)
-                .fill(pillTint.opacity(isExplicit ? 0.12 : 0.035)))
-        .overlay(
-            Capsule(style: .continuous)
-                .stroke(pillTint.opacity(isExplicit ? 0.25 : 0), lineWidth: 0.5))
         .contentShape(Capsule())
 
         if interactive {
             Button { effortPopoverShown.toggle() } label: { pill }
-                .buttonStyle(.plain)
+                .modifier(PCodeComposerControl())
                 .help("Thinking effort: \(effortLabel) (⌘⌥P / ⌘⌥N or /effort)")
                 .floatingCard(isPresented: $effortPopoverShown) {
                     PCodeEffortPopover(
@@ -1370,17 +1397,11 @@ struct PCodeNativeSessionPaneContent: View {
         .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
-        .background(
-            Capsule(style: .continuous)
-                .fill(pillTint.opacity(sandbox.enabled ? 0.13 : 0.035)))
-        .overlay(
-            Capsule(style: .continuous)
-                .stroke(pillTint.opacity(sandbox.enabled ? 0.28 : 0), lineWidth: 0.5))
         .contentShape(Capsule())
 
         if interactive {
             Button { sandboxPopoverShown.toggle() } label: { pill }
-                .buttonStyle(.plain)
+                .modifier(PCodeComposerControl())
                 .help(
                     sandbox.enabled
                         ? "Filesystem & credential sandbox is on for this session (/sandbox)"
@@ -1440,23 +1461,18 @@ struct PCodeNativeSessionPaneContent: View {
             ? .orange
             : (status.sendModeOnce ? Color(nsColor: theme.accent) : .primary)
         let pill = Text(labelText)
-            .font(.system(size: 10.5, weight: .medium))
+            .font(.system(size: 10.5, weight: labelText == "steering" ? .regular : .medium))
             .foregroundStyle(isInterrupt || status.sendModeOnce ? pillTint.opacity(0.92) : .secondary.opacity(0.78))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 7)
             .padding(.vertical, 3.5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.13 : 0.03)))
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.28 : 0), lineWidth: 0.5))
+            .background(Capsule().fill(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.09 : 0)))
             .contentShape(Capsule())
 
         if interactive {
             Button { session.cycleSendMode() } label: { pill }
-                .buttonStyle(.plain)
+                .modifier(PCodeComposerControl())
                 .help("Send mode for the next message (Ctrl+S)")
         } else {
             pill
@@ -3087,7 +3103,8 @@ struct PCodeClosedSessionComposerTray: View {
 
             // Composer card matching `PCodeNativeSessionPaneContent.composerCard`.
             VStack(spacing: 0) {
-                Text("Message pcode… (⇧↩ for newline)")
+                Text(PCodeComposerEditorView.placeholder)
+                    .help(PCodeComposerEditorView.newlineHint)
                     .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
                     .foregroundStyle(ghostty.config.foregroundColor.opacity(0.38))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -3110,10 +3127,9 @@ struct PCodeClosedSessionComposerTray: View {
                         .foregroundStyle(.secondary.opacity(0.85))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3.5)
-                        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.035)))
                         .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .modifier(PCodeComposerControl())
                     .layoutPriority(1)
                     .help("Insert a file reference (⌘⇧A)")
 
@@ -3131,14 +3147,8 @@ struct PCodeClosedSessionComposerTray: View {
                                     Image(systemName: "person.2")
                                         .font(.system(size: 9, weight: .medium))
                                         .foregroundStyle(.secondary.opacity(0.75))
-                                } else if let provider = modelParts.provider {
-                                    Text(provider)
-                                        .font(.system(size: 10.5, weight: .regular))
-                                        .foregroundStyle(.secondary.opacity(0.65))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
                                 }
-                                Text(modelParts.name)
+                                Text(PCodeNativeSessionPaneContent.modelLabel(modelParts.name))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -3165,7 +3175,7 @@ struct PCodeClosedSessionComposerTray: View {
                                     .fill(
                                         isRateLimitFallback
                                             ? Color.orange.opacity(theme.isDark ? 0.10 : 0.08)
-                                            : Color.primary.opacity(0.055)
+                                            : Color.clear
                                     )
                             )
                             .overlay(
@@ -3179,7 +3189,8 @@ struct PCodeClosedSessionComposerTray: View {
                             )
                             .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .modifier(PCodeComposerControl())
+                        .accessibilityLabel(team.map { "\($0.lead) → \($0.worker)" } ?? seed.model)
                         .help(
                             PCodeNativeSessionPaneContent.modelPillTooltip(
                                 model: seed.model,
@@ -3206,15 +3217,9 @@ struct PCodeClosedSessionComposerTray: View {
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(pillTint.opacity(isExplicit ? 0.12 : 0.035)))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .stroke(pillTint.opacity(isExplicit ? 0.25 : 0), lineWidth: 0.5))
                             .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .modifier(PCodeComposerControl())
                         .layoutPriority(1)
                         .help("Thinking effort: \(effortLabel)")
                     }
@@ -3240,36 +3245,25 @@ struct PCodeClosedSessionComposerTray: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3.5)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(tint.opacity(enabled ? 0.13 : 0.035)))
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .stroke(tint.opacity(enabled ? 0.28 : 0), lineWidth: 0.5))
                         .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .modifier(PCodeComposerControl())
                     .layoutPriority(1)
 
                     Button { onWake(.cycleSendMode) } label: {
                         let isInterrupt = seed.sendMode == "interrupt"
                         let tint: Color = isInterrupt ? .orange : .primary
                         Text(seed.sendMode)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 10.5, weight: seed.sendMode == "steering" ? .regular : .medium))
                             .foregroundStyle(isInterrupt ? tint.opacity(0.92) : .secondary.opacity(0.78))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(tint.opacity(isInterrupt ? 0.13 : 0.03)))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .stroke(tint.opacity(isInterrupt ? 0.28 : 0), lineWidth: 0.5))
+                            .background(Capsule().fill(tint.opacity(isInterrupt ? 0.09 : 0)))
                             .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .modifier(PCodeComposerControl())
                     .layoutPriority(1)
 
                     Image(systemName: "arrow.up")
@@ -3315,7 +3309,7 @@ struct PCodeClosedSessionComposerTray: View {
             return .secondary
         }()
         let barHeight: CGFloat = 2.5
-        return Text(text)
+        return Text(PCodeNativeSessionPaneContent.contextLabel(text))
             .font(.system(size: 10.5, weight: .medium).monospacedDigit())
             .foregroundStyle(tint.opacity(0.85))
             .lineLimit(1)

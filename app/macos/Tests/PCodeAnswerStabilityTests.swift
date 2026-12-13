@@ -38,6 +38,33 @@ extension PCodeTranscriptTests {
         return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
     }
 
+    @Test @MainActor func siblingAgentsSettleWithoutShiftingTheAnswer() throws {
+        let (view, doc) = Self.stabilityDoc()
+        doc.groupTools = true
+        view.frame.size.width = 330
+        func agent(_ id: Int, running: Bool, failed: Bool = false) -> PCodeTranscriptItem {
+            let call = PCodePeekToolCall(
+                id: id, name: "delegate_task", detail: "worker · Reviewing changes \(id)",
+                failed: failed, elapsedSeconds: running ? nil : 2, command: "", isRunning: running)
+            return PCodeTranscriptItem(id: "agent-\(id)", payload: .tool(call, isExpanded: false))
+        }
+        doc.setItems([Self.prose("before", String(repeating: "Earlier work\n\n", count: 32))], pinToBottom: true)
+        for id in 1...3 { doc.upsertItem(agent(id, running: true)) }
+        doc.upsertItem(Self.prose("answer", "Here is the result."))
+        doc.upsertItem(agent(4, running: true))
+        view.layoutSubtreeIfNeeded()
+        #expect(doc.items.map(\.id) == ["before", "agents-agent-1", "agent-1", "agent-2", "agent-3", "answer", "agent-4"])
+        #expect(doc.items[1].plainText == "Sub-agents  ·  3 running")
+        let original = try #require(Self.screenY("answer", doc, view))
+        for id in 1...3 {
+            doc.upsertItem(agent(id, running: false, failed: id == 2))
+            view.layoutSubtreeIfNeeded()
+            let current = try #require(Self.screenY("answer", doc, view))
+            #expect(abs(original - current) < 1)
+        }
+        #expect(doc.items[1].plainText == "Sub-agents  ·  2 completed  ·  1 incomplete")
+    }
+
     @Test @MainActor func streamingThumbTracksTheGlideAndReleasesOnManualScroll() throws {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let (view, doc) = Self.stabilityDoc()

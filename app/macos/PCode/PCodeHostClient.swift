@@ -806,6 +806,14 @@ final class PCodeTranscriptEventReducer {
     private var activeThinkingStartedAt: Date?
     private var activeShellModeCallID: String?
     private var toolCallsByID: [String: PCodePeekToolCall] = [:]
+    // Count the same live calls as the transcript. A worker status can arrive
+    // before its final tool summary; the Inspector has its own lifecycle.
+    var onActiveAgentCount: ((Int) -> Void)?
+    private var liveDelegates: Set<String> = [] {
+        didSet {
+            if oldValue.count != liveDelegates.count { onActiveAgentCount?(liveDelegates.count) }
+        }
+    }
     private var diffsByCallID: [String: PCodeDiffPayload] = [:]
     private var toolDepthByID: [String: Int] = [:]
     private var pendingChildrenByParent: [String: [PCodeTranscriptItem]] = [:]
@@ -850,6 +858,7 @@ final class PCodeTranscriptEventReducer {
         activeThinkingStartedAt = nil
         activeShellModeCallID = nil
         toolCallsByID.removeAll()
+        liveDelegates.removeAll()
         diffsByCallID.removeAll()
         toolDepthByID.removeAll()
         pendingChildrenByParent.removeAll()
@@ -1046,6 +1055,7 @@ final class PCodeTranscriptEventReducer {
                 toolKind: toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind,
                 streamsOutput: existing?.streamsOutput ?? false)
             toolCallsByID[callID] = call
+            if liveClock && call.isDelegate { liveDelegates.insert(callID) }
             let depth = parentCallID.isEmpty ? 0 : 1
             toolDepthByID[callID] = depth
             let itemID = "call-\(callID)"
@@ -1240,6 +1250,7 @@ final class PCodeTranscriptEventReducer {
                 purpose: resolvedSummaryPurpose,
                 toolKind: resolvedToolKind)
             toolCallsByID[key] = call
+            if call.isDelegate { liveDelegates.remove(key) }
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
             let item = PCodeTranscriptItem(
                 id: itemID,
@@ -1419,7 +1430,7 @@ final class PCodeTranscriptEventReducer {
             }
             // Settle any tool calls or edit previews that were still running when the turn ended
             // (e.g. cancelled or failed turns, or historical replays without a closing ToolSummary).
-            settleRunningItems(failed: status != .complete, reveal: reveal, in: doc)
+            settleRunningItems(failed: status != .complete, cancelled: status == .cancelled, reveal: reveal, in: doc)
             if turnAlreadyTerminated && status == .complete {
                 // `cancelled` was already emitted right before `after_turn`; don't overwrite with `.complete`.
                 doc.flushDeferredSettles()
@@ -1682,10 +1693,12 @@ final class PCodeTranscriptEventReducer {
 
     private func settleRunningItems(
         failed: Bool,
+        cancelled: Bool = false,
         includeBackgroundJobs: Bool = false,
         reveal: Bool = false,
         in doc: PCodeTranscriptDocumentView
     ) {
+        liveDelegates.removeAll()
         // A wait cannot outlive its turn, even one cancelled before the wait's own result.
         let folded = Set(jobWaitTargetByCallID.values)
         jobWaitTargetByCallID.removeAll()
@@ -1696,11 +1709,13 @@ final class PCodeTranscriptEventReducer {
                 continue
             }
             activeBackgroundJobCallIDs.remove(callID)
+            // The turn ending isn't evidence that an unfinished delegate succeeded.
+            let outcome = cancelled ? "Cancelled" : (failed ? "Failed" : "Did not complete")
             let settled = PCodePeekToolCall(
                 id: call.id,
                 name: call.name,
-                detail: call.detail,
-                failed: call.failed || failed,
+                detail: call.isDelegate ? "\(call.detail) → \(outcome)" : call.detail,
+                failed: call.failed || failed || call.isDelegate,
                 elapsedSeconds: call.elapsedSeconds,
                 command: call.command,
                 output: call.output,

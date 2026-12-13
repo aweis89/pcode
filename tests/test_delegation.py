@@ -323,6 +323,13 @@ def test_a_stated_purpose_labels_the_delegation_instead_of_the_task_opening():
     assert assignment("delegate_task", args)[1].startswith("Repository: /repo")
 
 
+def test_delegation_detail_distinguishes_cancellation_from_errors_and_missing_outcomes():
+    args = {"agent_name": "worker", "purpose": "fixing it"}
+    assert delegation_detail(args, "cancelled") == ("worker · fixing it → Cancelled", True)
+    assert delegation_detail(args, "error") == ("worker · fixing it → Error", True)
+    assert delegation_detail(args, "unknown") == ("worker · fixing it → Did not complete", True)
+
+
 def test_active_delegations_are_pinned_and_their_calls_stay_off_the_panel():
     history = ToolHistory()
     history.record(delegate_started("explorer", "investigate", "parent"))

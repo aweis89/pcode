@@ -2189,7 +2189,7 @@ struct PCodeTranscriptTests {
             output: "## Findings\n\n- **cache** is `stale`")
 
         let compact = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(compact.string.hasPrefix("Sub-agent · worker · auditing the cache"))
+        #expect(compact.string == "auditing the cache")
         #expect(!compact.string.contains("delegate_task"))
 
         let expanded = PCodeToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
@@ -2346,7 +2346,7 @@ struct PCodeTranscriptTests {
         // 5. Secondary renderers (plainText, nestedTicker, entryLine) share `collapsedSummaryText`.
         let item = PCodeTranscriptItem(id: "c1", payload: .tool(capped, isExpanded: false))
         #expect(item.plainText == "$ compile app")
-        #expect(PCodeToolGrouper.nestedTicker(for: item) == "$ compile app")
+        #expect(PCodeToolGrouper.nestedTicker(for: item) == "Compile app")
         let entry = PCodeToolGroupEntry(id: "c1", content: .tool(capped), depth: 1)
         let line = PCodeToolGroupCardView.entryLine(entry)
         #expect(line.name == "$")
@@ -4085,6 +4085,29 @@ struct PCodeTranscriptTests {
         }
     }
 
+    @Test @MainActor func delegateTickerHumanizesOnlyRecognizedActivity() {
+        func ticker(_ name: String, _ detail: String) -> String {
+            let call = PCodePeekToolCall(
+                id: 1, name: name, detail: detail, failed: false, elapsedSeconds: nil,
+                command: name == "shell" ? detail : "", isRunning: true)
+            let item = PCodeTranscriptItem(id: "child", payload: .tool(call, isExpanded: false))
+            return PCodeToolGrouper.nestedTicker(for: item)
+        }
+        #expect(ticker("read_file", "src/path/main.swift → lines 1–10") == "Reading main.swift")
+        #expect(ticker("write_file", "src/path/main.swift") == "Writing main.swift")
+        #expect(ticker("grep", #""a in b" in src · glob "*.swift""#) == #"Searching for "a in b""#)
+        #expect(ticker("shell", "rg 'a|b' src tests") == "Searching for a|b")
+        #expect(ticker("shell", "cd src; head -44 path/main.swift") == "Reading main.swift")
+        #expect(ticker("shell", "cat a | sort") == "Running cat a | sort")
+        #expect(ticker("shell", "rg 'x' src; make") == "Running rg 'x' src; make")
+        #expect(ticker("custom_tool", "opaque\ninput") == "custom tool opaque input")
+        let diff = PCodeDiffPayload(
+            callID: "edit", path: "src/main.swift", operation: "edit", patch: "",
+            added: 1, removed: 2, isPreview: true, truncated: false, depth: 1)
+        let item = PCodeTranscriptItem(id: "edit", payload: .diff(diff, isExpanded: false))
+        #expect(PCodeToolGrouper.nestedTicker(for: item) == "Editing main.swift")
+    }
+
     @Test @MainActor func subAgentCallsShowOneLiveRowAndCollapseWhenParentSettles() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
@@ -4117,7 +4140,7 @@ struct PCodeTranscriptTests {
                 }
                 #expect(nested.totalCount == n)
                 #expect(nested.runningCount == (settle ? 0 : 1))
-                #expect(nested.activeTicker == "read f\(n).py")
+                #expect(nested.activeTicker == "Reading f\(n).py")
                 // prompt + single-line delegate + prose, whatever state the calls are in.
                 #expect(doc.items.count == 3)
             }
@@ -4127,13 +4150,13 @@ struct PCodeTranscriptTests {
         reducer.apply(.toolStarted(callID: "c6", parentCallID: "d1", name: "shell", detail: "slow", command: "slow", purpose: ""), reveal: true)
         reducer.apply(.toolStarted(callID: "c7", parentCallID: "d1", name: "read_file", detail: "fast.py", command: "", purpose: ""), reveal: true)
         reducer.apply(.toolSummary(callID: "c7", parentCallID: "d1", name: "read_file", detail: "fast.py", command: "", failed: false, elapsedSeconds: 0.05, error: "", result: nil, isBackgroundJob: false), reveal: true)
-        #expect(delegateCall()?.nestedSummary?.activeTicker == "$ slow")
+        #expect(delegateCall()?.nestedSummary?.activeTicker == "Running slow")
 
         // Out-of-order settle: parent finishes while c6 is still running -> stays visually
         // active with c6's ticker until c6 finishes, then drops to quiet settled summary.
         reducer.apply(.toolSummary(callID: "d1", parentCallID: "", name: "delegate_task", detail: "audit", command: "", failed: false, elapsedSeconds: 4.0, error: "", result: "All clean.", isBackgroundJob: false), reveal: true)
         #expect(delegateCall().map(PCodeToolCardView.isEffectivelyRunning) == true)
-        #expect(delegateCall()?.nestedSummary?.activeTicker == "$ slow")
+        #expect(delegateCall()?.nestedSummary?.activeTicker == "Running slow")
 
         reducer.apply(.toolSummary(callID: "c6", parentCallID: "d1", name: "shell", detail: "slow", command: "slow", failed: false, elapsedSeconds: 0.5, error: "", result: nil, isBackgroundJob: false), reveal: true)
         guard let settledCall = delegateCall(), let settledNested = settledCall.nestedSummary else {
@@ -4141,7 +4164,7 @@ struct PCodeTranscriptTests {
             return
         }
         #expect(!PCodeToolCardView.isEffectivelyRunning(settledCall))
-        #expect(PCodeToolCardView.glyphStatus(for: settledCall) == .none)
+        #expect(PCodeToolCardView.glyphStatus(for: settledCall) == .succeeded)
         #expect(settledNested.activeTicker == nil)
         #expect(settledNested.totalCount == 7)
         #expect(doc.items.count == 3)
@@ -4193,9 +4216,9 @@ struct PCodeTranscriptTests {
             id: 3, name: "read_file", detail: "a.swift", failed: false,
             elapsedSeconds: 0.1, command: "", output: "")
 
-        // Status lives in the gutter glyph only: no checkmark on success, a cross on failure.
+        // Only delegates show a checkmark on success; ordinary tools stay quiet.
         #expect(PCodeToolCardView.glyphStatus(for: runningDelegate) == .running)
-        #expect(PCodeToolCardView.glyphStatus(for: delegateCall) == .none)
+        #expect(PCodeToolCardView.glyphStatus(for: delegateCall) == .succeeded)
         #expect(PCodeToolCardView.glyphStatus(for: failedDelegate) == .failed)
         #expect(PCodeToolCardView.glyphStatus(for: regularCall) == .none)
         // The failed sub-agent's label is not tinted: only the glyph carries the failure.
@@ -4208,19 +4231,25 @@ struct PCodeTranscriptTests {
         #expect(!tinted)
 
         // Collapsed, running or settled, a sub-agent is one quiet line at a constant height:
-        // no fill, no rail; the spinner says it is running.
+        // no fill, a hairline guide, and a spinner while running.
         let card = PCodeToolCardView()
         let runningAttr = PCodeToolCardView.attributedText(for: runningDelegate, isExpanded: false, typography: snap, theme: theme)
         let runningH = card.configure(call: runningDelegate, isExpanded: false, attributedText: runningAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
-        #expect(card.delegateAccentRail.isHidden)
+        #expect(!card.delegateAccentRail.isHidden)
+        #expect(card.delegateAccentRail.frame.width == 1)
         #expect(card.layer?.backgroundColor == nil)
         #expect(card.glyphView.status == .running)
 
         let delegateAttr = PCodeToolCardView.attributedText(for: delegateCall, isExpanded: false, typography: snap, theme: theme)
         let settledH = card.configure(call: delegateCall, isExpanded: false, attributedText: delegateAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
-        #expect(card.delegateAccentRail.isHidden)
+        #expect(!card.delegateAccentRail.isHidden)
         #expect(card.layer?.backgroundColor == nil)
         #expect(abs(settledH - runningH) < 0.5)
+        #expect(!card.glyphView.showsChevron)
+        card.setHovered(true)
+        #expect(card.glyphView.showsChevron)
+        card.setHovered(false)
+        #expect(!card.glyphView.showsChevron)
 
         // Expanded, a delegate brings back its rail spanning the full card height and a subtle border.
         let expandedAttr = PCodeToolCardView.attributedText(for: delegateCall, isExpanded: true, typography: snap, theme: theme)
