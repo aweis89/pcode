@@ -520,12 +520,25 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         unread = 0
         try:
             await notify(handle, ctx, status="running")
+            isolated = handle.resume_from is None and self._isolated(agent_name, workspace_mode)
+            handle.workspace_mode = "isolated" if isolated else "shared"
             if slots is not None:
+                queued_base = None
+                if isolated and slots.locked() and isolation_enabled():
+                    # The parent can start editing while earlier workers run.
+                    try:
+                        queued_base = await asyncio.to_thread(
+                            lambda: TaskWorktrees(self.workspace).queued_base()
+                        )
+                    except WorktreeError as error:
+                        raise ModelRetry(str(error)) from error
                 async with slots:
                     handle.mark_started()  # Elapsed counts from when it got a slot.
-                    result = await self._delegate(ctx, agent_name, brief, workspace_mode, model)
+                    result = await self._delegate(
+                        ctx, agent_name, brief, isolated, model, queued_base
+                    )
             else:
-                result = await self._delegate(ctx, agent_name, brief, workspace_mode, model)
+                result = await self._delegate(ctx, agent_name, brief, isolated, model)
         except ModelRetry as error:
             # A contained crash, timeout or refusal: Harness's retry never reaches
             # `labelled`, so name the worker and say whether it can be resumed.
@@ -585,18 +598,19 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             )
         return result
 
-    async def _delegate(self, ctx, agent_name, task, workspace_mode, model):
-        model = await self._add_model(ctx, agent_name, model)
+    def _isolated(self, agent_name, workspace_mode):
         if not self.allow_isolation:
             if workspace_mode == "isolated":
                 raise ModelRetry(
                     "Nested sub-agents run in shared mode; use workspace_mode='shared' or 'auto'."
                 )
-            isolated = False
-        else:
-            isolated = workspace_mode == "isolated" or (
-                workspace_mode == "auto" and agent_name == "worker" and isolation_enabled()
-            )
+            return False
+        return workspace_mode == "isolated" or (
+            workspace_mode == "auto" and agent_name == "worker" and isolation_enabled()
+        )
+
+    async def _delegate(self, ctx, agent_name, task, isolated, model, queued_base=None):
+        model = await self._add_model(ctx, agent_name, model)
         handle = current_worker()
         if handle is not None:
             if model:
@@ -612,11 +626,6 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                         else getattr(ctx, "model", None)
                     )
                     handle.model = _model_label(resolved)
-        if handle is not None and handle.resume_from is not None:
-            # A resumed worker carries on in the workspace it worked in: shared.
-            isolated = False
-        if handle is not None:
-            handle.workspace_mode = "isolated" if isolated else "shared"
             await notify(handle, ctx, workspace=handle.workspace_mode)
         if not isolated:
             return await super().delegate_task(ctx, agent_name, task, model)
@@ -633,7 +642,9 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             handle.mark_progress()
         try:
             store = TaskWorktrees(self.workspace)
-            creation = asyncio.create_task(asyncio.to_thread(store.create, wait=True))
+            creation = asyncio.create_task(
+                asyncio.to_thread(store.create, wait=True, queued_base=queued_base)
+            )
             try:
                 record = await _joined(creation)
             except asyncio.CancelledError:
