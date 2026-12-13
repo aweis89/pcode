@@ -10751,7 +10751,9 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
         .padding(.top, 2)
         .onChange(of: workspace.starredSessionIDs) { [previous = workspace.starredSessionIDs] current in
             let added = current.subtracting(previous)
-            guard let pins = sections.first(where: { $0.kind == .pinned }) else { return }
+            // This onChange captures the old sections, before the row moved.
+            guard pinnedCollapsed, !added.isEmpty,
+                  let pins = workspace.flatSidebarSections().first(where: { $0.kind == .pinned }) else { return }
             if pins.entries.contains(where: { $0.row.sessionID.map(added.contains) == true }) {
                 pinnedCollapsed = false
             }
