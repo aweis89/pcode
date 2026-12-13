@@ -1188,6 +1188,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript
     /// to a turn. False when the transcript has no such turn (yet).
     var onScrollToTurn: ((String) -> Bool)?
+    var navigationPosition: (() -> PCodeTranscriptPosition?)?
+    var restoreNavigationPosition: ((PCodeTranscriptPosition) -> Void)?
     /// Wired by `PCodeLiveTranscriptPane` so the Activity tab can reveal and highlight a tool call
     /// (auto-expanding its collapsed tool group if needed).
     var onRevealTranscriptItem: ((String) -> Bool)?
@@ -1351,6 +1353,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     @MainActor
     func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil) {
+        filesStore.willNavigate?(path, line, endLine, .source)
         if let workspace = PCodeWorkspaceController.existing?.workspace,
            workspace.selectedPane === self
         {
@@ -2356,6 +2359,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
     @Published var boardProjectPath: String?
+    @Published var boardSearch = ""
     @Published var showingQuickAddTask = false
     @Published var quickAddProjectPath: String?
     @Published var editingTask: PCodeTaskEditTarget?
@@ -3100,6 +3104,126 @@ final class PCodeWorkspace: ObservableObject {
 
     var selectedPane: PCodeSessionPane? { panes.first { $0.id == selected } }
 
+    // MARK: Window navigation
+
+    @Published private var navigation = PCodeNavigationHistory()
+    private var replayingNavigation = false
+    private var navigationGeneration = 0
+
+    @MainActor var navigationBackTitle: String? { navigation.next(.back, valid: canRestore)?.title }
+    @MainActor var navigationForwardTitle: String? { navigation.next(.forward, valid: canRestore)?.title }
+    @MainActor var canNavigateBack: Bool { navigationBackTitle != nil }
+    @MainActor var canNavigateForward: Bool { navigationForwardTitle != nil }
+    @MainActor func navigateBack() { navigate(.back) }
+    @MainActor func navigateForward() { navigate(.forward) }
+
+    @MainActor private func navigationLocation() -> PCodeNavigationLocation? {
+        let pane = selectedPane
+        let board = showingBoard ? effectiveBoardProjectPath : nil
+        let conductor = showingConductor && !isConductorPoppedOut
+            ? PCodeNavigationLocation.Conductor(profile: conductorProfileID, scope: conductorScope,
+                                                project: conductorSelectedProjectPath) : nil
+        guard pane != nil || board != nil || conductor != nil else { return nil }
+        let inspector = pane.map { PCodeNavigationLocation.Inspector($0) }
+        let title: String
+        if conductor != nil {
+            title = "Conductor"
+        } else if let board {
+            title = "Board · \((board as NSString).lastPathComponent)"
+        } else if let inspector, inspector.open, inspector.tab == .files,
+                  let file = inspector.mode == .source ? inspector.source : inspector.diff {
+            title = (file as NSString).lastPathComponent
+        } else {
+            title = pane.map { displayTitle(for: $0) } ?? "Session"
+        }
+        return .init(paneID: pane?.id, sessionID: pane?.sessionID, board: board,
+                     boardSearch: showingBoard ? boardSearch : "", conductor: conductor,
+                     inspector: inspector, position: pane?.navigationPosition?(), title: title,
+                     responder: window?.firstResponder as? NSView)
+    }
+
+    /// Called by explicit navigation commands, not by observers of selected or activeFilePath.
+    private func leaveNavigationLocation() {
+        guard !restoring, !replayingNavigation else { return }
+        MainActor.assumeIsolated {
+            navigationGeneration &+= 1
+            navigation.leave(navigationLocation())
+        }
+    }
+
+    @MainActor private func navigationPane(_ location: PCodeNavigationLocation) -> PCodeSessionPane? {
+        panes.first { $0.id == location.paneID || (location.sessionID != nil && $0.sessionID == location.sessionID) }
+    }
+
+    @MainActor private func canRestore(_ location: PCodeNavigationLocation) -> Bool {
+        if let board = location.board { return !board.isEmpty && PCodeTaskBoardVisibility.shared.enabled }
+        if location.conductor != nil { return !isConductorPoppedOut }
+        let pane = navigationPane(location)
+        guard pane != nil || location.sessionID.map({ id in dormant.contains { $0.id == id } }) == true else {
+            return false
+        }
+        if let inspector = location.inspector, inspector.open, inspector.tab == .files,
+           inspector.mode == .source, let path = inspector.source,
+           pane?.filesStore.openBuffers.contains(where: { $0.path == path && !$0.isMissingOnDisk }) != true {
+            return FileManager.default.fileExists(atPath: path)
+        }
+        return true
+    }
+
+    @MainActor private func navigate(_ direction: PCodeNavigationHistory.Direction) {
+        guard !replayingNavigation else { return }
+        replayingNavigation = true
+        defer { replayingNavigation = false }
+        navigationGeneration &+= 1
+        // Restoring invokes ordinary workspace commands. Don't hold an inout access to
+        // the published stacks while those commands notify observers.
+        var history = navigation
+        history.move(direction, from: navigationLocation()) { canRestore($0) && restoreNavigation($0) }
+        navigation = history
+    }
+
+    @MainActor private func restoreNavigation(_ location: PCodeNavigationLocation) -> Bool {
+        var pane = navigationPane(location)
+        if pane == nil, let id = location.sessionID, let info = dormant.first(where: { $0.id == id }) {
+            pane = open(info, select: false)
+        }
+        guard pane != nil || location.board != nil || location.conductor != nil else { return false }
+        endSessionSearch()
+        peek.dismiss(restoreFocus: false)
+        showingDirectoryPicker = false
+        if location.conductor == nil { dismissDockedConductorIfNeeded() }
+        if let pane {
+            if pane !== selectedPane || showingBoard || showingGlobalBrowser {
+                select(pane)
+            }
+            location.inspector?.restore(in: pane)
+        }
+        if let board = location.board {
+            openBoard(for: board)
+            boardSearch = location.boardSearch
+        } else {
+            showingBoard = false
+        }
+        if let conductor = location.conductor {
+            setConductorProfile(conductor.profile)
+            conductorSelectedProjectPath = conductor.project
+            setConductorScope(conductor.scope)
+            showConductor()
+        }
+        let generation = navigationGeneration
+        DispatchQueue.main.async { [weak self, weak pane] in
+            guard let self, self.navigationGeneration == generation else { return }
+            if let pane, self.selectedPane === pane, let position = location.position {
+                pane.restoreNavigationPosition?(position)
+            }
+            if let view = location.responder, let window = self.window, view.window === window,
+               !view.isHiddenOrHasHiddenAncestor {
+                window.makeFirstResponder(view)
+            }
+        }
+        return true
+    }
+
     // MARK: Global browser & session transfer
 
     /// True when the Browser is mounted full-width inside the main workspace window.
@@ -3368,7 +3492,11 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Scope Conductor to a specific project path, or `nil` for all projects in the active profile.
     @MainActor
-    func selectConductorProject(_ path: String?) {
+    func selectConductorProject(_ path: String?, recordHistory: Bool = true) {
+        if recordHistory, showingConductor,
+           path.map(Self.normalizePath) != conductorSelectedProjectPath || (path == nil && conductorScope != .all) {
+            leaveNavigationLocation()
+        }
         if let raw = path, !raw.isEmpty {
             conductorSelectedProjectPath = Self.normalizePath(raw)
             setConductorScope(.currentProject)
@@ -3398,17 +3526,17 @@ final class PCodeWorkspace: ObservableObject {
         }
         PCodeProfileStore.shared.reload()
         let targetProfileID = PCodeProfileStore.shared.profile(forProject: normalized).id
-        if targetProfileID != conductorProfileID {
-            setConductorProfile(targetProfileID)
-        }
-        selectConductorProject(normalized)
+        let switching = targetProfileID != conductorProfileID
+        if switching { setConductorProfile(targetProfileID, recordHistory: true) }
+        selectConductorProject(normalized, recordHistory: !switching)
         showConductor()
     }
 
     @MainActor
-    func setConductorProfile(_ profileID: UUID) {
+    func setConductorProfile(_ profileID: UUID, recordHistory: Bool = false) {
         let resolved = PCodeProfileStore.shared.profile(id: profileID)?.id ?? PCodeProfile.defaultID
         guard resolved != conductorProfileID else { return }
+        if recordHistory && showingConductor { leaveNavigationLocation() }
         conductorProfileID = resolved
         PCodeConductor.saveProfileID(resolved)
         conductorSelectedProjectPath = nil
@@ -3631,6 +3759,7 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         if !showingConductor {
+            leaveNavigationLocation()
             conductorPreviousResponder = window?.firstResponder
         }
         PCodeProfileStore.shared.reload()
@@ -3768,8 +3897,9 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func dismissConductor() {
+    func dismissConductor(recordHistory: Bool = true) {
         guard showingConductor else { return }
+        if recordHistory { leaveNavigationLocation() }
         let wasConductorFocused = isConductorFocused
         let conductorResponder = wasConductorFocused ? window?.firstResponder : nil
         showingConductor = false
@@ -3830,7 +3960,7 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func dismissDockedConductorIfNeeded() {
         if showingConductor && !isConductorPoppedOut {
-            dismissConductor()
+            dismissConductor(recordHistory: false)
         }
     }
 
@@ -4037,8 +4167,7 @@ final class PCodeWorkspace: ObservableObject {
         workspacePath: String = "",
         allowWorkspaceFallback: Bool = true
     ) -> PCodeSessionPane? {
-        if showingBoard { closeBoard() }
-        if isConductorSplitOverlay { dismissConductor() }
+        defer { if isConductorSplitOverlay { dismissConductor(recordHistory: false) } }
         if isGlobalBrowserFullWidth { dismissGlobalBrowser() }
         guard !sessionID.isEmpty else { return allowWorkspaceFallback ? selectedPane : nil }
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
@@ -5911,7 +6040,6 @@ final class PCodeWorkspace: ObservableObject {
             schedulePresize()
             saveOpen()
             if shouldSelect {
-                showingBoard = false
                 select(pane)
             }
             syncWatchedTaskProjects()
@@ -6440,6 +6568,10 @@ final class PCodeWorkspace: ObservableObject {
 
     func openBoard(for projectPath: String) {
         let normalized = Self.normalizePath(projectPath)
+        if !showingBoard || normalized != effectiveBoardProjectPath {
+            leaveNavigationLocation()
+            if !showingBoard { boardSearch = "" }
+        }
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
         showingGlobalBrowser = false
@@ -6452,6 +6584,9 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func closeBoard() {
+        if showingBoard && MainActor.assumeIsolated({ PCodeTaskBoardVisibility.shared.enabled }) {
+            leaveNavigationLocation()
+        }
         showingBoard = false
     }
 
@@ -6621,7 +6756,6 @@ final class PCodeWorkspace: ObservableObject {
             _ = pane.composer?.submitPrompt(latest.promptText)
         }
         if switchToSession {
-            showingBoard = false
             select(pane)
         }
         syncWatchedTaskProjects()
@@ -6655,7 +6789,6 @@ final class PCodeWorkspace: ObservableObject {
         } else {
             pendingTakenTasks[pane.id, default: []].append((project: project, taskID: latest.id))
         }
-        showingBoard = false
         select(pane)
         if !latest.promptText.isEmpty {
             _ = composer.submitPrompt(latest.promptText)
@@ -6667,12 +6800,10 @@ final class PCodeWorkspace: ObservableObject {
         let needle = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return nil }
         if let pane = panes.first(where: { $0.sessionID == needle || ($0.sessionID?.hasPrefix(needle) ?? false) }) {
-            showingBoard = false
             select(pane)
             return pane
         }
         if let info = historyByID[needle] ?? allHistory.first(where: { $0.id == needle || $0.id.hasPrefix(needle) }) {
-            showingBoard = false
             open(info, select: true)
             return panes.first(where: { $0.sessionID == info.id })
         }
@@ -6683,7 +6814,6 @@ final class PCodeWorkspace: ObservableObject {
     @discardableResult
     func openBoardCard(_ card: PCodeBoardCard) -> PCodeSessionPane? {
         if let paneID = card.session?.paneID, let pane = panes.first(where: { $0.id == paneID }) {
-            showingBoard = false
             select(pane)
             return pane
         }
@@ -7221,6 +7351,19 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     private func adopt(_ pane: PCodeSessionPane) {
+        MainActor.assumeIsolated {
+            pane.filesStore.willNavigate = { [weak self, weak pane] path, line, endLine, mode in
+                guard let self, let pane, self.selectedPane === pane, !self.showingBoard else { return }
+                let state = pane.inspectorState
+                if !self.showingConductor, state.isOpen, state.activeTab == .files, state.viewerMode == mode {
+                    if mode == .diff, state.focusedFilePath == path { return }
+                    if mode == .source, let buffer = pane.filesStore.activeBuffer,
+                       buffer.path == pane.filesStore.resolvePath(path),
+                       line.map({ buffer.highlightedLineRange == $0...max($0, endLine ?? $0) }) ?? true { return }
+                }
+                self.leaveNavigationLocation()
+            }
+        }
         if let id = pane.sessionID {
             if unseenIDs.contains(id) { pane.unseen = true }
             if lastSeenTurns[id] == nil {
@@ -8219,10 +8362,18 @@ final class PCodeWorkspace: ObservableObject {
         let reveal: @MainActor (PCodeSessionInfo) -> Void = { [weak self] info in
             guard let self else { return }
             self.endSessionSearch()
+            if let turnID, let current = self.selectedPane, current.sessionID == info.id, !self.showingBoard,
+               current.navigationPosition?() != .turn(turnID, offset: -12) {
+                self.leaveNavigationLocation()
+            }
             self.open(info)
             guard let turnID, let pane = self.panes.first(where: { $0.sessionID == info.id }) else { return }
             // After the selection settles, so a pane already loaded scrolls now.
-            DispatchQueue.main.async { pane.revealTurn(turnID) }
+            let generation = self.navigationGeneration
+            DispatchQueue.main.async { [weak self, weak pane] in
+                guard let self, self.navigationGeneration == generation, self.selectedPane === pane else { return }
+                pane?.revealTurn(turnID)
+            }
         }
         if let info = historyByID[sessionID] { return reveal(info) }
         // Saved since the last sidebar reload.
@@ -8237,7 +8388,8 @@ final class PCodeWorkspace: ObservableObject {
         if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
     }
 
-    func select(_ pane: PCodeSessionPane, preservePeekPromotion: Bool = false) {
+    func select(_ pane: PCodeSessionPane, preservePeekPromotion: Bool = false, recordHistory: Bool = true) {
+        if recordHistory && (showingBoard || selected != pane.id) { leaveNavigationLocation() }
         if !preservePeekPromotion {
             peekPromotion = peek.promoteToActive(
                 paneID: pane.id,
@@ -8320,7 +8472,7 @@ final class PCodeWorkspace: ObservableObject {
         // After SwiftUI has put the pane's views in the window.
         let skipFocus = suppressNextSelectFocus
         DispatchQueue.main.async { [weak self, weak pane] in
-            guard let self, let pane, !skipFocus, !self.isConductorSplitOverlay else {
+            guard let self, let pane, self.selectedPane === pane, !skipFocus, !self.isConductorSplitOverlay else {
                 return
             }
             pane.focusInput()
@@ -8468,7 +8620,7 @@ final class PCodeWorkspace: ObservableObject {
         pane.composer?.stop()
         schedulePresize()
         if wasSelected {
-            select(fresh)
+            select(fresh, recordHistory: false)
         } else {
             syncOcclusion()
         }
@@ -8551,7 +8703,9 @@ final class PCodeWorkspace: ObservableObject {
                 showingDirectoryPicker = false
                 launcherFocusTrigger += 1
             } else {
-                select(panes[min(index, panes.count - 1)])
+                let fallback = panes[min(index, panes.count - 1)]
+                select(fallback, recordHistory: false)
+                if !replayingNavigation { navigation.didFallBack(to: fallback.id) }
             }
         }
     }

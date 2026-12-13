@@ -275,6 +275,9 @@ final class PCodeInspectorFilesStore: ObservableObject {
     private var hasLoadedInitialTree = false
     private var lspStatusSubscription: AnyCancellable?
 
+    /// Only user gestures call this; automatic read_file previews use openFile directly.
+    var willNavigate: ((String, Int?, Int?, PCodeFileViewerMode) -> Void)?
+
     /// Language servers for the open buffers (jump to definition, completion).
     let lsp: PCodeLSPManager
 
@@ -283,6 +286,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
         self.sessionDirectory = standardized
         self.lsp = lsp ?? PCodeLSPManager(sessionDirectory: standardized)
         self.lsp.openLocation = { [weak self] path, line in
+            self?.willNavigate?(path, line, nil, .source)
             _ = self?.openFile(path: path, line: line)
         }
         // Views observing the store re-render when a server comes up, pauses, or goes away
@@ -527,6 +531,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
 
     func selectFile(path: String) {
         guard openBuffers.contains(where: { $0.path == path }) else { return }
+        willNavigate?(path, nil, nil, .source)
         activeFilePath = path
         recheckFileOnDisk(path: path)
     }

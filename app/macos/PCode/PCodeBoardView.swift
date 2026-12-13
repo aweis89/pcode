@@ -13,7 +13,6 @@ struct PCodeBoardView: View {
     @ObservedObject var workspace: PCodeWorkspace
     @EnvironmentObject var ghostty: Ghostty.App
 
-    @State private var searchText: String = ""
     @State private var dropTargetColumn: PCodeTaskColumn?
 
     private var activeProjectPath: String {
@@ -98,7 +97,7 @@ struct PCodeBoardView: View {
     }
 
     private func filteredColumns(_ raw: [PCodeTaskColumn: [PCodeBoardCard]]) -> [PCodeTaskColumn: [PCodeBoardCard]] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = workspace.boardSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return raw }
         var out: [PCodeTaskColumn: [PCodeBoardCard]] = [:]
         for col in PCodeTaskColumn.allCases {
@@ -163,20 +162,20 @@ struct PCodeBoardView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 ZStack(alignment: .leading) {
-                    if searchText.isEmpty {
+                    if workspace.boardSearch.isEmpty {
                         Text("Filter cards…")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .allowsHitTesting(false)
                     }
-                    TextField("", text: $searchText)
+                    TextField("", text: $workspace.boardSearch)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                 }
                 .frame(width: 140)
-                if !searchText.isEmpty {
+                if !workspace.boardSearch.isEmpty {
                     Button {
-                        searchText = ""
+                        workspace.boardSearch = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 11))

@@ -1,0 +1,85 @@
+import AppKit
+import Testing
+@testable import Ghostty
+
+struct PCodeNavigationHistoryTests {
+    private func location(_ title: String, board: String? = nil) -> PCodeNavigationLocation {
+        .init(paneID: UUID(), sessionID: title, board: board, boardSearch: "filter",
+              conductor: nil, inspector: nil, position: .bottom, title: title, responder: nil)
+    }
+
+    @Test func boardToLinkedSessionRoundTripAndNewBranch() {
+        var history = PCodeNavigationHistory()
+        let original = location("original")
+        let board = location("tasks", board: "/tmp/project")
+        let linked = location("linked")
+        history.leave(original)
+        history.leave(board)
+        history.move(.back, from: linked) { destination in
+            #expect(destination.board == "/tmp/project")
+            #expect(destination.boardSearch == "filter")
+            return true
+        }
+        #expect(history.next(.back) { _ in true }?.title == "original")
+        #expect(history.next(.forward) { _ in true }?.title == "linked")
+        history.move(.forward, from: board) { $0.sessionID == "linked" }
+        #expect(history.next(.back) { _ in true }?.title == "tasks")
+        history.move(.back, from: linked) { _ in true }
+        history.leave(board)
+        #expect(history.next(.forward) { _ in true } == nil)
+    }
+
+    @Test func automaticFallbackConsumesOnlyTheSessionStop() throws {
+        var history = PCodeNavigationHistory()
+        let target = location("here")
+        history.leave(target)
+        history.leave(target)
+        history.didFallBack(to: try #require(target.paneID))
+        #expect(history.next(.back) { _ in true }?.title == "here")
+        history.move(.back, from: target) { _ in true }
+        #expect(history.next(.back) { _ in true } == nil)
+    }
+
+    @Test func staleEntriesAreSkippedWithoutInventingForwardHistory() {
+        var history = PCodeNavigationHistory()
+        history.leave(location("live"))
+        history.leave(location("stale"))
+        #expect(history.next(.back) { $0.title != "stale" }?.title == "live")
+        var attempts: [String] = []
+        history.move(.back, from: location("here")) { destination in
+            attempts.append(destination.title)
+            return destination.title != "stale"
+        }
+        #expect(attempts == ["stale", "live"])
+        #expect(history.next(.back) { _ in true } == nil)
+        history.move(.forward, from: location("live")) { _ in false }
+        #expect(history.next(.back) { _ in true } == nil)
+        #expect(history.next(.forward) { _ in true } == nil)
+    }
+
+    @Test @MainActor func fileRestorePreservesDirtyBufferAndDoesNotRecordAutomaticOpens() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("sample.txt")
+        try "one\ntwo\nthree".write(to: file, atomically: true, encoding: .utf8)
+        let session = PCodeComposerSession(directory: dir.path, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir.path, sessionID: nil)
+        var gestures = 0
+        pane.filesStore.willNavigate = { _, _, _, _ in gestures += 1 }
+        pane.openFileInInspector(path: file.path, line: 2, endLine: 3)
+        #expect(gestures == 1)
+        let snapshot = PCodeNavigationLocation.Inspector(pane)
+        let path = try #require(pane.filesStore.activeFilePath)
+        pane.filesStore.updateText("unsaved", for: path)
+        pane.filesStore.openFile(path: file.path, line: 1)
+        pane.inspectorState.isOpen = false
+        snapshot.restore(in: pane)
+        #expect(gestures == 1)
+        #expect(pane.inspectorState.isOpen)
+        #expect(pane.filesStore.activeBuffer?.text == "unsaved")
+        #expect(pane.filesStore.activeBuffer?.highlightedLineRange == 2...3)
+    }
+}

@@ -4565,10 +4565,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         isApplyingDocumentHeight = false
     }
 
+    func navigationPosition() -> PCodeTranscriptPosition? {
+        guard let scrollView = enclosingScrollView else { return nil }
+        if stickyBottom.shouldProgrammaticallyPin { return .bottom }
+        guard let id = currentVisibleTurnID(),
+              let match = taggedTurnIndices.first(where: { $0.turnID == id }),
+              layoutEngine.entries.indices.contains(match.index) else { return nil }
+        let top = scrollView.contentView.bounds.origin.y + scrollView.contentInsets.top
+        return .turn(id, offset: top - layoutEngine.entries[match.index].yOffset)
+    }
+
     /// Scroll the transcript to the prompt row anchored to `turnID`, unpinning sticky-bottom.
     /// Returns `true` if a matching turn row was found and scrolled to.
     @discardableResult
-    func scrollToTurn(_ turnID: String) -> Bool {
+    func scrollToTurn(_ turnID: String, offset: CGFloat = -12) -> Bool {
         guard !turnID.isEmpty,
               let scrollView = enclosingScrollView,
               let match = taggedTurnIndices.first(where: { $0.turnID == turnID }),
@@ -4602,14 +4612,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let initialY = layoutEngine.entries[idx].yOffset
-        scrollToY(initialY - scrollView.contentInsets.top - 12)
+        scrollToY(initialY - scrollView.contentInsets.top + offset)
         mountViews(in: pcodeClipViewportRect)
 
         // Refine after mounting replaces estimated heights with measured heights.
         if layoutEngine.entries.indices.contains(idx) {
             let measuredY = layoutEngine.entries[idx].yOffset
             if abs(measuredY - initialY) > 1 {
-                scrollToY(measuredY - scrollView.contentInsets.top - 12)
+                scrollToY(measuredY - scrollView.contentInsets.top + offset)
                 mountViews(in: pcodeClipViewportRect)
             }
         }
