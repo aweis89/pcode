@@ -1772,6 +1772,7 @@ class AgentRuntime:
         self.inspections.run_id = run_id
         context.run_id = run_id
         context.worker_sources.clear()
+        resolved_workers: dict[str, str] = {}
         context.compaction_usage = RunUsage()
         tools_started = False
         try:
@@ -1788,7 +1789,14 @@ class AgentRuntime:
                         tools_started = True
                     if isinstance(event, (TextDelta, ThinkingDelta, Message, ToolStarted)):
                         context.checkpoint.emitted_output = True
-                    if isinstance(event, WorkerStatus) and event.model and event.workspace:
+                    if (
+                        isinstance(event, WorkerStatus)
+                        and event.model
+                        and (event.workspace or event.call_id in resolved_workers)
+                        and resolved_workers.get(event.call_id) != event.model
+                    ):
+                        # A fallback can change the final model after workspace selection.
+                        resolved_workers[event.call_id] = event.model
                         # Only the resolved identity belongs in replay. Never journal a
                         # worker's questions, fallback text or other transient updates.
                         lead, reason = context.worker_sources.get(event.call_id, (None, None))
