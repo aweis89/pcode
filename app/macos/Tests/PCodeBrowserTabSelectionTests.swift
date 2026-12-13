@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import Ghostty
 
@@ -8,12 +8,15 @@ struct PCodeBrowserTabSelectionTests {
     @Test
     func plainClickOpensAndClearsWhileModifiedClicksOnlySelect() {
         var selection = PCodeBrowserTabSelection()
-        #expect(selection.click(rows[1], .toggle, current: rows[0], in: rows) == false)
+        let opensOnToggle = selection.click(rows[1], .toggle, current: rows[0], in: rows)
+        #expect(!opensOnToggle)
         // The open tab joins the first Command-click so the pair can be acted on.
         #expect(selection.ids == [rows[0], rows[1]])
-        #expect(!selection.click(rows[0], .toggle, current: rows[0], in: rows))
+        let opensOnRemoval = selection.click(rows[0], .toggle, current: rows[0], in: rows)
+        #expect(!opensOnRemoval)
         #expect(selection.ids == [rows[1]])
-        #expect(selection.click(rows[3], .plain, current: rows[0], in: rows))
+        let opensOnClick = selection.click(rows[3], .plain, current: rows[0], in: rows)
+        #expect(opensOnClick)
         #expect(selection.isEmpty)
     }
 
