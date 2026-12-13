@@ -859,8 +859,8 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// Defense-in-depth before sending: never share an active conversation across providers.
     private func resetIfProviderChanged() {
         guard !turns.isEmpty,
-              conversationModel != nil || conversationModelUnknown,
-              Self.crossesProvider(from: conversationModel, to: effectiveModel)
+              conversationModelUnknown
+                || conversationModel.map({ Self.crossesProvider(from: $0, to: effectiveModel) }) == true
         else { return }
         let label = effectiveModel.map(Self.shortModelName) ?? "the new model"
         newConversation()
@@ -871,20 +871,29 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     var canSend: Bool {
         !isBusy && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !nextScope.isEmpty
-            && !awaitingModelForProviderCheck
     }
 
     /// The conversation has a provider to check against but the backend hasn't said which
-    /// model a Send would use yet (just started): sending now would count as a switch and
-    /// throw away a resumed conversation, so Send waits for `ready`.
+    /// model a Send would use yet (starting, or restarting after it died): sending now would
+    /// count as a switch and throw the conversation away, so the Send waits for `ready`.
     private var awaitingModelForProviderCheck: Bool {
-        !turns.isEmpty && conversationModel != nil && effectiveModel == nil && !isReady
+        !turns.isEmpty && conversationModel != nil && !conversationModelUnknown && effectiveModel == nil && !isReady
     }
 
-    /// Sends the draft, sharing exactly the tabs in scope now. Returns false when it can't.
+    /// A Send held by `awaitingModelForProviderCheck`, made when `ready` arrives.
+    private var submitWhenReady = false
+
+    /// Sends the draft, sharing exactly the tabs in scope now (or when the backend is ready,
+    /// see `awaitingModelForProviderCheck`). Returns false when it can't.
     @discardableResult
     func submit() -> Bool {
         guard canSend else { return false }
+        if awaitingModelForProviderCheck {
+            submitWhenReady = true
+            warmUp()
+            return true
+        }
+        submitWhenReady = false
         resetIfProviderChanged()
         let tabs = nextScope
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -959,6 +968,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         if isBusy { cancel() }
         persist()
         endAccess()
+        submitWhenReady = false
         turns = record.turns.enumerated().map { Self.restoredTurn($1, index: $0) }
         conversationID = record.id
         conversationModel = record.model
@@ -1003,6 +1013,7 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     private func startFresh() {
         endAccess()
+        submitWhenReady = false
         turns = []
         conversationID = UUID()
         conversationModel = nil
@@ -1173,12 +1184,18 @@ final class PCodeBrowserAssistant: ObservableObject {
             defaultModelError = error
             // No usable default model: sends fail until the user picks an override, so say so now.
             syncConnectionModelState()
-            if conversationModel == nil, !turns.isEmpty {
+            // A resumed conversation saved without its model stays unknown: it never adopts
+            // whatever model this backend happens to use.
+            if conversationModel == nil, !conversationModelUnknown, !turns.isEmpty {
                 conversationModel = effectiveModel
             }
             let queued = outbox
             outbox.removeAll()
             for message in queued { transport?.send(message) }
+            if submitWhenReady {
+                submitWhenReady = false
+                submit()
+            }
         case .browserAction(let callID, let turnID, let action, let params):
             handleBrowserAction(callID: callID, turnID: turnID, action: action, params: params)
         case .textDelta(let turnID, let text):
@@ -1232,6 +1249,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         endAccess()
         backendProtocol = nil
         needsHistoryLoad = !turns.isEmpty
+        submitWhenReady = false
         persist()
     }
 

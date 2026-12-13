@@ -175,16 +175,11 @@ struct PCodeBrowserAssistantConversationTests {
         let (browser, conversations, id) = try savedConversation()
         let (assistant, transport) = makeAssistant(browser, conversations: conversations)
         assistant.warmUp()
-        assistant.resumeConversation(id)
-        // Until the backend says which model a Send would use, the provider can't be checked.
-        assistant.followCurrentTab()
-        assistant.draft = "x"
-        #expect(!assistant.canSend)
         assistant.receive(.ready(protocol: 2, model: "anthropic:claude-sonnet-4-5", error: nil))
-        #expect(assistant.canSend)
         assistant.resumeConversation(UUID())  // unknown: ignored
-        assistant.newConversation()
+        #expect(assistant.turns.isEmpty)
         assistant.resumeConversation(id)
+        #expect(transport.sent.map { $0["type"] as? String } == ["reset"])
         transport.sent.removeAll()
 
         #expect(assistant.conversationID == id)
@@ -227,6 +222,32 @@ struct PCodeBrowserAssistantConversationTests {
     }
 
     @Test @MainActor
+    func sendBeforeReadyWaitsForTheModelThenLoadsHistory() throws {
+        let (browser, conversations, id) = try savedConversation()
+        let (assistant, transport) = makeAssistant(browser, conversations: conversations)
+        assistant.resumeConversation(id)
+        assistant.followCurrentTab()
+        assistant.draft = "Next"
+        // The backend hasn't said which model it would use: held, not sent and not reset.
+        #expect(assistant.submit())
+        #expect(transport.started == 1)
+        #expect(assistant.turns.count == 1)
+        assistant.receive(.ready(protocol: 2, model: "anthropic:claude-sonnet-4-5", error: nil))
+        #expect(transport.sent.map { $0["type"] as? String } == ["load", "send"])
+        #expect(assistant.conversationID == id)
+        #expect(assistant.turns.count == 2)
+
+        // Same after the backend dies: the next Send restarts it and waits again.
+        transport.onExit?("crashed")
+        assistant.draft = "Again"
+        #expect(assistant.submit())
+        #expect(transport.started == 2)
+        assistant.receive(.ready(protocol: 2, model: "anthropic:claude-sonnet-4-5", error: nil))
+        #expect(transport.sent.suffix(2).map { $0["type"] as? String } == ["load", "send"])
+        #expect(assistant.conversationID == id)
+    }
+
+    @Test @MainActor
     func resumedConversationAcrossProvidersStartsFresh() throws {
         let (browser, conversations, id) = try savedConversation()
         let (assistant, transport) = makeAssistant(browser, conversations: conversations)
@@ -260,6 +281,47 @@ struct PCodeBrowserAssistantConversationTests {
         #expect(assistant.submit())
         #expect(!transport.sent.contains { $0["type"] as? String == "load" })
         #expect(assistant.conversationID != saved.id)
+
+        // Also when `ready` comes after the resume: the unknown model is never backfilled.
+        let (late, lateTransport) = makeAssistant(browser, conversations: conversations)
+        late.resumeConversation(saved.id)
+        late.warmUp()
+        late.receive(.ready(protocol: 2, model: "anthropic:x", error: nil))
+        late.followCurrentTab()
+        late.draft = "Hi"
+        #expect(late.submit())
+        #expect(!lateTransport.sent.contains { $0["type"] as? String == "load" })
+        #expect(late.conversationID != saved.id)
+        #expect(late.modelSwitchWarning != nil)
+    }
+
+    @Test @MainActor
+    func anotherWindowCannotSaveADeletedConversationBack() throws {
+        let browser = makeBrowserStore()
+        let conversations = Self.makeConversationStore()
+        let (windowA, _) = makeAssistant(browser, conversations: conversations)
+        let (windowB, _) = makeAssistant(browser, conversations: conversations)
+        windowA.warmUp()
+        windowA.receive(.ready(protocol: 2, model: "anthropic:x", error: nil))
+        windowA.draft = "Hi"
+        #expect(windowA.submit())
+        let turn = try #require(windowA.activeTurnID)
+        #expect(conversations.records.count == 1)
+
+        windowB.deleteConversation(windowA.conversationID)
+        windowA.receive(.done(turnID: turn, text: "Hello", cancelled: false))
+        #expect(conversations.records.isEmpty)
+
+        windowA.newConversation()
+        windowA.draft = "Again"
+        #expect(windowA.submit())
+        let second = try #require(windowA.activeTurnID)
+        windowB.deleteAllConversations()
+        windowA.receive(.done(turnID: second, text: "Hi", cancelled: false))
+        windowA.shutdown()
+        conversations.flush()
+        #expect(conversations.records.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: conversations.directory.path).isEmpty)
     }
 
     @Test @MainActor

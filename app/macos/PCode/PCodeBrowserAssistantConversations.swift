@@ -137,8 +137,12 @@ struct PCodeBrowserAssistantRecord: Codable, Identifiable, Equatable, Sendable {
             turn.pages = Array(turn.pages.prefix(Self.maxPages))
             return turn
         }
+        // Each turn's encoded size, once; the rest of the record is small next to the cap.
         let encoder = PCodeBrowserAssistantConversationStore.encoder()
-        while copy.turns.count > 1, let data = try? encoder.encode(copy), data.count > Self.maxBytes {
+        var sizes = copy.turns.map { (try? encoder.encode($0).count) ?? 0 }
+        var total = sizes.reduce(0, +) + 4096
+        while copy.turns.count > 1, total > Self.maxBytes {
+            total -= sizes.removeFirst()
             copy.turns.removeFirst()
         }
         return copy
@@ -171,6 +175,10 @@ final class PCodeBrowserAssistantConversationStore: ObservableObject {
     private let cap: Int
     /// Newest `updatedAt` first.
     @Published private(set) var records: [PCodeBrowserAssistantRecord] = []
+    /// Deleted here (by any window): a window still showing one must not save it back.
+    private var deletedIDs: Set<UUID> = []
+    /// Conversations created before the last Clear All aren't saved back either.
+    private var clearedAt: Date?
     private let writeQueue = DispatchQueue(label: "pcode.browser-assistant.conversations", qos: .utility)
     private var terminateObserver: NSObjectProtocol?
 
@@ -194,6 +202,7 @@ final class PCodeBrowserAssistantConversationStore: ObservableObject {
 
     /// Adds or replaces `record` (bounded), then prunes the oldest beyond the cap.
     func save(_ record: PCodeBrowserAssistantRecord) {
+        guard !deletedIDs.contains(record.id), clearedAt.map({ record.createdAt > $0 }) ?? true else { return }
         let record = record.bounded()
         var all = records.filter { $0.id != record.id }
         all.append(record)
@@ -205,11 +214,14 @@ final class PCodeBrowserAssistantConversationStore: ObservableObject {
     }
 
     func delete(id: UUID) {
+        deletedIDs.insert(id)
         records.removeAll { $0.id == id }
         remove(id)
     }
 
     func deleteAll() {
+        deletedIDs.formUnion(records.map(\.id))
+        clearedAt = Date()
         records = []
         // Strays the list never loaded (unreadable or from a newer app) go too.
         let directory = directory
@@ -247,13 +259,18 @@ final class PCodeBrowserAssistantConversationStore: ObservableObject {
         let file = fileURL(for: record.id)
         writeQueue.async {
             let manager = FileManager.default
-            try? manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            // Created 0600 from the start, then renamed over the old file: never readable by
-            // others, and never half-written.
+            try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+            // Created 0600 before any byte is written, then renamed over the old file: never
+            // readable by others, and never half-written.
             let temp = directory.appendingPathComponent(".\(record.id.uuidString).tmp")
             try? manager.removeItem(at: temp)
-            guard manager.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return }
-            if rename(temp.path, file.path) != 0 { try? manager.removeItem(at: temp) }
+            let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+            guard fd >= 0 else { return }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            let written = (try? handle.write(contentsOf: data)) != nil
+            try? handle.close()
+            if !written || rename(temp.path, file.path) != 0 { try? manager.removeItem(at: temp) }
         }
     }
 
@@ -263,11 +280,13 @@ final class PCodeBrowserAssistantConversationStore: ObservableObject {
     }
 
     private static func load(_ directory: URL) -> [PCodeBrowserAssistantRecord] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         let decoder = decoder()
         return files.filter { $0.pathExtension == "json" }
             .compactMap { file in
-                guard let data = try? Data(contentsOf: file),
+                guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                      size <= PCodeBrowserAssistantRecord.maxBytes * 2,
+                      let data = try? Data(contentsOf: file),
                       let record = try? decoder.decode(PCodeBrowserAssistantRecord.self, from: data),
                       record.version <= PCodeBrowserAssistantRecord.currentVersion,
                       file.lastPathComponent == record.id.uuidString + ".json"
