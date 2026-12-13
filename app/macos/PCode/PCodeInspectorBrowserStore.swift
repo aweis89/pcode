@@ -127,6 +127,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         var blockedHost: String?
         /// Hosts blocked during this action: a page retrying one doesn't ask again.
         var blocked: Set<String> = []
+        /// The browser-assistant grant the action runs under. WebKit's navigation callbacks
+        /// run outside its task, so the gate rebinds this to judge them by the same grant.
+        var assistantGrant: PCodeBrowserAssistantGrant?
     }
 
     private var agentScopes: [UUID: AgentScope] = [:]
@@ -224,7 +227,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var pageHasLoginForm: Bool { activeTab.pageHasLoginForm }
 
     func isAgentAllowed(_ tab: PCodeBrowserTab) -> Bool {
-        supportsAgent && !retired && !tab.isClosed && self.tab(withID: tab.id) === tab
+        // Inside a browser-assistant action only its grant counts: pane consent neither
+        // widens nor narrows it, and the grant is invisible outside that call tree.
+        if let grant = Self.assistantGrant {
+            return grant.allows(tab.id) && !retired && !tab.isClosed && self.tab(withID: tab.id) === tab
+                && profile(for: tab).allowAgent
+        }
+        return supportsAgent && !retired && !tab.isClosed && self.tab(withID: tab.id) === tab
             && (tabConsent[tab.id] ?? !requiresTabConsent) && profile(for: tab).allowAgent
     }
 
@@ -672,7 +681,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     // MARK: - Agent RPC Bridge
 
     func performRPCAction(_ action: String, params: [String: Any]) async -> [String: Any] {
-        guard supportsAgent, !retired else { return Self.accessDenied }
+        guard supportsAgent || Self.assistantGrant != nil, !retired else { return Self.accessDenied }
         if action == "open" {
             guard let tab = resolveTab(params) else { return missingTabResult(params) }
             if requiresTabConsent && !isAgentAllowed(tab) { return Self.accessDenied }
@@ -832,6 +841,43 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard version == tab.agentAccessVersion, isAgentAllowed(tab) else { return Self.accessDenied }
         result["tab_id"] = tab.id.uuidString
         return result
+    }
+
+    // MARK: - Browser Assistant
+
+    /// The grant of the browser-assistant action running in this task, if any. Bound only by
+    /// `performAssistantAction`, so a pane agent's actions never see it.
+    @TaskLocal static var assistantGrant: PCodeBrowserAssistantGrant?
+
+    /// Page actions the browser assistant may run. No tab management, uploads or downloads:
+    /// it works only in the tabs the user shared, and leaves files alone.
+    nonisolated static let assistantActions: Set<String> = [
+        "navigate", "snapshot", "screenshot", "click", "type", "press", "select", "check", "hover",
+        "drag", "scroll_to", "fill_form", "click_at", "history", "wait_for", "scroll", "console_logs",
+        "network", "timeline", "request_human",
+    ]
+
+    /// Runs a browser-assistant action on one of this store's tabs, authorized by `grant`
+    /// alone (not by pane consent, and works in the agent-less Global Browser too). The
+    /// trusted-sites gate, profile agent setting, pauses and handoffs all still apply.
+    func performAssistantAction(
+        _ action: String, params: [String: Any], grant: PCodeBrowserAssistantGrant
+    ) async -> [String: Any] {
+        guard Self.assistantActions.contains(action) else {
+            return ["ok": false, "error": "The browser assistant can't use `\(action)`."]
+        }
+        guard let raw = (params["tab_id"] as? String)?.trimmingCharacters(in: .whitespaces),
+              let id = UUID(uuidString: raw), grant.allows(id)
+        else {
+            return ["ok": false, "error": "That tab isn't shared with this request."]
+        }
+        guard let tab = tab(withID: id) else { return missingTabResult(params) }
+        guard profile(for: tab).allowAgent else {
+            return ["ok": false, "error": "This tab's profile (\(profile(for: tab).name)) doesn't allow agent control."]
+        }
+        return await Self.$assistantGrant.withValue(grant) {
+            await performRPCAction(action, params: params)
+        }
     }
 
     private static var accessDenied: [String: Any] {
@@ -1033,6 +1079,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private func beginAgentScope(_ tabID: UUID) {
+        // Actions on a tab are serialized by its agent action lock, so one scope has one principal.
+        if (agentScopes[tabID]?.depth ?? 0) == 0 {
+            agentScopes[tabID, default: AgentScope()].assistantGrant = Self.assistantGrant
+        }
         agentScopes[tabID, default: AgentScope()].depth += 1
         objectWillChange.send()
     }
@@ -1058,6 +1108,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// to whether the user allowed it. `initiatorOrigin` is the origin of the frame that
     /// started the navigation, which an `about:blank` document inherits.
     func agentNavigationCheck(for url: URL, initiatorOrigin: URL? = nil, tabID: UUID) -> Task<Bool, Never>? {
+        // Called from WebKit, outside the action's task: rebind its assistant grant (if any) so
+        // the check and the prompt task it starts judge access by the grant, not pane consent.
+        if Self.assistantGrant == nil, let grant = agentScopes[tabID]?.assistantGrant {
+            return Self.$assistantGrant.withValue(grant) {
+                checkAgentNavigation(for: url, initiatorOrigin: initiatorOrigin, tabID: tabID)
+            }
+        }
+        return checkAgentNavigation(for: url, initiatorOrigin: initiatorOrigin, tabID: tabID)
+    }
+
+    private func checkAgentNavigation(for url: URL, initiatorOrigin: URL?, tabID: UUID) -> Task<Bool, Never>? {
         guard let scope = agentScopes[tabID], scope.depth > 0 else { return nil }
         guard let tab = tab(withID: tabID), agentBlockedError(for: tab) == nil else { return Task { false } }
         let version = tab.agentAccessVersion
