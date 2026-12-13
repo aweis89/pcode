@@ -87,6 +87,11 @@ def main() -> None:
         from pcode.history_serve import serve
 
         sys.exit(serve())
+    if sys.argv[1:2] == ["--browser-assistant"]:
+        # Pcode.app's Browser assistant: browser tools only, no frontend or project.
+        from pcode.browser_assistant import main as browser_assistant
+
+        sys.exit(browser_assistant(sys.argv[2:]))
     if sys.argv[1:2] == ["app-ui"]:
         # A script or another agent looking at Pcode.app: no frontend needed.
         from pcode.app_ui import main as app_ui

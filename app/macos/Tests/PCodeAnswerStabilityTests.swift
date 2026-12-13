@@ -917,4 +917,76 @@ extension PCodeTranscriptTests {
         #expect(doc.indexOfItem(id: "call-t1") != nil)
         #expect(try #require(Self.screenY(answerID, doc, scrollView)) >= answerY - 0.5)
     }
+
+    private static func delegateWorkerIdentity(
+        model: String,
+        lead: String = "antigravity:gemini-4-neon",
+        reason: String = "auto"
+    ) -> PCodeWorkerIdentity {
+        PCodeWorkerIdentity(model: model, lead: lead, reason: reason)
+    }
+
+    @Test @MainActor func delegateModelBadgesNeverJumpHeightOrShiftAnswerBelow() throws {
+        let (view, doc) = Self.stabilityDoc()
+        doc.groupTools = true
+        view.frame.size.width = 360
+
+        let claude = Self.delegateWorkerIdentity(model: "claude:claude-opus-4-6")
+        let gemini = Self.delegateWorkerIdentity(model: "antigravity:gemini-4-neon", lead: "claude:claude-opus-4-6")
+        let codex = Self.delegateWorkerIdentity(model: "openai-codex:gpt-5.4")
+
+        func agent(
+            _ id: Int,
+            running: Bool,
+            failed: Bool = false,
+            ticker: String? = nil,
+            identity: PCodeWorkerIdentity?
+        ) -> PCodeTranscriptItem {
+            let nested = ticker.map {
+                PCodeDelegateNestedSummary(totalCount: 2, failedCount: failed ? 1 : 0, runningCount: running ? 1 : 0, activeTicker: $0)
+            }
+            let call = PCodePeekToolCall(
+                id: id,
+                name: "delegate_task",
+                detail: "worker · Reviewing module \(id)",
+                failed: failed,
+                elapsedSeconds: running ? nil : 2.4,
+                command: "",
+                output: running ? "" : "Done.",
+                isRunning: running,
+                startedAt: running ? Date(timeIntervalSinceNow: -3) : nil,
+                nestedSummary: nested,
+                workerIdentity: identity)
+            return PCodeTranscriptItem(id: "agent-\(id)", payload: .tool(call, isExpanded: false))
+        }
+
+        doc.setItems([Self.prose("before", String(repeating: "Earlier context\n\n", count: 30))], pinToBottom: true)
+        doc.upsertItem(agent(1, running: true, identity: nil))
+        doc.upsertItem(agent(2, running: true, ticker: "Reading a.swift", identity: gemini))
+        doc.upsertItem(agent(3, running: true, ticker: "Running tests", identity: codex))
+        doc.upsertItem(Self.prose("answer", "Final answer below the delegated rows."))
+        view.layoutSubtreeIfNeeded()
+
+        let originalY = try #require(Self.screenY("answer", doc, view))
+
+        // Mid-run badge arrival on agent-1 and long ticker update on agent-2 keep heights constant.
+        doc.upsertItem(agent(1, running: true, identity: claude))
+        doc.upsertItem(agent(2, running: true, ticker: String(repeating: "Searching PCodeTranscriptBlocks.swift ", count: 6), identity: gemini))
+        view.layoutSubtreeIfNeeded()
+        #expect(abs(try #require(Self.screenY("answer", doc, view)) - originalY) < 0.5)
+
+        // Settling all three delegates retains their model badges without shifting the answer.
+        for (id, identity, failed) in [(1, claude, false), (2, gemini, true), (3, codex, false)] {
+            doc.upsertItem(agent(id, running: false, failed: failed, ticker: nil, identity: identity))
+            view.layoutSubtreeIfNeeded()
+            #expect(abs(try #require(Self.screenY("answer", doc, view)) - originalY) < 0.5)
+            if let idx = doc.indexOfItem(id: "agent-\(id)") {
+                #expect(doc.layoutEngine.entries[idx].height == PCodeToolRowHeader.height)
+            }
+            if let card = doc.mountedRow(forItemID: "agent-\(id)") as? PCodeToolCardView {
+                #expect(!card.modelBadgeView.isHidden)
+                #expect(card.modelBadgeView.toolTip == identity.help)
+            }
+        }
+    }
 }

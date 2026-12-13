@@ -47,6 +47,8 @@ class TurnContext:
     # The model the turn's latest request went to, which a mid-turn `/model`
     # changes; a failure is reported against it.
     model: object = None
+    # Capture the selection at delegation time; the global policy can change mid-turn.
+    worker_sources: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def messages(self) -> list[ModelMessage]:
         """What to send: settled history plus anything queued behind it."""

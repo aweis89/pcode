@@ -94,7 +94,14 @@ SAMPLES = [
     PlanPreview(None),
     ChildPlan("c2", [{"content": "Child step", "status": "pending"}]),
     ChildText("c2", "child prose", thinking=True, start=True),
-    WorkerStatus("c2", "w1", question="Which path?", fallback="both", tokens=1200),
+    WorkerStatus(
+        "c2",
+        "w1",
+        question="Which path?",
+        fallback="both",
+        tokens=1200,
+        model="antigravity:gemini-4-neon",
+    ),
     CommandOutput("c3", "make test", "line 1\nline 2"),
     EditCompleted("c4", "a.py", "edit", "@@ -1 +1 @@\n-a\n+b", 1, 1),
     # Its own `kind` field once overwrote the event name on the wire.
@@ -2475,6 +2482,46 @@ def test_idle_host_stops_itself_and_a_busy_one_does_not(tmp_path, host_dir):
             await asyncio.wait_for(host.stopped.wait(), 5)
             await watcher
         finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_detached_conductor_sleeps_only_after_requests_close(tmp_path, host_dir, monkeypatch):
+    from pcode import coordination
+    from pcode.conductor_tools import conductor_state_dir
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    profile = "test-profile"
+    inbox = coordination.Coordination(conductor_state_dir(profile) / "coordination.sqlite3")
+    request = inbox.submit("requester", str(tmp_path), "run tests", "app")
+    assert not coordination.has_open_requests("other-profile")
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        host.entry.conductor = True
+        host.entry.profile_id = profile
+        checks = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        original = coordination.has_open_requests
+
+        def check(profile_id):
+            result = original(profile_id)
+            loop.call_soon_threadsafe(checks.put_nowait, result)
+            return result
+
+        monkeypatch.setattr(coordination, "has_open_requests", check)
+        watcher = asyncio.create_task(host.stop_when_idle(0, every=0.01, grace=0.01))
+        try:
+            assert await asyncio.wait_for(checks.get(), 5)
+            (active,) = inbox.claim([request["id"]])
+            assert await asyncio.wait_for(checks.get(), 5)
+            assert not host.stopped.is_set()
+            inbox.finish(active["batch_id"], True, "tests passed")
+            await asyncio.wait_for(watcher, 5)
+            assert host.idle_stopped
+        finally:
+            watcher.cancel()
             await stop_host(host)
 
     asyncio.run(run())

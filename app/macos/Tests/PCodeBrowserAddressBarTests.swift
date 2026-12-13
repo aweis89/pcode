@@ -393,6 +393,57 @@ struct PCodeBrowserAddressBarTests {
         #expect(tab.currentURLString == "http://localhost:\(server.port)/next")
     }
 
+    /// A Return key event as AppKit delivers it to the field editor.
+    @MainActor
+    private func returnKey(_ flags: NSEvent.ModifierFlags, in window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    }
+
+    @Test @MainActor
+    func shiftReturnAsksTheAssistantWithoutNavigatingWhateverTheCurrentEvent() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<title>Home</title>", base: "http://localhost/home")
+        try await settle()
+        let (window, _, field, coordinator) = makeField(tab)
+        defer { coordinator.detach(); window.close() }
+        var asked: [String] = []
+        coordinator.askAgent = { askedTab, prompt in
+            #expect(askedTab === tab)
+            asked.append(prompt)
+        }
+
+        // Keys delivered straight to the field editor: NSApp.currentEvent is unrelated (or
+        // nil), so only the editor's own key event can tell Shift was down.
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(field.currentEditor() as? PCodeBrowserAddressField.AddressFieldEditor)
+        try type("what is this page", into: field)
+        editor.keyDown(with: try returnKey([.shift], in: window))
+        #expect(asked == ["what is this page"])
+        #expect(field.currentEditor() == nil)
+        #expect(field.stringValue == "http://localhost/home")
+        #expect(tab.addressBarText == "http://localhost/home")
+
+        // Nothing typed: Shift-Return still never navigates.
+        #expect(window.makeFirstResponder(field))
+        editor.keyDown(with: try returnKey([.shift], in: window))
+        #expect(asked == ["what is this page"])
+
+        // Option-Return neither navigates nor adds a line break; through the window this time.
+        try type("zzz", into: field)
+        window.sendEvent(try returnKey([.option], in: window))
+        #expect(field.currentEditor() != nil)
+        #expect(field.stringValue == "zzz")
+        #expect(asked == ["what is this page"])
+
+        try await settle()
+        #expect(!tab.webView.isLoading)
+        #expect(tab.currentURLString == "http://localhost/home")
+    }
+
     @Test @MainActor
     func dropdownFollowsTheFieldWhenAnAncestorMoves() async throws {
         let store = PCodeBrowserTabTests.makeStore()

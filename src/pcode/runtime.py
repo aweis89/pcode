@@ -240,7 +240,7 @@ class ChildText:
 class WorkerStatus:
     """Display-only change to a delegated worker's dashboard row, keyed by its delegate call.
 
-    Never journaled, like `ChildPlan`. Fields left at None did not change.
+    Only resolved identity is journaled. Fields left at None did not change.
     """
 
     call_id: str
@@ -253,6 +253,10 @@ class WorkerStatus:
     status: str | None = None
     # "isolated" or "shared", once delegation has decided.
     workspace: str | None = None
+    # Resolved `provider:model` spec once delegation has picked or qualified it.
+    model: str | None = None
+    lead: str | None = None
+    reason: str | None = None
 
 
 Event = (

@@ -1815,6 +1815,19 @@ private struct PCodeNativeActivityStrip: View {
                 PCodeStripIdleLabel(idle: session.state.stripIdle, frozen: session.hasDraft)
             }
 
+            if status.busy, let first = session.workerActivity.first {
+                let workers = session.workerActivity
+                let summary = PCodeWorkerActivity.label(workers, lead: session.state.model)
+                let palette = PCodeAgentModelPresentation.parse(first.identity.model)?.palette
+                Text(summary)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette?.tint(isDark: stripColorScheme == .dark) ?? Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(workers.map { $0.identity.help }.joined(separator: "\n\n"))
+                    .accessibilityLabel("Delegating: \(summary)")
+            }
+
             if !status.cacheNote.isEmpty {
                 Text(status.cacheNote)
                     .font(.system(size: 10.5, weight: .medium))

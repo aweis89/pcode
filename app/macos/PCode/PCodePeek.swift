@@ -106,6 +106,51 @@ struct PCodeDelegateNestedSummary: Equatable {
     }
 }
 
+/// A delegation's recorded identity. Never infer a historical worker from today's settings.
+struct PCodeWorkerIdentity: Equatable, Sendable {
+    let model: String
+    var lead = ""
+    var reason = ""
+
+    var shortName: String { Self.shortName(model) }
+    var help: String {
+        [model, lead.isEmpty ? "" : "Delegated by \(lead)", reason]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    static func shortName(_ spec: String) -> String {
+        let name = PCodeSessionMetadataDisplay.splitModel(spec).name
+        let parts = name.split(separator: "-")
+        guard parts.count >= 3 else { return name }
+        switch parts[0] {
+        case "gemini", "gpt":
+            guard parts[1].first?.isNumber == true, parts.count == 3, parts[2].allSatisfy(\.isLetter) else { return name }
+            return "\(parts[2].capitalized) \(parts[1])"
+        case "claude" where parts[2].first?.isNumber == true:
+            return parts[1].capitalized + " " + parts.dropFirst(2).joined(separator: ".")
+        default: return name
+        }
+    }
+}
+
+struct PCodeWorkerActivity: Equatable {
+    let identity: PCodeWorkerIdentity
+    let purpose: String
+
+    static func label(_ workers: [Self], lead: String) -> String {
+        guard let first = workers.first else { return "" }
+        let source = first.identity.lead.isEmpty ? lead : first.identity.lead
+        var names: [String] = []
+        for worker in workers where !names.contains(worker.identity.shortName) {
+            names.append(worker.identity.shortName)
+        }
+        let models = names.prefix(2).joined(separator: " + ") + (names.count > 2 ? " + …" : "")
+        let route = source.isEmpty ? models : "\(PCodeWorkerIdentity.shortName(source)) → \(models)"
+        let detail = workers.count > 1 ? "\(workers.count) workers active" : first.purpose
+        return detail.isEmpty ? route : "\(route) · \(detail)"
+    }
+}
+
 /// One tool call (running or settled) summarized in a session transcript.
 struct PCodePeekToolCall: Identifiable, Equatable {
     let id: Int
@@ -130,6 +175,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     let toolKind: String
     /// Projected summary of a sub-agent's nested calls (populated by `PCodeToolGrouper`).
     let nestedSummary: PCodeDelegateNestedSummary?
+    var workerIdentity: PCodeWorkerIdentity?
     /// A background job's row whose `output` is a folded-in `wait_for_job`'s live stream
     /// rather than the launch call's own result, so its newest line is worth showing under
     /// the header while the model waits on it.
@@ -159,8 +205,10 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         nestedSummary: PCodeDelegateNestedSummary? = nil,
         streamsOutput: Bool = false,
         jobID: String? = nil,
-        outputLineCount: Int? = nil
+        outputLineCount: Int? = nil,
+        workerIdentity: PCodeWorkerIdentity? = nil
     ) {
+        self.workerIdentity = workerIdentity
         self.id = id
         self.name = name
         self.detail = detail
@@ -201,7 +249,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             nestedSummary: summary,
             streamsOutput: streamsOutput,
             jobID: jobID,
-            outputLineCount: outputLineCount)
+            outputLineCount: outputLineCount, workerIdentity: workerIdentity)
     }
 
     func withStreamsOutput(_ streams: Bool) -> PCodePeekToolCall {
@@ -223,7 +271,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             nestedSummary: nestedSummary,
             streamsOutput: streams,
             jobID: jobID,
-            outputLineCount: outputLineCount)
+            outputLineCount: outputLineCount, workerIdentity: workerIdentity)
     }
 
     /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
@@ -247,7 +295,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             nestedSummary: nestedSummary,
             streamsOutput: streamsOutput,
             jobID: jobID,
-            outputLineCount: outputLineCount)
+            outputLineCount: outputLineCount, workerIdentity: workerIdentity)
     }
 
     /// A running call that already has its final duration: it finished, and is only still

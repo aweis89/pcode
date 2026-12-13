@@ -397,8 +397,9 @@ def test_token_accounting_writes_subscription_responses_to_ledger(monkeypatch, t
     assert cost.usd == pytest.approx(3.06, rel=1e-6)
 
 
-def test_attach_api_equivalents_enriches_5h_and_weekly_only(tmp_path):
+def test_usage_report_and_usage_json_omit_api_value(monkeypatch, tmp_path, capsys):
     db = tmp_path / "ledger.sqlite3"
+    monkeypatch.setenv("PCODE_USAGE_LEDGER", str(db))
     now = 1_800_000_000.0
     req = RequestUsage(
         input_tokens=1_000_000,
@@ -410,68 +411,17 @@ def test_attach_api_equivalents_enriches_5h_and_weekly_only(tmp_path):
         provider="claude", model="claude-opus-5-5", usage=req, timestamp=now - 1800, path=db
     )
     usage_ledger.record_usage(
-        provider="claude", model="claude-opus-5-5", usage=req, timestamp=now - 2 * 86400, path=db
+        provider="openai-codex", model="gpt-6.3-astra", usage=req, timestamp=now - 1800, path=db
     )
-
-    summary = {
-        "provider": "claude",
-        "windows": [
-            {"key": "5h", "label": "5h", "used_percent": 12, "reset_at": now + 3 * 3600},
-            {"key": "weekly", "label": "wk", "used_percent": 34, "reset_at": now + 4 * 86400},
-            {
-                "key": "extra_usage",
-                "label": "extra",
-                "used_percent": 10,
-                "reset_at": now + 15 * 86400,
-                "used_amount": 5.0,
-                "limit_amount": 50.0,
-                "currency": "USD",
-            },
-        ],
-    }
-    enriched = usage.attach_api_equivalents(summary, now=now, ledger_path=db, backfill=False)
-    assert enriched["windows"][0]["api_equivalent_usd"] == pytest.approx(3.06, rel=1e-4)
-    assert enriched["windows"][1]["api_equivalent_usd"] == pytest.approx(6.12, rel=1e-4)
-    assert "api_equivalent_usd" not in enriched["windows"][2]
-
-    lines = usage._annotate_claude_lines(
-        [
-            "Current session: 12% used · resets in 3h",
-            "Current week (all models): 34% used · resets in 4d",
-        ],
-        enriched,
-    )
-    assert lines == [
-        "Current session: 12% used · resets in 3h (~$3.06 API value)",
-        "Current week (all models): 34% used · resets in 4d (~$6.12 API value)",
-    ]
-
-    # Model-specific weekly line before `all models` must not steal the weekly annotation.
-    reordered = usage._annotate_claude_lines(
-        [
-            "Current week (Sonnet only): 5% used · resets in 4d",
-            "Current week (all models): 34% used · resets in 4d",
-        ],
-        enriched,
-    )
-    assert reordered == [
-        "Current week (Sonnet only): 5% used · resets in 4d",
-        "Current week (all models): 34% used · resets in 4d (~$6.12 API value)",
-    ]
-
-
-def test_tiny_nonzero_cost_codex_and_antigravity_annotations(tmp_path):
-    db = tmp_path / "ledger.sqlite3"
-    now = 1_800_000_000.0
-
-    # Tiny non-zero usage (< $0.0001) keeps a positive floor in JSON so Python and Swift agree.
     usage_ledger.record_usage(
-        provider="openai-codex@work",
-        model="gpt-6-luna",
-        usage=RequestUsage(input_tokens=100, output_tokens=20),
-        timestamp=now - 60,
-        path=db,
+        provider="antigravity", model="gemini-4-neon", usage=req, timestamp=now - 1800, path=db
     )
+
+    claude_text = "Current session: 12% used · resets in 3h\nCurrent week (all models): 34% used"
+    claude_sum = usage.claude_summary(claude_text, now=now)
+    assert all("api_equivalent_usd" not in w for w in claude_sum["windows"])
+    assert not any("API value" in line for line in usage.claude_lines(claude_text, now=now))
+
     codex_body = {
         "plan_type": "plus",
         "rate_limit": {
@@ -480,44 +430,13 @@ def test_tiny_nonzero_cost_codex_and_antigravity_annotations(tmp_path):
                 "limit_window_seconds": 5 * 3600,
                 "reset_at": now + 3 * 3600,
             },
-            "secondary_window": {
-                "used_percent": 10,
-                "limit_window_seconds": 7 * 86400,
-                "reset_at": now + 5 * 86400,
-            },
         },
     }
-    codex_sum = usage.attach_api_equivalents(
-        usage.codex_summary(codex_body), now=now, ledger_path=db, backfill=False
-    )
-    assert codex_sum["windows"][0]["api_equivalent_usd"] == 0.0001
-    codex_text = usage.codex_lines(codex_body, now=now, api_equivalents=codex_sum)
-    assert any("(<$0.01 API value)" in line for line in codex_text)
+    codex_sum = usage.codex_summary(codex_body)
+    assert all("api_equivalent_usd" not in w for w in codex_sum["windows"])
+    assert not any("API value" in line for line in usage.codex_lines(codex_body, now=now))
 
-    # Antigravity multi-group enrichment and text annotation.
-    usage_ledger.record_usage(
-        provider="antigravity",
-        model="gemini-4-neon",
-        usage=RequestUsage(
-            input_tokens=1_000_000, output_tokens=100_000, cache_read_tokens=800_000
-        ),
-        timestamp=now - 60,
-        path=db,
-    )
-    usage_ledger.record_usage(
-        provider="antigravity",
-        model="claude-opus-5-5",
-        usage=RequestUsage(
-            input_tokens=1_000_000,
-            output_tokens=100_000,
-            cache_read_tokens=800_000,
-            cache_write_tokens=100_000,
-        ),
-        timestamp=now - 60,
-        path=db,
-    )
     r5_iso = datetime.fromtimestamp(now + 2 * 3600, tz=UTC).isoformat()
-    rw_iso = datetime.fromtimestamp(now + 5 * 86400, tz=UTC).isoformat()
     agy_body = {
         "command": {
             "data": {
@@ -525,32 +444,27 @@ def test_tiny_nonzero_cost_codex_and_antigravity_annotations(tmp_path):
                     {
                         "name": "Gemini Models",
                         "buckets": [
-                            {"window": "5h", "remaining_fraction": 0.8, "reset_time": r5_iso},
-                            {"window": "weekly", "remaining_fraction": 0.9, "reset_time": rw_iso},
+                            {"window": "5h", "remaining_fraction": 0.8, "reset_time": r5_iso}
                         ],
-                    },
-                    {
-                        "name": "Claude and GPT models",
-                        "buckets": [
-                            {"window": "5h", "remaining_fraction": 0.7, "reset_time": r5_iso},
-                        ],
-                    },
+                    }
                 ]
             }
         }
     }
-    agy_sum = usage.attach_api_equivalents(
-        usage.antigravity_summary(agy_body), now=now, ledger_path=db, backfill=False
+    agy_sum = usage.antigravity_summary(agy_body)
+    assert all("api_equivalent_usd" not in w for w in agy_sum["windows"])
+    assert not any("API value" in line for line in usage.antigravity_lines(agy_body, now=now))
+
+    monkeypatch.setattr(usage, "claude_usage", lambda: usage.claude_lines(claude_text, now=now))
+    monkeypatch.setattr(usage, "codex_usage", lambda: usage.codex_lines(codex_body, now=now))
+    monkeypatch.setattr(
+        usage, "antigravity_usage", lambda: usage.antigravity_lines(agy_body, now=now)
     )
-    assert agy_sum["groups"][0]["windows"][0]["api_equivalent_usd"] == pytest.approx(2.22, rel=1e-4)
-    assert agy_sum["groups"][1]["windows"][0]["api_equivalent_usd"] == pytest.approx(3.06, rel=1e-4)
-    # Default windows stay in sync with groups[0].
-    assert agy_sum["windows"][0]["api_equivalent_usd"] == pytest.approx(2.22, rel=1e-4)
-    agy_text = usage.antigravity_lines(agy_body, now=now, api_equivalents=agy_sum)
-    assert any("Gemini Models (5h)" in line and "(~$2.22 API value)" in line for line in agy_text)
-    assert any(
-        "Claude and GPT models (5h)" in line and "(~$3.06 API value)" in line for line in agy_text
-    )
+    report = usage.usage_report()
+    assert not any("API value" in line or "All-time total" in line for line in report)
+
+    assert usage.print_usage_json(["total"]) == 2
+    assert "Usage: pcode --usage-json" in capsys.readouterr().err
 
 
 def test_ensure_backfilled_idempotent_and_reads_wal_mtime(tmp_path):
@@ -738,80 +652,6 @@ def _make_legacy_pcode_messages_session(
     os.utime(steps, (mtime, mtime))
 
 
-def test_query_total_cost_and_usage_json_total(monkeypatch, tmp_path, capsys):
-    db = tmp_path / "ledger.sqlite3"
-    monkeypatch.setenv("PCODE_USAGE_LEDGER", str(db))
-    # Empty ledger returns None and $0 JSON payload.
-    assert usage_ledger.query_total_cost(path=db, backfill=False) is None
-    assert usage.total_usage_summary(ledger_path=db, backfill=False) == {"api_equivalent_usd": 0.0}
-
-    now = 1_800_000_000.0
-    old_ts = now - 120 * 86400  # > 90 days ago — must never be pruned!
-    req = RequestUsage(
-        input_tokens=1_000_000,
-        output_tokens=100_000,
-        cache_read_tokens=800_000,
-        cache_write_tokens=100_000,
-    )
-    assert usage_ledger.record_usage(
-        provider="claude", model="claude-opus-5-5", usage=req, timestamp=old_ts, path=db
-    )
-    assert usage_ledger.record_usage(
-        provider="antigravity",
-        model="gemini-4-neon",
-        usage=RequestUsage(input_tokens=500_000, output_tokens=50_000),
-        timestamp=now - 3600,
-        path=db,
-    )
-    # Unpriced model marks total as partial.
-    assert usage_ledger.record_usage(
-        provider="openai-codex",
-        model="mystery-unpriced-model-xyz",
-        usage=RequestUsage(input_tokens=10_000, output_tokens=1_000),
-        timestamp=now - 1800,
-        path=db,
-    )
-    # Other profile must be excluded from default profile's total.
-    assert usage_ledger.record_usage(
-        provider="claude",
-        model="claude-opus-5-5",
-        usage=req,
-        timestamp=now - 600,
-        profile_id="11111111-1111-1111-1111-111111111111",
-        path=db,
-    )
-
-    total = usage_ledger.query_total_cost(path=db, backfill=False)
-    assert total is not None
-    assert total.priced_requests == 2
-    assert total.unpriced_requests == 1
-    assert total.partial
-    assert total.since_ts == pytest.approx(old_ts, abs=1e-3)
-    assert set(total.by_provider) == {"claude", "antigravity"}
-    assert total.usd == pytest.approx(
-        total.by_provider["claude"] + total.by_provider["antigravity"], rel=1e-6
-    )
-
-    # CLI `--usage-json total` prints the structured total without needing a network call.
-    monkeypatch.setattr(usage_ledger, "ensure_backfilled", lambda **kw: None)
-    assert usage.print_usage_json(["total"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["api_equivalent_usd"] == pytest.approx(total.usd, rel=1e-4)
-    assert payload["api_equivalent_partial"] is True
-    assert payload["since"] == pytest.approx(old_ts, abs=1e-2)
-    assert list(payload["by_provider"]) == ["claude", "antigravity"]
-
-    # `/usage` all report includes the all-time total section with provider breakdown.
-    monkeypatch.setattr(usage, "claude_usage", lambda: ["Plan: max"])
-    monkeypatch.setattr(usage, "codex_usage", lambda: ["Plan: plus"])
-    monkeypatch.setattr(usage, "antigravity_usage", lambda: ["Gemini Models (5h): 5% used"])
-    report = usage.usage_report()
-    assert report[-2] == "All-time total"
-    assert "API value" in report[-1]
-    assert "Claude Code" in report[-1]
-    assert "Antigravity" in report[-1]
-
-
 def test_full_history_backfill_reads_legacy_pcode_messages_and_deduplicates(tmp_path):
     sessions_dir = tmp_path / "sessions"
     db = tmp_path / "ledger.sqlite3"
@@ -892,20 +732,21 @@ def test_full_history_backfill_reads_legacy_pcode_messages_and_deduplicates(tmp_
     # Window-only `ensure_backfilled(require_full=False)` sees `backfill_v1` and returns
     # without scanning full history.
     usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir, require_full=False)
-    pre_upgrade = usage_ledger.query_total_cost(path=db, backfill=False)
-    assert pre_upgrade is not None
-    assert pre_upgrade.priced_requests == 1
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM usage_events").fetchone() == (1,)
 
     # Full `ensure_backfilled(require_full=True)` upgrades to `backfill_v2_all` without
     # duplicating `sha-recent`/`pm-recent-dup` or `sha-dup-1`/`sha-dup-2`/`pm-dup`,
     # while still picking up `pm-old` and `pm-interrupted`.
     usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir, require_full=True)
-    total = usage_ledger.query_total_cost(path=db, backfill=False)
-    assert total is not None
+    with sqlite3.connect(db) as conn:
+        count, total_usd, min_ts = conn.execute(
+            "SELECT COUNT(*), SUM(api_cost_usd), MIN(ts) FROM usage_events"
+        ).fetchone()
     # Exactly 4 distinct responses: ts_old + ts_interrupted + ts_dup + ts_recent (each $3.06).
-    assert total.priced_requests == 4
-    assert total.usd == pytest.approx(12.24, rel=1e-6)
-    assert total.since_ts == pytest.approx(ts_old, abs=1e-3)
+    assert count == 4
+    assert total_usd == pytest.approx(12.24, rel=1e-6)
+    assert min_ts == pytest.approx(ts_old, abs=1e-3)
 
 
 def test_ledger_handles_relative_paths(monkeypatch, tmp_path):
@@ -939,7 +780,14 @@ def test_ledger_handles_relative_paths(monkeypatch, tmp_path):
         mtime=now,
     )
     usage_ledger.ensure_backfilled(path=rel_db, sessions_dir=rel_sessions)
-    total = usage_ledger.query_total_cost(path=rel_db, backfill=False)
-    assert total is not None
-    assert total.priced_requests == 1
-    assert total.usd == pytest.approx(3.06, rel=1e-6)
+    cost = usage_ledger.query_window_cost(
+        provider="claude",
+        window_key="5h",
+        reset_at=now + 3600,
+        now=now,
+        path=rel_db,
+        backfill=False,
+    )
+    assert cost is not None
+    assert cost.priced_requests == 1
+    assert cost.usd == pytest.approx(3.06, rel=1e-6)

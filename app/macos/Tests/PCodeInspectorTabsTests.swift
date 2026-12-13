@@ -904,6 +904,185 @@ struct PCodeInspectorTabsTests {
     }
 
     @Test @MainActor
+    func workerStatusAndFrontmatterPropagateRoutedProviderModelAndParseBadges() throws {
+        let store = PCodeInspectorAgentsStore()
+        let t0 = Date(timeIntervalSince1970: 14_000)
+
+        // Dynamic routing: ToolStarted has no `model` in args; WorkerStatus delivers the routed spec live.
+        store.apply(
+            .toolStarted(
+                callID: "d-routed",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Implement routing",
+                command: "",
+                purpose: "Implement routing",
+                arguments: #"{"agent_name":"worker","task":"Implement routing"}"#
+            ),
+            now: t0
+        )
+        #expect(store.agent(for: "d-routed")?.model == nil)
+
+        store.apply(
+            .workerStatus(
+                callID: "d-routed",
+                workerID: "w1",
+                question: nil,
+                answered: nil,
+                status: "running",
+                workspace: "isolated",
+                model: "antigravity:gemini-4-neon"
+            ),
+            now: t0.addingTimeInterval(1)
+        )
+        let running = try #require(store.agent(for: "d-routed"))
+        #expect(running.model == "antigravity:gemini-4-neon")
+        #expect(PCodeInspectorActivityView.agentSubtitle(for: running) == "antigravity:gemini-4-neon · isolated")
+        #expect(PCodeInspectorActivityView.agentSecondarySubtitle(for: running) == "isolated")
+
+        // History replay: bare model in ToolStarted is upgraded by provider-qualified frontmatter on ToolSummary.
+        store.apply(
+            .toolStarted(
+                callID: "d-bare",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Audit tests",
+                command: "",
+                purpose: "Audit tests",
+                arguments: #"{"agent_name":"worker","model":"opus","task":"Audit tests"}"#
+            ),
+            now: t0.addingTimeInterval(2)
+        )
+        #expect(store.agent(for: "d-bare")?.model == "opus")
+        store.apply(
+            .toolSummary(
+                callID: "d-bare",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Audit tests",
+                command: "",
+                failed: false,
+                elapsedSeconds: 4.0,
+                error: "",
+                result: "---\nworker_id: w2\nworkspace_mode: shared\nmodel: claude@work:claude-opus-5-5\n---\n\nDone",
+                isBackgroundJob: false
+            ),
+            now: t0.addingTimeInterval(6)
+        )
+        #expect(store.agent(for: "d-bare")?.model == "claude@work:claude-opus-5-5")
+
+        // Badge presentation distinguishes providers serving the same model and preserves @profile.
+        let agy = try #require(PCodeAgentModelPresentation.parse("antigravity:gemini-4-neon"))
+        #expect(agy.providerID == "antigravity")
+        #expect(agy.providerLabel == "Antigravity")
+        #expect(agy.modelName == "gemini-4-neon")
+        #expect(agy.palette == .antigravity)
+
+        let claudeWork = try #require(PCodeAgentModelPresentation.parse("claude@work:claude-opus-5-5"))
+        #expect(claudeWork.providerID == "claude")
+        #expect(claudeWork.profile == "work")
+        #expect(claudeWork.providerLabel == "Claude@work")
+        #expect(claudeWork.modelName == "claude-opus-5-5")
+        #expect(claudeWork.palette == .claude)
+
+        let anthropic = try #require(PCodeAgentModelPresentation.parse("anthropic:claude-opus-5-5"))
+        #expect(anthropic.providerLabel == "Anthropic")
+        #expect(anthropic.palette == .anthropic)
+
+        let codex = try #require(PCodeAgentModelPresentation.parse("openai-codex:gpt-5.4"))
+        #expect(codex.providerLabel == "Codex")
+        #expect(codex.modelName == "gpt-5.4")
+        #expect(codex.palette == .openai)
+
+        let google = try #require(PCodeAgentModelPresentation.parse("google:gemini-4-neon"))
+        let gcp = try #require(PCodeAgentModelPresentation.parse("google-cloud:gemini-4-neon"))
+        #expect(google.providerLabel == "Google")
+        #expect(gcp.providerLabel == "Google Cloud")
+        #expect(google.palette != gcp.palette)
+
+        let ollama = try #require(PCodeAgentModelPresentation.parse("ollama:llama3:8b"))
+        #expect(ollama.providerLabel == "Ollama")
+        #expect(ollama.modelName == "llama3:8b")
+
+        // Bare tag without known provider is not mis-split.
+        let bareTag = try #require(PCodeAgentModelPresentation.parse("llama3:8b"))
+        #expect(bareTag.providerLabel == nil)
+        #expect(bareTag.modelName == "llama3:8b")
+        #expect(bareTag.palette == .neutral)
+
+        let chain = try #require(PCodeAgentModelPresentation.parse("chain:work"))
+        #expect(chain.providerID == "chain")
+        #expect(chain.providerLabel == "Chain")
+        #expect(chain.modelName == "work")
+        #expect(chain.palette == .chain)
+
+        let wildcard = try #require(PCodeAgentModelPresentation.parse("openai-codex@*:gpt-5.4"))
+        #expect(wildcard.providerID == "openai-codex")
+        #expect(wildcard.profile == "*")
+        #expect(wildcard.providerLabel == "Codex@*")
+
+        // Unresolved specs (chain:, @*, bare tags) upgrade from frontmatter & spilled metadata;
+        // concrete provider:model specs are not overwritten by backfill.
+        for (idx, unresolved) in ["chain:work", "openai-codex@*:gpt-5.4", "llama3:8b"].enumerated() {
+            let cid = "d-upgrade-\(idx)"
+            store.apply(
+                .toolStarted(
+                    callID: cid,
+                    parentCallID: "",
+                    name: "delegate_task",
+                    detail: "Upgrade test",
+                    command: "",
+                    purpose: "Upgrade test",
+                    arguments: #"{"agent_name":"worker","model":"\#(unresolved)","task":"Upgrade test"}"#
+                ),
+                now: t0.addingTimeInterval(Double(10 + idx))
+            )
+            store.applySpilledMetadata(
+                callID: cid,
+                metadata: PCodeAgentReportResolver.FrontmatterMetadata(
+                    workerID: "w\(10 + idx)",
+                    workspaceMode: "shared",
+                    branch: nil,
+                    model: "openai-codex@work:gpt-5.4"
+                )
+            )
+            #expect(store.agent(for: cid)?.model == "openai-codex@work:gpt-5.4")
+        }
+
+        // Existing concrete provider:model is preserved on ToolSummary backfill.
+        store.apply(
+            .toolStarted(
+                callID: "d-concrete",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Keep concrete",
+                command: "",
+                purpose: "Keep concrete",
+                arguments: #"{"agent_name":"worker","model":"claude:claude-opus-5-5","task":"Keep concrete"}"#
+            ),
+            now: t0.addingTimeInterval(20)
+        )
+        store.apply(
+            .toolSummary(
+                callID: "d-concrete",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Keep concrete",
+                command: "",
+                failed: false,
+                elapsedSeconds: 2.0,
+                error: "",
+                result: "---\nworker_id: w20\nworkspace_mode: shared\nmodel: antigravity:gemini-4-neon\n---\n\nDone",
+                isBackgroundJob: false
+            ),
+            now: t0.addingTimeInterval(22)
+        )
+        #expect(store.agent(for: "d-concrete")?.model == "claude:claude-opus-5-5")
+
+        #expect(PCodeAgentModelPresentation.parse("  ") == nil)
+    }
+
+    @Test @MainActor
     func agentStreamFeedInterleavesNestedCallsAndSendsLiveEvents() {
         let store = PCodeInspectorAgentsStore()
         let t0 = Date(timeIntervalSince1970: 14_000)

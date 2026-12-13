@@ -118,6 +118,14 @@ struct PCodeBrowserAddressSuggestions: Equatable {
 
     /// What Return opens: the selected row, or nil to submit the typed text as before.
     var returnURL: URL? { selectedRow?.url }
+
+    /// What Shift+Return hands the browser agent: the typed text as a prompt, or nil when
+    /// there is nothing typed beyond the page's own URL. Never navigates or sends anything
+    /// itself; the caller prefills the assistant prompt for the user to review.
+    static func agentPrompt(text: String, currentURL: String) -> String? {
+        guard shows(text: text, currentURL: currentURL) else { return nil }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 extension PCodeBrowserSearchEngine {
@@ -140,6 +148,10 @@ extension PCodeBrowserSearchEngine {
 /// user didn't type into.
 struct PCodeBrowserAddressField: NSViewRepresentable {
     @ObservedObject var tab: PCodeBrowserTab
+    /// Shift+Return: prefill the browser assistant's prompt with the typed text for this
+    /// tab (for example `workspace.askBrowserAgent(tabIDs: [tab.id], prompt:)`). Nil leaves
+    /// Shift+Return behaving like Return.
+    var askAgent: ((PCodeBrowserTab, String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -156,11 +168,14 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         field.lineBreakMode = .byTruncatingTail
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        context.coordinator.askAgent = askAgent
         context.coordinator.attach(field, tab: tab)
         return field
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.askAgent = askAgent
+        field.toolTip = askAgent == nil ? nil : "Return opens · Shift-Return asks the browser assistant"
         context.coordinator.show(tab)
     }
 
@@ -172,6 +187,11 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     /// only while editing, and tells the coordinator when it leaves its window.
     final class AddressTextField: NSTextField {
         var willLeaveWindow: (() -> Void)?
+
+        override class var cellClass: AnyClass? {
+            get { AddressFieldCell.self }
+            set {}
+        }
 
         override var intrinsicContentSize: NSSize {
             NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
@@ -231,6 +251,33 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         }
     }
 
+    /// Gives the field its own field editor, so Return's command can see the key event that
+    /// produced it (see `AddressFieldEditor`).
+    final class AddressFieldCell: NSTextFieldCell {
+        private lazy var editor: AddressFieldEditor = {
+            let editor = AddressFieldEditor(frame: .zero)
+            editor.isFieldEditor = true
+            return editor
+        }()
+
+        override func fieldEditor(for controlView: NSView) -> NSTextView? { editor }
+    }
+
+    /// Remembers the key event it is interpreting. `NSApp.currentEvent` is the event the
+    /// app last dequeued, which need not be the key being handled (an event delivered
+    /// straight to the window or responder leaves it stale), so it can't say whether Shift
+    /// was down for this Return.
+    final class AddressFieldEditor: NSTextView {
+        private(set) var keyEvent: NSEvent?
+
+        override func keyDown(with event: NSEvent) {
+            let outer = keyEvent
+            keyEvent = event
+            defer { keyEvent = outer }
+            super.keyDown(with: event)
+        }
+    }
+
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         private(set) weak var tab: PCodeBrowserTab?
@@ -241,6 +288,8 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         /// mouse-down monitor that closes it on clicks elsewhere.
         private var observers: [NSObjectProtocol] = []
         private var mouseMonitor: Any?
+        /// See `PCodeBrowserAddressField.askAgent`.
+        var askAgent: ((PCodeBrowserTab, String) -> Void)?
 
         /// Whether the suggestion dropdown is showing.
         var isDropdownOpen: Bool { suggestions != nil }
@@ -353,8 +402,17 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 suggestions?.moveUp()
                 renderDropdown()
                 return true
-            case #selector(NSResponder.insertNewline(_:)):
-                submit(suggestions?.returnURL)
+            case #selector(NSResponder.insertNewline(_:)),
+                 #selector(NSResponder.insertLineBreak(_:)),
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                if askAgent != nil, Self.shiftIsDown(for: textView) {
+                    // Never navigates, even with nothing typed to ask about.
+                    askAssistant()
+                } else if selector == #selector(NSResponder.insertNewline(_:)) {
+                    submit(suggestions?.returnURL)
+                }
+                // Other newline commands (Option/Control-Return) neither navigate nor put a
+                // line break in the address.
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
                 if suggestions != nil {
@@ -368,6 +426,16 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             }
         }
 
+        /// Whether Shift was held for the key behind this newline command: the key event the
+        /// field editor is interpreting, else the app's current event if it is that Return.
+        static func shiftIsDown(for textView: NSTextView) -> Bool {
+            let event = (textView as? AddressFieldEditor)?.keyEvent
+                ?? NSApp.currentEvent.flatMap { event in
+                    event.type == .keyDown && [36, 76].contains(event.keyCode) ? event : nil
+                }
+            return event?.modifierFlags.contains(.shift) == true
+        }
+
         // MARK: Actions
 
         private func submit(_ picked: URL?) {
@@ -379,6 +447,23 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 return
             }
             leaveField(revert: false)
+        }
+
+        /// Shift+Return: the typed text becomes the browser assistant's prompt (prefilled,
+        /// not sent) and the field goes back to the page's URL. Nothing typed: nothing happens.
+        private func askAssistant() {
+            guard let tab, let askAgent,
+                  let prompt = PCodeBrowserAddressSuggestions.agentPrompt(
+                      text: field?.stringValue ?? tab.addressBarText,
+                      currentURL: tab.currentURLString
+                  )
+            else { return }
+            closeDropdown()
+            tab.addressBarText = tab.currentURLString
+            field?.stringValue = tab.currentURLString
+            // Leave the field before handing over, so focus can move to the assistant's prompt.
+            field?.window?.makeFirstResponder(nil)
+            askAgent(tab, prompt)
         }
 
         /// Hands focus to the page. `revert` restores the current URL first (Esc).

@@ -200,6 +200,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         tokens: Int? = nil,
         review: String? = nil,
         workspace: String? = nil,
+        model: String? = nil,
         clearPendingQuestion: Bool = false,
         now: Date = Date(),
         replayingHistory: Bool = false
@@ -225,6 +226,13 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let trimmed = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, record.workspaceMode != trimmed {
                 record.workspaceMode = trimmed
+                changed = true
+            }
+        }
+        if let model {
+            let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, record.model != trimmed {
+                record.model = trimmed
                 changed = true
             }
         }
@@ -330,8 +338,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             record.branch = branch
             changed = true
         }
-        if (record.model ?? "").isEmpty, let model = metadata.model, !model.isEmpty {
-            record.model = model
+        if let upgradedModel = Self.backfillModel(existing: record.model, incoming: metadata.model) {
+            record.model = upgradedModel
             changed = true
         }
         guard changed else { return }
@@ -546,7 +554,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let fallback,
             let tokens,
             let review,
-            let workspace
+            let workspace,
+            let model, _, _
         ):
             let mappedStatus: PCodeInspectorAgentItem.Status? = {
                 guard let status else { return nil }
@@ -568,6 +577,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 tokens: tokens,
                 review: review,
                 workspace: workspace,
+                model: model,
                 clearPendingQuestion: answered != nil,
                 now: now,
                 replayingHistory: replayingHistory
@@ -885,7 +895,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             agentType: existing?.agentType ?? "worker",
             taskPrompt: existing?.taskPrompt ?? "",
             activityPhase: "",
-            model: existing?.model ?? frontmatter?.model,
+            model: Self.backfillModel(existing: existing?.model, incoming: frontmatter?.model)
+                ?? existing?.model
+                ?? frontmatter?.model,
             workspaceMode: existing?.workspaceMode ?? frontmatter?.workspaceMode,
             branch: existing?.branch ?? frontmatter?.branch,
             planStep: existing?.planStep,
@@ -1170,6 +1182,30 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         PCodeToolGrouper.isDelegateTool(name)
     }
 
+    /// Returns `incoming` when `existing` is missing or unresolved (bare name, unknown tag,
+    /// `chain:...`, or `@*` wildcard) and `incoming` carries a concrete provider-qualified spec.
+    private static func backfillModel(existing: String?, incoming: String?) -> String? {
+        let trimmedIncoming = (incoming ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIncoming.isEmpty else { return nil }
+        let trimmedExisting = (existing ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedExisting.isEmpty {
+            return trimmedIncoming
+        }
+        guard let incomingParsed = PCodeAgentModelPresentation.parse(trimmedIncoming),
+              Self.hasConcreteProvider(incomingParsed)
+        else { return nil }
+        let existingParsed = PCodeAgentModelPresentation.parse(trimmedExisting)
+        if existingParsed == nil || !Self.hasConcreteProvider(existingParsed!) {
+            return trimmedIncoming
+        }
+        return nil
+    }
+
+    private static func hasConcreteProvider(_ presentation: PCodeAgentModelPresentation) -> Bool {
+        guard let providerID = presentation.providerID, providerID != "chain" else { return false }
+        return presentation.profile != "*"
+    }
+
     struct DelegateArguments: Equatable, Sendable {
         let model: String?
         let workspaceMode: String?
@@ -1388,6 +1424,23 @@ extension PCodeInspectorActivityView {
         if let model = agent.model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
             tokens.append(model)
         }
+        tokens.append(contentsOf: agentSecondaryTokens(for: agent))
+        let title = cleanAgentTitle(for: agent)
+        let distinct = tokens.filter { $0.caseInsensitiveCompare(title) != .orderedSame }
+        return distinct.isEmpty ? nil : distinct.joined(separator: " · ")
+    }
+
+    /// Secondary metadata rendered beside the provider+model badge on an agent row.
+    static func agentSecondarySubtitle(for agent: PCodeInspectorAgentItem) -> String? {
+        let title = cleanAgentTitle(for: agent)
+        let distinct = agentSecondaryTokens(for: agent).filter {
+            $0.caseInsensitiveCompare(title) != .orderedSame
+        }
+        return distinct.isEmpty ? nil : distinct.joined(separator: " · ")
+    }
+
+    private static func agentSecondaryTokens(for agent: PCodeInspectorAgentItem) -> [String] {
+        var tokens: [String] = []
         let agentType = agent.agentType.trimmingCharacters(in: .whitespacesAndNewlines)
         if !agentType.isEmpty && agentType.lowercased() != "worker" {
             tokens.append(agentType)
@@ -1415,9 +1468,7 @@ extension PCodeInspectorActivityView {
                 tokens.append(review)
             }
         }
-        let title = cleanAgentTitle(for: agent)
-        let distinct = tokens.filter { $0.caseInsensitiveCompare(title) != .orderedSame }
-        return distinct.isEmpty ? nil : distinct.joined(separator: " · ")
+        return tokens
     }
 
     func agentHeaderRow(
@@ -1425,6 +1476,10 @@ extension PCodeInspectorActivityView {
     ) -> some View {
         let title = Self.cleanAgentTitle(for: agent)
         let subtitle = Self.agentSubtitle(for: agent)
+        let modelPresentation = PCodeAgentModelPresentation.parse(agent.model)
+        let secondarySubtitle = Self.agentSecondarySubtitle(for: agent)
+        let prominence = PCodeActivityRowProminence.forAgent(status: agent.status)
+        let isQuiet = prominence.isQuiet && !isExpanded
         let subtreeChip: AnyView? = row.descendantCount == 0 ? nil : AnyView(
             PCodeAgentSubtreeChip(
                 count: row.descendantCount, isFolded: row.isFolded, rollup: row.rollup
@@ -1441,7 +1496,7 @@ extension PCodeInspectorActivityView {
             kindLabel: row.depth > 0 ? "Sub-agent, level \(row.depth + 1)" : "Sub-agent",
             statusLabel: Self.statusLabel(for: agent.status),
             isExpanded: isExpanded,
-            prominence: PCodeActivityRowProminence.forAgent(status: agent.status),
+            prominence: prominence,
             accessory: subtreeChip,
             status: { statusIndicator(for: agent.status) },
             trailing: {
@@ -1449,6 +1504,26 @@ extension PCodeInspectorActivityView {
                     PCodeActivityChip(text: workerID)
                 }
                 elapsedLabel(for: agent)
+            },
+            subtitleContent: {
+                if modelPresentation != nil || secondarySubtitle != nil {
+                    HStack(alignment: .center, spacing: 6) {
+                        if let modelPresentation {
+                            PCodeAgentModelBadge(
+                                presentation: modelPresentation,
+                                isQuiet: isQuiet
+                            )
+                            .layoutPriority(1)
+                        }
+                        if let secondarySubtitle {
+                            Text(secondarySubtitle)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(isExpanded ? 3 : 1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                }
             },
             action: {
                 withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
@@ -2168,6 +2243,204 @@ extension PCodeInspectorActivityView {
                 failedSpillHandles.insert(handle)
             }
         }
+    }
+}
+
+/// Parsed provider + model presentation for a sub-agent row badge.
+struct PCodeAgentModelPresentation: Equatable, Sendable {
+    enum Palette: Equatable, Sendable {
+        case antigravity
+        case claude
+        case anthropic
+        case openai
+        case google
+        case googleCloud
+        case chain
+        case other
+        case neutral
+
+        func tint(isDark: Bool) -> Color {
+            switch self {
+            case .antigravity:
+                return isDark
+                    ? Color(red: 0.48, green: 0.58, blue: 1.0)
+                    : Color(red: 0.27, green: 0.36, blue: 0.80)
+            case .claude:
+                return isDark
+                    ? Color(red: 0.90, green: 0.56, blue: 0.38)
+                    : Color(red: 0.68, green: 0.35, blue: 0.16)
+            case .anthropic:
+                return isDark
+                    ? Color(red: 0.84, green: 0.62, blue: 0.32)
+                    : Color(red: 0.62, green: 0.40, blue: 0.12)
+            case .openai:
+                return isDark
+                    ? Color(red: 0.26, green: 0.78, blue: 0.66)
+                    : Color(red: 0.08, green: 0.52, blue: 0.43)
+            case .google:
+                return isDark
+                    ? Color(red: 0.38, green: 0.68, blue: 1.0)
+                    : Color(red: 0.14, green: 0.44, blue: 0.84)
+            case .googleCloud:
+                return isDark
+                    ? Color(red: 0.30, green: 0.76, blue: 0.96)
+                    : Color(red: 0.08, green: 0.48, blue: 0.72)
+            case .chain:
+                return isDark
+                    ? Color(red: 0.74, green: 0.54, blue: 1.0)
+                    : Color(red: 0.48, green: 0.28, blue: 0.76)
+            case .other:
+                return isDark
+                    ? Color(red: 0.72, green: 0.58, blue: 0.92)
+                    : Color(red: 0.46, green: 0.32, blue: 0.70)
+            case .neutral:
+                return .secondary
+            }
+        }
+    }
+
+    let rawSpec: String
+    let providerID: String?
+    let profile: String?
+    let providerLabel: String?
+    let modelName: String
+    let palette: Palette
+
+    nonisolated static func parse(_ raw: String?) -> PCodeAgentModelPresentation? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let parts = PCodeSessionMetadataDisplay.splitModel(trimmed)
+        if let rawProvider = parts.provider {
+            let providerSegments = rawProvider.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+            let baseProvider = String(providerSegments[0]).lowercased()
+            let profile: String? = providerSegments.count > 1 && !providerSegments[1].isEmpty
+                ? String(providerSegments[1])
+                : nil
+            if PCodeProfileStore.knownProviderNames.contains(baseProvider) || baseProvider == "chain" {
+                let baseLabel = displayProviderLabel(for: baseProvider)
+                let label = profile.map { "\(baseLabel)@\($0)" } ?? baseLabel
+                return PCodeAgentModelPresentation(
+                    rawSpec: trimmed,
+                    providerID: baseProvider,
+                    profile: profile,
+                    providerLabel: label,
+                    modelName: parts.name,
+                    palette: palette(for: baseProvider)
+                )
+            }
+        }
+        return PCodeAgentModelPresentation(
+            rawSpec: trimmed,
+            providerID: nil,
+            profile: nil,
+            providerLabel: nil,
+            modelName: trimmed,
+            palette: .neutral
+        )
+    }
+
+    nonisolated private static func displayProviderLabel(for provider: String) -> String {
+        switch provider {
+        case "antigravity": return "Antigravity"
+        case "claude": return "Claude"
+        case "anthropic": return "Anthropic"
+        case "openai-codex": return "Codex"
+        case "openai": return "OpenAI"
+        case "openai-chat": return "OpenAI (chat)"
+        case "openai-responses": return "OpenAI (resp)"
+        case "google": return "Google"
+        case "google-cloud": return "Google Cloud"
+        case "chain": return "Chain"
+        default: return PCodeNativeCommands.providerNames[provider] ?? provider
+        }
+    }
+
+    nonisolated private static func palette(for provider: String) -> Palette {
+        switch provider {
+        case "antigravity": return .antigravity
+        case "claude": return .claude
+        case "anthropic": return .anthropic
+        case "openai-codex", "openai", "openai-chat", "openai-responses", "azure": return .openai
+        case "google": return .google
+        case "google-cloud": return .googleCloud
+        case "chain": return .chain
+        default: return .other
+        }
+    }
+}
+
+/// Two-tone split pill (`[Provider | model]`) making a sub-agent's provider and model
+/// immediately scannable in the Activity / Sub-agents panel.
+struct PCodeAgentModelBadge: View {
+    let presentation: PCodeAgentModelPresentation
+    var isQuiet: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static let cornerRadius: CGFloat = 4.5
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let tint = presentation.palette.tint(isDark: isDark)
+        let hasProvider = presentation.providerLabel != nil
+        let borderShape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        let leadingShape = UnevenRoundedRectangle(
+            topLeadingRadius: Self.cornerRadius,
+            bottomLeadingRadius: Self.cornerRadius,
+            bottomTrailingRadius: 0,
+            topTrailingRadius: 0,
+            style: .continuous
+        )
+        let trailingShape = UnevenRoundedRectangle(
+            topLeadingRadius: hasProvider ? 0 : Self.cornerRadius,
+            bottomLeadingRadius: hasProvider ? 0 : Self.cornerRadius,
+            bottomTrailingRadius: Self.cornerRadius,
+            topTrailingRadius: Self.cornerRadius,
+            style: .continuous
+        )
+
+        HStack(spacing: 0) {
+            if let providerLabel = presentation.providerLabel {
+                Text(providerLabel)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(leadingShape.fill(tint.opacity(isDark ? 0.22 : 0.14)))
+                    .fixedSize()
+
+                Rectangle()
+                    .fill(tint.opacity(isDark ? 0.28 : 0.20))
+                    .frame(width: 0.5)
+            }
+
+            Text(presentation.modelName)
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(isQuiet ? Color.primary.opacity(0.75) : Color.primary.opacity(0.92))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(
+                    trailingShape.fill(
+                        hasProvider
+                            ? tint.opacity(isDark ? 0.08 : 0.045)
+                            : Color.primary.opacity(isDark ? 0.09 : 0.06)
+                    )
+                )
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .overlay(
+            borderShape.stroke(
+                hasProvider
+                    ? tint.opacity(isDark ? 0.30 : 0.22)
+                    : Color.primary.opacity(isDark ? 0.14 : 0.10),
+                lineWidth: 0.5
+            )
+        )
+        .opacity(isQuiet ? 0.88 : 1.0)
+        .help(presentation.rawSpec)
     }
 }
 

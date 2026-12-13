@@ -214,6 +214,50 @@ struct PCodeBrowserRegistryTests {
         #expect(ungrouped.sessions.first?.entries.map(\.id) == [filed.id, agent.id])
     }
 
+    @Test func bulkMovesReorderAndGroupBySiteKeepTheTabsViewInOrder() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let tabs = (0..<4).map { _ in global.newTab() }
+        tabs[0].currentURLString = "https://www.example.org/a"
+        tabs[1].currentURLString = "https://example.org/b"
+        tabs[2].currentURLString = "https://other.test/"
+        await settle()
+        func loose() -> [UUID] { PCodeBrowserTabList(registry.entries).loose.map(\.id) }
+        #expect(loose() == tabs.reversed().map(\.id))
+
+        // Dragging the bottom two onto the top row puts them above it, in drag order.
+        registry.reorder([tabs[1].id, tabs[0].id], before: tabs[3].id)
+        #expect(loose() == [tabs[1].id, tabs[0].id, tabs[3].id, tabs[2].id])
+        registry.reorder([tabs[1].id], before: nil)
+        #expect(loose() == [tabs[0].id, tabs[3].id, tabs[2].id, tabs[1].id])
+        // Tabs opened later still land on top.
+        let fresh = global.newTab()
+        await settle()
+        #expect(loose().first == fresh.id)
+        global.closeTab(fresh.id)
+        await settle()
+
+        registry.setPinned([tabs[2].id, tabs[3].id], true)
+        #expect(registry.entries.filter(\.pinned).count == 2)
+        registry.setPinned([tabs[2].id, tabs[3].id], false)
+        registry.assign([tabs[0].id, tabs[1].id], projectPath: "/tmp/site")
+        #expect(registry.entries.filter { $0.projectPath == "/tmp/site" }.count == 2)
+
+        registry.groupBySite(tabs.map(\.id))
+        let list = PCodeBrowserTabList(registry.entries)
+        #expect(list.folders.map(\.name) == ["example.org"])
+        #expect(Set(list.folders.first?.entries.map(\.id) ?? []) == [tabs[0].id, tabs[1].id])
+        // A site with one tab, or no site at all, stays loose.
+        #expect(Set(list.loose.map(\.id)) == [tabs[2].id, tabs[3].id])
+
+        registry.move([tabs[2].id, tabs[3].id], toFolder: " Later ")
+        #expect(PCodeBrowserTabList(registry.entries).folders.map(\.name) == ["example.org", "Later"])
+        #expect(PCodeBrowserTabList(registry.entries).visibleIDs(collapsed: ["folder:Later"]).count == 2)
+    }
+
     @Test func foldersAndOpeningOrderSurviveRestart() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

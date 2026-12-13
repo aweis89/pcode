@@ -254,19 +254,30 @@ class TeamCapability(AbstractCapability):
     """
 
     team: Team | Callable[[], Team | None]
+    sources: dict[str, tuple[str, str]] = field(default_factory=dict, repr=False)
     # The run that already got this turn's reminder; shared by copies.
     _reminded: dict = field(default_factory=dict, repr=False)
 
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
         if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
             return args
-        if str(args.get("agent_name") or "worker") != "worker":
-            return args
+        from pcode.isolated_delegation import _model_label
+
+        worker = None
         if _explicit_model(call, args):
-            return args
-        team = _current_team(self.team)
-        routed = await routing.resolve_worker(ctx)
-        worker = routed.worker if routed else (team.worker if team else None)
+            reason = "Model specified on this delegation"
+        elif str(args.get("agent_name") or "worker") != "worker":
+            reason = "Specialized agent"
+        elif route := await routing.resolve_worker(ctx):
+            worker = route.worker
+            reason = "Automatic routing" if route.mode == "auto" else "Manual routing"
+        elif team := _current_team(self.team):
+            worker = team.worker
+            reason = f"Model team: {team.name}"
+        else:
+            reason = "Default worker model"
+        if call_id := getattr(call, "tool_call_id", None):
+            self.sources[call_id] = (_model_label(getattr(ctx, "model", None)), reason)
         return {**args, "model": worker} if worker else args
 
     async def before_model_request(self, ctx, request_context):

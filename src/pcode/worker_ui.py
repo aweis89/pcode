@@ -43,6 +43,27 @@ REFRESH_SECONDS = 0.3
 
 
 WORKSPACES = {"isolated": "iso", "shared": "shared", "auto": "auto"}
+SHORT_PROVIDERS = {
+    "antigravity": "agy",
+    "anthropic": "anth",
+    "google-cloud": "gcp",
+    "openai-codex": "codex",
+    "openai-responses": "openai",
+    "openai-chat": "openai",
+}
+
+
+def compact_model(spec: str) -> str:
+    """Shorten verbose provider prefixes so both provider and model fit in one narrow cell."""
+    text = " ".join(spec.split())
+    if ":" not in text:
+        return text
+    head, model = text.split(":", 1)
+    provider, sep, profile = head.partition("@")
+    short = SHORT_PROVIDERS.get(provider.lower())
+    if short is None:
+        return text
+    return f"{short}{sep}{profile}:{model}" if sep else f"{short}:{model}"
 
 
 def tokens(count: int) -> str:
@@ -66,7 +87,7 @@ def row(worker: Worker, width: int = 90) -> str:
     columns = [
         cell(worker.worker_id or worker.agent, 8),
         cell(worker.plan_step, 14),
-        cell(worker.model, 14),
+        cell(compact_model(worker.model), 22),
         cell(worker.state(), 16),
         f"{worker.elapsed():.0f}s".rjust(5),
         tokens(worker.tokens).rjust(5),
@@ -115,7 +136,7 @@ def details(worker: Worker | None, *, code_theme: str, show_thinking: bool) -> l
     blocks: list = [
         TaskPrompt(literal(worker.task)),
         Text(
-            f"  {' · '.join(filter(None, [worker.worker_id, worker.agent]))}"
+            f"  {' · '.join(filter(None, [worker.worker_id, worker.agent, worker.model]))}"
             f" · {worker.elapsed():.0f}s · {worker.state()}",
             style="dim",
         ),

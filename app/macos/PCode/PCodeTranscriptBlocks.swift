@@ -3146,6 +3146,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     let textView = PCodeTextKit2BlockView()
     let glyphView = PCodeRowDisclosureGlyph()
     let headerTapButton = PCodeDisclosureHeaderButton()
+    let modelBadgeView = PCodeDelegateModelBadgeView()
     let elapsedLabel = NSTextField(labelWithString: "")
     let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
     let inspectButton = NSButton()
@@ -3182,6 +3183,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private static let expandedBottomPad: CGFloat = 8
     /// Right padding of an expanded card's text.
     private static let expandedTrailingPad: CGFloat = 12
+    /// Minimum text width preserved ahead of a collapsed delegate's inline model badge.
+    private static let minCollapsedDelegateTextWidth: CGFloat = 48
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -3200,10 +3203,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         elapsedLabel.isHidden = true
         addSubview(elapsedLabel)
 
-        // Above the text and duration, below the copy/inspect buttons.
+        // Above the text and duration, below the model badge and copy/inspect buttons.
         headerTapButton.target = self
         headerTapButton.action = #selector(togglePressed)
         addSubview(headerTapButton)
+
+        modelBadgeView.forwardingHeaderButton = headerTapButton
+        modelBadgeView.isHidden = true
+        addSubview(modelBadgeView)
 
         copyButton.target = self
         copyButton.action = #selector(copyPressed)
@@ -3282,6 +3289,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         primaryTextView?.inkSweepFrontier = nil
         layer?.removeAllAnimations()
         glyphView.reset()
+        modelBadgeView.reset()
         elapsedLabel.isHidden = true
         elapsedLabel.stringValue = ""
         copyButton.cancelCopiedFlash()
@@ -3705,13 +3713,37 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let indent: CGFloat = compactDelegate ? 8 : 0
         let textX = header.textX + indent
-        // Reserve controls on timed rows so hovering never moves a clock.
+        let badgeIdentity: PCodeWorkerIdentity? = call.isDelegate ? call.workerIdentity : nil
+        let badgeLabel: String? = badgeIdentity?.shortName
+        let intrinsicBadgeWidth: CGFloat? = badgeLabel.map(PCodeDelegateModelBadgeView.intrinsicWidth(for:))
+        // Reserve controls on timed or badged rows so hovering never moves a badge or clock.
+        let reserveControls: CGFloat = (lastHovered || durationWidth != nil || intrinsicBadgeWidth != nil)
+            ? controlsWidth
+            : 0
+        let collapsedBadgeSize: CGSize?
+        if !isExpanded, let intrinsic = intrinsicBadgeWidth {
+            let available = header.maxTextWidth(
+                rowWidth: width - indent,
+                durationWidth: durationWidth,
+                controlsWidth: reserveControls)
+            let maxBadge = floor(available - Self.minCollapsedDelegateTextWidth - header.badgeGap)
+            if maxBadge >= PCodeDelegateModelBadgeView.minimumWidth {
+                collapsedBadgeSize = CGSize(
+                    width: min(intrinsic, maxBadge),
+                    height: PCodeDelegateModelBadgeView.height)
+            } else {
+                collapsedBadgeSize = nil
+            }
+        } else {
+            collapsedBadgeSize = nil
+        }
         let textWidth = isExpanded
             ? max(1, width - textX - Self.expandedTrailingPad)
             : header.maxTextWidth(
                 rowWidth: width - indent,
+                badgeWidth: collapsedBadgeSize?.width,
                 durationWidth: durationWidth,
-                controlsWidth: (lastHovered || durationWidth != nil) ? controlsWidth : 0)
+                controlsWidth: reserveControls)
         let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let lineHeight = textView.lineFrames(limit: 1).frames.first?.height ?? textHeight
@@ -3744,9 +3776,25 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         CATransaction.commit()
 
         let usedWidth = !isExpanded && durationWidth != nil ? textWidth : header.usedWidth(of: textView)
+        let badgeSize: CGSize?
+        if isExpanded, let intrinsic = intrinsicBadgeWidth {
+            let durationSlot = durationWidth.map { $0 + header.durationGap } ?? 0
+            let maxHeaderRight = width - header.trailingInset - header.hugTrailingPad - durationSlot
+            let maxBadge = floor(maxHeaderRight - (textX + usedWidth) - header.badgeGap)
+            if maxBadge >= PCodeDelegateModelBadgeView.minimumWidth {
+                badgeSize = CGSize(
+                    width: min(intrinsic, maxBadge),
+                    height: PCodeDelegateModelBadgeView.height)
+            } else {
+                badgeSize = nil
+            }
+        } else {
+            badgeSize = collapsedBadgeSize
+        }
         let visibleLines = isExpanded ? 1 : textView.lineFrames(limit: 2).frames.count
         let layout = header.layout(
             usedTextWidth: indent + usedWidth,
+            badgeSize: badgeSize,
             durationWidth: durationWidth,
             baseline: header.firstBaseline(of: textView),
             headerHeight: header.height,
@@ -3763,6 +3811,17 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             headerTapButton.toolTip = nil
             headerTapButton.setAccessibilityLabel(
                 "\(isExpanded ? "Collapse" : "Expand") \(call.spokenDisplayName), \(Self.statusLabel(for: call))")
+        }
+
+        if let badgeIdentity, let badgeFrame = layout.badgeFrame {
+            modelBadgeView.frame = badgeFrame
+            modelBadgeView.configure(
+                identity: badgeIdentity,
+                running: running,
+                theme: theme)
+            modelBadgeView.isHidden = false
+        } else {
+            modelBadgeView.reset()
         }
 
         if let durationFrame = layout.durationFrame {
@@ -3897,6 +3956,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             cornerRadius: PCodeToolRowHeader.hugCornerRadius,
             maskedCorners: PCodeToolRowHeader.allCorners,
             animated: animated)
+
+        if !modelBadgeView.isHidden {
+            modelBadgeView.applyAppearance()
+        }
 
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
