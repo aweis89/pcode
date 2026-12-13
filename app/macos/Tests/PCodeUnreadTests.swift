@@ -5,6 +5,14 @@ import Testing
 
 @Suite
 struct PCodeUnreadTests {
+    @Test func idlePreviewKeepsDraftsPinsAndAnOlderSelection() {
+        let rows = Array(0..<20)
+        let visible = PCodeIdlePreview.rows(rows, priority: { $0 < 3 }, selected: { $0 == 17 })
+        #expect(visible == Array(0..<15) + [17])
+        let short = Array(0..<12)
+        #expect(PCodeIdlePreview.rows(short, priority: { _ in false }, selected: { $0 == 1 }) == short)
+    }
+
     @Test func keyPrefersSessionIDOverPaneID() {
         let paneID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
         #expect(PCodeUnread.key(sessionID: "abc", paneID: paneID) == "s:abc")

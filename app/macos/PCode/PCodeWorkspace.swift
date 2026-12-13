@@ -7509,7 +7509,7 @@ final class PCodeWorkspace: ObservableObject {
         return ordered.map { (row: $0.element.row, folder: $0.element.folder) }
     }
 
-    /// Flat sidebar sections (`Running`, `Unread`, `Idle`) across all project folders.
+    /// Status sections across all projects, before disclosure and idle history limits.
     func flatSidebarSections() -> [(kind: PCodeSidebarFlatSectionKind, entries: [(row: PCodeSidebarRow, folder: String)])] {
         var entries: [(row: PCodeSidebarRow, folder: String)] = []
         var candidates: [PCodeSidebarGrouping.Candidate<Int>] = []
@@ -7941,7 +7941,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// The selected session's row key.
-    private var selectedRowKey: String? {
+    fileprivate var selectedRowKey: String? {
         selectedPane.map { PCodeUnread.key(sessionID: $0.sessionID, paneID: $0.id) }
     }
 
@@ -9759,7 +9759,7 @@ private struct PCodeSidebarView: View {
         )
     }
 
-    /// Flat 3-section sidebar list (`Running`, `Unread`, `Idle`) across all projects.
+    /// Status across all projects.
     @ViewBuilder
     private func flatList(now: Date) -> some View {
         let sections = workspace.flatSidebarSections()
@@ -10037,8 +10037,17 @@ private struct PCodeNudge: ViewModifier {
     }
 }
 
-/// Flat 3-section sidebar list (`Running`, `Unread`, `Idle`). Observes Peek and pending
-/// selection itself so changes re-resolve only the rows here, not the whole sidebar.
+/// Keep drafts and pins above the history budget. A selection made via search or
+/// another view should never disappear behind Show More.
+enum PCodeIdlePreview {
+    static func rows<T>(_ rows: [T], priority: (T) -> Bool, selected: (T) -> Bool) -> [T] {
+        let prefix = rows.prefix(while: priority).count + 12
+        guard rows.count > prefix else { return rows }
+        return Array(rows.prefix(prefix)) + rows.dropFirst(prefix).filter(selected)
+    }
+}
+
+/// Observes Peek and pending selection here rather than invalidating the whole sidebar.
 private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peekTarget: PCodePeekTargetMirror
@@ -10047,18 +10056,64 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
     let now: Date
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
+    @AppStorage("PCodeSidebarUnreadCollapsed") private var unreadCollapsed = false
+    @AppStorage("PCodeSidebarRunningCollapsed") private var runningCollapsed = false
+    @AppStorage("PCodeSidebarIdleCollapsed") private var idleCollapsed = false
+    // Never restore a hidden request for input across launches or view switches.
+    @State private var attentionCollapsed = false
+    @State private var showAllIdle = false
+
+    private func collapsed(_ kind: PCodeSidebarFlatSectionKind) -> Binding<Bool> {
+        switch kind {
+        case .needsYou: return $attentionCollapsed
+        case .unread: return $unreadCollapsed
+        case .running: return $runningCollapsed
+        case .idle: return $idleCollapsed
+        }
+    }
+
+    private func header(_ kind: PCodeSidebarFlatSectionKind, count: Int) -> some View {
+        let folded = collapsed(kind)
+        return Button { folded.wrappedValue.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: folded.wrappedValue ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 10)
+                Text(kind.title)
+                Text(count, format: .number).monospacedDigit()
+                    .foregroundStyle(kind == .needsYou ? Color.orange : Color.secondary)
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Color.secondary)
+            .padding(.horizontal, 8)
+            .frame(height: 21)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(kind.title), \(count) sessions")
+        .accessibilityValue(folded.wrappedValue ? "Collapsed" : "Expanded")
+    }
+
     var body: some View {
         let selected = workspace.selected
-        VStack(alignment: .leading, spacing: 14) {
+        let selectedKey = workspace.selectedRowKey
+        let requests = Set(sections.first { $0.kind == .needsYou }?.entries.map { $0.row.key } ?? [])
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(sections, id: \.kind) { section in
+                let folded = collapsed(section.kind).wrappedValue
+                let preview = section.kind == .idle && !folded ? PCodeIdlePreview.rows(
+                    section.entries,
+                    priority: { entry in
+                        if case .pane(let pane) = entry.row, pane.isBlank { return true }
+                        return workspace.isStarred(entry.row.sessionID)
+                    },
+                    selected: { $0.row.key == selectedKey }
+                ) : section.entries
+                let visible = section.kind == .idle && showAllIdle ? section.entries : preview
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(section.kind.title)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Color.secondary.opacity(0.72))
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 3)
-
-                    ForEach(section.entries, id: \.row.id) { entry in
+                    header(section.kind, count: section.entries.count)
+                    ForEach(folded ? [] : visible, id: \.row.id) { entry in
                         PCodeSidebarRowView(
                             workspace: workspace,
                             props: .make(
@@ -10074,15 +10129,33 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
                         )
                         .equatable()
                     }
+                    if preview.count < section.entries.count {
+                        Button(showAllIdle ? "Show fewer" : "Show \(section.entries.count - preview.count) more") {
+                            showAllIdle.toggle()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 24)
+                        .padding(.vertical, 5)
+                    }
                 }
             }
         }
         .padding(.top, 2)
+        .onChange(of: requests) { [requests] current in
+            if !current.isSubset(of: requests) { attentionCollapsed = false }
+        }
+        .onChange(of: selectedKey) { key in
+            if let section = sections.first(where: { $0.entries.contains { $0.row.key == key } }) {
+                collapsed(section.kind).wrappedValue = false
+            }
+        }
     }
 }
 
 /// A list of rows from every folder, each naming its folder: the unread filter and
-/// Group By None. Observes Peek itself so a Peek change re-resolves the rows here, not
+/// Recent. Observes Peek itself so a Peek change re-resolves the rows here, not
 /// the whole sidebar.
 private struct PCodeCrossFolderRowsView<RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
