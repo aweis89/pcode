@@ -77,15 +77,17 @@ class _IdleTimeoutStream:
         self._inner = inner
         self._model_name = model_name
         self._timeout = timeout
-        self._iterator: AsyncIterator[ModelResponseStreamEvent] | None = None
+        # Pydantic AI peeks at the first event and writes its replay iterator
+        # back to this attribute. A separate cache would skip the peeked event.
+        self._event_iterator: AsyncIterator[ModelResponseStreamEvent] | None = None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStreamEvent]:
-        if self._iterator is None:
-            self._iterator = self._iterate()
-        return self._iterator
+        if self._event_iterator is None:
+            self._event_iterator = self._iterate()
+        return self._event_iterator
 
     async def _iterate(self) -> AsyncIterator[ModelResponseStreamEvent]:
         inner_iter = aiter(self._inner)

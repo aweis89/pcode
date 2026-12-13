@@ -108,6 +108,31 @@ def test_timeout_applies_unless_set_disabled_or_an_agent_process(
     assert asyncio.run(apply()) == expected
 
 
+def test_idle_timeout_preserves_first_event_in_saved_turn(monkeypatch):
+    from pydantic_ai_harness.step_persistence import InMemoryStepStore, StepPersistence
+
+    from pcode.runtime import TextDelta
+
+    monkeypatch.setattr(stream_timeout, "stream_idle_timeout", lambda: 300)
+
+    async def respond(messages, info):
+        yield "first"
+        yield " second"
+
+    async def run():
+        agent = Agent(
+            FunctionModel(stream_function=respond),
+            capabilities=[FirstEventTimeout(), StepPersistence(store=InMemoryStepStore())],
+        )
+        runtime = AgentRuntime(agent)
+        try:
+            return [e.text async for e in runtime.stream("hello") if isinstance(e, TextDelta)]
+        finally:
+            runtime.close()
+
+    assert "".join(asyncio.run(run())) == "first second"
+
+
 def test_mid_stream_stall_is_retried_and_recovers(monkeypatch):
     monkeypatch.setattr(stream_timeout, "stream_idle_timeout", lambda: 0.2)
     calls = []
