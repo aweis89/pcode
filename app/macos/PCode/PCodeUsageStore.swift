@@ -136,15 +136,13 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     }
 
     /// Estimated standard API credit cost for pcode usage inside this subscription window
-    /// (e.g. `~$142.30 API value`), shown below the bar in the usage card.
+    /// (e.g. `Est. API value $142.30`), shown below the bar in the usage card.
     func apiEquivalentDescription(now: Date = Date()) -> String? {
         guard !isSpendLimit, !hasReset(now: now) else { return nil }
         guard let amount = apiEquivalentUSD, amount.isFinite, amount > 0 else { return nil }
         let suffix = (apiEquivalentPartial == true) ? "+" : ""
-        if amount < 0.01 {
-            return "<$0.01\(suffix) API value"
-        }
-        return "~\(Self.formatMoney(amount, currency: "USD"))\(suffix) API value"
+        let value = amount < 0.01 ? "<$0.01" : Self.formatMoney(amount, currency: "USD")
+        return "Est. API value \(value)\(suffix)"
     }
 
     /// Combined hover tooltip for a window row (pace plus API-value provenance when shown).

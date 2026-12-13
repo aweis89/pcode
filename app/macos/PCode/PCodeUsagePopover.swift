@@ -531,7 +531,7 @@ struct PCodeUsagePopoverView: View {
                     .frame(height: 1)
 
                 HStack(spacing: 6) {
-                    Text("All-time API value")
+                    Text("Estimated API value · all time")
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 6)
@@ -824,8 +824,9 @@ struct PCodeUsagePopoverView: View {
 
                 Spacer(minLength: 4)
 
-                Text(window.isEstimated ? "~\(window.usedPercent)%" : "\(window.usedPercent)%")
+                Text("\(window.isEstimated ? "~" : "")\(window.usedPercent)% used")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .fixedSize()
                     .foregroundStyle(PCodeUsageStyle.panelValueColor(for: window, now: clock))
             }
 
@@ -855,25 +856,23 @@ struct PCodeUsagePopoverView: View {
             .frame(height: 5)
 
             if resetText != nil || detailText != nil {
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    if let resetText {
-                        Text(resetText)
-                            .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                            .foregroundStyle(.secondary.opacity(0.76))
-                            .lineLimit(1)
-                            .layoutPriority(1)
+                let reset = resetText.map { Text($0).foregroundStyle(.secondary) }
+                let detail = detailText.map {
+                    Text($0).foregroundStyle(Color.secondary.opacity(window.isSpendLimit ? 1 : 0.85))
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        reset
+                        if resetText != nil && detailText != nil { Spacer(minLength: 6) }
+                        detail
                     }
-                    if resetText != nil && detailText != nil {
-                        Spacer(minLength: 6)
-                    }
-                    if let detailText {
-                        Text(detailText)
-                            .font(.system(size: 9.5, weight: .regular).monospacedDigit())
-                            .foregroundStyle(.secondary.opacity(0.76))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                    VStack(alignment: .leading, spacing: 2) {
+                        reset
+                        detail
                     }
                 }
+                .font(.system(size: 9.5).monospacedDigit())
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         // On the whole row: the 5pt bar alone is too thin a hover target.
@@ -887,17 +886,17 @@ struct PCodeUsagePopoverView: View {
         let tip = total.tooltip()
         return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("All-time API value")
+                Text("Estimated API value · all time")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.84))
-                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 Spacer(minLength: 6)
 
                 Text(amount)
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.primary.opacity(0.92))
-                    .lineLimit(1)
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .fixedSize()
             }
 
             if let subtitle = total.subtitle() {

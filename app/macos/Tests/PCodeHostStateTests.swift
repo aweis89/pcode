@@ -969,13 +969,13 @@ struct PCodeHostStateTests {
         #expect(decoded.windows.count == 2)
 
         let w5h = decoded.windows[0]
-        #expect(w5h.apiEquivalentDescription(now: now) == "~$8.40 API value")
+        #expect(w5h.apiEquivalentDescription(now: now) == "Est. API value $8.40")
         #expect(w5h.titleBarValue(verbose: true) == "20%")
         #expect(w5h.rowTooltip(now: now).contains("Estimated standard API cost for pcode usage in this window"))
         #expect(!w5h.rowTooltip(now: now).contains("some models unpriced"))
 
         let wWk = decoded.windows[1]
-        #expect(wWk.apiEquivalentDescription(now: now) == "~$142.30+ API value")
+        #expect(wWk.apiEquivalentDescription(now: now) == "Est. API value $142.30+")
         #expect(wWk.titleBarValue(verbose: true) == "40%")
         #expect(wWk.rowTooltip(now: now).contains("10 points under even pace"))
         #expect(wWk.rowTooltip(now: now).contains("some models unpriced"))
@@ -984,7 +984,7 @@ struct PCodeHostStateTests {
         let tiny = PCodeUsageWindow(
             key: "5h", label: "5h", usedPercent: 1, resetAt: reset5h, apiEquivalentUSD: 0.003
         )
-        #expect(tiny.apiEquivalentDescription(now: now) == "<$0.01 API value")
+        #expect(tiny.apiEquivalentDescription(now: now) == "Est. API value <$0.01")
 
         // Past reset hides stale previous-window API value.
         let expired = PCodeUsageWindow(

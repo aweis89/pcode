@@ -739,7 +739,12 @@ struct PCodeInspectorTabsTests {
         #expect(agent.planStep == "p4")
         #expect(agent.activityPhase == "reading files")
         #expect(PCodeInspectorActivityView.cleanAgentTitle(for: agent) == "Audit auth")
-        #expect(PCodeInspectorActivityView.agentSubtitle(for: agent) == "reviewer · opus · isolated · reading files")
+        #expect(PCodeInspectorActivityView.agentSubtitle(for: agent) == "claude:opus · reviewer · isolated · reading files")
+
+        for spec in ["google:gemini-4-neon", "google-cloud:gemini-4-neon", "gemini-4-neon"] {
+            let worker = PCodeInspectorAgentItem(id: "d-model", role: "Audit", model: " \(spec) ")
+            #expect(PCodeInspectorActivityView.agentSubtitle(for: worker) == spec)
+        }
 
         // Subtitle never repeats the title verbatim (e.g. when role equals agentType).
         let sameTitle = PCodeInspectorAgentItem(id: "d-same", role: "reviewer", agentType: "reviewer", status: .running)

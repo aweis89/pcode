@@ -1381,25 +1381,16 @@ extension PCodeInspectorActivityView {
         return stripped.isEmpty ? "Sub-agent" : stripped
     }
 
-    static func shortModelName(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        if let colon = trimmed.firstIndex(of: ":") {
-            let after = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !after.isEmpty { return after }
-        }
-        return trimmed
-    }
-
     static func agentSubtitle(for agent: PCodeInspectorAgentItem) -> String? {
         var tokens: [String] = []
+        // Several providers serve the same model. Keep the exact spec ahead of
+        // secondary metadata so a collapsed row truncates the latter first.
+        if let model = agent.model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            tokens.append(model)
+        }
         let agentType = agent.agentType.trimmingCharacters(in: .whitespacesAndNewlines)
         if !agentType.isEmpty && agentType.lowercased() != "worker" {
             tokens.append(agentType)
-        }
-        if let model = agent.model, !model.isEmpty {
-            let short = shortModelName(model)
-            if !short.isEmpty { tokens.append(short) }
         }
         if let mode = agent.workspaceMode?.trimmingCharacters(in: .whitespacesAndNewlines),
            !mode.isEmpty, mode.lowercased() != "auto" {
@@ -1476,6 +1467,7 @@ extension PCodeInspectorActivityView {
                 }
             }
         )
+        .help(subtitle.map { "\(title) — \($0)" } ?? title)
         .contextMenu {
             Button("Show in Transcript") {
                 actions.revealInTranscript(agent.id)

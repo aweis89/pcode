@@ -787,7 +787,7 @@ struct PCodeActivityRowHeader<Status: View, Trailing: View>: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(kindLabel): \(title), \(statusLabel)")
+        .accessibilityLabel(["\(kindLabel): \(title)", statusLabel, subtitle].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(isExpanded ? "expanded" : "collapsed")
         .accessibilityHint("Shows its details")
         .overlay(alignment: .trailing) {
