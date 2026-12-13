@@ -989,6 +989,7 @@ struct BrowserAssistantScopeSnapshot: Equatable {
     let shareableTabs: [PCodeBrowserAssistant.TabRef]
     let isFollowingCurrentTab: Bool
     let canSend: Bool
+    let canOpenBackgroundTab: Bool
 
     @MainActor
     init(assistant: PCodeBrowserAssistant) {
@@ -997,6 +998,7 @@ struct BrowserAssistantScopeSnapshot: Equatable {
         shareableTabs = assistant.shareableTabs
         isFollowingCurrentTab = assistant.isFollowingCurrentTab
         canSend = assistant.canSend
+        canOpenBackgroundTab = assistant.canOpenBackgroundTab
     }
 }
 
@@ -1145,6 +1147,12 @@ private struct BrowserAssistantComposer: View {
                 ForEach(scope.shareableTabs.filter { !shared.contains($0.id) && $0.agentAllowed }) { tab in
                     Button(tab.title) { assistant.addToScope(tab.id) }
                 }
+                Divider()
+                Button("New Background Tab for Agent") { assistant.openBackgroundTabForAgent() }
+                    .disabled(!scope.canOpenBackgroundTab)
+                    .help(scope.canOpenBackgroundTab
+                        ? "Open a blank tab behind this one and share only it"
+                        : "This tab's profile doesn't allow agents")
                 if !scope.isFollowingCurrentTab {
                     Divider()
                     Button("Use Current Tab Only") { assistant.followCurrentTab() }

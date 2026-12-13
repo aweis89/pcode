@@ -249,6 +249,7 @@ struct PCodeBrowserAssistantToggle: View {
 
     var body: some View {
         PCodeObserved(workspace.browserAssistant) { assistant in
+            let status = assistant.activityStatus
             Button {
                 assistant.isPresented.toggle()
             } label: {
@@ -267,12 +268,25 @@ struct PCodeBrowserAssistantToggle: View {
                 .frame(height: 22)
                 .foregroundStyle(assistant.isPresented ? Color.white : Color.accentColor)
                 .background(Color.accentColor.opacity(assistant.isPresented ? 1 : 0.14), in: Capsule())
+                .overlay(alignment: .topTrailing) {
+                    if let status, !assistant.isPresented {
+                        Circle().fill(assistant.pendingApproval != nil ? Color.orange : status == "Paused" ? Color.yellow : Color.green)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(assistant.isPresented ? "Hide Browser agent" : "Show Browser agent")
-            .accessibilityLabel(assistant.isPresented ? "Hide Browser agent" : "Show Browser agent")
+            .help(label(assistant))
+            .accessibilityLabel(label(assistant))
         }
+    }
+
+    /// Spoken and hover text; names the hidden panel's state since the dot alone isn't accessible.
+    private func label(_ assistant: PCodeBrowserAssistant) -> String {
+        if assistant.isPresented { return "Hide Browser agent" }
+        return assistant.activityStatus.map { "Show Browser agent (\($0))" } ?? "Show Browser agent"
     }
 }
 

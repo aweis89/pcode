@@ -578,6 +578,35 @@ final class PCodeBrowserAssistant: ObservableObject {
         selectionSource = []
     }
 
+    /// The focused tab's store and profile, when that profile lets agents in.
+    private var backgroundTabOrigin: (store: PCodeInspectorBrowserStore, profileID: UUID)? {
+        guard let id = source.currentTabID(), let store = locate(id), let tab = store.tab(withID: id) else { return nil }
+        let profile = store.profile(for: tab)
+        return profile.allowAgent ? (store, profile.id) : nil
+    }
+
+    var canOpenBackgroundTab: Bool { backgroundTabOrigin != nil }
+
+    /// Opens a blank tab behind the focused one, in its profile, and makes it the only tab
+    /// the next Send shares. The draft stays; a selection from another page doesn't.
+    @discardableResult
+    func openBackgroundTabForAgent() -> UUID? {
+        guard let origin = backgroundTabOrigin else { return nil }
+        let tab = origin.store.newTab(profileID: origin.profileID, activate: false)
+        followsCurrentTab = false
+        scopedTabIDs = [tab.id]
+        clearSelection()
+        focusToken &+= 1
+        return tab.id
+    }
+
+    /// What the hidden panel is doing, for the toolbar toggle; `nil` when idle.
+    var activityStatus: String? {
+        if pendingApproval != nil { return "Waiting for approval" }
+        if isPaused && isBusy { return "Paused" }
+        return isBusy ? "Working" : nil
+    }
+
     // MARK: Model selection
 
     /// The model the next request will use: the explicit override, else the backend's saved default.
