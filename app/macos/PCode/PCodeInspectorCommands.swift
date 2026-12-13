@@ -965,9 +965,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         return marker.id
     }
 
+    private nonisolated static let jobRunningBytes: [UInt8] = [0x72, 0x75, 0x6E, 0x6E, 0x69, 0x6E, 0x67] // "running"
+    private nonisolated static let jobStoppedBytes: [UInt8] = [0x73, 0x74, 0x6F, 0x70, 0x70, 0x65, 0x64] // "stopped"
+    private nonisolated static let jobExitBytes: [UInt8] = [0x65, 0x78, 0x69, 0x74, 0x20] // "exit "
+
     /// The job id and outcome (`running`, `stopped`, `exit 0`) of a result's last job marker.
-    /// Scans UTF-8 bytes backwards from the end so markers at the tail of multi-MB outputs
-    /// match in O(1) with zero `NSString` bridging or regex allocations.
+    /// Scans UTF-8 bytes backwards from the rightmost `]` so markers at the tail of multi-MB
+    /// outputs match in O(1) and unclosed markers remain O(N) worst-case with zero allocations.
     nonisolated static func lastJobMarker(in result: String?) -> (id: String, outcome: String)? {
         guard let result, !result.isEmpty else { return nil }
         let utf8 = result.utf8
@@ -976,67 +980,65 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         guard utf8.distance(from: start, to: end) >= 14 else { return nil }
 
         // Matches `\[(j\d+) · (running|stopped|exit -?\d+) · [^\]]*\]` from the right.
-        func matchDelimiter(at idx: String.UTF8View.Index) -> String.UTF8View.Index? {
+        func matchDelimiter(at idx: String.UTF8View.Index, limit: String.UTF8View.Index) -> String.UTF8View.Index? {
             var cur = idx
             // " · " = 0x20, 0xC2, 0xB7, 0x20
-            guard cur < end, utf8[cur] == 0x20 else { return nil }
+            guard cur < limit, utf8[cur] == 0x20 else { return nil }
             cur = utf8.index(after: cur)
-            guard cur < end, utf8[cur] == 0xC2 else { return nil }
+            guard cur < limit, utf8[cur] == 0xC2 else { return nil }
             cur = utf8.index(after: cur)
-            guard cur < end, utf8[cur] == 0xB7 else { return nil }
+            guard cur < limit, utf8[cur] == 0xB7 else { return nil }
             cur = utf8.index(after: cur)
-            guard cur < end, utf8[cur] == 0x20 else { return nil }
+            guard cur < limit, utf8[cur] == 0x20 else { return nil }
             return utf8.index(after: cur)
         }
 
-        func matchLiteral(_ bytes: [UInt8], at idx: String.UTF8View.Index) -> String.UTF8View.Index? {
+        func matchLiteral(_ bytes: [UInt8], at idx: String.UTF8View.Index, limit: String.UTF8View.Index) -> String.UTF8View.Index? {
             var cur = idx
             for b in bytes {
-                guard cur < end, utf8[cur] == b else { return nil }
+                guard cur < limit, utf8[cur] == b else { return nil }
                 cur = utf8.index(after: cur)
             }
             return cur
         }
 
-        let runningBytes: [UInt8] = [0x72, 0x75, 0x6E, 0x6E, 0x69, 0x6E, 0x67] // "running"
-        let stoppedBytes: [UInt8] = [0x73, 0x74, 0x6F, 0x70, 0x70, 0x65, 0x64] // "stopped"
-        let exitBytes: [UInt8] = [0x65, 0x78, 0x69, 0x74, 0x20] // "exit "
-
+        // Track the rightmost `]` seen so far; anything after it can never close a marker,
+        // and any `[j` only needs to check up to `lastClose` (keeping worst-case O(N)).
+        var lastClose: String.UTF8View.Index?
         var scan = utf8.index(before: end)
-        while scan > start {
-            let prev = utf8.index(before: scan)
-            if utf8[prev] == 0x5B && utf8[scan] == 0x6A { // "[j"
-                let idStart = scan
-                var cur = utf8.index(after: scan)
-                let digitsStart = cur
-                while cur < end, utf8[cur] >= 0x30 && utf8[cur] <= 0x39 {
-                    cur = utf8.index(after: cur)
-                }
-                if cur > digitsStart, let afterSep1 = matchDelimiter(at: cur) {
-                    let idEnd = cur
-                    let outcomeStart = afterSep1
-                    var outcomeEnd: String.UTF8View.Index?
-                    if let next = matchLiteral(runningBytes, at: afterSep1) {
-                        outcomeEnd = next
-                    } else if let next = matchLiteral(stoppedBytes, at: afterSep1) {
-                        outcomeEnd = next
-                    } else if var next = matchLiteral(exitBytes, at: afterSep1) {
-                        if next < end, utf8[next] == 0x2D { // '-'
-                            next = utf8.index(after: next)
-                        }
-                        let exitDigitsStart = next
-                        while next < end, utf8[next] >= 0x30 && utf8[next] <= 0x39 {
-                            next = utf8.index(after: next)
-                        }
-                        if next > exitDigitsStart {
-                            outcomeEnd = next
-                        }
+        while true {
+            if utf8[scan] == 0x5D { // ']'
+                lastClose = scan
+            } else if let closeIdx = lastClose, scan > start {
+                let prev = utf8.index(before: scan)
+                if utf8[prev] == 0x5B && utf8[scan] == 0x6A { // "[j"
+                    let idStart = scan
+                    var cur = utf8.index(after: scan)
+                    let digitsStart = cur
+                    while cur < closeIdx, utf8[cur] >= 0x30 && utf8[cur] <= 0x39 {
+                        cur = utf8.index(after: cur)
                     }
-                    if let outcomeEnd, var tail = matchDelimiter(at: outcomeEnd) {
-                        while tail < end, utf8[tail] != 0x5D { // ']'
-                            tail = utf8.index(after: tail)
+                    if cur > digitsStart, let afterSep1 = matchDelimiter(at: cur, limit: closeIdx) {
+                        let idEnd = cur
+                        let outcomeStart = afterSep1
+                        var outcomeEnd: String.UTF8View.Index?
+                        if let next = matchLiteral(jobRunningBytes, at: afterSep1, limit: closeIdx) {
+                            outcomeEnd = next
+                        } else if let next = matchLiteral(jobStoppedBytes, at: afterSep1, limit: closeIdx) {
+                            outcomeEnd = next
+                        } else if var next = matchLiteral(jobExitBytes, at: afterSep1, limit: closeIdx) {
+                            if next < closeIdx, utf8[next] == 0x2D { // '-'
+                                next = utf8.index(after: next)
+                            }
+                            let exitDigitsStart = next
+                            while next < closeIdx, utf8[next] >= 0x30 && utf8[next] <= 0x39 {
+                                next = utf8.index(after: next)
+                            }
+                            if next > exitDigitsStart {
+                                outcomeEnd = next
+                            }
                         }
-                        if tail < end, utf8[tail] == 0x5D {
+                        if let outcomeEnd, matchDelimiter(at: outcomeEnd, limit: closeIdx) != nil {
                             let id = String(decoding: utf8[idStart..<idEnd], as: UTF8.self)
                             let outcome = String(decoding: utf8[outcomeStart..<outcomeEnd], as: UTF8.self)
                             return (id, outcome)
@@ -1044,7 +1046,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                     }
                 }
             }
-            scan = prev
+            if scan == start { break }
+            scan = utf8.index(before: scan)
         }
         return nil
     }

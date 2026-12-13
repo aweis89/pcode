@@ -146,6 +146,8 @@ final class PCodeSessionChangesStore: ObservableObject {
     /// When true (Inspector closed), skips `parseHunks` and hunk uniquification during event
     /// replay while still maintaining exact file paths and `+added / -removed` stats.
     private(set) var defersHunkParsing: Bool = false
+    /// True when `sessionFiles` / `sessionStreamEdits` were last built while hunk parsing was deferred.
+    private var sessionFilesHaveDeferredHunks: Bool = false
 
     init(
         sessionDirectory: String? = nil,
@@ -230,7 +232,7 @@ final class PCodeSessionChangesStore: ObservableObject {
                 bucketsByPath[path] = bucket
             }
         }
-        if didParseAny {
+        if didParseAny || sessionFilesHaveDeferredHunks {
             rebuildSessionFiles()
         }
     }
@@ -383,8 +385,14 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     func singleEdit(for callID: String) -> PCodeFileDiff? {
         if let completed = singleEditsByCallID[callID] {
-            if defersHunkParsing && completed.hunks.isEmpty && !completed.rawPatch.isEmpty {
+            if defersHunkParsing,
+               var bucket = bucketsByPath[completed.path],
+               let idx = bucket.completedEdits.firstIndex(where: { $0.callID == callID }),
+               bucket.completedEdits[idx].hunks == nil
+            {
                 let parsed = parseHunks(completed.rawPatch)
+                bucket.completedEdits[idx].hunks = parsed
+                bucketsByPath[completed.path] = bucket
                 let hydrated = PCodeFileDiff(
                     id: completed.id,
                     path: completed.path,
@@ -927,6 +935,7 @@ final class PCodeSessionChangesStore: ObservableObject {
     }
 
     private func rebuildSessionFiles() {
+        sessionFilesHaveDeferredHunks = defersHunkParsing && !bucketsByPath.isEmpty
         let sortedBuckets = bucketsByPath.values.sorted { lhs, rhs in
             if lhs.lastModifiedAt != rhs.lastModifiedAt {
                 return lhs.lastModifiedAt > rhs.lastModifiedAt

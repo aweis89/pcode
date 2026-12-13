@@ -5801,7 +5801,8 @@ final class PCodeWorkspace: ObservableObject {
             updatedDate: responseDate,
             isOpen: true,
             paneID: pane.id,
-            info: saved)
+            info: saved,
+            hasTerminalSurface: pane.surface != nil)
     }
 
     func openPeekTarget(_ target: PCodePeekTarget) {

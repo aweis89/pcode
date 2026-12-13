@@ -268,6 +268,46 @@ extension PCodeTranscriptTests {
         #expect(actual?.outcome == "running")
         #expect(actual?.id == expected?.id && actual?.outcome == expected?.outcome)
         #expect(fastElapsed < refElapsed)
+
+        // Many unclosed markers without a trailing `]` must stay linear.
+        let unclosed = String(repeating: "[j1 · exit 0 · still open\n", count: 10_000)
+        #expect(PCodeInspectorCommandsStore.lastJobMarker(in: unclosed) == nil)
+    }
+
+    @Test @MainActor func preparedHistoryFlushesTrailingTextDeltaAndResetsStreamingFlag() {
+        let events: [PCodeHostEvent] = [
+            .turnStarted(prompt: "Streamed", isSide: false, runID: "r1"),
+            .textDelta("Partial "),
+            .textDelta("answer"),
+        ]
+        let prepared = PCodeTranscriptEventReducer.prepareHistory(events, showThinking: true)
+        #expect(!prepared.reducerState.streamedTextInCurrentMessage)
+        #expect(prepared.rawItems.contains { item in
+            if case .prose(let md, _, _, _, _, _) = item.payload { return md.contains("Partial answer") }
+            return false
+        })
+
+        let doc = Self.makeDoc()
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadPreparedHistory(prepared, showThinking: true)
+        reducer.apply(.textDelta("Next line"), reveal: false, isLive: true)
+        reducer.apply(.message(markdown: "Next line"), reveal: false, isLive: true)
+        #expect(doc.rawItems.contains { $0.id.hasPrefix("host-msg-2") })
+    }
+
+    @Test func processArgumentsHandlesLargeArgvBeyond16KiB() throws {
+        let largeArg = String(repeating: "x", count: 24_000)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        proc.arguments = ["5", largeArg]
+        try proc.run()
+        defer {
+            if proc.isRunning { proc.terminate() }
+            proc.waitUntilExit()
+        }
+        let argv = PCodeProcess.arguments(proc.processIdentifier)
+        #expect(argv.count == 3)
+        #expect(argv.last == largeArg)
     }
 
     // MARK: - Off-main-thread prepared history
@@ -359,11 +399,30 @@ extension PCodeTranscriptTests {
         #expect(store.sessionStats.removed == 1)
         #expect(store.sessionFiles[0].hunks.isEmpty)
 
-        // Opening the inspector parses hunks once and populates both sessionFiles and singleEdit.
+        // Hydrating one edit via `singleEdit(for:)` backfills its bucket entry so opening
+        // the inspector later does not parse the same patch a second time.
+        #expect(!(store.singleEdit(for: "c1")?.hunks.isEmpty ?? true))
+        #expect(parseCalls == 1)
         store.setDefersHunkParsing(false)
         #expect(parseCalls == 1)
         #expect(!store.sessionFiles[0].hunks.isEmpty)
-        #expect(!(store.singleEdit(for: "c1")?.hunks.isEmpty ?? true))
+
+        // A 0-hunk patch is still only parsed once while deferred.
+        store.setDefersHunkParsing(true)
+        store.apply(.editCompleted(
+            callID: "c2",
+            parentCallID: "",
+            path: "/tmp/project/Bin.dat",
+            operation: "edit",
+            patch: "Binary files differ",
+            added: 0,
+            removed: 0,
+            truncated: false))
+        #expect(parseCalls == 1)
+        #expect(store.singleEdit(for: "c2")?.hunks.isEmpty == true)
+        #expect(parseCalls == 2)
+        #expect(store.singleEdit(for: "c2")?.hunks.isEmpty == true)
+        #expect(parseCalls == 2)
     }
 
     // MARK: - Direct hostID fast path

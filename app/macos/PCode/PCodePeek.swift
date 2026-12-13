@@ -14,6 +14,8 @@ struct PCodePeekTarget: Equatable {
     let paneID: UUID?
     let info: PCodeSessionInfo?
     var taskTarget: PCodeTaskEditTarget? = nil
+    /// True when an open pane renders a Ghostty terminal surface (never reads `PCodeJournalCache`).
+    var hasTerminalSurface: Bool = false
 
     /// True when `paneID` or `sessionID` refers to the same session this target peeks.
     func matches(paneID otherPaneID: UUID?, sessionID otherSessionID: String?) -> Bool {
@@ -1009,6 +1011,7 @@ final class PCodePeekController: ObservableObject {
     private var recentSwitches: [TimeInterval] = []
     /// Short-lived cache of `PCodeSessionSeed` warmed off the main thread during hover dwell.
     private var prefetchedSeeds: [String: (seed: PCodeSessionSeed, loadedAt: TimeInterval)] = [:]
+    private var inFlightSeedKeys: Set<String> = []
     private static let seedCacheTTL: TimeInterval = 15
     private static let seedCacheLimit = 16
     static let hoverOpenDelay: TimeInterval = 0.05
@@ -1633,7 +1636,9 @@ final class PCodePeekController: ObservableObject {
         let sid = rowTarget.sessionID ?? ""
         let model = rowTarget.info?.model ?? ""
         let context = rowTarget.info?.context ?? ""
-        return "\(sid)|\(rowTarget.directory)|\(rowTarget.info?.projectPath ?? "")|\(model)|\(context)"
+        let team = rowTarget.info?.team?.spec ?? ""
+        let fallback = rowTarget.info?.rateLimitFallbackFrom ?? ""
+        return "\(sid)|\(rowTarget.directory)|\(rowTarget.info?.projectPath ?? "")|\(model)|\(context)|\(team)|\(fallback)"
     }
 
     private func cachedSeed(for rowTarget: PCodePeekTarget) -> PCodeSessionSeed? {
@@ -1650,7 +1655,9 @@ final class PCodePeekController: ObservableObject {
     private func prefetch(_ rowTarget: PCodePeekTarget) {
         guard rowTarget.taskTarget == nil, let sessionID = rowTarget.sessionID, !sessionID.isEmpty else { return }
         if rowTarget.isOpen {
-            // An open pane whose transcript isn't parked will preload its journal on Peek open;
+            // Terminal panes render `Ghostty.SurfaceView` and never read `PCodeJournalCache`.
+            guard !rowTarget.hasTerminalSurface else { return }
+            // An open native pane whose transcript isn't parked will preload its journal on Peek open;
             // warming `PCodeJournalCache` during dwell builds its `PCodePreparedHistory` off-thread.
             if let paneID = rowTarget.paneID, PCodeParkedTranscripts.shared.contains(paneID: paneID) {
                 return
@@ -1659,8 +1666,9 @@ final class PCodePeekController: ObservableObject {
             return
         }
         PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
-        guard cachedSeed(for: rowTarget) == nil else { return }
         let key = Self.seedCacheKey(for: rowTarget)
+        guard cachedSeed(for: rowTarget) == nil, !inFlightSeedKeys.contains(key) else { return }
+        inFlightSeedKeys.insert(key)
         let directory = rowTarget.directory
         let projectPath = rowTarget.info?.projectPath
         let info = rowTarget.info
@@ -1672,6 +1680,7 @@ final class PCodePeekController: ObservableObject {
             )
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                self.inFlightSeedKeys.remove(key)
                 if self.prefetchedSeeds.count >= Self.seedCacheLimit {
                     self.prefetchedSeeds.removeAll(keepingCapacity: true)
                 }
@@ -2313,9 +2322,8 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
             doc.setPreparedHistory(prepared, showThinking: showThinking, pinToBottom: true)
         } else {
             doc.setItems([], pinToBottom: true)
-            doc.setShowThinking(showThinking, animate: false)
             let reducer = PCodeTranscriptEventReducer(documentView: doc)
-            reducer.loadHistory(journal.events)
+            reducer.loadHistory(journal.events, showThinking: showThinking)
             doc.scrollToBottomAndPin()
         }
         // Open on the last answer, not just the bottom, once the card has a size.
@@ -2385,8 +2393,8 @@ private struct PCodePeekTitle: View {
     }
 }
 
-/// `PCodePeekTitle` for an open session. Observes the pane so `/rename` and auto-titling
-/// update the name while the Peek is showing; the overlay itself only observes the workspace.
+/// `PCodePeekTitle` for an open session. Observes the pane and workspace so `/rename`
+/// and auto-titling update the name while the Peek is showing without invalidating the overlay.
 private struct PCodeLivePeekTitle: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var workspace: PCodeWorkspace

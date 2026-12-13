@@ -595,6 +595,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         isConnectingSocket = true
         socketClient.connect(
             socketPath: socketPath,
+            expectedHistoryCount: shownHistory?.count,
             onReady: { [weak self, weak documentView] welcome in
                 guard let self, let documentView, self.attachGeneration == generation else { return }
                 self.isConnectingSocket = false
@@ -1179,12 +1180,41 @@ final class PCodeJournalCache {
         return journal
     }
 
-    /// Asynchronously load from a specific journal path on the bounded cache queue (delivers on main).
+    /// Asynchronously load from a specific journal path on the bounded cache queue (delivers on main),
+    /// deduplicating against any in-flight `load(sessionID:)` or `loadAsync` for the same path.
     func loadAsync(sessionID: String, path: String, completion: @escaping (PCodeSettledJournal) -> Void) {
+        if let cached = cachedIfFresh(sessionID: sessionID, path: path) {
+            DispatchQueue.main.async { completion(cached) }
+            return
+        }
+        let key = "\(sessionID)|\(path)"
+        let adapter: (Result<PCodeSettledJournal, Error>) -> Void = { result in
+            if case .success(let journal) = result {
+                completion(journal)
+            } else {
+                completion(.empty)
+            }
+        }
+        lock.lock()
+        if inFlight[key] != nil {
+            inFlight[key]?.append(adapter)
+            lock.unlock()
+            return
+        }
+        inFlight[key] = [adapter]
+        lock.unlock()
+
         workQueue.addOperation { [weak self] in
             guard let self else { return }
             let journal = self.loadSync(sessionID: sessionID, path: path)
-            DispatchQueue.main.async { completion(journal) }
+            self.lock.lock()
+            let completions = self.inFlight.removeValue(forKey: key) ?? []
+            self.lock.unlock()
+            DispatchQueue.main.async {
+                for callback in completions {
+                    callback(.success(journal))
+                }
+            }
         }
     }
 
@@ -1213,13 +1243,14 @@ final class PCodeJournalCache {
             completion(.success(cached))
             return
         }
+        let key = "\(sessionID)|\(path)"
         lock.lock()
-        if inFlight[sessionID] != nil {
-            inFlight[sessionID]?.append(completion)
+        if inFlight[key] != nil {
+            inFlight[key]?.append(completion)
             lock.unlock()
             return
         }
-        inFlight[sessionID] = [completion]
+        inFlight[key] = [completion]
         lock.unlock()
 
         workQueue.addOperation { [weak self] in
@@ -1241,7 +1272,7 @@ final class PCodeJournalCache {
                 }
             }
             self.lock.lock()
-            let completions = self.inFlight.removeValue(forKey: sessionID) ?? []
+            let completions = self.inFlight.removeValue(forKey: key) ?? []
             self.lock.unlock()
             DispatchQueue.main.async {
                 for callback in completions {

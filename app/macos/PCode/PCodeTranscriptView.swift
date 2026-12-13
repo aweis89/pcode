@@ -1151,7 +1151,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// spacing it had before taking the turn's closing gap (`upsertNote`).
     private var failedTurnTail: (id: String, spacingAfter: CGFloat)?
     /// The gap that closes a turn that ended without an answer.
-    static let turnEndSpacing: CGFloat = 22
+    nonisolated static let turnEndSpacing: CGFloat = 22
     /// What the user had seen when this session was opened unread (`showNewDivider`).
     private var newDividerPosition: PCodeNewDivider.Position?
     /// The first new raw row, resolved from `newDividerPosition` for the rows loaded now.
@@ -1682,7 +1682,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         streamingTurnCounter = max(streamingTurnCounter, prepared.streamingTurnCounter)
         streamingMessageCounter = max(streamingMessageCounter, prepared.streamingMessageCounter)
-        let effectiveThinking = thinking ?? prepared.showThinkingOverride ?? showThinking
+        let effectiveThinking = prepared.showThinkingOverride ?? thinking ?? showThinking
         if effectiveThinking != showThinking {
             isReloadingHistory = true
             setShowThinking(effectiveThinking, animate: false)
@@ -2557,6 +2557,30 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         reveal: Bool
     ) -> Int {
         let existingRawIdx = rawItemIndexByID[item.id]
+        if isReloadingHistory {
+            if let rawIdx = existingRawIdx {
+                let prev = rawItems[rawIdx]
+                let bumpedRev = (prev.kind == item.kind) ? max(item.revision, prev.revision &+ 1) : item.revision
+                rawItems[rawIdx] = PCodeTranscriptItem(
+                    id: item.id,
+                    payload: item.payload,
+                    spacingAfter: item.spacingAfter,
+                    revision: bumpedRev,
+                    depth: item.depth)
+                return rawIdx
+            }
+            let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
+            if targetIdx == rawItems.count {
+                rawItems.append(item)
+                rawItemIndexByID[item.id] = targetIdx
+            } else {
+                rawItems.insert(item, at: targetIdx)
+                for idx in targetIdx..<rawItems.count {
+                    rawItemIndexByID[rawItems[idx].id] = idx
+                }
+            }
+            return targetIdx
+        }
         let existingRaw = existingRawIdx.map { rawItems[$0] }
         let wasActiveBefore = existingRaw.map { PCodeToolGrouper.isActive($0) } ?? false
         let isActiveAfter = PCodeToolGrouper.isActive(item)
@@ -2666,12 +2690,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
             }
             finalRawIdx = targetIdx
-        }
-
-        // During batched history reload, `setItems(rawItems)` projects and builds layout once
-        // at the end; skip all per-row display/layout mutations here.
-        if isReloadingHistory {
-            return finalRawIdx
         }
 
         // Hidden thinking lives only in `rawItems` until the preference changes.
@@ -4058,7 +4076,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return expected
     }
 
-    private static func streamingItem(
+    nonisolated private static func streamingItem(
         for block: PCodeMarkdownBlock,
         messageID: String,
         blockIndex: Int,
@@ -4104,7 +4122,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    static func streamingItems(
+    nonisolated static func streamingItems(
         from blocks: [PCodeMarkdownBlock],
         messageID: String,
         copyMarkdown: String
@@ -4129,7 +4147,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return result
     }
 
-    static func streamingItemID(messageID: String, blockIndex: Int) -> String {
+    nonisolated static func streamingItemID(messageID: String, blockIndex: Int) -> String {
         "\(messageID)-b\(blockIndex)"
     }
 
@@ -5954,7 +5972,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Every collapsed tool, edit and group row (running or settled, sub-agent or job) is
     /// one quiet line, so a run of them stacks flush into an even list. Being stackable
     /// never depends on running state, so a call settling in place never shifts spacing.
-    private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
+    nonisolated private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(_, let isExpanded), .diff(_, let isExpanded):
             return !isExpanded
@@ -5967,7 +5985,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Collapse vertical gaps between consecutive collapsed tool/group rows at the same
     /// depth so a run of one-line rows reads as one even list.
-    static func normalizeStackedToolSpacings(_ list: inout [PCodeTranscriptItem]) {
+    nonisolated static func normalizeStackedToolSpacings(_ list: inout [PCodeTranscriptItem]) {
         guard list.count > 1 else { return }
         for i in 0..<(list.count - 1) {
             if isStackableTool(list[i]),

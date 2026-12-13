@@ -1320,9 +1320,10 @@ final class PCodeTranscriptEventReducer {
         for event in events {
             reducer.apply(event, reveal: false, isLive: false)
         }
+        reducer.finishActiveStreamIfNeeded(in: builder, reveal: false)
         reducer.settleRunningItems(failed: false, includeBackgroundJobs: true, in: builder)
 
-        let projectShowThinking = showThinking ?? builder.showThinkingOverride ?? PCodeThinkingVisibility.loadDefaultFromPreferences()
+        let projectShowThinking = builder.showThinkingOverride ?? showThinking ?? PCodeThinkingVisibility.loadDefaultFromPreferences()
         let projection: PCodeToolGrouper.Projection?
         if preproject {
             let rawProjection = PCodeToolGrouper.project(
@@ -1424,6 +1425,7 @@ final class PCodeTranscriptEventReducer {
                 for historical in events {
                     apply(historical, reveal: false, isLive: false)
                 }
+                finishActiveStreamIfNeeded(in: doc, reveal: false)
                 settleRunningItems(failed: false, includeBackgroundJobs: true, in: doc)
             }
 
@@ -2439,8 +2441,11 @@ final class PCodeHostSocketClient {
     }
 
     /// Connect to a running host's `<id>.sock` and stream welcome + live events on the main queue.
+    /// Pass `expectedHistoryCount` when a disk preload already rendered history of that length so
+    /// the reader thread skips eager `prepareHistory` when the welcome is likely identical.
     func connect(
         socketPath: String,
+        expectedHistoryCount: Int? = nil,
         onReady: @escaping (Welcome) -> Void,
         onEvent: @escaping (PCodeHostEvent) -> Void,
         onError: @escaping (String) -> Void,
@@ -2457,6 +2462,7 @@ final class PCodeHostSocketClient {
             self?.runReaderLoop(
                 session: session,
                 socketPath: socketPath,
+                expectedHistoryCount: expectedHistoryCount,
                 onReady: onReady,
                 onEvent: onEvent,
                 onError: onError,
@@ -2484,6 +2490,7 @@ final class PCodeHostSocketClient {
     private func runReaderLoop(
         session: ConnectionSession,
         socketPath: String,
+        expectedHistoryCount: Int?,
         onReady: @escaping (Welcome) -> Void,
         onEvent: @escaping (PCodeHostEvent) -> Void,
         onError: @escaping (String) -> Void,
@@ -2562,7 +2569,7 @@ final class PCodeHostSocketClient {
                             emitError("Unexpected host handshake response.")
                             return true
                         }
-                        let welcome = Self.decodeWelcome(obj)
+                        let welcome = Self.decodeWelcome(obj, expectedHistoryCount: expectedHistoryCount)
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.isCurrent(session) else { return }
                             onReady(welcome)
@@ -2599,7 +2606,7 @@ final class PCodeHostSocketClient {
         }
     }
 
-    static func decodeWelcome(_ obj: [String: Any]) -> Welcome {
+    static func decodeWelcome(_ obj: [String: Any], expectedHistoryCount: Int? = nil) -> Welcome {
         let rawPace = (obj["paced_scrollback"] as? String) ?? "rows"
         let pace = PCodeStreamingPaceMode(rawValue: rawPace) ?? .rows
         let rawHistory = (obj["history"] as? [[String: Any]]) ?? []
@@ -2616,11 +2623,12 @@ final class PCodeHostSocketClient {
         }
 
         let showThinking = obj["show_thinking"] as? String
-        let prepared = history.isEmpty
-            ? nil
-            : PCodeTranscriptEventReducer.prepareHistory(
+        let shouldPrepare = !history.isEmpty && (expectedHistoryCount == nil || history.count != expectedHistoryCount)
+        let prepared = shouldPrepare
+            ? PCodeTranscriptEventReducer.prepareHistory(
                 history,
                 showThinking: PCodeThinkingVisibility.isShown(optionalMode: showThinking))
+            : nil
 
         return Welcome(
             hostID: (obj["id"] as? String) ?? "",
