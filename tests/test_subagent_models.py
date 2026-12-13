@@ -597,3 +597,8 @@ def test_model_label_unwraps_wrapper_and_failover_models():
     candidate = FailoverCandidate(spec="claude@work:claude-opus-5-5", group=0)
     failover = FailoverModel("chain:fast", [candidate], [inner])
     assert _model_label(_IdleTimeoutModel(failover, timeout=60)) == "claude@work:claude-opus-5-5"
+
+    # Guard against recursive MagicMock attributes hanging the unwrapper.
+    from unittest.mock import MagicMock
+
+    assert _model_label(MagicMock()) == ""

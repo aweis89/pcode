@@ -211,7 +211,7 @@ def test_dashboard_row_and_header_formatting():
     assert "182k" in line and " iso " in line and line.endswith("fix parser")
     assert row(workers.get("d2")).split()[:3] == ["w2", "—", "—"]
     workers.record(WorkerStatus("d2", "w2", model="antigravity:gemini-4-neon"))
-    assert "antigravity:gemini-4-neon" in row(workers.get("d2"))
+    assert "agy:gemini-4-neon" in row(workers.get("d2"))
     detail_text = " ".join(
         str(getattr(b, "markup", b))
         for b in details(workers.get("d2"), code_theme="ansi_dark", show_thinking=False)

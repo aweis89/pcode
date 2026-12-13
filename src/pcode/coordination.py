@@ -35,6 +35,29 @@ def _text(value: str, name: str, *, optional: bool = False) -> str:
     return value.strip()
 
 
+def has_open_requests(profile_id: str) -> bool:
+    """Check a detached Conductor before idle shutdown, without creating an inbox."""
+    from pcode.conductor_tools import conductor_state_dir
+
+    path = conductor_state_dir(profile_id, create=False).absolute() / "coordination.sqlite3"
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM requests WHERE status IN ('pending', 'active') LIMIT 1"
+                ).fetchone()
+                is not None
+            )
+    except sqlite3.Error as exc:
+        # Retry contention, but don't keep a host alive forever for a broken database.
+        return getattr(exc, "sqlite_errorcode", None) in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        )
+
+
 class Coordination:
     """One database per coordination domain. No long-lived connection or process lock."""
 

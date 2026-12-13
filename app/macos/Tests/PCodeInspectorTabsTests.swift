@@ -1010,6 +1010,75 @@ struct PCodeInspectorTabsTests {
         #expect(bareTag.modelName == "llama3:8b")
         #expect(bareTag.palette == .neutral)
 
+        let chain = try #require(PCodeAgentModelPresentation.parse("chain:work"))
+        #expect(chain.providerID == "chain")
+        #expect(chain.providerLabel == "Chain")
+        #expect(chain.modelName == "work")
+        #expect(chain.palette == .chain)
+
+        let wildcard = try #require(PCodeAgentModelPresentation.parse("openai-codex@*:gpt-5.4"))
+        #expect(wildcard.providerID == "openai-codex")
+        #expect(wildcard.profile == "*")
+        #expect(wildcard.providerLabel == "Codex@*")
+
+        // Unresolved specs (chain:, @*, bare tags) upgrade from frontmatter & spilled metadata;
+        // concrete provider:model specs are not overwritten by backfill.
+        for (idx, unresolved) in ["chain:work", "openai-codex@*:gpt-5.4", "llama3:8b"].enumerated() {
+            let cid = "d-upgrade-\(idx)"
+            store.apply(
+                .toolStarted(
+                    callID: cid,
+                    parentCallID: "",
+                    name: "delegate_task",
+                    detail: "Upgrade test",
+                    command: "",
+                    purpose: "Upgrade test",
+                    arguments: #"{"agent_name":"worker","model":"\#(unresolved)","task":"Upgrade test"}"#
+                ),
+                now: t0.addingTimeInterval(Double(10 + idx))
+            )
+            store.applySpilledMetadata(
+                callID: cid,
+                metadata: PCodeAgentReportResolver.FrontmatterMetadata(
+                    workerID: "w\(10 + idx)",
+                    workspaceMode: "shared",
+                    branch: nil,
+                    model: "openai-codex@work:gpt-5.4"
+                )
+            )
+            #expect(store.agent(for: cid)?.model == "openai-codex@work:gpt-5.4")
+        }
+
+        // Existing concrete provider:model is preserved on ToolSummary backfill.
+        store.apply(
+            .toolStarted(
+                callID: "d-concrete",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Keep concrete",
+                command: "",
+                purpose: "Keep concrete",
+                arguments: #"{"agent_name":"worker","model":"claude:claude-opus-5-5","task":"Keep concrete"}"#
+            ),
+            now: t0.addingTimeInterval(20)
+        )
+        store.apply(
+            .toolSummary(
+                callID: "d-concrete",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Keep concrete",
+                command: "",
+                failed: false,
+                elapsedSeconds: 2.0,
+                error: "",
+                result: "---\nworker_id: w20\nworkspace_mode: shared\nmodel: antigravity:gemini-4-neon\n---\n\nDone",
+                isBackgroundJob: false
+            ),
+            now: t0.addingTimeInterval(22)
+        )
+        #expect(store.agent(for: "d-concrete")?.model == "claude:claude-opus-5-5")
+
         #expect(PCodeAgentModelPresentation.parse("  ") == nil)
     }
 

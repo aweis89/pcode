@@ -71,25 +71,34 @@ _worker_model: ContextVar[Any] = ContextVar("delegation_worker_model", default=N
 def _model_label(model: Any) -> str:
     if isinstance(model, str):
         return model
+    from pydantic_ai.models import Model
+
     seen: set[int] = set()
-    while model is not None and id(model) not in seen:
+    for _ in range(16):
+        if model is None or id(model) in seen:
+            break
         seen.add(id(model))
         wrapped = getattr(model, "wrapped", None)
-        if wrapped is not None and wrapped is not model:
+        if isinstance(wrapped, Model) and wrapped is not model:
             model = wrapped
             continue
         active = getattr(model, "active_model", None)
-        if active is not None and active is not model:
+        if isinstance(active, Model) and active is not model:
             candidates = getattr(model, "candidates", None)
             idx = getattr(model, "active_index", None)
-            if candidates and isinstance(idx, int) and 0 <= idx < len(candidates):
+            if (
+                isinstance(candidates, (list, tuple))
+                and isinstance(idx, int)
+                and 0 <= idx < len(candidates)
+            ):
                 spec = getattr(candidates[idx], "spec", "")
-                if spec:
-                    return str(spec)
+                if isinstance(spec, str) and spec:
+                    return spec
             model = active
             continue
         break
-    return str(getattr(model, "model_id", "") or getattr(model, "model_name", "") or "")
+    label = getattr(model, "model_id", "") or getattr(model, "model_name", "") or ""
+    return label if isinstance(label, str) else ""
 
 
 def _resolved_model_label(name: str, option: Any) -> str:
@@ -826,6 +835,9 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         try:
             return await super()._run_delegation(ctx, agent_name, resumable, **kwargs)
         finally:
+            if handle is not None and getattr(effective, "active_model", None) is not None:
+                if updated := _model_label(effective):
+                    handle.model = updated
             _worker_model.reset(model_token)
             if override_model is not None and handle is None:
                 override_model.retire()

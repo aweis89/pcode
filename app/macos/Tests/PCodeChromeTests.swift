@@ -71,9 +71,7 @@ struct PCodeChromeTests {
             resetAt: nil,
             usedAmount: nil,
             limitAmount: nil,
-            currency: nil,
-            apiEquivalentUSD: nil,
-            apiEquivalentPartial: nil
+            currency: nil
         )
     }
 
