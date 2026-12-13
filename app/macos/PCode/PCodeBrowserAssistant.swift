@@ -66,9 +66,13 @@ final class PCodeBrowserAssistantGrant {
 
 // MARK: - Wire format
 
-/// `pcode --browser-assistant`'s messages (protocol 1). Pure, for tests.
+/// `pcode --browser-assistant`'s messages (protocol 2). Pure, for tests.
 enum PCodeBrowserAssistantWire {
-    static let protocolVersion = 1
+    static let protocolVersion = 2
+    /// Oldest backend the app still talks to: protocol 1 lacks `load`, so a resumed or
+    /// restarted conversation starts without its earlier messages.
+    static let minimumProtocolVersion = 1
+    static let loadProtocolVersion = 2
 
     enum Incoming {
         case ready(protocol: Int, model: String?, error: String?)
@@ -118,6 +122,9 @@ enum PCodeBrowserAssistantWire {
     static func browserResult(callID: String, result: [String: Any]) -> [String: Any] {
         ["type": "browser_result", "call_id": callID, "result": result]
     }
+
+    /// Replaces the backend's history with a saved conversation's plain text (protocol 2).
+    static func load(messages: [[String: String]]) -> [String: Any] { ["type": "load", "messages": messages] }
 
     static let reset: [String: Any] = ["type": "reset"]
     static let shutdown: [String: Any] = ["type": "shutdown"]
@@ -193,7 +200,7 @@ final class PCodeBrowserAssistantProcess: PCodeBrowserAssistantTransport {
     private var stderrTail = ""
 
     /// Its own state directory: no project, so no project instructions, worktree or config.
-    static var workingDirectory: String {
+    nonisolated static var workingDirectory: String {
         let base = ProcessInfo.processInfo.environment["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 }
             ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/state")
         return ((base as NSString).appendingPathComponent("pcode") as NSString).appendingPathComponent("browser-assistant")
@@ -381,6 +388,8 @@ final class PCodeBrowserAssistant: ObservableObject {
         let id: UUID
         var title: String
         var host: String
+        /// What agents see of the URL (`agentFacingURL`); saved with the conversation.
+        var url = ""
         /// The tab's profile lets agents act (Settings › Browser › Profiles). Tabs that don't
         /// are never shared: not their id, and not text selected in them.
         var agentAllowed = true
@@ -409,6 +418,23 @@ final class PCodeBrowserAssistant: ObservableObject {
         var answer = ""
         var steps: [Step] = []
         var state: TurnState = .running
+        /// Loaded from a saved conversation: display only, its `tabs` are pages, not live tabs.
+        var restored = false
+    }
+
+    /// One request for an activity list (a sidebar, say): what it's about, where it
+    /// stands, and which live tabs it shares. Restored turns aren't activity.
+    struct Activity: Identifiable, Equatable {
+        enum State: String, Equatable {
+            case running, waitingApproval, paused, needsHuman, done, cancelled, failed
+        }
+
+        /// The turn id.
+        let id: String
+        let title: String
+        let state: State
+        let tabIDs: [UUID]
+        let startedAt: Date
     }
 
     /// A page-changing action waiting for the user.
@@ -456,11 +482,16 @@ final class PCodeBrowserAssistant: ObservableObject {
     @Published var selection: String?
     /// The tabs `selection` came from: it is sent only if they are all still shared.
     private var selectionSource: Set<UUID> = []
-    @Published private(set) var turns: [Turn] = []
-    /// Earlier conversations, newest first, read-only: the backend forgets them on New Chat.
-    @Published private(set) var archive: [[Turn]] = []
-    @Published private(set) var pendingApproval: Approval?
-    @Published private(set) var isPaused = false
+    @Published private(set) var turns: [Turn] = [] { didSet { refreshActivity() } }
+    /// The current conversation's saved record id (`conversations`).
+    @Published private(set) var conversationID = UUID()
+    /// Pages a resumed conversation used. Shown with Reopen until the next Send: none is
+    /// shared again until the user picks a tab.
+    @Published private(set) var restoredPages: [PCodeBrowserAssistantPage] = []
+    @Published private(set) var pendingApproval: Approval? { didSet { refreshActivity() } }
+    @Published private(set) var isPaused = false { didSet { refreshActivity() } }
+    /// This window's requests, oldest first; see `Activity`.
+    @Published private(set) var activity: [Activity] = []
     @Published private(set) var connection: Connection = .idle
     /// Explicit model override for Browser Assistant (`nil` uses the backend's saved default).
     /// Kept separate from `preferences.json` so session defaults and logins stay untouched.
@@ -475,7 +506,6 @@ final class PCodeBrowserAssistant: ObservableObject {
     @Published private(set) var focusToken = 0
 
     static let maxTurns = 50
-    static let maxArchivedConversations = 10
     static let maxStepsPerTurn = 200
     static let maxAnswerCharacters = 200_000
 
@@ -511,14 +541,40 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// Actions that arrived while paused, run in order on Resume.
     private var held: [(callID: String, turnID: String, action: String, params: [String: Any])] = []
     private var turnCounter = 0
-    /// The backend lost its history (it restarted): told to the user on the next request.
-    private var historyLost = false
+    /// The backend doesn't hold `turns`' history (resumed, or it restarted): the next Send
+    /// loads it first.
+    private var needsHistoryLoad = false
+    /// The protocol the running backend reported in `ready`.
+    private var backendProtocol: Int?
+    /// `request_human` calls waiting on the user.
+    private var humanWaits: Set<String> = [] { didSet { refreshActivity() } }
     /// The effective model used by the active `turns` conversation, for provider-boundary checks.
     private var conversationModel: String?
+    /// A resumed conversation saved without its model: any provider counts as a switch.
+    private var conversationModelUnknown = false
+    let conversations: PCodeBrowserAssistantConversationStore
+    private var terminateObserver: NSObjectProtocol?
 
-    init(source: TabSource, makeTransport: @escaping @MainActor () -> PCodeBrowserAssistantTransport = { PCodeBrowserAssistantProcess() }) {
+    init(
+        source: TabSource,
+        conversations: PCodeBrowserAssistantConversationStore? = nil,
+        makeTransport: @escaping @MainActor () -> PCodeBrowserAssistantTransport = { PCodeBrowserAssistantProcess() }
+    ) {
         self.source = source
+        self.conversations = conversations ?? .shared
         self.makeTransport = makeTransport
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.persist()
+                self?.conversations.flush()
+            }
+        }
+    }
+
+    deinit {
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
     }
 
     // MARK: Entry points
@@ -743,14 +799,14 @@ final class PCodeBrowserAssistant: ObservableObject {
     func requiresNewConversationForModel(_ model: String?) -> Bool {
         guard !turns.isEmpty else { return false }
         let target = normalizedModelOverride(model) ?? defaultModel
-        let active = conversationModel ?? effectiveModel
+        let active = conversationModelUnknown ? nil : conversationModel ?? effectiveModel
         if let active, let target, active == target { return false }
         return Self.crossesProvider(from: active, to: target)
     }
 
     /// Sets or clears (`nil`/blank) the Browser Assistant model override.
     /// Never shares existing conversation history across providers: a cross-provider switch
-    /// archives the current chat, sends `reset`, and records `modelSwitchWarning`.
+    /// starts a new chat (the old one stays saved), sends `reset`, and records `modelSwitchWarning`.
     @discardableResult
     func selectModel(
         _ raw: String?,
@@ -803,8 +859,8 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// Defense-in-depth before sending: never share an active conversation across providers.
     private func resetIfProviderChanged() {
         guard !turns.isEmpty,
-              let active = conversationModel,
-              Self.crossesProvider(from: active, to: effectiveModel)
+              conversationModel != nil || conversationModelUnknown,
+              Self.crossesProvider(from: conversationModel, to: effectiveModel)
         else { return }
         let label = effectiveModel.map(Self.shortModelName) ?? "the new model"
         newConversation()
@@ -815,6 +871,14 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     var canSend: Bool {
         !isBusy && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !nextScope.isEmpty
+            && !awaitingModelForProviderCheck
+    }
+
+    /// The conversation has a provider to check against but the backend hasn't said which
+    /// model a Send would use yet (just started): sending now would count as a switch and
+    /// throw away a resumed conversation, so Send waits for `ready`.
+    private var awaitingModelForProviderCheck: Bool {
+        !turns.isEmpty && conversationModel != nil && effectiveModel == nil && !isReady
     }
 
     /// Sends the draft, sharing exactly the tabs in scope now. Returns false when it can't.
@@ -833,10 +897,16 @@ final class PCodeBrowserAssistant: ObservableObject {
         let shared = Set(tabs.map(\.id))
         let selection = selectionSource.isSubset(of: shared) ? self.selection : nil
         var turn = Turn(id: turnID, prompt: prompt, selection: selection, tabs: tabs, startedAt: Date())
-        if historyLost {
-            turn.steps.append(Step(id: "restart", name: "Assistant restarted; earlier messages were forgotten", summary: nil, ok: nil))
-            historyLost = false
+        if needsHistoryLoad {
+            needsHistoryLoad = false
+            if let version = backendProtocol, version < PCodeBrowserAssistantWire.loadProtocolVersion {
+                turn.steps.append(Self.historyNotRestoredStep)
+            } else {
+                // Pipelined ahead of the send; a protocol 1 backend's `ready` drops it again.
+                write(PCodeBrowserAssistantWire.load(messages: currentRecord().bounded().resumeMessages))
+            }
         }
+        restoredPages = []
         turns.append(turn)
         if turns.count > Self.maxTurns { turns.removeFirst(turns.count - Self.maxTurns) }
         if conversationModel == nil { conversationModel = effectiveModel }
@@ -844,8 +914,13 @@ final class PCodeBrowserAssistant: ObservableObject {
         draft = ""
         clearSelection()
         write(PCodeBrowserAssistantWire.send(turnID: turnID, text: text, tabIDs: tabs.map(\.id), model: selectedModel))
+        persist()
         return true
     }
+
+    private nonisolated static let historyNotRestoredStep = Step(
+        id: "restart", name: "Earlier messages weren't restored (update pcode to resume conversations)",
+        summary: nil, ok: nil)
 
     /// Stops the running request: its grant ends at once, so nothing more runs on the page.
     func cancel() {
@@ -853,6 +928,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         endAccess()
         write(PCodeBrowserAssistantWire.cancel(turnID: turnID))
         updateTurn(turnID) { $0.state = .cancelled }
+        persist()
     }
 
     func pause() {
@@ -868,22 +944,153 @@ final class PCodeBrowserAssistant: ObservableObject {
         for item in queued { handleBrowserAction(callID: item.callID, turnID: item.turnID, action: item.action, params: item.params) }
     }
 
-    /// Starts a fresh conversation; the current one moves to the read-only archive.
+    /// Starts a fresh conversation; the current one stays saved in `conversations`.
     func newConversation() {
         if isBusy { cancel() }
-        if !turns.isEmpty {
-            archive.insert(turns, at: 0)
-            if archive.count > Self.maxArchivedConversations { archive.removeLast(archive.count - Self.maxArchivedConversations) }
-        }
-        turns = []
-        conversationModel = nil
+        persist()
+        startFresh()
+    }
+
+    /// Continues a saved conversation. Nothing it once had carries over: no grant, approval
+    /// or shared tab. Its pages are listed with Reopen, and the user picks the tabs to share
+    /// before the next Send, which first loads the saved text into the backend.
+    func resumeConversation(_ id: UUID) {
+        guard id != conversationID || turns.isEmpty, let record = conversations.record(id: id) else { return }
+        if isBusy { cancel() }
+        persist()
+        endAccess()
+        turns = record.turns.enumerated().map { Self.restoredTurn($1, index: $0) }
+        conversationID = record.id
+        conversationModel = record.model
+        conversationModelUnknown = record.model == nil
+        restoredPages = record.pages
         modelSwitchWarning = nil
-        historyLost = false
+        needsHistoryLoad = !turns.isEmpty
+        followsCurrentTab = false
+        scopedTabIDs = []
+        clearSelection()
         if transport != nil { write(PCodeBrowserAssistantWire.reset) }
         focusToken &+= 1
     }
 
-    func clearArchive() { archive = [] }
+    /// Deletes a saved conversation; deleting the current one also starts a fresh chat.
+    func deleteConversation(_ id: UUID) {
+        guard id == conversationID else {
+            conversations.delete(id: id)
+            return
+        }
+        if isBusy { cancel() }
+        conversations.delete(id: id)
+        startFresh()
+    }
+
+    /// Deletes every saved conversation, the current one included.
+    func deleteAllConversations() {
+        if isBusy { cancel() }
+        conversations.deleteAll()
+        startFresh()
+    }
+
+    /// Opens a resumed conversation's page in a new tab of the current tab's browser. The
+    /// tab is not shared: the user still picks what the next Send shares.
+    @discardableResult
+    func reopen(_ page: PCodeBrowserAssistantPage) -> UUID? {
+        guard let url = URL(string: page.url),
+              let store = source.currentTabID().flatMap(locate) ?? source.stores().first
+        else { return nil }
+        return store.newTab(url: url, activate: true).id
+    }
+
+    private func startFresh() {
+        endAccess()
+        turns = []
+        conversationID = UUID()
+        conversationModel = nil
+        conversationModelUnknown = false
+        restoredPages = []
+        modelSwitchWarning = nil
+        needsHistoryLoad = false
+        // A resumed chat shared nothing; a fresh one goes back to following the current tab.
+        if !followsCurrentTab && scopedTabIDs.isEmpty { followsCurrentTab = true }
+        if transport != nil { write(PCodeBrowserAssistantWire.reset) }
+        focusToken &+= 1
+    }
+
+    /// Saves the current conversation; nothing while it's empty or only resumed (unchanged).
+    func persist() {
+        guard turns.contains(where: { !$0.restored }) else { return }
+        conversations.save(currentRecord())
+    }
+
+    private func currentRecord() -> PCodeBrowserAssistantRecord {
+        let existing = conversations.record(id: conversationID)
+        let first = turns.first
+        return PCodeBrowserAssistantRecord(
+            id: conversationID,
+            title: existing?.title
+                ?? PCodeBrowserAssistantWire.title(prompt: first?.prompt ?? "", selection: first?.selection),
+            createdAt: existing?.createdAt ?? first?.startedAt ?? Date(),
+            updatedAt: Date(),
+            model: conversationModel,
+            turns: turns.map(Self.recordTurn))
+    }
+
+    nonisolated static func recordTurn(_ turn: Turn) -> PCodeBrowserAssistantRecord.Turn {
+        let state: PCodeBrowserAssistantRecord.TurnState
+        var error: String?
+        switch turn.state {
+        case .running: state = .interrupted
+        case .done: state = .done
+        case .cancelled: state = .cancelled
+        case .failed(let message):
+            state = .failed
+            error = message
+        }
+        var seen = Set<String>()
+        let pages = turn.tabs.compactMap { PCodeBrowserAssistantPage.make(title: $0.title, url: $0.url) }
+            .filter { seen.insert($0.url).inserted }
+        return PCodeBrowserAssistantRecord.Turn(
+            prompt: turn.prompt, selection: turn.selection, answer: turn.answer,
+            steps: turn.steps.filter { $0.id != historyNotRestoredStep.id }
+                .map { .init(name: $0.name, summary: $0.summary, ok: $0.ok) },
+            state: state, error: error, startedAt: turn.startedAt, pages: pages)
+    }
+
+    nonisolated static func restoredTurn(_ saved: PCodeBrowserAssistantRecord.Turn, index: Int) -> Turn {
+        let state: TurnState
+        switch saved.state {
+        case .done: state = .done
+        case .cancelled: state = .cancelled
+        case .failed: state = .failed(saved.error ?? "The request failed.")
+        case .interrupted: state = .failed("Interrupted: the app quit before this finished.")
+        }
+        return Turn(
+            id: "r\(index)", prompt: saved.prompt, selection: saved.selection,
+            tabs: saved.pages.map { TabRef(id: UUID(), title: $0.title, host: $0.host, url: $0.url, agentAllowed: false) },
+            startedAt: saved.startedAt, answer: saved.answer,
+            steps: saved.steps.enumerated().map { Step(id: "s\($0)", name: $1.name, summary: $1.summary, ok: $1.ok) },
+            state: state, restored: true)
+    }
+
+    private func refreshActivity() {
+        let active = activeTurnID
+        let next = turns.filter { !$0.restored }.map { turn -> Activity in
+            let state: Activity.State
+            switch turn.state {
+            case .running where turn.id == active && !humanWaits.isEmpty: state = .needsHuman
+            case .running where turn.id == active && isPaused: state = .paused
+            case .running where pendingApproval?.turnID == turn.id: state = .waitingApproval
+            case .running: state = .running
+            case .done: state = .done
+            case .cancelled: state = .cancelled
+            case .failed: state = .failed
+            }
+            return Activity(
+                id: turn.id, title: PCodeBrowserAssistantWire.title(prompt: turn.prompt, selection: turn.selection),
+                state: state, tabIDs: turn.tabs.map(\.id), startedAt: turn.startedAt)
+        }
+        if next != activity { activity = next }
+    }
 
     func respond(_ choice: ApprovalChoice) {
         // Paused means nothing runs on the page, approved or not; Deny is still fine.
@@ -910,6 +1117,7 @@ final class PCodeBrowserAssistant: ObservableObject {
 
     /// Stops the backend process (the window is closing).
     func shutdown() {
+        persist()
         endAccess()
         transport?.stop()
         transport = nil
@@ -943,12 +1151,24 @@ final class PCodeBrowserAssistant: ObservableObject {
     func receive(_ message: PCodeBrowserAssistantWire.Incoming) {
         switch message {
         case .ready(let version, let model, let error):
-            guard version == PCodeBrowserAssistantWire.protocolVersion else {
+            guard (PCodeBrowserAssistantWire.minimumProtocolVersion...PCodeBrowserAssistantWire.protocolVersion)
+                .contains(version)
+            else {
                 transport?.stop()
                 transportEnded("This pcode speaks browser-assistant protocol \(version); the app needs \(PCodeBrowserAssistantWire.protocolVersion). Update pcode or the app.")
                 return
             }
             isReady = true
+            backendProtocol = version
+            if version < PCodeBrowserAssistantWire.loadProtocolVersion {
+                // An older pcode can't `load` (it would answer with an error that fails the
+                // request): send without the earlier messages, and say so.
+                let before = outbox.count
+                outbox.removeAll { $0["type"] as? String == "load" }
+                if outbox.count != before, let last = turns.last?.id {
+                    updateTurn(last) { $0.steps.insert(Self.historyNotRestoredStep, at: 0) }
+                }
+            }
             defaultModel = model
             defaultModelError = error
             // No usable default model: sends fail until the user picks an override, so say so now.
@@ -983,14 +1203,17 @@ final class PCodeBrowserAssistant: ObservableObject {
                 if turn.state == .running { turn.state = cancelled ? .cancelled : .done }
             }
             if turnID == turns.last?.id { endAccess() }
+            persist()
         case .error(let turnID, let message):
             if let turnID {
                 guard turns.contains(where: { $0.id == turnID }) else { return }
                 updateTurn(turnID, onlyRunning: true) { $0.state = .failed(message) }
                 if turnID == turns.last?.id { endAccess() }
+                persist()
             } else if let active = activeTurnID {
                 updateTurn(active) { $0.state = .failed(message) }
                 endAccess()
+                persist()
             } else {
                 connection = .failed(message)
             }
@@ -1007,7 +1230,9 @@ final class PCodeBrowserAssistant: ObservableObject {
         connection = .failed(message)
         if let active = activeTurnID { updateTurn(active) { $0.state = .failed(message) } }
         endAccess()
-        historyLost = !turns.isEmpty
+        backendProtocol = nil
+        needsHistoryLoad = !turns.isEmpty
+        persist()
     }
 
     /// Ends the current request's access: the grant, queued approvals and held actions.
@@ -1024,6 +1249,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         pendingParams = [:]
         approvalQueue.removeAll()
         held.removeAll()
+        humanWaits.removeAll()
         isPaused = false
     }
 
@@ -1084,8 +1310,10 @@ final class PCodeBrowserAssistant: ObservableObject {
             reply(callID: callID, ["ok": false, "error": "Browser tab was closed.", "tab_closed": true])
             return
         }
+        if action == "request_human" { humanWaits.insert(callID) }
         Task { @MainActor [weak self] in
             let result = await store.performAssistantAction(action, params: params, grant: grant)
+            self?.humanWaits.remove(callID)
             // Cancelled or superseded meanwhile: the backend no longer waits for it.
             guard let self, !grant.isRevoked, self.activeTurnID == turnID else { return }
             self.reply(callID: callID, result)
@@ -1111,6 +1339,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         let host = url?.host ?? ""
         return TabRef(
             id: id, title: title.isEmpty ? (host.isEmpty ? "New Tab" : host) : title, host: host,
+            url: PCodeInspectorBrowserStore.agentFacingURL(tab.currentURLString),
             agentAllowed: locate(id)?.profile(for: tab).allowAgent ?? false)
     }
 

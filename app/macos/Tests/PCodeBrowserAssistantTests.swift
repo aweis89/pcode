@@ -275,6 +275,7 @@ struct PCodeBrowserAssistantTests {
         let transport = FakeBrowserAssistantTransport()
         let assistant = PCodeBrowserAssistant(
             source: .init(stores: { stores }, currentTabID: { current ?? stores.first?.activeTab.id }),
+            conversations: PCodeBrowserAssistantConversationTests.makeConversationStore(),
             makeTransport: { transport })
         return (assistant, transport)
     }
@@ -384,7 +385,7 @@ struct PCodeBrowserAssistantTests {
 
         assistant.newConversation()
         #expect(assistant.turns.isEmpty)
-        #expect(assistant.archive.count == 1)
+        #expect(assistant.conversations.records.count == 1)
         #expect(transport.sent.last?["type"] as? String == "reset")
     }
 
@@ -402,7 +403,32 @@ struct PCodeBrowserAssistantTests {
         assistant.draft = "Again"
         #expect(assistant.submit())
         #expect(transport.started == 2)
+        // The new backend gets the earlier messages first, then the request.
+        assistant.receive(.ready(protocol: 2, model: nil, error: nil))
+        let types = transport.sent.suffix(2).map { $0["type"] as? String }
+        #expect(types == ["load", "send"])
+        let messages = try #require(transport.sent.suffix(2).first?["messages"] as? [[String: String]])
+        #expect(messages.first?["text"] == "Hi")
+        #expect(messages.count == 2)
+        #expect(assistant.turns.last?.steps.isEmpty == true)
+    }
+
+    @Test @MainActor
+    func protocolOneBackendRestartsWithoutHistoryAndSaysSo() throws {
+        let store = makeStore()
+        let (assistant, transport) = makeAssistant([store])
+        assistant.warmUp()
+        assistant.receive(.ready(protocol: 1, model: nil, error: nil))
+        assistant.draft = "Hi"
+        assistant.submit()
+        transport.onExit?("crashed")
+        assistant.draft = "Again"
+        #expect(assistant.submit())
+        assistant.receive(.ready(protocol: 1, model: nil, error: nil))
+        #expect(!transport.sent.contains { $0["type"] as? String == "load" })
+        #expect(transport.sent.last?["type"] as? String == "send")
         #expect(assistant.turns.last?.steps.first?.id == "restart")
+        #expect(assistant.turns.last?.state == .running)
     }
 
     @Test @MainActor
@@ -789,11 +815,11 @@ struct PCodeBrowserAssistantTests {
         #expect(!assistant.requiresNewConversationForModel("anthropic:claude-opus-4-6"))
         #expect(assistant.selectModel("anthropic:claude-opus-4-6") == .applied(model: "anthropic:claude-opus-4-6"))
         #expect(assistant.turns.count == 1)
-        #expect(assistant.archive.isEmpty)
+        #expect(assistant.conversations.records.count == 1)
         #expect(assistant.modelSwitchWarning == nil)
         #expect(!transport.sent.contains { $0["type"] as? String == "reset" })
 
-        // Different provider must archive, send reset, and warn before any send reaches the new provider.
+        // Different provider must start a new chat, send reset, and warn before any send reaches the new provider.
         #expect(assistant.requiresNewConversationForModel("openai:gpt-5"))
         guard case .startedNewConversation(let model, let warning) = assistant.selectModel("openai:gpt-5") else {
             Issue.record("expected new conversation on cross-provider switch"); return
@@ -802,7 +828,7 @@ struct PCodeBrowserAssistantTests {
         #expect(!warning.isEmpty)
         #expect(assistant.modelSwitchWarning == warning)
         #expect(assistant.turns.isEmpty)
-        #expect(assistant.archive.count == 1)
+        #expect(assistant.conversations.records.count == 1)
         #expect(transport.sent.last?["type"] as? String == "reset")
 
         assistant.draft = "Second"
@@ -821,7 +847,7 @@ struct PCodeBrowserAssistantTests {
         #expect(reverted == "anthropic:claude-sonnet-4-5")
         #expect(assistant.selectedModel == nil)
         #expect(assistant.turns.isEmpty)
-        #expect(assistant.archive.count == 2)
+        #expect(assistant.conversations.records.count == 2)
         #expect(transport.sent.last?["type"] as? String == "reset")
 
         assistant.draft = "Third"

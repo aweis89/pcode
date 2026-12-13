@@ -20,11 +20,12 @@ App -> helper:
     {"type": "cancel", "turn_id": "t1"}
     {"type": "browser_result", "call_id": "c5", "result": {...}}
     {"type": "reset"}
+    {"type": "load", "messages": [{"role": "user" | "assistant", "text": "..."}, ...]}
     {"type": "shutdown"}
 
 Helper -> app:
 
-    {"type": "ready", "protocol": 1, "model": "provider:model" | null, "error"?: "..."}
+    {"type": "ready", "protocol": 2, "model": "provider:model" | null, "error"?: "..."}
     {"type": "browser_action", "call_id": "c5", "turn_id": "t1", "action": "snapshot",
      "params": {"tab_id": "tab-3", ...}}
     {"type": "text_delta", "turn_id": "t1", "text": "..."}
@@ -32,10 +33,20 @@ Helper -> app:
     {"type": "tool_result", "turn_id": "t1", "call_id": "x", "ok": true, "summary": "..."}
     {"type": "done", "turn_id": "t1", "text": "...", "cancelled": false}
     {"type": "error", "turn_id": "t1" | null, "message": "..."}
+    {"type": "loaded", "messages": 4}
 
 `browser_result.result` has the shape the app already returns for the host
 `browser_action` request. A `browser_action` still waiting when its turn is
 cancelled is abandoned; its late result is ignored.
+
+`load` (protocol 2) resumes a conversation the app saved, or restores the
+history after this helper restarted: like `reset` it cancels any running turn
+and drops the history, then seeds it with the given plain-text messages (the
+app folds tool steps into the assistant text). Malformed entries are skipped,
+never reported, so a pipelined `send` can't be failed by them. Loaded messages
+carry no tab ids, page content or grants; the next `send` scopes tabs as usual.
+The app keeps the saved transcript (it owns the files); this helper keeps no
+state on disk. Protocol 1 apps never send `load`.
 """
 
 from __future__ import annotations
@@ -62,10 +73,19 @@ from pcode.browser import (
     _WaitTimeout,
 )
 
-PROTOCOL_VERSION = 1
+# 2 added `load`. The app accepts 1 too, without resuming history.
+PROTOCOL_VERSION = 2
 # Screenshots arrive base64-encoded in one line; leave plenty of room.
 MAX_LINE_BYTES = 256 * 1024 * 1024
 SUMMARY_CHARS = 500
+# `load` keeps the newest messages within these bounds.
+MAX_LOADED_MESSAGES = 200
+MAX_LOADED_MESSAGE_CHARS = 40_000
+MAX_LOADED_TOTAL_CHARS = 400_000
+RESTORED_NOTE = (
+    "[This conversation was restored from a saved transcript. Tabs and pages mentioned "
+    "in it are not shared now; only the tabs shared with the latest message can be used.]"
+)
 
 BROWSER_ASSISTANT_INSTRUCTIONS = (
     "You are the Browser assistant in Pcode.app. You help the user with the web pages "
@@ -561,6 +581,50 @@ def _summary(content: Any) -> str:
     return text if len(text) <= SUMMARY_CHARS else text[: SUMMARY_CHARS - 1] + "…"
 
 
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def restored_history(items: Any) -> list:
+    """Model messages for `load`: alternating user/assistant text, newest kept.
+
+    Entries that aren't `{role: user|assistant, text: str}` are skipped. Runs of one
+    role are joined, the history starts with a user message and ends with an
+    assistant one, and the first user message says it was restored.
+    """
+    from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+
+    if not isinstance(items, list):
+        return []
+    merged: list[tuple[str, str]] = []
+    for item in items[-MAX_LOADED_MESSAGES:]:
+        if not isinstance(item, dict):
+            continue
+        role, text = item.get("role"), item.get("text")
+        if role not in ("user", "assistant") or not isinstance(text, str) or not text.strip():
+            continue
+        text = _clip(text.strip(), MAX_LOADED_MESSAGE_CHARS)
+        if merged and merged[-1][0] == role:
+            merged[-1] = (role, merged[-1][1] + "\n\n" + text)
+        else:
+            merged.append((role, text))
+    while merged and merged[0][0] == "assistant":
+        merged.pop(0)
+    if merged and merged[-1][0] == "user":
+        merged.append(("assistant", "(No answer was recorded.)"))
+    # Drop the oldest exchanges until the whole history fits.
+    while len(merged) > 2 and sum(len(text) for _, text in merged) > MAX_LOADED_TOTAL_CHARS:
+        del merged[:2]
+    history: list = []
+    for index, (role, text) in enumerate(merged):
+        if role == "user":
+            content = f"{RESTORED_NOTE}\n\n{text}" if index == 0 else text
+            history.append(ModelRequest(parts=[UserPromptPart(content=content)]))
+        else:
+            history.append(ModelResponse(parts=[TextPart(content=text)]))
+    return history
+
+
 class BrowserAssistant:
     """One Browser assistant conversation, driven by protocol messages."""
 
@@ -639,6 +703,13 @@ class BrowserAssistant:
             self._reset_generation += 1
             self.history = []
             await self._cancel_turn()
+        elif kind == "load":
+            # Like `reset`: a turn finishing after this can't write its history back.
+            self._reset_generation += 1
+            self.history = []
+            await self._cancel_turn()
+            self.history = restored_history(message.get("messages"))
+            self.emit({"type": "loaded", "messages": len(self.history)})
         elif kind == "shutdown":
             return False
         else:

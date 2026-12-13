@@ -103,8 +103,7 @@ private struct BrowserAssistantHeader: View {
                     Image(systemName: "clock.arrow.circlepath")
                 }
                 .buttonStyle(.borderless)
-                .help("Earlier conversations")
-                .disabled(assistant.archive.isEmpty && !showingHistory)
+                .help("Conversation history")
                 Button {
                     showingHistory = false
                     assistant.newConversation()
@@ -700,6 +699,9 @@ private struct BrowserAssistantTranscript: View {
                     if assistant.turns.isEmpty {
                         BrowserAssistantEmptyState(assistant: assistant)
                     }
+                    if !assistant.restoredPages.isEmpty {
+                        BrowserAssistantRestoredPages(assistant: assistant)
+                    }
                     ForEach(assistant.turns) { turn in
                         BrowserAssistantTurnView(turn: turn, isPaused: assistant.isPaused && turn.id == assistant.activeTurnID)
                             .id(turn.id)
@@ -1172,70 +1174,137 @@ private struct BrowserAssistantComposer: View {
 
 // MARK: - History
 
-private struct BrowserAssistantHistory: View {
+/// Shown after resuming a saved conversation until the next Send: nothing it shared is
+/// shared now, so its pages are offered for reopening and the user picks tabs again.
+private struct BrowserAssistantRestoredPages: View {
     @ObservedObject var assistant: PCodeBrowserAssistant
-    @Binding var isShown: Bool
-    @State private var expanded: Int?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Earlier conversations").font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    if !assistant.archive.isEmpty {
-                        Button("Clear") { assistant.clearArchive() }
-                            .buttonStyle(.borderless)
-                            .font(.system(size: 11))
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Resumed conversation", systemImage: "clock.arrow.circlepath")
+                .font(.system(size: 11.5, weight: .semibold))
+            Text("Earlier tabs and approvals aren't shared any more. Reopen a page or share a tab below to continue.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(assistant.restoredPages, id: \.url) { page in
+                HStack(spacing: 6) {
+                    Image(systemName: "globe").font(.system(size: 9.5)).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(page.title).font(.system(size: 11.5)).lineLimit(1).truncationMode(.tail)
+                        Text(page.host).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
-                }
-                Text("Kept until the app quits. Read-only: the assistant has forgotten them.")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                if assistant.archive.isEmpty {
-                    Text("Nothing yet.").font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 8)
-                }
-                ForEach(Array(assistant.archive.enumerated()), id: \.offset) { index, conversation in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button {
-                            expanded = expanded == index ? nil : index
-                        } label: {
-                            HStack {
-                                Image(systemName: expanded == index ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 9, weight: .semibold))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(PCodeBrowserAssistantWire.title(
-                                        prompt: conversation.first?.prompt ?? "",
-                                        selection: conversation.first?.selection))
-                                        .font(.system(size: 12, weight: .medium))
-                                        .lineLimit(1)
-                                    Text(Self.caption(conversation))
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if expanded == index {
-                            ForEach(conversation) { turn in
-                                BrowserAssistantTurnView(turn: turn, isPaused: false)
-                            }
-                            .padding(.leading, 14)
-                        }
-                    }
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+                    Spacer(minLength: 4)
+                    Button("Reopen") { assistant.reopen(page) }
+                        .controlSize(.small)
+                        .help("Open \(page.url) in a new tab (not shared until you add it)")
                 }
             }
-            .padding(12)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+    }
+}
+
+/// Saved conversations: search, resume, delete one, or clear all.
+private struct BrowserAssistantHistory: View {
+    @ObservedObject var assistant: PCodeBrowserAssistant
+    @ObservedObject var conversations: PCodeBrowserAssistantConversationStore
+    @Binding var isShown: Bool
+    @State private var query = ""
+    @State private var confirmingClear = false
+
+    init(assistant: PCodeBrowserAssistant, isShown: Binding<Bool>) {
+        self.assistant = assistant
+        conversations = assistant.conversations
+        _isShown = isShown
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search conversations", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                if !conversations.records.isEmpty {
+                    Button("Clear All") { confirmingClear = true }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    let matches = conversations.search(query)
+                    if matches.isEmpty {
+                        Text(conversations.records.isEmpty ? "No saved conversations yet." : "No matches.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 8)
+                    }
+                    ForEach(matches) { record in
+                        row(record)
+                    }
+                    Text("Saved on this Mac. Resuming never re-shares tabs or approvals.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 6)
+                }
+                .padding(12)
+            }
+        }
+        .confirmationDialog("Delete all saved conversations?", isPresented: $confirmingClear) {
+            Button("Delete All", role: .destructive) { assistant.deleteAllConversations() }
+        } message: {
+            Text("This also clears the current conversation.")
         }
     }
 
-    static func caption(_ conversation: [PCodeBrowserAssistant.Turn]) -> String {
-        let count = conversation.count
-        let when = conversation.first.map { RelativeDateTimeFormatter().localizedString(for: $0.startedAt, relativeTo: Date()) } ?? ""
-        return "\(count) message\(count == 1 ? "" : "s") · \(when)"
+    private func row(_ record: PCodeBrowserAssistantRecord) -> some View {
+        let isCurrent = record.id == assistant.conversationID
+        return HStack(alignment: .top, spacing: 6) {
+            Button {
+                assistant.resumeConversation(record.id)
+                isShown = false
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(record.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                        if isCurrent {
+                            Text("Current").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.tint)
+                        }
+                    }
+                    Text(Self.caption(record))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isCurrent ? "The conversation you're in" : "Resume this conversation")
+            Button {
+                assistant.deleteConversation(record.id)
+            } label: {
+                Image(systemName: "trash").font(.system(size: 10.5))
+            }
+            .buttonStyle(.borderless)
+            .help("Delete this conversation")
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(isCurrent ? 0.07 : 0.04)))
+    }
+
+    static func caption(_ record: PCodeBrowserAssistantRecord) -> String {
+        let count = record.turns.count
+        let when = RelativeDateTimeFormatter().localizedString(for: record.updatedAt, relativeTo: Date())
+        let hosts = record.hosts.prefix(2).joined(separator: ", ")
+        return (["\(count) message\(count == 1 ? "" : "s")", when] + (hosts.isEmpty ? [] : [hosts])).joined(separator: " · ")
     }
 }
