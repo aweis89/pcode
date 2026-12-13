@@ -78,9 +78,12 @@ extension PCodeComposerSession {
     /// A fresh destination may not have mounted its editor yet. Keep the original
     /// intact if another draft appeared or the destination cannot take the text.
     func moveDraft(to destination: PCodeComposerSession) {
-        guard let textView, !isSubmitting, !destination.isSubmitting,
-              PCodeBlankPane.hasDraft(textView.string),
+        guard !isSubmitting, !destination.isSubmitting,
               !PCodeBlankPane.hasDraft(destination.editor.textView.string) else { return }
+        // Carry the mode, never a branch or path from the old project. The setter
+        // ignores overrides in linked checkouts and outside Git.
+        destination.worktreeChoice = worktreeChoice
+        guard let textView, PCodeBlankPane.hasDraft(textView.string) else { return }
         let selection = textView.selectedRange()
         destination.replaceText(with: textView.string)
         destination.editor.textView.setSelectedRange(selection)
