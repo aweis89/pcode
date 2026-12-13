@@ -12,13 +12,17 @@ struct PCodeBrowserEntry: Identifiable {
     let sessionID: UUID?
     let sessionName: String?
     let pinned: Bool
+    /// A user-made folder in the Tabs view. Unlike projects, folders never pick a profile.
+    var folder: String? = nil
+    /// Stable opening order for the Tabs view; recency only orders `entries`.
+    var order = 0
 
     @MainActor var canAutomaticallySelect: Bool {
         store.activeTabID == id || store.canAutomaticallySwitchTabs
     }
 
     func matches(_ query: String) -> Bool {
-        let fields = [title, url, profileName, projectPath ?? "", sessionName ?? ""]
+        let fields = [title, url, profileName, projectPath ?? "", sessionName ?? "", folder ?? ""]
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
             fields.contains { $0.localizedCaseInsensitiveContains(String(term)) }
         }
@@ -35,13 +39,18 @@ final class PCodeBrowserRegistry: ObservableObject {
         var projectPath: String?
         var pinned = false
         var recency: Int
+        var folder: String?
+        var order: Int
     }
 
+    /// `folder` and `order` are optional so older tab files still load.
     private struct SavedTab: Codable, Equatable {
         let profileID: UUID
         let url: String?
         let projectPath: String?
         let pinned: Bool
+        var folder: String? = nil
+        var order: Int? = nil
     }
 
     private nonisolated static var defaultFile: URL? {
@@ -58,6 +67,7 @@ final class PCodeBrowserRegistry: ObservableObject {
     private var tabSubscriptions: [UUID: AnyCancellable] = [:]
     private var metadata: [UUID: Metadata] = [:]
     private var clock = 0
+    private var opened = 0
     private var activations: [UUID: Int] = [:]
     private var refreshPending = false
     private var pendingSave: DispatchWorkItem?
@@ -106,6 +116,7 @@ final class PCodeBrowserRegistry: ObservableObject {
             store.openedChildTab.sink { [weak self] pair in
                 guard let self, let opener = self.metadata[pair.opener] else { return }
                 self.assign(pair.child, projectPath: opener.projectPath)
+                self.move(pair.child, toFolder: opener.folder)
             }.store(in: &subscriptions)
             store.$tabs.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
             store.$activeTabID.dropFirst().sink { [weak self] id in
@@ -133,6 +144,26 @@ final class PCodeBrowserRegistry: ObservableObject {
         if refreshPending { refresh() }
         metadata[id]?.projectPath = projectPath
         refresh()
+    }
+
+    /// Blank or whitespace names clear the folder.
+    func move(_ id: UUID, toFolder folder: String?) {
+        if refreshPending { refresh() }
+        metadata[id]?.folder = Self.folderName(folder)
+        refresh()
+    }
+
+    /// Folders exist only while they hold tabs, so renaming moves every member.
+    func renameFolder(_ old: String, to new: String?) {
+        if refreshPending { refresh() }
+        let name = Self.folderName(new)
+        for id in metadata.keys where metadata[id]?.folder == old { metadata[id]?.folder = name }
+        refresh()
+    }
+
+    private static func folderName(_ name: String?) -> String? {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     func touch(_ id: UUID) {
@@ -172,7 +203,8 @@ final class PCodeBrowserRegistry: ObservableObject {
                 if metadata[tab.id] == nil {
                     clock += 1
                     let rank = store.activeTabID == tab.id ? clock : -clock
-                    metadata[tab.id] = Metadata(projectPath: store.projectPath, recency: rank)
+                    opened += 1
+                    metadata[tab.id] = Metadata(projectPath: store.projectPath, recency: rank, order: opened)
                 }
                 if let rank = activations[tab.id] {
                     metadata[tab.id]?.recency = rank
@@ -181,7 +213,8 @@ final class PCodeBrowserRegistry: ObservableObject {
                 result.append(PCodeBrowserEntry(
                     id: tab.id, tab: tab, store: store, title: tab.displayTitle, url: tab.currentURLString,
                     profileName: store.profile(for: tab).name, projectPath: info.projectPath,
-                    sessionID: sessionID, sessionName: sessionName, pinned: info.pinned))
+                    sessionID: sessionID, sessionName: sessionName, pinned: info.pinned,
+                    folder: info.folder, order: info.order))
             }
         }
         collect(global, sessionID: nil, sessionName: nil)
@@ -197,13 +230,14 @@ final class PCodeBrowserRegistry: ObservableObject {
             old.tab === new.tab && old.store === new.store && old.title == new.title && old.url == new.url
                 && old.profileName == new.profileName && old.projectPath == new.projectPath
                 && old.sessionID == new.sessionID && old.sessionName == new.sessionName && old.pinned == new.pinned
+                && old.folder == new.folder && old.order == new.order
         }) {
             entries = result
         }
         guard file != nil else { return }
         let saved = result.map {
             SavedTab(profileID: $0.tab.historyProfileID, url: Self.safeURL($0.url),
-                     projectPath: $0.projectPath, pinned: $0.pinned)
+                     projectPath: $0.projectPath, pinned: $0.pinned, folder: $0.folder, order: $0.order)
         }
         guard saved != snapshot else { return }
         snapshot = saved
@@ -226,10 +260,18 @@ final class PCodeBrowserRegistry: ObservableObject {
         guard let data = try? Data(contentsOf: file),
               let saved = try? JSONDecoder().decode([SavedTab].self, from: data) else { return }
         let placeholder = global.isPristineBlank && global.activeTab.isPlaceholder ? global.activeTab : nil
-        for record in saved.reversed() where global.settings.profile(id: record.profileID) != nil {
+        // The file lists tabs by recency; `order` restores the Tabs view's opening order.
+        // Files from before `order` existed fall back to oldest-used first.
+        var restoredOrder = [Int: Int]()
+        for index in saved.indices.sorted(by: { saved[$0].order ?? -$0 < saved[$1].order ?? -$1 }) {
+            opened += 1
+            restoredOrder[index] = opened
+        }
+        for (index, record) in saved.enumerated().reversed() where global.settings.profile(id: record.profileID) != nil {
             let tab = global.newTab(profileID: record.profileID)
             clock += 1
-            metadata[tab.id] = Metadata(projectPath: record.projectPath, pinned: record.pinned, recency: clock)
+            metadata[tab.id] = Metadata(projectPath: record.projectPath, pinned: record.pinned, recency: clock,
+                                        folder: Self.folderName(record.folder), order: restoredOrder[index] ?? 0)
             if let string = record.url.flatMap(Self.safeURL), let url = URL(string: string) {
                 tab.currentURLString = string
                 tab.open(url)
