@@ -85,6 +85,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
     static let shared = PCodeTranscriptPreferences()
 
     private enum Keys {
+        static let dockActivity = "PCodeTranscriptDockActivity"
         static let groupTools = "PCodeTranscriptGroupTools"
         static let demoteNotes = "PCodeTranscriptDemoteNotes"
         static let foldSummaryFade = "PCodeTranscriptFoldSummaryFade"
@@ -99,6 +100,10 @@ final class PCodeTranscriptPreferences: ObservableObject {
     }
 
     private let defaults: UserDefaults
+
+    @Published var dockActivity: Bool {
+        didSet { defaults.set(dockActivity, forKey: Keys.dockActivity) }
+    }
 
     /// When `true` (default), consecutive settled tool/edit calls fold into a single
     /// expandable summary pill above any currently running tools.
@@ -183,6 +188,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.dockActivity = defaults.object(forKey: Keys.dockActivity) as? Bool ?? true
         self.foldSummaryFade = defaults.bool(forKey: Keys.foldSummaryFade)
         self.revealBlurRise = defaults.bool(forKey: Keys.revealBlurRise)
         self.revealEdgeTint = defaults.bool(forKey: Keys.revealEdgeTint)

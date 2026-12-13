@@ -273,6 +273,17 @@ struct PCodeSettingsView: View {
                     .fixedSize()
                 }
 
+                settingRow("Live Activity") {
+                    Picker("Live Activity", selection: $transcriptPrefs.dockActivity) {
+                        Text("Docked").tag(true)
+                        Text("Inline").tag(false)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .help("Show running sub-agents and background jobs above the native composer or in the transcript.")
+                }
+
                 settingRow("Tool Groups") {
                     VStack(alignment: .leading, spacing: 6) {
                         Toggle("Fold consecutive tool calls into one row", isOn: $transcriptPrefs.groupTools)
