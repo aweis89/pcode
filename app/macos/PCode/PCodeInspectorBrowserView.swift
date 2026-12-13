@@ -158,7 +158,9 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
 
             // One AppKit field (no separate placeholder view drawn over it); its suggestions
             // float in a child window above the page.
-            PCodeBrowserAddressField(tab: tab)
+            PCodeBrowserAddressField(tab: tab, askAgent: scopeMode.map { scope in
+                { tab, prompt in scope.workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) }
+            })
                 .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -168,6 +170,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 )
 
             if let scope = scopeMode, scope.pane == nil {
+                BrowserPointButton(workspace: scope.workspace, tab: tab)
                 tabControls(scope)
             }
 
