@@ -80,6 +80,29 @@ class _Checks:
         head = None if shared else self.git("rev-parse", "HEAD", cwd=workspace)
         return {prefix + path for path in paths}, head
 
+    def session_merges(self, session_id: str, candidates: tuple[str, ...]) -> list[str]:
+        """Confirm actual merges of this session's branch, not unrelated log output."""
+        if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f-]+)?", session_id):
+            return []
+        subject = f"Merge branch 'pcode-{session_id[:8]}'"
+        merges = []
+        for oid in candidates[-16:]:
+            if not re.fullmatch(r"[0-9a-f]{7,40}", oid):
+                continue
+            try:
+                row = self.git("show", "-s", "--format=%H %P%x00%s", oid, "--")
+            except _Blocked:
+                continue
+            ids, _, title = row.partition("\0")
+            parts = ids.split()
+            if (
+                len(parts) == 3
+                and parts[0].startswith(oid)
+                and (title == subject or title.startswith(subject + " into "))
+            ):
+                merges.append(parts[0])
+        return merges
+
     def verify_commits(self, commits: list[str], paths: set[str]) -> list[str]:
         missing = paths.copy()
         verified = []
@@ -245,11 +268,21 @@ def completion_reason(
     policy: dict[str, object],
     *,
     unscoped: bool = False,
+    session_id: str = "",
+    merge_candidates: tuple[str, ...] = (),
+    withdrawn: tuple[str, ...] = (),
 ) -> str | None:
     """Return a positive completion reason only when all checks succeeded."""
-    if not commits:
-        return None
     try:
-        return _Checks(project).check(workspace, commits, set(paths), policy, unscoped)
+        checks = _Checks(project)
+        if policy.get("requirement", "merged") == "merged" and merge_candidates and paths:
+            merges = checks.session_merges(session_id, merge_candidates)
+            if merges and withdrawn and not workspace.exists():
+                paths = [path for path in paths if path not in withdrawn]
+            if paths:
+                commits = commits + merges
+        if not commits:
+            return None
+        return checks.check(workspace, commits, set(paths), policy, unscoped)
     except _Blocked, OSError, ValueError, TypeError:
         return None

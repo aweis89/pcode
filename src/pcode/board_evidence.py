@@ -20,6 +20,8 @@ class Evidence:
     read_only: bool
     revision: str
     unscoped: bool = False
+    merge_candidates: tuple[str, ...] = ()
+    withdrawn: tuple[str, ...] = ()
 
 
 _KINDS = (
@@ -167,6 +169,8 @@ def evidence(project: Path, session_id: str) -> Evidence | None:
 def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
     commits: dict[str, None] = {}
     paths: dict[str, None] = {}
+    merge_candidates: dict[str, None] = {}
+    withdrawn: set[str] = set()
     side_runs = set()
     revision = answer = ""
     complete = pending = False
@@ -205,6 +209,7 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
             read_only = False
             if path := _relative_path(workspace, record.get("path")):
                 paths[path] = None
+                withdrawn.discard(path)
         elif kind in {"ToolStarted", "ToolSummary", "JobFinished"}:
             name = record.get("name")
             if not isinstance(name, str):
@@ -213,7 +218,7 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
                 read_only = False
             # After committing, an arbitrary shell command may introduce new edits
             # without EditCompleted events. Require a clean checkout in that case.
-            if commits and name in {"shell", "run_command", "start_command"}:
+            if (commits or merge_candidates) and name in {"shell", "run_command", "start_command"}:
                 command = record.get("command")
                 if not isinstance(command, str) or not re.fullmatch(
                     r"\s*git (?:status|log|rev-parse|push)(?: [\w ./=-]+)?\s*", command
@@ -230,6 +235,27 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
                 if isinstance(detail, str) and " → " in detail:
                     if path := _relative_path(workspace, detail.partition(" → ")[0]):
                         paths[path] = None
+                        withdrawn.discard(path)
+            if name in {"shell", "run_command", "start_command"} and record.get("exit_code") == 0:
+                command = record.get("command") or ""
+                result = record.get("result") or ""
+                if not isinstance(command, str) or not isinstance(result, str):
+                    return None
+                # A quiet commit followed by a merge may only print mainline's
+                # new HEAD. These are candidates, never proof without Git.
+                if re.search(r"(?:^|&&|;)\s*git (?:-C \S+ )?merge\s", command, re.MULTILINE):
+                    for oid in re.findall(r"^([0-9a-f]{7,40})(?: |$)", result, re.MULTILINE)[:8]:
+                        merge_candidates[oid] = None
+                # Historical worktrees can contain scratch files and reverted edits.
+                # Only count explicit, literal single-path cleanup commands.
+                for path in re.findall(
+                    r"(?:^|&&|;)\s*(?:git (?:checkout|restore)|rm(?: -f)?) (?:-- )?"
+                    r"([\w./-]+)[ \t]*(?=$|&&|;)",
+                    command,
+                    re.MULTILINE,
+                ):
+                    if path in paths:
+                        withdrawn.add(path)
             for sha in _commits(record):
                 commits[sha] = None
                 # Redirections and compound commands can also write after commit.
@@ -244,4 +270,13 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
         or answer.rstrip("*_`").endswith(("?", "？"))
     ):
         return None
-    return Evidence(workspace, list(commits), list(paths), read_only, revision, unscoped)
+    return Evidence(
+        workspace,
+        list(commits),
+        list(paths),
+        read_only,
+        revision,
+        unscoped,
+        tuple(merge_candidates),
+        tuple(sorted(withdrawn)),
+    )

@@ -78,6 +78,26 @@ def test_removed_worktree(project, legacy):
     )
 
 
+def test_merge_output_and_reverted_paths(project):
+    save(
+        project,
+        *turn(
+            dict(kind="EditCompleted", path="config"),
+            dict(kind="EditCompleted", path="scratch"),
+            shell("git checkout config && pytest", ""),
+            shell("pytest; rm -f scratch", ""),
+            dict(kind="EditCompleted", path="config"),
+            shell("git log -1", "badcafe"),
+            shell("git merge topic && git rev-parse HEAD", "deadbeef"),
+            shell("touch unfinished", ""),
+        ),
+    )
+    session = evidence(project, "session")
+    assert session.merge_candidates == ("deadbeef",)
+    assert session.withdrawn == ("scratch",)
+    assert session.unscoped
+
+
 def test_chained_commit_queries(project):
     save(
         project,
