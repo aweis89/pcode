@@ -88,19 +88,19 @@ struct PCodeMotionTests {
             detailWidth: 1575,
             wasTerminalPane: false
         )
-        #expect(abs(wideWithInspector.leading - 8) < 0.01)
-        #expect(abs(wideWithInspector.trailing - 125) < 0.01)
+        #expect(abs(wideWithInspector.leading - 397.5) < 0.01)
+        #expect(abs(wideWithInspector.trailing - 0) < 0.01)
         #expect(abs(wideWithInspector.top - 14) < 0.01)
         #expect(abs(wideWithInspector.bottom - 14) < 0.01)
 
-        // Medium window where the 780pt card slightly overlaps the split divider:
+        // Medium window where the 780pt card overlaps the split divider:
         // trailing clamps to 0 so the reveal never crosses into the inspector.
         let mediumWithInspector = PCodePeekRevealOverlay.startInsets(
             containerWidth: 782,
             detailWidth: 1350,
             wasTerminalPane: false
         )
-        #expect(abs(mediumWithInspector.leading - 8) < 0.01)
+        #expect(abs(mediumWithInspector.leading - 285) < 0.01)
         #expect(abs(mediumWithInspector.trailing - 0) < 0.01)
 
         // Narrow window where the main pane is smaller than cardMaxWidth.
@@ -109,17 +109,17 @@ struct PCodeMotionTests {
             detailWidth: 950,
             wasTerminalPane: false
         )
-        #expect(abs(narrowWithInspector.leading - 8) < 0.01)
+        #expect(abs(narrowWithInspector.leading - 85) < 0.01)
         #expect(abs(narrowWithInspector.trailing - 0) < 0.01)
 
-        // Inspector closed on a narrow window matches floatingCard's 16pt trailing padding.
+        // Even a narrow detail area leaves room to dismiss on either side.
         let narrowNoInspector = PCodePeekRevealOverlay.startInsets(
             containerWidth: 760,
             detailWidth: 760,
             wasTerminalPane: false
         )
-        #expect(abs(narrowNoInspector.leading - 8) < 0.01)
-        #expect(abs(narrowNoInspector.trailing - 16) < 0.01)
+        #expect(abs(narrowNoInspector.leading - 56) < 0.01)
+        #expect(abs(narrowNoInspector.trailing - 56) < 0.01)
 
         // Terminal pane peek uses 1pt uniform insets inside the main pane.
         let terminal = PCodePeekRevealOverlay.startInsets(
@@ -144,8 +144,8 @@ struct PCodeMotionTests {
             detailWidth: 0,
             wasTerminalPane: false
         )
-        #expect(abs(unmeasuredDetail.leading - 8) < 0.01)
-        #expect(abs(unmeasuredDetail.trailing - 112) < 0.01)
+        #expect(abs(unmeasuredDetail.leading - 60) < 0.01)
+        #expect(abs(unmeasuredDetail.trailing - 60) < 0.01)
 
         let tiny = PCodePeekRevealOverlay.startInsets(
             containerWidth: 4,

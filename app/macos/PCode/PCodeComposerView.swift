@@ -1597,7 +1597,7 @@ private struct PCodeDraftProjectControls: View {
                 }
                 .menuStyle(.borderlessButton)
                 .frame(maxWidth: 200, alignment: .leading)
-                .help("Choose where this session will run")
+                .help(checkout.isEmpty ? "Choose where this session will run" : "Last reported branch: \(checkout)")
             } else if !checkout.isEmpty {
                 Label(checkout, systemImage: "arrow.triangle.branch")
                     .help(workspace.info(for: pane)?.workspace ?? pane.directory)
@@ -1611,7 +1611,7 @@ private struct PCodeDraftProjectControls: View {
     }
 
     private var choiceLabel: String {
-        if !checkout.isEmpty { return checkout }
+        // The last host's branch can outlive a checkout change while its replacement starts.
         switch session.worktreeChoice {
         case .automatic: return "Project Default"
         case .new: return "New Worktree"

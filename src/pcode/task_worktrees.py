@@ -195,7 +195,20 @@ class TaskWorktrees:
             record.summary += "\n" + "; ".join(errors)
             record.dirty = True  # unknown is never safe for automatic deletion
 
-    def create(self, *, wait: bool = False) -> TaskRecord:
+    def _clean_base(self) -> str:
+        if _dirty(self.parent, tracked=True):
+            raise wt.WorktreeError("Parent has tracked changes; commit them before starting a task")
+        return _head(self.parent)
+
+    def queued_base(self) -> tuple[str, str]:
+        """Pin a clean parent without allocating a checkout while waiting for a slot."""
+        with self._lock(wait=True):
+            _idle(self.parent)
+            return _branch(self.parent), self._clean_base()
+
+    def create(
+        self, *, wait: bool = False, queued_base: tuple[str, str] | None = None
+    ) -> TaskRecord:
         with self._lock(wait=wait):
             # A manager may outlive its checkout. Recheck under the same lock used
             # by generic removal, before writing any record or creating a child.
@@ -206,11 +219,12 @@ class TaskWorktrees:
                 raise wt.WorktreeError(f"Task parent {self.parent} is no longer its checkout root")
             branch = _branch(self.parent)
             _idle(self.parent)
-            if _dirty(self.parent, tracked=True):
-                raise wt.WorktreeError(
-                    "Parent has tracked changes; commit them before starting a task"
-                )
-            base = _head(self.parent)
+            if queued_base is None:
+                base = self._clean_base()
+            else:
+                original_branch, base = queued_base
+                if branch != original_branch or not _ancestor(self.parent, base, "HEAD"):
+                    raise wt.WorktreeError("Parent branch or history changed while queued; retry")
             task_id = uuid.uuid4().hex
             name = f"task-{task_id}"
             record = TaskRecord(
