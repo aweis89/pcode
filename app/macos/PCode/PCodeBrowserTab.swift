@@ -398,6 +398,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return makeWebView(configuration)
     }
 
+    /// Gives the configuration its profile's extension controller, if extensions are on.
+    /// Returns whether extensions can run in this tab.
+    private func attachWebExtensions(to config: WKWebViewConfiguration) -> Bool {
+        guard #available(macOS 15.4, *),
+              let host = settings.extensionHost as? PCodeBrowserExtensionHost,
+              let controller = host.controller(for: historyProfileID, dataStore: dataStore)
+        else { return false }
+        config.webExtensionController = controller
+        return true
+    }
+
     private func makeWebView(_ config: WKWebViewConfiguration) -> WKWebView {
         config.websiteDataStore = dataStore
         config.applicationNameForUserAgent = Self.safariUserAgentSuffix
@@ -439,6 +450,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             in: .page
         )
         controller.addUserScript(consoleScript)
+
+        // Extensions can write into fields without any event the bridge could see, so a tab
+        // that runs them treats every editable value the agent didn't type as private.
+        if attachWebExtensions(to: config) {
+            controller.addUserScript(WKUserScript(
+                source: PCodeBrowserExtensions.privateValuesJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false,
+                in: PCodeInspectorBrowserStore.agentWorld
+            ))
+        }
 
         // Private content-world bridge: page scripts cannot see or tamper with DOM refs or tainting.
         // It also runs in subframes, for embedded-login fill only (agent actions stay main-frame).

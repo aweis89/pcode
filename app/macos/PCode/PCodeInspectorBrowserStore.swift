@@ -2132,6 +2132,17 @@ extension PCodeInspectorBrowserStore {
         }
         tainted = window.top.__pcodeTainted;
       } catch (_) { /* Cross-origin frames keep their own set. */ }
+      // Private-values mode, for tabs that run web extensions: an extension can write a login
+      // into any field without firing an event, so an editable value is private unless it is
+      // exactly what the agent typed there. Shared across frames like taint.
+      var privateValues = window.__pcodePrivateValues === true;
+      var agentValues = new WeakMap();
+      try {
+        if (!window.top.__pcodeAgentValues) {
+          Object.defineProperty(window.top, '__pcodeAgentValues', { value: agentValues });
+        }
+        agentValues = window.top.__pcodeAgentValues;
+      } catch (_) { /* Cross-origin frames keep their own map. */ }
       var savedMasks = [];
       var sensitiveRe = /(passw|passcode|otp|totp|2fa|mfa|pin|cvv|cvc|card.?num|secret|token|verification.?code|security.?code|auth.?code)/i;
 
@@ -2173,6 +2184,19 @@ extension PCodeInspectorBrowserStore {
           return true;
         }
         return false;
+      }
+
+      function editableValue(el) {
+        return String((el.isContentEditable ? el.textContent : el.value) || '');
+      }
+
+      function hasPrivateValue(el) {
+        if (!privateValues || !el || el.nodeType !== 1) return false;
+        if (!el.matches('input,textarea') && !el.isContentEditable) return false;
+        if (el.matches('input[type=checkbox],input[type=radio],input[type=file],input[type=submit],' +
+            'input[type=button],input[type=reset],input[type=image],input[type=range],input[type=color]')) return false;
+        var value = editableValue(el);
+        return value !== '' && agentValues.get(el) !== value;
       }
 
       // Unconditionally taint any element the user types into directly (e.isTrusted),
@@ -2310,7 +2334,7 @@ extension PCodeInspectorBrowserStore {
           if (state) line += ' ' + name + '=' + redact(state).replace(/\s+/g, ' ').slice(0, 24);
         });
         if (el.matches('input,textarea,select') || el.isContentEditable) {
-          if (isSensitive(el)) line += ' value=[REDACTED]';
+          if (isSensitive(el) || hasPrivateValue(el)) line += ' value=[REDACTED]';
           else if (el.matches('input[type=checkbox],input[type=radio]')) line += el.checked ? ' checked' : ' unchecked';
           else if (el.value && el.type !== 'file') line += ' value=' + JSON.stringify(redact(el.value).slice(0, 60));
         }
@@ -2350,7 +2374,7 @@ extension PCodeInspectorBrowserStore {
             if (el.localName === 'br' || !style.display.startsWith('inline')) text.push('\n');
             if (el.matches(semanticSelector) && isVisible(el)) controls.push(el);
           }
-          if (el.matches('input,textarea,select') || isSensitive(el)) continue;
+          if (el.matches('input,textarea,select') || isSensitive(el) || hasPrivateValue(el)) continue;
           var children = (el.shadowRoot || el).childNodes;
           if (el.localName === 'slot' && el.assignedNodes) {
             var assigned = el.assignedNodes({ flatten: true });
@@ -2485,7 +2509,7 @@ extension PCodeInspectorBrowserStore {
             } catch (_) {
               targets.push(el);
             }
-          } else if (isSensitive(el)) {
+          } else if (isSensitive(el) || hasPrivateValue(el)) {
             targets.push(el);
           }
         }
@@ -2924,6 +2948,8 @@ extension PCodeInspectorBrowserStore {
         } else {
           setNativeValue(el, text, true);
         }
+        // Only an exact echo counts as the agent's: a page that rewrote it may have put anything there.
+        if (editableValue(el) === text) agentValues.set(el, text);
         return success('Updated text.');
       }
 

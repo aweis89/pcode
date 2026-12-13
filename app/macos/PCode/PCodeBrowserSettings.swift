@@ -580,6 +580,9 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     private let profileStore: PCodeProfileStore?
     private let profileDeleted: @MainActor (UUID) -> Void
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
+    /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
+    /// Type-erased because a stored property can't carry newer availability.
+    lazy var extensionHost: AnyObject? = PCodeBrowserExtensions.makeHost(defaults: defaults)
     private var cancellables: Set<AnyCancellable> = []
 
     /// - Parameter profileStore: When provided (as in `.shared`), profiles and
