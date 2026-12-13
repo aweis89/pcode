@@ -283,6 +283,30 @@ struct PCodeComposerTests {
         #expect(state.phase == "Starting")
     }
 
+    @Test func liveAgentsReplaceOnlyGenericTurnPhases() {
+        var state = PCodeHostClientState()
+        state.promptState = "running"
+        state.status = "Waiting for model…"
+        #expect(state.activityPhase(activeAgents: 0, needsApproval: false) == "Waiting for model")
+        #expect(state.activityPhase(activeAgents: 1, needsApproval: false) == "Working with 1 agent")
+        #expect(state.activityPhase(activeAgents: 2, needsApproval: false) == "Working with 2 agents")
+        #expect(state.activityPhase(activeAgents: 2, needsApproval: true) == "Waiting for approval")
+        state.status = "Waiting for 2 sub-agents…"
+        #expect(state.activityPhase(activeAgents: 2, needsApproval: false) == "Working with 2 agents")
+        for label in ["Retrying", "Session host failed", "Waiting for trust", "Reading", "Responding"] {
+            state.status = label
+            #expect(state.activityPhase(activeAgents: 2, needsApproval: false) == label)
+        }
+        state.promptKind = "command"
+        state.prompt = "/compact"
+        #expect(state.activityPhase(activeAgents: 2, needsApproval: true) == "/compact")
+    }
+
+    @Test @MainActor func planMeterRespectsReduceMotion() {
+        #expect(PCodePlanProgressBar.animation(reduceMotion: true) == nil)
+        #expect(PCodePlanProgressBar.animation(reduceMotion: false) != nil)
+    }
+
     @Test func startingIsInvisibleUntilAMessageWaitsOnIt() {
         var state = PCodeHostClientState()
         state.startupPending = true

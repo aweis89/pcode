@@ -239,15 +239,19 @@ struct PCodePlanProgressBar: View {
     var tint: Color = .accentColor
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static func animation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: PCodeMotion.scaled(0.32))
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.12))
                 Capsule().fill(tint)
                     .frame(width: max(0, min(1, fraction)) * geometry.size.width)
+                    .animation(Self.animation(reduceMotion: reduceMotion), value: fraction)
             }
         }
-        .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: fraction)
     }
 }
 
