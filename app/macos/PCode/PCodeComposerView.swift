@@ -901,8 +901,15 @@ struct PCodeNativeSessionPaneContent: View {
                     if transcriptPreferences.dockActivity {
                         PCodeLiveActivityDock(
                             agents: pane.agentsStore, commands: pane.commandsStore,
-                            inspector: pane.inspectorState, heightLimit: geometry.size.height * 0.25)
-                            .disabled(!interactive)
+                            heightLimit: geometry.size.height * 0.25,
+                            inspect: (interactive && canOpenInspector) ? { row in
+                                workspace?.dismissDockedConductorIfNeeded()
+                                if row.isAgent {
+                                    pane.inspectorState.openAgent(callID: row.callID)
+                                } else {
+                                    pane.inspectorState.openCommand(callID: row.callID)
+                                }
+                            } : nil)
                     }
                     cards
                     // Always laid out, empty when idle: toggling the row would resize the

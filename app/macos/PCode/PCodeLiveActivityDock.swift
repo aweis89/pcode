@@ -44,8 +44,8 @@ struct PCodeDockActivityRow: Identifiable {
 struct PCodeLiveActivityDock: View {
     @ObservedObject var agents: PCodeInspectorAgentsStore
     @ObservedObject var commands: PCodeInspectorCommandsStore
-    let inspector: PCodeInspectorState
     let heightLimit: CGFloat
+    let inspect: ((PCodeDockActivityRow) -> Void)?
     @State private var expanded = true
 
     var body: some View {
@@ -93,13 +93,7 @@ struct PCodeLiveActivityDock: View {
     }
 
     private func activityButton(_ row: PCodeDockActivityRow) -> some View {
-        Button {
-            if row.isAgent {
-                inspector.openAgent(callID: row.callID)
-            } else {
-                inspector.openCommand(callID: row.callID)
-            }
-        } label: {
+        Button { inspect?(row) } label: {
             HStack(spacing: 8) {
                 Image(systemName: row.isAgent ? "arrow.triangle.branch" : "terminal")
                     .foregroundStyle(row.waiting ? Color.orange : Color.accentColor)
@@ -122,7 +116,8 @@ struct PCodeLiveActivityDock: View {
             .frame(height: row.height)
             .contentShape(Rectangle())
         }
+        .disabled(inspect == nil)
         .help(row.title)
-        .accessibilityHint("Open in Activity inspector")
+        .accessibilityHint(inspect == nil ? "" : "Open in Activity inspector")
     }
 }
