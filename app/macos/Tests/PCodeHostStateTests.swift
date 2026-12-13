@@ -1487,6 +1487,7 @@ struct PCodeHostStateTests {
                 "tokens": NSNumber(value: 14_200),
                 "review": "ready to merge",
                 "workspace": "isolated",
+                "model": "antigravity:gemini-4-neon",
             ]
         )
         #expect(workerEvent == .workerStatus(
@@ -1498,7 +1499,8 @@ struct PCodeHostStateTests {
             fallback: "Preserve legacy path",
             tokens: 14_200,
             review: "ready to merge",
-            workspace: "isolated"
+            workspace: "isolated",
+            model: "antigravity:gemini-4-neon"
         ))
 
         let childText = PCodeHostEventDecoder.decodeRuntimeEvent(

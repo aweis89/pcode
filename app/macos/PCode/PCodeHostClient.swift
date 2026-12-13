@@ -169,7 +169,8 @@ enum PCodeHostEvent: Equatable {
         fallback: String? = nil,
         tokens: Int? = nil,
         review: String? = nil,
-        workspace: String? = nil)
+        workspace: String? = nil,
+        model: String? = nil)
     case childText(callID: String, text: String, thinking: Bool, start: Bool)
     case childPlan(callID: String, items: [PCodePlanItem])
     case turnEnded(status: PCodePeekTurn.Status, error: String? = nil)
@@ -742,6 +743,7 @@ enum PCodeHostEventDecoder {
             let tokens = (fields["tokens"] as? NSNumber)?.intValue
             let review = fields["review"] as? String
             let workspace = fields["workspace"] as? String
+            let model = fields["model"] as? String
             return .workerStatus(
                 callID: callID,
                 workerID: workerID,
@@ -751,7 +753,8 @@ enum PCodeHostEventDecoder {
                 fallback: fallback,
                 tokens: tokens,
                 review: review,
-                workspace: workspace)
+                workspace: workspace,
+                model: model)
         case "ChildText":
             let callID = (fields["call_id"] as? String) ?? ""
             guard !callID.isEmpty else { return nil }

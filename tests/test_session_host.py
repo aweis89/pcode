@@ -94,7 +94,14 @@ SAMPLES = [
     PlanPreview(None),
     ChildPlan("c2", [{"content": "Child step", "status": "pending"}]),
     ChildText("c2", "child prose", thinking=True, start=True),
-    WorkerStatus("c2", "w1", question="Which path?", fallback="both", tokens=1200),
+    WorkerStatus(
+        "c2",
+        "w1",
+        question="Which path?",
+        fallback="both",
+        tokens=1200,
+        model="antigravity:gemini-4-neon",
+    ),
     CommandOutput("c3", "make test", "line 1\nline 2"),
     EditCompleted("c4", "a.py", "edit", "@@ -1 +1 @@\n-a\n+b", 1, 1),
     # Its own `kind` field once overwrote the event name on the wire.

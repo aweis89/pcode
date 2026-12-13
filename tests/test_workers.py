@@ -192,6 +192,8 @@ def test_worker_status_folds_into_the_dashboard_fields():
 
     workers.record(WorkerStatus("d1", "w1", status="done"))
     assert not worker.running and worker.state() == "Done"
+    workers.record(WorkerStatus("d1", "w1", model="antigravity:gemini-4-neon"))
+    assert worker.model == "antigravity:gemini-4-neon"
     workers.record(WorkerStatus("d1", "w1", review="accepted"))
     assert worker.state() == "Done · reviewed"
     workers.record(WorkerStatus("d1", "w1", review="rejected"))
@@ -208,6 +210,13 @@ def test_dashboard_row_and_header_formatting():
     assert line.split()[:4] == ["w1", "Patch", "parser", "sonnet"]
     assert "182k" in line and " iso " in line and line.endswith("fix parser")
     assert row(workers.get("d2")).split()[:3] == ["w2", "—", "—"]
+    workers.record(WorkerStatus("d2", "w2", model="antigravity:gemini-4-neon"))
+    assert "agy:gemini-4-neon" in row(workers.get("d2"))
+    detail_text = " ".join(
+        str(getattr(b, "markup", b))
+        for b in details(workers.get("d2"), code_theme="ansi_dark", show_thinking=False)
+    )
+    assert "antigravity:gemini-4-neon" in detail_text
     assert [tokens(n) for n in (0, 950, 182_400, 1_250_000)] == ["—", "950", "182k", "1.2M"]
     assert header(workers) == "Sub-agents · 2 this session · 2 running · 183k tokens"
     workers.record(WorkerStatus("d2", "w2", question="Ok?"))
