@@ -27,25 +27,14 @@ from filelock import FileLock
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 
+from pcode import implementation_routing as routing
 from pcode.fallback_chains import _CHAIN_NAME_RE, validate_model_member
-from pcode.implementation_routing import (
-    REMINDER_TAG as ROUTING_REMINDER_TAG,
-)
-from pcode.implementation_routing import (
-    reminder as routing_reminder,
-)
-from pcode.implementation_routing import (
-    resolve_worker as resolve_routed_worker,
-)
-from pcode.implementation_routing import (
-    select_route,
-)
 from pcode.preferences import config_dir
 
 TEAM_PREFIX = "team:"
 DELEGATE = "delegate_task"
 REMINDER_TAG = "<model-team>"
-_REMINDER_TAGS = (REMINDER_TAG, ROUTING_REMINDER_TAG)
+_REMINDER_TAGS = (REMINDER_TAG, routing.REMINDER_TAG)
 REMINDER = """\
 <model-team>
 {role}
@@ -276,7 +265,7 @@ class TeamCapability(AbstractCapability):
         if _explicit_model(call, args):
             return args
         team = _current_team(self.team)
-        worker = await resolve_routed_worker(ctx) or (team.worker if team else None)
+        worker = await routing.resolve_worker(ctx) or (team.worker if team else None)
         return {**args, "model": worker} if worker else args
 
     async def before_model_request(self, ctx, request_context):
@@ -299,12 +288,12 @@ class TeamCapability(AbstractCapability):
             and not any(isinstance(p, ToolReturnPart) for p in parts)
             and not any(str(p.content).startswith(_REMINDER_TAGS) for p in prompts)
         ):
-            decision = select_route(ctx)
+            decision = routing.select_route(ctx)
             routed = decision.worker if decision is not None else None
             if team := _current_team(self.team):
                 parts.append(UserPromptPart(reminder(team, worker=routed)))
             elif routed is not None:
-                parts.append(UserPromptPart(routing_reminder(routed)))
+                parts.append(UserPromptPart(routing.reminder(routed)))
         return request_context
 
 
