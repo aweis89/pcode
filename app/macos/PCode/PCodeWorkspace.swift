@@ -2291,6 +2291,7 @@ final class PCodeWorkspace: ObservableObject {
     let taskWatcher = PCodeTaskWatcher()
     private var taskWatcherSubscription: AnyCancellable?
     let notificationWatcher = PCodeNotificationWatcher()
+    @Published private(set) var trafficCues: [String: PCodeSessionTraffic.Cue] = [:]
     /// Active `notify_user` attention flags persisted per session (`attention.json`).
     @Published private(set) var sessionAttention: [String: PCodeSessionAttention] = [:]
     /// Monotonic generation bumped on live `handleNotificationEvent` / `dismissAttention`
@@ -2708,6 +2709,11 @@ final class PCodeWorkspace: ObservableObject {
                 self?.schedulesChanged(map)
             }
         if Self.firesSchedules { scheduleTicker.start() }
+        notificationWatcher.onTraffic = { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.showTraffic(event)
+            }
+        }
         notificationWatcher.onEvent = { [weak self] event in
             MainActor.assumeIsolated {
                 self?.handleNotificationEvent(event)
@@ -3866,6 +3872,17 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     // MARK: Session Attention & Notifications (`notify_user`)
+
+    private func showTraffic(_ event: PCodeSessionTraffic) {
+        let cues = event.cues(now: Date())
+        guard let expires = cues.values.first?.expires else { return }
+        trafficCues.merge(cues) { old, new in old.expires > new.expires ? old : new }
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, expires.timeIntervalSinceNow)) { [weak self] in
+            guard let self else { return }
+            // A newer exchange may have reused either endpoint.
+            self.trafficCues = self.trafficCues.filter { $0.value.expires > expires }
+        }
+    }
 
     func attention(for sessionID: String?) -> PCodeSessionAttention? {
         guard let sessionID, !sessionID.isEmpty else { return nil }
@@ -10063,6 +10080,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             activity: state.resolution.activity,
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
+            traffic: state.traffic,
             now: now,
             folderName: state.folderName,
             isSelected: state.isSelected,
@@ -10108,6 +10126,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
             activity: state.resolution.activity,
             failureHelp: state.resolution.failureReason,
             attention: state.resolution.attention,
+            traffic: state.traffic,
             unread: state.unread,
             isSelected: state.isSelected,
             isPeeked: state.isPeeked,
@@ -11491,6 +11510,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var activity: PCodeSessionPane.Activity
     var failureHelp: String? = nil
     var attention: PCodeSessionAttention? = nil
+    var traffic: PCodeSessionTraffic.Cue? = nil
     var now: Date = Date()
     var folderName: String? = nil
     var isSelected = false
@@ -11531,6 +11551,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 activity: activity,
                 failureHelp: failureHelp,
                 attention: attention,
+                traffic: traffic,
                 unread: pane.unseen,
                 isSelected: isSelected,
                 isPeeked: isPeeked,
@@ -11628,6 +11649,7 @@ private struct PCodeSessionRow<Actions: View>: View {
     var failureHelp: String? = nil
     /// The `notify_user` flag a waiting row is waiting on: its kind picks the mark.
     var attention: PCodeSessionAttention? = nil
+    var traffic: PCodeSessionTraffic.Cue? = nil
     /// A finished response not yet read here.
     var unread = false
     var isSelected = false
@@ -11751,6 +11773,14 @@ private struct PCodeSessionRow<Actions: View>: View {
             }
             ZStack(alignment: .trailing) {
                 let titleRow = HStack(spacing: isNested ? 3.5 : 6) {
+                    // Keep the status slot and trailing attention controls independent.
+                    if let traffic {
+                        Image(systemName: traffic.outgoing ? "arrow.up.right.circle.fill" : "arrow.down.left.circle.fill")
+                            .font(.system(size: isNested ? 11 : 13, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                            .help(traffic.help)
+                            .accessibilityLabel(traffic.help)
+                    }
                     if hasOrphanForkBadge {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 9, weight: .medium))

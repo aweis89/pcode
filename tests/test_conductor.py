@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -444,7 +445,10 @@ def test_list_hosts_selectors_exact_match_and_ambiguity(tmp_path):
     asyncio.run(run())
 
 
-def test_conductor_inspect_ask_send_wait_and_stop(tmp_path):
+def test_conductor_inspect_ask_send_wait_and_stop(tmp_path, monkeypatch):
+    events = tmp_path / "notifications"
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(events))
+
     async def run():
         async with _short_host_dir() as directory:
             gate = asyncio.Event()
@@ -509,6 +513,19 @@ def test_conductor_inspect_ask_send_wait_and_stop(tmp_path):
                         await tools["wait_for_hosts"](_ctx("sess-aaaa1111"), ["h-run"])
                     with pytest.raises(ModelRetry, match="current session"):
                         await tools["stop_host"](_ctx("sess-aaaa1111"), "h-run")
+
+                    # Successful exchange only, one cue per accepted call, no prompt or reply.
+                    payloads = [json.loads(p.read_text()) for p in events.glob("*.traffic.json")]
+                    assert sorted(p["operation"] for p in payloads) == [
+                        "ask_host",
+                        "send_to_host",
+                        "send_to_host",
+                    ]
+                    for payload in payloads:
+                        assert set(payload) == {"source", "target", "operation", "timestamp"}
+                        assert payload["source"] == "parent-99999999"
+                        assert payload["target"] == "sess-aaaa1111"
+                        assert isinstance(payload["timestamp"], float)
 
                     # Leading "!" is allowed as a normal queued prompt (never shell mode).
                     bang = await tools["send_to_host"](ctx, "h-run", "!important note", wait=True)

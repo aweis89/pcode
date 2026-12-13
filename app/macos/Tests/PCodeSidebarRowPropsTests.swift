@@ -10,6 +10,7 @@ import Testing
 struct PCodeSidebarRowPropsTests {
     final class FakeSource: PCodeSidebarRowPropsSource {
         var selected: UUID?
+        var trafficCues: [String: PCodeSessionTraffic.Cue] = [:]
         var resolutions: [String: PCodeSidebarStatus.Resolution] = [:]
         var unreadKeys: Set<String> = []
         var starred: Set<String> = []
@@ -53,6 +54,27 @@ struct PCodeSidebarRowPropsTests {
             now: now,
             folderName: folderName,
             forkEntry: forkEntry)
+    }
+
+    @Test func trafficChangesOnlyTheTwoEndpointRowsAndExpires() throws {
+        let source = FakeSource()
+        let sender = PCodeSidebarRow.recent(try makeInfo("from"))
+        let receiver = PCodeSidebarRow.dormant(try makeInfo("to"))
+        let other = PCodeSidebarRow.recent(try makeInfo("other"))
+        let before = [sender, receiver, other].map { make($0, source) }
+        let payload = #"{"source":"from","target":"to","operation":"ask_host","timestamp":1800000000}"#
+        let event = try JSONDecoder().decode(PCodeSessionTraffic.self, from: Data(payload.utf8))
+        source.trafficCues = event.cues(now: now)
+        let after = [sender, receiver, other].map { make($0, source) }
+        #expect(before[0] != after[0])
+        #expect(before[1] != after[1])
+        #expect(before[2] == after[2])
+        #expect(after[0].state.traffic?.outgoing == true)
+        #expect(after[1].state.traffic?.outgoing == false)
+        #expect(after[1].state.traffic?.help == "Received a question from another session")
+        #expect(event.cues(now: now.addingTimeInterval(6)).isEmpty)
+        let loop = PCodeSessionTraffic(source: "a", target: "a", operation: .send, timestamp: now.timeIntervalSince1970)
+        #expect(loop.cues(now: now).isEmpty)
     }
 
     @Test func recentRowResolvesTextAndFlagsFromTheWorkspace() throws {

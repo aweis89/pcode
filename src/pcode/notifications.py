@@ -20,6 +20,7 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 KINDS = ("question", "blocked", "incomplete", "info")
@@ -191,6 +192,27 @@ def prune_events(directory: Path, *, max_age: float = MAX_EVENT_AGE_SECONDS) -> 
                 entry.unlink(missing_ok=True)
         except OSError:
             continue
+
+
+def publish_traffic(
+    source: str, target: str, operation: Literal["ask_host", "send_to_host", "start_session"]
+) -> None:
+    """Best-effort sidebar cue, never an attention flag or a native notification."""
+    if not source or not target or source == target:
+        return
+    try:
+        directory = notification_dir()
+        if directory.is_symlink():
+            return
+        now = time.time()
+        _atomic_write_json(
+            directory / f"{int(now * 1000)}-{uuid4().hex}.traffic.json",
+            {"source": source, "target": target, "operation": operation, "timestamp": now},
+        )
+        prune_events(directory)
+    except OSError:
+        # Sidebar availability must never affect the result of a delivered tool call.
+        pass
 
 
 def publish(

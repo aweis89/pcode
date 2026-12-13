@@ -35,6 +35,7 @@ from pcode.conversation_ids import base_conversation
 from pcode.gateway import send_nowait
 from pcode.host_protocol import HostEntry, host_dir, list_stopped
 from pcode.host_protocol import list_hosts as discover_hosts
+from pcode.notifications import publish_traffic
 from pcode.remote import HostError
 from pcode.rpc import RemoteError
 from pcode.worker_channel import current_worker
@@ -526,6 +527,8 @@ def setup(pcode) -> None:
             raise ToolFailed(f"Host {entry.id} failed to answer: {error}") from None
         except (HostError, OSError) as error:
             raise ToolFailed(f"Could not reach host {entry.id}: {error}") from None
+        # Unlike send, ask_aside has no separate queue acknowledgement.
+        publish_traffic(my_session, entry.session_id, "ask_host")
         reply["resumed"] = resumed
         if round_trip is not None:
             reply["is_self"] = True
@@ -613,6 +616,7 @@ def setup(pcode) -> None:
                 raise ToolFailed(f"Host {entry.id} rejected prompt: {error}") from None
             except (HostError, OSError) as error:
                 raise ToolFailed(f"Could not send to host {entry.id}: {error}") from None
+            publish_traffic(my_session, entry.session_id, "send_to_host")
             result = {
                 "status": status,
                 "host_id": entry.id,
@@ -633,6 +637,7 @@ def setup(pcode) -> None:
         def mark_queued() -> None:
             nonlocal queued
             queued = True
+            publish_traffic(my_session, entry.session_id, "send_to_host")
 
         try:
             turn = await asyncio.wait_for(

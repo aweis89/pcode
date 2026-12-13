@@ -230,6 +230,40 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
     }
 }
 
+/// Ephemeral sidebar traffic only. No prompt, reply, project or title crosses this channel.
+struct PCodeSessionTraffic: Decodable {
+    enum Operation: String, Decodable {
+        case ask = "ask_host", send = "send_to_host", start = "start_session"
+    }
+
+    struct Cue: Equatable {
+        let outgoing: Bool
+        let operation: Operation
+        let expires: Date
+
+        var help: String {
+            switch operation {
+            case .ask: return outgoing ? "Asked another session" : "Received a question from another session"
+            case .send: return outgoing ? "Sent a message to another session" : "Received a message from another session"
+            case .start: return outgoing ? "Started another session" : "Started by another session"
+            }
+        }
+    }
+
+    let source: String
+    let target: String
+    let operation: Operation
+    let timestamp: TimeInterval
+
+    func cues(now: Date) -> [String: Cue] {
+        let sent = Date(timeIntervalSince1970: timestamp)
+        let expires = sent.addingTimeInterval(6)
+        guard sent <= now, now < expires, !source.isEmpty, !target.isEmpty, source != target else { return [:] }
+        return [source: Cue(outgoing: true, operation: operation, expires: expires),
+                target: Cue(outgoing: false, operation: operation, expires: expires)]
+    }
+}
+
 // MARK: - Native macOS + In-App Notification Watcher
 
 /// Watches `<state>/pcode/notifications` for `notify_user` events and routes each
@@ -242,6 +276,7 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
     let directory: URL
     /// Called on the main actor whenever a new event arrives (even when no toast is shown).
     var onEvent: ((PCodeSessionAttention) -> Void)?
+    var onTraffic: ((PCodeSessionTraffic) -> Void)?
     /// Return true if the user is already looking at this session (suppresses redundant corner toast).
     var isViewingSession: ((String) -> Bool)?
     /// Called on the main actor when the user clicks a native notification or in-app toast.
@@ -568,6 +603,14 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
 
         var fresh: [PCodeSessionAttention] = []
         for url in sorted {
+            if url.lastPathComponent.hasSuffix(".traffic.json") {
+                guard seenIDs.insert(url.lastPathComponent).inserted,
+                      let data = try? Data(contentsOf: url),
+                      let event = try? JSONDecoder().decode(PCodeSessionTraffic.self, from: data)
+                else { continue }
+                DispatchQueue.main.async { [weak self] in self?.onTraffic?(event) }
+                continue
+            }
             guard let data = try? Data(contentsOf: url),
                   let parsed = try? JSONDecoder().decode(PCodeSessionAttention.self, from: data),
                   !parsed.message.isEmpty

@@ -44,6 +44,7 @@ from pydantic_ai.tools import ToolDefinition
 from pcode.conversation_ids import base_conversation
 from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.host_protocol import list_stopped
+from pcode.notifications import publish_traffic
 from pcode.steering import run_request
 from pcode.worker_channel import current_worker
 
@@ -924,7 +925,14 @@ def build_start_session_tool(
             else:
                 pane_opened = True
 
+        caller = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+        started_id = str(snap.get("session_id") or entry.session_id or "")
+        publish_traffic(caller, started_id, "start_session")
+
         def _build_result(status: str, sid: str, **extra: Any) -> dict[str, Any]:
+            # Some hosts only acquire a session ID on their first turn.
+            if not started_id:
+                publish_traffic(caller, sid, "start_session")
             out: dict[str, Any] = {
                 "ok": True,
                 "status": status,
@@ -945,7 +953,7 @@ def build_start_session_tool(
             return out
 
         async def _refresh_session_id(*, wait_seconds: float = 0.0) -> str:
-            sid = str(snap.get("session_id") or entry.session_id or "")
+            sid = started_id
             if sid or wait_seconds <= 0:
                 return sid
             end = time.monotonic() + wait_seconds

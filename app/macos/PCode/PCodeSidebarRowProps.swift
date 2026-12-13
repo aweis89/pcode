@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 protocol PCodeSidebarRowPropsSource: AnyObject {
     var selected: UUID? { get }
+    var trafficCues: [String: PCodeSessionTraffic.Cue] { get }
     func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution
     func isUnread(_ row: PCodeSidebarRow) -> Bool
     func isStarred(_ sessionID: String?) -> Bool
@@ -34,6 +35,7 @@ struct PCodeSidebarRowProps: Equatable {
 
     struct State: Equatable {
         var sessionID: String?
+        var traffic: PCodeSessionTraffic.Cue? = nil
         var content: Content
         var folderName: String?
         /// The full resolution: the context menu reads the failure flags too.
@@ -115,6 +117,7 @@ struct PCodeSidebarRowProps: Equatable {
         if let pendingRowKey { isSelected = row.key == pendingRowKey }
         let state = State(
             sessionID: sessionID,
+            traffic: sessionID.flatMap { source.trafficCues[$0] },
             content: content,
             folderName: folderName,
             resolution: source.statusResolution(for: row),
