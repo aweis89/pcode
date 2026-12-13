@@ -29,6 +29,18 @@ struct PCodeBrowserPaletteTests {
         #expect(palette.action([]) == .switchTo(pinned.id, beside: false))
         let searched = Palette(query: "swift", mode: .tabs, tabs: [docs, pinned], history: [], engine: engine)
         #expect(searched.items == [.tab(docs), .newBlankTab])
+        // As the old switcher: Cmd-Return is a fresh tab, Shift-Return does nothing.
+        #expect(searched.action(.command) == .newBlankTab)
+        #expect(searched.action(.shift) == nil)
+    }
+
+    @Test
+    func tabModeListsEveryMatchWhileAllCapsTabs() {
+        let many = (0..<12).map { Palette.Tab(id: UUID(), title: "Page \($0)", url: "https://p\($0).example.com/") }
+        let tabs = Palette(query: "page", mode: .tabs, tabs: many, history: [], engine: engine)
+        #expect(tabs.items.count == 13)
+        let all = Palette(query: "page", mode: .all, tabs: many, history: [], engine: engine)
+        #expect(all.items.filter { if case .tab = $0 { return true } else { return false } }.count == Palette.tabLimit)
     }
 
     @Test

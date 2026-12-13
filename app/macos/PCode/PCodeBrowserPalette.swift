@@ -108,7 +108,7 @@ struct PCodeBrowserPalette: Equatable {
             .enumerated()
             .sorted { ($0.element.1, $0.offset) < ($1.element.1, $1.offset) }
             .map(\.element)
-            .prefix(Self.tabLimit)
+            .prefix(mode == .all ? Self.tabLimit : .max)
         let strong = { (tab: Tab) in
             Self.isStrong(terms: terms, texts: [PCodeBrowserHistory.displayURL(tab.url), tab.title] + tab.details)
         }
@@ -164,6 +164,11 @@ struct PCodeBrowserPalette: Equatable {
     /// with the typed text; Option-Return shows a tab beside the session.
     func action(_ modifiers: Modifiers) -> Action? {
         let prompt = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Tab mode is the old ⌃⌘G switcher: Cmd-Return is a fresh tab, and nothing asks.
+        if mode == .tabs {
+            if modifiers.contains(.shift) { return nil }
+            if modifiers.contains(.command) { return .newBlankTab }
+        }
         if modifiers.contains(.shift) { return .ask(prompt: prompt) }
         guard let item = selectedItem else { return nil }
         switch item {
@@ -280,11 +285,14 @@ struct PCodeBrowserPaletteView: View {
                     },
                     submit: { flags in perform(palette, PCodeBrowserPalette.Modifiers(flags)) },
                     cancel: dismiss)
-                Picker("Show", selection: Binding(get: { current }, set: { chosenMode = $0; selection = nil })) {
-                    Text("All").tag(PCodeBrowserPalette.Mode.all)
-                    Text("Tabs").tag(PCodeBrowserPalette.Mode.tabs)
+                // Beside a session it stays a tab list: loads would land in the session's tab.
+                if pane == nil {
+                    Picker("Show", selection: Binding(get: { current }, set: { chosenMode = $0; selection = nil })) {
+                        Text("All").tag(PCodeBrowserPalette.Mode.all)
+                        Text("Tabs").tag(PCodeBrowserPalette.Mode.tabs)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
             }
             .padding(12)
             .onChange(of: query) { _, _ in selection = nil }
@@ -319,7 +327,7 @@ struct PCodeBrowserPaletteView: View {
             HStack(spacing: 14) {
                 hint("↩", "Open")
                 hint("⌘↩", "New Tab")
-                hint("⇧↩", "Ask Agent")
+                if current == .all { hint("⇧↩", "Ask Agent") }
                 if pane == nil, workspace.selectedPane != nil, palette.selectedItem.map(Self.isTab) == true {
                     hint("⌥↩", "Beside Session")
                 }
@@ -330,13 +338,15 @@ struct PCodeBrowserPaletteView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 12).padding(.vertical, 7)
         }
-        .frame(width: 580)
+        .frame(width: pane == nil ? 580 : 440)
         .background(Color(nsColor: .windowBackgroundColor))
         .background {
             // The field editor doesn't see Cmd-Return in a sheet: key equivalents reach these first.
             Button("") { perform(palette, .command) }.keyboardShortcut(.return, modifiers: .command).hidden()
             Button("") { perform(palette, .option) }.keyboardShortcut(.return, modifiers: .option).hidden()
             Button("") { perform(palette, .shift) }.keyboardShortcut(.return, modifiers: .shift).hidden()
+            // Esc also closes once Tab has moved focus off the field.
+            Button("", action: dismiss).keyboardShortcut(.cancelAction).hidden()
         }
     }
 
@@ -345,9 +355,9 @@ struct PCodeBrowserPaletteView: View {
         return false
     }
 
-    /// A click opens like Return, Cmd-click in a new tab.
+    /// A click opens like Return, Cmd-click in a new tab; Shift never turns a click into Ask.
     private static var clickModifiers: PCodeBrowserPalette.Modifiers {
-        PCodeBrowserPalette.Modifiers(NSEvent.modifierFlags)
+        PCodeBrowserPalette.Modifiers(NSEvent.modifierFlags).subtracting(.shift)
     }
 
     private func hint(_ key: String, _ label: String) -> some View {
