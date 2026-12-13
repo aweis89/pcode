@@ -137,10 +137,7 @@ struct PCodeGlobalBrowserView: View {
                 PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
                 Divider()
             }
-            PCodeInspectorBrowserView(
-                store: store,
-                scopeMode: PCodeBrowserScopeMode(workspace: workspace, pane: nil)
-            ) {
+            PCodeGlobalBrowserContent(workspace: workspace, store: store) {
                 HStack(spacing: 4) {
                     Button {
                         workspace.popOutGlobalBrowser()
@@ -169,7 +166,6 @@ struct PCodeGlobalBrowserView: View {
                     .accessibilityLabel("Close Browser")
                 }
             }
-            .id(store.storeID)
         }
         .background(ghostty.config.backgroundColor)
         .background(
@@ -227,9 +223,7 @@ private struct PCodeGlobalBrowserWindowView: View {
         HStack(spacing: 0) {
             PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
             Divider()
-            PCodeInspectorBrowserView(
-                store: store, scopeMode: PCodeBrowserScopeMode(workspace: workspace, pane: nil)
-            ) {
+            PCodeGlobalBrowserContent(workspace: workspace, store: store) {
                 Toggle(isOn: $followsProject) {
                     Label("Follow active project", systemImage: "scope").labelStyle(.iconOnly)
                 }
@@ -242,7 +236,6 @@ private struct PCodeGlobalBrowserWindowView: View {
                 .help("Dock in main window")
                 .accessibilityLabel("Dock in main window")
             }
-            .id(store.storeID)
         }
         .onChange(of: followsProject ? workspace.browserCurrentProjectPath : nil) { _, path in
             if let path, workspace.isGlobalBrowserPoppedOut { workspace.revealBrowserProject(path) }

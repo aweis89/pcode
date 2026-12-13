@@ -14,6 +14,27 @@ extension PCodeBrowserRegistry {
         assign(tab.id, projectPath: project)
         move(tab.id, toFolder: entry?.folder)
     }
+
+    /// Every open tab as the `/browser` picker lists it for a session's browser store.
+    func shareCandidates(
+        for store: PCodeInspectorBrowserStore,
+        sessionID: UUID,
+        projectPath: String?
+    ) -> [PCodeBrowserSharePicker.Candidate] {
+        let order = PCodeBrowserTabOrder(sessionID: sessionID, projectPath: projectPath)
+        return entries.map { entry in
+            let here = entry.store === store
+            return PCodeBrowserSharePicker.Candidate(
+                id: entry.id,
+                title: entry.title.isEmpty ? entry.tab.displayTitle : entry.title,
+                url: entry.url,
+                profileName: entry.profileName,
+                sessionName: here ? nil : entry.sessionName,
+                isHere: here,
+                isShared: here && store.isAgentAllowed(entry.tab),
+                priority: here ? 0 : order.priority(sessionID: entry.sessionID, projectPath: entry.projectPath))
+        }
+    }
 }
 
 /// Choosing a presentation never transfers control. Only Connect changes the RPC store.
@@ -36,7 +57,9 @@ extension PCodeWorkspace {
         entry.store.selectTab(id)
         browserRegistry.touch(id)
         if let pane {
-            if isGlobalBrowserPoppedOut && displayedBrowserStore === entry.store { dockGlobalBrowser() }
+            if isPoppedOutBrowserDisplaying(store: entry.store) || isPoppedOutBrowserDisplaying(tabID: id) {
+                dockGlobalBrowser()
+            }
             openBrowser(for: pane)
             pane.browserPreviewID = entry.store === pane.browserStore ? nil : id
         } else {
@@ -53,7 +76,7 @@ extension PCodeWorkspace {
     func newContextualBrowserTab(beside pane: PCodeSessionPane? = nil) {
         if let pane {
             // A borrowed preview must not bring another session's profile into this pane.
-            if isGlobalBrowserPoppedOut && displayedBrowserStore === pane.browserStore { dockGlobalBrowser() }
+            if isPoppedOutBrowserDisplaying(store: pane.browserStore) { dockGlobalBrowser() }
             browserRegistry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
             openBrowser(for: pane)
         } else {
@@ -97,6 +120,98 @@ extension PCodeWorkspace {
         alert.addButton(withTitle: "Keep Current Profile")
         alert.addButton(withTitle: "Open Copy as \(profile.name)")
         if alert.runModal() == .alertSecondButtonReturn { reopenBrowserTab(id, profileID: profile.id) }
+    }
+
+    // MARK: `/browser`: share a tab with a session
+
+    /// Every open tab as the `/browser` picker lists it for `pane`.
+    func browserShareCandidates(for pane: PCodeSessionPane) -> [PCodeBrowserSharePicker.Candidate] {
+        browserRegistry.shareCandidates(for: pane.browserStore, sessionID: pane.id, projectPath: pane.projectPath)
+    }
+
+    /// Bare `/browser`: the open tabs in a picker; choosing one shares it in one step.
+    func presentBrowserSharePicker(
+        for pane: PCodeSessionPane,
+        present: (PCodeNativeCommands.Presentation) -> Void,
+        toast: @escaping (String) -> Void
+    ) {
+        guard let composer = pane.composer else { return }
+        browserRegistry.sync(workspace: self)
+        let list = PCodeBrowserSharePicker.list(browserShareCandidates(for: pane), status: composer.browserShareStatus)
+        let picker = PCodePicker()
+        picker.showLocal(list) { [weak self, weak pane] id, _ in
+            guard let self, let pane, let choice = PCodeBrowserSharePicker.choice(for: id) else { return }
+            MainActor.assumeIsolated { self.shareBrowser(choice, with: pane, toast: toast) }
+        }
+        present(.picker(title: "Browser", picker))
+    }
+
+    /// Put the chosen tab in `pane`'s browser, show it there, and turn agent control on.
+    /// The toast reports the host's answer, never an optimistic guess.
+    func shareBrowser(_ choice: PCodeBrowserSharePicker.Choice, with pane: PCodeSessionPane, toast: @escaping (String) -> Void) {
+        guard let composer = pane.composer else { return }
+        let id: UUID
+        switch choice {
+        case .stop:
+            // Stop means the agent loses every tab in this pane now, whatever the host says.
+            for tab in pane.browserStore.tabs where pane.browserStore.isAgentAllowed(tab) {
+                pane.browserStore.setAgentAllowed(false, for: tab)
+            }
+            composer.setBrowserPaneEnabled(false) { failure in
+                toast(PCodeBrowserSharePicker.outcomeMessage(failure, title: "", enabling: false))
+            }
+            return
+        case .shareNewTab:
+            browserRegistry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
+            id = pane.browserStore.activeTabID
+        case .share(let tabID):
+            id = tabID
+            if !pane.browserStore.tabs.contains(where: { $0.id == tabID }) {
+                // Don't pull a tab out of another pane only to refuse it.
+                if let entry = browserRegistry.entries.first(where: { $0.id == tabID }) {
+                    let profile = entry.store.profile(for: entry.tab)
+                    guard profile.allowAgent else {
+                        return toast(PCodeBrowserSharePicker.outcomeMessage(
+                            "the \(profile.name) profile doesn't allow the agent.",
+                            title: entry.tab.displayTitle, enabling: true))
+                    }
+                }
+                connectBrowserTab(tabID, to: pane.id)
+            }
+        }
+        guard let tab = pane.browserStore.tabs.first(where: { $0.id == id }) else {
+            // `transferTab` refused: an agent or a handoff holds it elsewhere.
+            return toast(PCodeBrowserSharePicker.outcomeMessage(
+                "another session is using that tab.", title: "the tab", enabling: true))
+        }
+        if isGlobalBrowserPoppedOut && displayedBrowserStore === pane.browserStore { dockGlobalBrowser() }
+        pane.browserStore.selectTab(id)
+        browserRegistry.touch(id)
+        openBrowser(for: pane)
+        let title = tab.displayTitle
+        // Picking the tab is the consent: the agent may use this tab, not just the pane.
+        let profile = pane.browserStore.profile(for: tab)
+        guard profile.allowAgent else {
+            return toast(PCodeBrowserSharePicker.outcomeMessage(
+                "the \(profile.name) profile doesn't allow the agent.", title: title, enabling: true))
+        }
+        let wasAllowed = pane.browserStore.isAgentAllowed(tab)
+        let alreadyShared = wasAllowed && composer.state.browserPaneEnabled
+        pane.browserStore.setAgentAllowed(true, for: tab)
+        guard pane.browserStore.isAgentAllowed(tab) else {
+            return toast(PCodeBrowserSharePicker.outcomeMessage(
+                "this tab can't be handed to the agent right now.", title: title, enabling: true))
+        }
+        composer.setBrowserPaneEnabled(true) { [weak pane] failure in
+            // A refused share must not leave a grant behind that a later toggle would honour.
+            MainActor.assumeIsolated {
+                if failure != nil, !wasAllowed, let store = pane?.browserStore, store.tab(withID: tab.id) === tab {
+                    store.setAgentAllowed(false, for: tab)
+                }
+            }
+            toast(PCodeBrowserSharePicker.outcomeMessage(
+                failure, title: title, enabling: true, alreadyShared: alreadyShared))
+        }
     }
 
     func connectBrowserTab(_ id: UUID, to paneID: UUID?) {

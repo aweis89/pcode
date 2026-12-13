@@ -1,0 +1,248 @@
+import AppKit
+import WebKit
+
+/// Selected page text the user can hand to the agent ("Ask Agent About Selection").
+enum PCodeBrowserSelection {
+    /// Longest selection sent to the agent; longer text is cut and marked.
+    static let maxCharacters = 20_000
+
+    /// Content world for the user's own page tools (selection, link peek, reader mode). Kept
+    /// apart from the agent bridge's world so these never touch agent refs or state.
+    @MainActor static let world = WKContentWorld.world(name: "pcode.user.browser")
+
+    /// Trimmed selection with runs of blank lines collapsed, capped at `maxCharacters`; nil when empty.
+    static func normalized(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: #"\n(?:[ \t]*\n)+[ \t]*"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.count > maxCharacters {
+            text = String(text.prefix(maxCharacters)) + "…"
+        }
+        return text
+    }
+
+    /// Runs a function `body` (it may `await`) in `world` on `view`'s main frame; nil on error.
+    @MainActor
+    static func run(_ body: String, in view: WKWebView, arguments: [String: Any] = [:]) async -> Any? {
+        try? await view.callAsyncJavaScript(body, arguments: arguments, in: nil, contentWorld: world)
+    }
+
+    /// The main frame's selected text, including a selection inside a plain text field
+    /// (never a password field).
+    static let selectedTextJS = """
+        return (() => {
+          const s = window.getSelection();
+          let t = s ? s.toString() : '';
+          if (!t) {
+            const a = document.activeElement;
+            const textual = a && (a.tagName === 'TEXTAREA'
+              || (a.tagName === 'INPUT' && /^(text|search|url|email|tel)$/i.test(a.type || 'text')));
+            if (textual && typeof a.selectionStart === 'number') t = a.value.substring(a.selectionStart, a.selectionEnd);
+          }
+          return t || '';
+        })()
+        """
+
+    /// Records the link under the pointer when a context menu opens, for "Peek Link".
+    static let contextLinkTrackerJS = """
+        document.addEventListener('contextmenu', (e) => {
+          const el = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+          window.__pcodeContextLink = el ? el.href : '';
+        }, true);
+        """
+
+    static let contextLinkJS = "return window.__pcodeContextLink || '';"
+
+    // WebKit's (unpublished but long-stable) context-menu item identifiers.
+    private static let selectionMenuIDs: Set<String> = [
+        "WKMenuItemIdentifierCopy", "WKMenuItemIdentifierLookUp", "WKMenuItemIdentifierSearchWeb",
+    ]
+    private static let linkMenuIDs: Set<String> = [
+        "WKMenuItemIdentifierOpenLink", "WKMenuItemIdentifierOpenLinkInNewWindow", "WKMenuItemIdentifierCopyLink",
+    ]
+
+    /// Whether WebKit built this context menu for a text selection.
+    static func menuHasSelection(_ identifiers: [String]) -> Bool {
+        identifiers.contains(where: selectionMenuIDs.contains)
+    }
+
+    /// Whether WebKit built this context menu for a link.
+    static func menuHasLink(_ identifiers: [String]) -> Bool {
+        identifiers.contains(where: linkMenuIDs.contains)
+    }
+}
+
+/// The tab's web view: WebKit's own context menu plus "Ask Agent About Selection" for a text
+/// selection and "Peek Link" for a link.
+final class PCodeBrowserWebView: WKWebView {
+    weak var browserTab: PCodeBrowserTab?
+    /// Off for the reader view, whose links aren't tracked.
+    var offersLinkPeek = true
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        guard let tab = browserTab, !tab.isClosed else { return }
+        let ids = menu.items.compactMap { $0.identifier?.rawValue }
+        var added: [NSMenuItem] = []
+        if tab.canAskAgent, PCodeBrowserSelection.menuHasSelection(ids) {
+            added.append(Self.item("Ask Agent About Selection", #selector(askAgentAboutSelection(_:)), self))
+        }
+        if offersLinkPeek, PCodeBrowserSelection.menuHasLink(ids) {
+            let peek = Self.item("Peek Link", #selector(peekLink(_:)), self)
+            peek.representedObject = NSValue(point: convert(event.locationInWindow, from: nil))
+            added.append(peek)
+        }
+        guard !added.isEmpty else { return }
+        added.append(.separator())
+        for (index, item) in added.enumerated() { menu.insertItem(item, at: index) }
+    }
+
+    private static func item(_ title: String, _ action: Selector, _ target: AnyObject) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = target
+        return item
+    }
+
+    @objc private func askAgentAboutSelection(_ sender: Any?) {
+        guard let tab = browserTab else { return }
+        Task { @MainActor in
+            if !(await tab.askAgentAboutSelection()) { NSSound.beep() }
+        }
+    }
+
+    @objc private func peekLink(_ sender: NSMenuItem) {
+        let point = (sender.representedObject as? NSValue)?.pointValue
+            ?? convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+        Task { @MainActor [weak self] in
+            guard let self, let tab = self.browserTab else { return }
+            let raw = await PCodeBrowserSelection.run(PCodeBrowserSelection.contextLinkJS, in: self)
+            guard let string = raw as? String, let url = URL(string: string),
+                  PCodeBrowserLinkTarget.isWebLink(url)
+            else {
+                NSSound.beep()
+                return
+            }
+            PCodeBrowserLinkPeek.show(url, from: self, at: point, tab: tab)
+        }
+    }
+}
+
+/// "Peek Link": a transient popover previewing a link in the tab's profile, with Open.
+/// The preview is the user's own look at the page: no agent access, no popups, no history.
+@MainActor
+final class PCodeBrowserLinkPeek: NSViewController, NSPopoverDelegate, WKNavigationDelegate {
+    private static var current: NSPopover?
+
+    private let url: URL
+    private weak var tab: PCodeBrowserTab?
+    private let titleField = NSTextField(labelWithString: "")
+    private var preview: WKWebView?
+    private var titleObservation: NSKeyValueObservation?
+
+    static func show(_ url: URL, from view: NSView, at point: NSPoint, tab: PCodeBrowserTab) {
+        current?.close()
+        let popover = NSPopover()
+        let controller = PCodeBrowserLinkPeek(url: url, tab: tab)
+        popover.contentViewController = controller
+        popover.behavior = .transient
+        popover.delegate = controller
+        popover.contentSize = NSSize(width: 520, height: 400)
+        current = popover
+        popover.show(relativeTo: NSRect(origin: point, size: NSSize(width: 1, height: 1)), of: view, preferredEdge: .maxY)
+    }
+
+    private init(url: URL, tab: PCodeBrowserTab) {
+        self.url = url
+        self.tab = tab
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func loadView() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = tab?.dataStore ?? .nonPersistent()
+        config.applicationNameForUserAgent = PCodeBrowserTab.safariUserAgentSuffix
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // No uiDelegate: `window.open`, alerts and file pickers do nothing in a preview.
+        let preview = WKWebView(frame: .zero, configuration: config)
+        preview.navigationDelegate = self
+        preview.translatesAutoresizingMaskIntoConstraints = false
+        self.preview = preview
+
+        titleField.stringValue = url.host ?? url.absoluteString
+        titleField.lineBreakMode = .byTruncatingTail
+        titleField.font = .systemFont(ofSize: 12, weight: .semibold)
+        titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleObservation = preview.observe(\.title, options: [.new]) { [weak self] view, _ in
+            Task { @MainActor [weak self] in
+                guard let self, let title = view.title, !title.isEmpty else { return }
+                self.titleField.stringValue = title
+            }
+        }
+
+        let open = NSButton(title: "Open", target: self, action: #selector(openInTab))
+        open.bezelStyle = .rounded
+        open.controlSize = .small
+        open.keyEquivalent = "\r"
+        let header = NSStackView(views: [titleField, open])
+        header.orientation = .horizontal
+        header.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 8)
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        let root = NSView()
+        root.addSubview(header)
+        root.addSubview(preview)
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: root.topAnchor),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            preview.topAnchor.constraint(equalTo: header.bottomAnchor),
+            preview.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            preview.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            preview.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        view = root
+        preview.load(URLRequest(url: url))
+    }
+
+    @objc private func openInTab() {
+        let target = preview?.url.flatMap { PCodeBrowserLinkTarget.isWebLink($0) ? $0 : nil } ?? url
+        Self.current?.close()
+        tab?.open(target)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        titleObservation?.invalidate()
+        titleObservation = nil
+        preview?.stopLoading()
+        preview?.navigationDelegate = nil
+        preview = nil
+        if Self.current?.contentViewController === self { Self.current = nil }
+    }
+
+    /// Stay on the web; anything else (app schemes, downloads) is not for a preview.
+    nonisolated func webView(
+        _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            let url = navigationAction.request.url
+            let allowed = url.map { PCodeBrowserLinkTarget.isWebLink($0) || $0.scheme == "about" } ?? false
+            decisionHandler(allowed && !navigationAction.shouldPerformDownload ? .allow : .cancel)
+        }
+    }
+
+    nonisolated func webView(
+        _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            decisionHandler(PCodeBrowserDownloads.policy(for: navigationResponse) == .allow ? .allow : .cancel)
+        }
+    }
+}

@@ -2,11 +2,31 @@
 
 Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
 
+## Ask about a page without opening a project
+
+Open the assistant from the Browser toolbar. Ask about the current page, or type a question in the address bar and press **Shift-Return** to draft it in the panel. Plain Return still navigates. Check the page context before sending: the assistant targets the tabs you shared when you pressed Send. Switching tabs while it works won't redirect it.
+
+To keep reading while the assistant browses elsewhere, choose **+ → New Background Tab for Agent** beside the prompt. This shares a fresh tab in the current profile instead of the page you're reading. Your draft stays, but any selection from the original page is removed.
+
+You can close the panel while a request runs. Reopen it to see the result, approve a step, pause or stop. Use the clock to review up to ten previous chats in this window. They're kept in memory, not saved as project sessions. Starting a new conversation drops the previous page grants. Switching model providers starts a fresh conversation so earlier messages aren't sent to a different provider.
+
+To change the model for Browser, click its name in the panel header. This doesn't change your default model. Models that run their own tools outside Pcode's browser controls aren't available here.
+
+The browser assistant can use browser tools, not your terminal, project files or coding tools. Review requests to interact with a page separately from site trust. A profile that disallows agent access still takes precedence. To bring a finding into a coding conversation, choose **Add to Session Prompt…** under the answer. Review the text and destination, then edit the draft in the session before sending it. Web content can contain misleading instructions.
+
+## Compare pages side by side
+
+Use the split button in Browser to choose a second tab or open a new one. Click either side to focus it. Choosing another tab in the sidebar replaces the focused side. Drag the divider to resize or double-click it to reset. Swap the two pages, choose **Compare both** to ask about the pair, or exit the split to keep the focused page in view.
+
 ## Tabs, folders, and projects
 
 Opening Browser takes you back to the page you were on, whichever session you came from. Switching sessions doesn't change the page either.
 
-The **Tabs** view is a plain list. Pinned tabs come first, then your tabs, newest first. Using a tab doesn't move it. To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. Press `⌘T` for a new tab with the current tab's profile, project, and folder.
+The **Tabs** view puts pins first. New tabs start at the top of their group. Drag a tab above another to reorder it and adopt its folder and pin status. Using a tab doesn't change the order.
+
+Command-click to add or remove tabs from a selection. Shift-click selects a range of visible tabs. Choose **Ask Agent** to compare those pages, drag the selection together, or use the selection menu to pin, move, or **Group by Site**. Esc clears the selection.
+
+To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. Press `⌘T` for a new tab with the current tab's profile, project, and folder.
 
 Switch to **Projects** to group tabs by project instead. This view follows the session sidebar's project order but keeps its own collapsed folders. It hides empty projects except the current one. Use **Show All Projects** to see them all. Use a project's **+** to open a tab with its default profile, or **Unsorted** for an unrelated tab. Browser remembers which view you last used.
 
@@ -22,7 +42,7 @@ Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that 
 
 ## Agent control with `/browser pane` and sign-in handoff
 
-Agent browser control is off by default. Use `/browser pane` and `/browser off` in [the composer](composer.md), or toggle **Agent Control for Session** in the connection menu beside the conversation. To share an existing page, connect it to that session and turn on **Allow Agent on This Tab**. Otherwise the agent works in its own tab. Disconnecting revokes access.
+Agent browser control is off by default. In Pcode.app, bare `/browser` lists your open tabs, this session's first: pick one and it moves beside the session and is shared with the agent in one step. The picker shows whether sharing is on, off or failed (with the reason), and offers **Stop sharing**. You can also use `/browser pane` and `/browser off` in [the composer](composer.md), or toggle **Agent Control for Session** in the connection menu beside the conversation. To share an existing page, connect it to that session and turn on **Allow Agent on This Tab**. Otherwise the agent works in its own tab. Disconnecting revokes access.
 
 !!! note "Side-pane browser vs. external Chrome"
     `/browser pane` drives Pcode.app's built-in browser. If you need Chrome extensions, full file downloads and uploads via Playwright, or want the agent to join an existing Chrome or Edge window, `/browser launch` and `/browser attach` remain available; see [Browser (per conversation)](../tools.md#browser-per-conversation).
@@ -72,6 +92,13 @@ For downloaded OAuth client JSON, use **Settings > Profiles > Environment & Secr
 To reuse a routine, ask the agent to start a named workflow, perform the steps and stop recording. Replay starts at the same URL and stops on missing or ambiguous targets. Record only reversible tasks: stopping does not undo earlier steps. Recordings last only for that tool instance, not across restarts or separate agents.
 
 Before the agent opens or acts on an untrusted host, Pcode shows a confirmation sheet: **Block** (default, also auto-blocks after 5 minutes), **Allow Once** (current tab until the host changes), or **Always Allow** (adds the host and its subdomains to **Trusted**). `localhost`, `127.0.0.1`, and `[::1]` are always allowed so local dev servers work without prompts, and your own manual browsing is never gated.
+
+## PDFs, reader mode, and asking about a selection
+
+- PDFs open in a native viewer with real text selection, find, zoom, and page controls along the bottom. Links in the PDF open in the same tab. Password-protected PDFs, files over 64 MB and documents the native viewer can't read from the cache stay in WebKit's built-in viewer.
+- Select text on a page, in a PDF, or in reader mode, then right-click and choose **Ask Agent About Selection** (or use the speech-bubble toolbar button) to preview it in the panel. It isn't sent until you submit a question. To ask about a web page element instead, use the pointer tool, click the element, and review the captured snippet. Press Esc to cancel.
+- Right-click a link and choose **Peek Link** to preview it in a popover using the tab's profile, then **Open** to load it in the tab.
+- The reader-mode toolbar button shows the page's main article as clean, script-free text. A clicked link leaves reader mode and loads in the tab, and reader mode hides itself while the agent acts on the tab.
 
 ## Clean history, console debugging, and native auth
 
