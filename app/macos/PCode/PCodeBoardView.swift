@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -89,6 +90,7 @@ struct PCodeBoardView: View {
 
     @State private var searchText: String = ""
     @State private var showingCompletionSettings = false
+    @State private var completionTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     @State private var dropTargetColumn: PCodeTaskColumn?
 
     private var activeProjectPath: String {
@@ -170,6 +172,17 @@ struct PCodeBoardView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
+        .onAppear { refreshCompletion() }
+        .onChange(of: activeProjectPath) { refreshCompletion() }
+        .onReceive(NotificationCenter.default.publisher(for: .pcodeCompletionPolicyChanged)) { notification in
+            if notification.object as? String == activeProjectPath { refreshCompletion() }
+        }
+        .onReceive(completionTimer) { _ in refreshCompletion() }
+    }
+
+    private func refreshCompletion() {
+        guard !activeProjectPath.isEmpty else { return }
+        workspace.refreshBoardCompletion(project: activeProjectPath)
     }
 
     private func filteredColumns(_ raw: [PCodeTaskColumn: [PCodeBoardCard]]) -> [PCodeTaskColumn: [PCodeBoardCard]] {
@@ -779,6 +792,11 @@ private struct PCodeBoardCardView: View {
         } else if card.sessionID != nil {
             Button("Open Session") {
                 workspace.openBoardCard(card)
+            }
+            if card.column == .needsYou || card.column == .done {
+                Button(card.column == .done ? "Reopen" : "Mark Done") {
+                    workspace.setSessionDone(card.column != .done, card: card, project: projectPath)
+                }
             }
             if card.canMerge {
                 Button("Merge & Remove Worktree (/worktree finish)") {
