@@ -240,11 +240,44 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
 
     /// True when the limit has actually been reached (uses exact spend amounts when present
     /// so near-100% rounding like `$797 / $800` does not falsely report "Limit reached").
-    private var isAtLimit: Bool {
+    var isAtLimit: Bool {
         if isSpendLimit, let usedAmount, let limitAmount {
             return usedAmount >= limitAmount
         }
         return usedPercent >= 100
+    }
+
+    /// Remaining allowance and the rate that would spread it evenly until reset.
+    func budgetDescription(now: Date = Date()) -> String? {
+        guard !hasReset(now: now), !isAtLimit else { return nil }
+        let balance: Double
+        let left: String
+        if isSpendLimit, let usedAmount, let limitAmount {
+            balance = limitAmount - usedAmount
+            left = Self.formatMoney(balance, currency: currency)
+        } else {
+            balance = 100 - Double(max(0, usedPercent))
+            left = "\(isEstimated ? "~" : "")\(Int(balance))%"
+        }
+        let summary = "\(left) left"
+        guard let length, let resetAt, evenPacePercent(now: now) != nil else { return summary }
+        let hourly = length < 86_400
+        let rate = balance / (resetAt - now.timeIntervalSince1970) * (hourly ? 3_600 : 86_400)
+        guard rate.isFinite else { return summary }
+        let available = isSpendLimit
+            ? Self.formatMoney(rate, currency: currency)
+            : (rate < 0.1 ? "<0.1%" : "\(Self.formatDecimal(rate, fractionDigits: 1))%")
+        return "\(summary) · \(available)/\(hourly ? "hour" : "day") available"
+    }
+
+    /// Extrapolate average usage since the start, ignoring bursts in the first 10% of a window.
+    func forecastDescription(now: Date = Date()) -> String? {
+        guard !isAtLimit, let length, let resetAt, let pace = pace(now: now), pace != .onTrack,
+              fillRatio > 0 else { return nil }
+        let elapsed = length - (resetAt - now.timeIntervalSince1970)
+        guard elapsed >= length * 0.1,
+              let early = Self.readableDuration(length - elapsed / fillRatio) else { return nil }
+        return "May run out \(early) early"
     }
 
     /// Usage relative to even pace; nil when the pace is unknown.

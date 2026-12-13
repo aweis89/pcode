@@ -5,6 +5,56 @@ import Testing
 
 /// Projecting quota windows from the local usage ledger between real syncs.
 struct PCodeUsageEstimateTests {
+    @Test func remainingBudgetUsesWindowUnitsAndProjectedUsage() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let weekly = PCodeUsageWindow(
+            key: "weekly", label: "wk", usedPercent: 72, resetAt: now.timeIntervalSince1970 + 77 * 3_600)
+        #expect(weekly.budgetDescription(now: now) == "28% left · 8.7%/day available")
+        let session = PCodeUsageWindow(
+            key: "5h", label: "5h", usedPercent: 30, resetAt: now.timeIntervalSince1970 + 2 * 3_600)
+        let projected = session.estimated(percent: 80, cost: 5)
+        #expect(projected.budgetDescription(now: now) == "~20% left · 10.0%/hour available")
+        #expect(projected.forecastDescription(now: now) == "May run out 1h 15m early")
+        #expect(session.forecastDescription(now: now) == nil)
+    }
+
+    @Test func spendBudgetUsesExactAmountsEvenWhenRoundedToFull() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        func window(_ used: Double) -> PCodeUsageWindow {
+            PCodeUsageWindow(
+                key: "monthly", label: "Monthly", usedPercent: 100, resetAt: now.timeIntervalSince1970 + 2 * 86_400,
+                usedAmount: used, limitAmount: 800, currency: "USD")
+        }
+        #expect(!window(797).isAtLimit)
+        #expect(window(797).budgetDescription(now: now) == "$3.00 left · $1.50/day available")
+        #expect(window(800).isAtLimit)
+        #expect(window(800).budgetDescription(now: now) == nil)
+        #expect(window(800).forecastDescription(now: now) == nil)
+    }
+
+    @Test func forecastRequiresEnoughTimeAndUsageOverPace() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        func forecast(_ used: Int, elapsedHours: Double) -> String? {
+            PCodeUsageWindow(
+                key: "weekly", label: "wk", usedPercent: used,
+                resetAt: now.timeIntervalSince1970 + (168 - elapsedHours) * 3_600).forecastDescription(now: now)
+        }
+        #expect(forecast(50, elapsedHours: 69) == "May run out 1d 6h early")
+        #expect(forecast(50, elapsedHours: 1) == nil)
+        #expect(forecast(20, elapsedHours: 18) == nil)
+        #expect(forecast(50, elapsedHours: 82) == nil)
+    }
+
+    @Test func missingOrExpiredResetDoesNotSuggestARate() {
+        let now = Date(timeIntervalSince1970: 1_750_000_000)
+        let unknown = PCodeUsageWindow(key: "weekly", label: "wk", usedPercent: 60)
+        #expect(unknown.budgetDescription(now: now) == "40% left")
+        #expect(unknown.forecastDescription(now: now) == nil)
+        let expired = PCodeUsageWindow(key: "weekly", label: "wk", usedPercent: 60, resetAt: now.timeIntervalSince1970)
+        #expect(expired.budgetDescription(now: now) == nil)
+        #expect(expired.forecastDescription(now: now) == nil)
+    }
+
     /// A scratch ledger with pcode's `usage_events` schema.
     final class ScratchLedger {
         let directory: URL
