@@ -2096,24 +2096,40 @@ struct PCodeProjectGroup: Identifiable {
         }
     }
 
-    private func hasActivity(_ target: PCodeSessionPane.Activity) -> Bool {
-        for row in openRows {
-            if resolvedActivity(for: PCodeSidebarRow(row)) == target { return true }
+    struct ActivityCounts {
+        var waiting = 0
+        var failed = 0
+        var running = 0
+
+        func description(unread: Int, collapsed: Bool) -> String {
+            var parts = [collapsed ? "Collapsed" : "Expanded"]
+            if waiting > 0 { parts.append("\(waiting) waiting for input") }
+            if failed > 0 { parts.append("\(failed) failed or incomplete") }
+            if unread > 0 { parts.append(PCodeUnread.countDescription(unread)) }
+            if running > 0 { parts.append("\(running) running") }
+            return parts.joined(separator: ", ")
         }
-        for hosted in hostedSessions {
-            if resolvedActivity(for: .hosted(hosted)) == target { return true }
-        }
-        for recent in recentSessions {
-            if resolvedActivity(for: .recent(recent)) == target { return true }
-        }
-        return false
     }
 
-    var hasRunning: Bool { hasActivity(.running) }
+    var activityCounts: ActivityCounts {
+        var counts = ActivityCounts()
+        func count(_ row: PCodeSidebarRow) {
+            switch resolvedActivity(for: row) {
+            case .waiting: counts.waiting += 1
+            case .failed: counts.failed += 1
+            case .running: counts.running += 1
+            case .idle: break
+            }
+        }
+        for row in openRows { count(PCodeSidebarRow(row)) }
+        for hosted in hostedSessions { count(.hosted(hosted)) }
+        for recent in recentSessions { count(.recent(recent)) }
+        return counts
+    }
 
-    var hasWaiting: Bool { hasActivity(.waiting) }
-
-    var hasFailed: Bool { hasActivity(.failed) }
+    var hasRunning: Bool { activityCounts.running > 0 }
+    var hasWaiting: Bool { activityCounts.waiting > 0 }
+    var hasFailed: Bool { activityCounts.failed > 0 }
 
     /// Whether the folder currently has at least one open, dormant, or detached live-hosted session.
     var isActive: Bool {
@@ -2122,9 +2138,10 @@ struct PCodeProjectGroup: Identifiable {
 
     /// Aggregate activity across all rows in the folder.
     var activity: PCodeSessionPane.Activity? {
-        if hasWaiting { return .waiting }
-        if hasRunning { return .running }
-        if hasFailed { return .failed }
+        let counts = activityCounts
+        if counts.waiting > 0 { return .waiting }
+        if counts.running > 0 { return .running }
+        if counts.failed > 0 { return .failed }
         if isActive { return .idle }
         return nil
     }
@@ -9754,7 +9771,7 @@ private struct PCodeSidebarView: View {
             now: now,
             inactiveStyle: inactiveStyle,
             sidebarBackground: sidebarBackground,
-            folderMenu: { folderMenu(group) },
+            folderMenu: { folderMenu(group, sectionPaths: sectionPaths) },
             rowMenu: { rowMenu($0) }
         )
     }
@@ -9818,7 +9835,7 @@ private struct PCodeSidebarView: View {
         return accepted
     }
 
-    @ViewBuilder private func folderMenu(_ group: PCodeProjectGroup) -> some View {
+    @ViewBuilder private func folderMenu(_ group: PCodeProjectGroup, sectionPaths: [String]) -> some View {
         Button("New Session") { workspace.newSession(directory: group.path) }
         Button("Open in Conductor") { workspace.openConductor(forProject: group.path) }
         if taskBoard.enabled {
@@ -9827,6 +9844,11 @@ private struct PCodeSidebarView: View {
         }
         Button("New Schedule…") { workspace.presentNewSchedule(projectPath: group.path) }
         Button("Project Settings…") { onEditProjectSettings(group) }
+        if let first = sectionPaths.first, first != group.path {
+            Button("Move to Top of Section") {
+                workspace.moveFolder(group.path, relativeTo: first, edge: .before, isActive: group.isActive)
+            }
+        }
         if workspace.folderHeights[group.path] != nil {
             Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }
         }
@@ -11310,7 +11332,18 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
         }
     }
 
+    @ViewBuilder private func collapsedCount(_ count: Int) -> some View {
+        if isCollapsed, let label = PCodeUnread.badgeLabel(count) {
+            Text(label)
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+    }
+
     var body: some View {
+        let counts = group.activityCounts
+        let summary = counts.description(unread: unreadCount, collapsed: isCollapsed)
         let labelContent = HStack(spacing: 7) {
             // A quiet folder at rest; on hover it turns into the disclosure chevron so the
             // header still says it collapses.
@@ -11366,11 +11399,11 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: onToggle)
-            .help(group.abbreviatedPath)
+            .help("\(group.abbreviatedPath)\n\(summary)\nDrag to reorder within this section")
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(group.name)
-            .accessibilityValue(unreadCount > 0 ? PCodeUnread.countDescription(unreadCount) : "")
+            .accessibilityValue(summary)
             .accessibilityAction { onToggle() }
             .accessibilityAction(named: Text("Search sessions in \(group.name)"), onSearch)
             .accessibilityAction(named: Text("Open Conductor for \(group.name)"), onOpenConductor)
@@ -11381,26 +11414,26 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
             }
 
             HStack(spacing: 5) {
-                if group.hasRunning || group.hasWaiting || group.hasFailed {
-                    HStack(spacing: 4) {
-                        if group.hasRunning {
-                            PCodeRunningDot().frame(width: 12, height: 12)
-                        }
-                        if group.hasWaiting {
-                            Circle()
-                                .fill(Color.orange)
-                                .frame(width: 6, height: 6)
-                                .help("Waiting for your input")
-                                .accessibilityLabel("Waiting for input")
-                        }
-                        if group.hasFailed {
-                            Circle()
-                                .fill(Color.red)
-                                .frame(width: 6, height: 6)
-                                .help("Failed or incomplete turn")
-                                .accessibilityLabel("Failed or incomplete turn")
-                        }
+                if counts.waiting > 0 {
+                    HStack(spacing: 3) {
+                        Circle().fill(Color.orange).frame(width: 6, height: 6)
+                        collapsedCount(counts.waiting)
                     }
+                    .help("\(counts.waiting) waiting for your input")
+                }
+                if counts.failed > 0 {
+                    HStack(spacing: 3) {
+                        Circle().fill(Color.red).frame(width: 6, height: 6)
+                        collapsedCount(counts.failed)
+                    }
+                    .help("\(counts.failed) failed or incomplete")
+                }
+                if counts.running > 0 {
+                    HStack(spacing: 2) {
+                        PCodeRunningDot().frame(width: 12, height: 12)
+                        collapsedCount(counts.running)
+                    }
+                    .help("\(counts.running) running")
                 }
 
                 // Unread pill stays in flow so the folder name keeps full width when unhovered.
@@ -11408,6 +11441,7 @@ private struct PCodeFolderHeader<FolderMenu: View>: View {
                     .help(PCodeUnread.countDescription(unreadCount))
                     .frame(minWidth: 18, alignment: .trailing)
             }
+            .accessibilityHidden(true) // The disclosure announces all counts, even while hovered.
             .opacity(hovering ? 0 : 1)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
                 if abs(width - trailingSlotWidth) > 0.5 {
