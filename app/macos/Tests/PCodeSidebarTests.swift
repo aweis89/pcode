@@ -1235,7 +1235,8 @@ struct PCodeSidebarTests {
         finishedAt: Date? = nil,
         runningSince: Date? = nil,
         recencyDate: Date? = nil,
-        createdDate: Date? = nil
+        createdDate: Date? = nil,
+        unreadOpenedAt: Date? = nil
     ) -> PCodeSidebarGrouping.Candidate<String> {
         PCodeSidebarGrouping.Candidate(
             id: id,
@@ -1250,7 +1251,8 @@ struct PCodeSidebarTests {
             finishedAt: finishedAt,
             runningSince: runningSince,
             recencyDate: recencyDate,
-            createdDate: createdDate
+            createdDate: createdDate,
+            unreadOpenedAt: unreadOpenedAt
         )
     }
 
@@ -2227,9 +2229,9 @@ extension PCodeSidebarTests {
         ]
         #expect(PCodeSidebarGrouping.flatSections(candidates) == [
             .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
-            .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
             .init(kind: .running, ids: ["running-earlier", "running-later"]),
             .init(kind: .pinned, ids: ["pinned-new", "idle-pinned"]),
+            .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
             .init(kind: .idle, ids: ["draft", "idle-new", "idle-old"]),
         ])
     }
@@ -2275,6 +2277,22 @@ extension PCodeSidebarTests {
         ])
     }
 
+    @Test func openingOldUnreadBumpsIdleButNotPinnedOrder() {
+        let old = Date(timeIntervalSince1970: 100)
+        let recent = old.addingTimeInterval(100)
+        let opened = recent.addingTimeInterval(100)
+        let rows = [
+            makeGroupCandidate("recent", recencyDate: recent),
+            makeGroupCandidate("read", recencyDate: old, unreadOpenedAt: opened),
+            makeGroupCandidate("pin", isStarred: true, recencyDate: recent),
+            makeGroupCandidate("read-pin", isStarred: true, recencyDate: old, unreadOpenedAt: opened),
+        ]
+        #expect(PCodeSidebarGrouping.flatSections(rows) == [
+            .init(kind: .pinned, ids: ["pin", "read-pin"]),
+            .init(kind: .idle, ids: ["read", "recent"]),
+        ])
+    }
+
     @Test func foldedPinsStayClosedDuringSelectionRestore() {
         let pins = PCodeSidebarFlatSectionKind.pinned
         #expect(!pins.shouldRevealSelection())
@@ -2305,7 +2323,7 @@ extension PCodeSidebarTests {
         #expect(PCodeSidebarGroupMode(rawValue: "none") == PCodeSidebarGroupMode.none)
         #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Status", "Projects", "Recent"])
         #expect(PCodeSidebarSortMode.allCases.map(\.title) == ["Status", "Recent"])
-        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Unread", "Running", "Pinned", "Idle"])
+        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Running", "Pinned", "Unread", "Idle"])
     }
 
     @Test func sortControlHelpNamesSortOnlyForProjects() {

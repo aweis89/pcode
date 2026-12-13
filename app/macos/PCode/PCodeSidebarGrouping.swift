@@ -6,7 +6,7 @@ import SwiftUI
 /// Raw values predate the Sidebar View menu (`folders` was "Project Folders", `flat` was
 /// "Flat List") and stay so saved preferences keep working.
 enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
-    /// Needs You, Unread, Running, Pinned, and Idle sections across all projects.
+    /// Needs You, Running, Pinned, Unread, and Idle sections across all projects.
     case status = "flat"
     /// Project folder sections, each ordered by `PCodeSidebarSortMode`.
     case project = "folders"
@@ -24,7 +24,7 @@ enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
     var shortHelp: String {
         switch self {
         case .project: return "Sessions grouped inside project folders"
-        case .status: return "All sessions grouped into Needs You, Unread, Running, Pinned, and Idle"
+        case .status: return "All sessions grouped into Needs You, Running, Pinned, Unread, and Idle"
         case .none: return "All sessions in one list, most recent first"
         }
     }
@@ -33,9 +33,9 @@ enum PCodeSidebarGroupMode: String, CaseIterable, Equatable {
 /// Logical sections in status grouping (`PCodeSidebarGroupMode.status`).
 enum PCodeSidebarFlatSectionKind: String, Equatable, Hashable, CaseIterable {
     case needsYou
-    case unread
     case running
     case pinned
+    case unread
     case idle
 
     /// Keep folded pins closed on restore and passive status changes.
@@ -230,6 +230,7 @@ enum PCodeSidebarGrouping {
         let recencyDate: Date?
         /// When the session was created (fixed oldest-first order in `Pinned`).
         let createdDate: Date?
+        let unreadOpenedAt: Date?
 
         init(
             id: ID,
@@ -244,7 +245,8 @@ enum PCodeSidebarGrouping {
             finishedAt: Date?,
             runningSince: Date?,
             recencyDate: Date?,
-            createdDate: Date? = nil
+            createdDate: Date? = nil,
+            unreadOpenedAt: Date? = nil
         ) {
             self.id = id
             self.key = key
@@ -259,6 +261,7 @@ enum PCodeSidebarGrouping {
             self.runningSince = runningSince
             self.recencyDate = recencyDate
             self.createdDate = createdDate
+            self.unreadOpenedAt = unreadOpenedAt
         }
     }
 
@@ -613,13 +616,11 @@ enum PCodeSidebarGrouping {
                 runningEntries.append((offset, candidate.runningSince ?? candidate.recencyDate, candidate.id))
                 continue
             }
-            idleEntries.append((
-                offset,
-                false,
-                candidate.isStarred,
-                candidate.recencyDate ?? candidate.finishedAt,
-                candidate.id
-            ))
+            var date = candidate.recencyDate ?? candidate.finishedAt
+            if !candidate.isStarred, let opened = candidate.unreadOpenedAt {
+                date = max(date ?? opened, opened)
+            }
+            idleEntries.append((offset, false, candidate.isStarred, date, candidate.id))
         }
 
         attentionEntries.sort { $0.priority < $1.priority }
@@ -649,9 +650,6 @@ enum PCodeSidebarGrouping {
         if !needsYou.isEmpty {
             result.append(FlatSection(kind: .needsYou, ids: needsYou.map(\.id)))
         }
-        if !unread.isEmpty {
-            result.append(FlatSection(kind: .unread, ids: unread.map(\.id)))
-        }
         if !runningEntries.isEmpty {
             result.append(FlatSection(kind: .running, ids: runningEntries.map(\.id)))
         }
@@ -659,6 +657,9 @@ enum PCodeSidebarGrouping {
         let idle = idleEntries.filter { !$0.isStarred }.map(\.id)
         if !pinned.isEmpty {
             result.append(FlatSection(kind: .pinned, ids: pinned))
+        }
+        if !unread.isEmpty {
+            result.append(FlatSection(kind: .unread, ids: unread.map(\.id)))
         }
         if !idle.isEmpty {
             result.append(FlatSection(kind: .idle, ids: idle))
@@ -1273,6 +1274,8 @@ struct PCodeSidebarNewConversationButton: View {
 struct PCodeSidebarSortControl: View {
     let groupMode: PCodeSidebarGroupMode
     let sortMode: PCodeSidebarSortMode
+    @Binding var unreadOnly: Bool
+    let unreadCount: Int
     let onSelectGroup: (PCodeSidebarGroupMode) -> Void
     let onSelectSort: (PCodeSidebarSortMode) -> Void
     @State private var hovering = false
@@ -1280,6 +1283,9 @@ struct PCodeSidebarSortControl: View {
 
     var body: some View {
         Menu {
+            Toggle("Unread Only (\(unreadCount))", isOn: $unreadOnly)
+                .disabled(!unreadOnly && unreadCount == 0)
+            Divider()
             Picker("Sidebar View", selection: Binding(get: { groupMode }, set: onSelectGroup)) {
                 ForEach(PCodeSidebarGroupMode.allCases, id: \.self) { option in
                     Text(option.title).tag(option)

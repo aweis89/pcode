@@ -1083,6 +1083,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     var sawOpenElsewhere = false
     /// When this pane was last on screen (shown or peeked); hibernation counts from here.
     var lastShownAt = Date()
+    /// Opening an unread reply bumps Idle recency; ordinary revisits don't.
+    var unreadOpenedAt: Date?
     /// A `release` request for hibernating this pane is in flight.
     var hibernating = false
 
@@ -2584,7 +2586,7 @@ final class PCodeWorkspace: ObservableObject {
     @Published private(set) var statusGroupSticky: PCodeSidebarStickyRow?
     /// Tracks when each row entered `.running` or `.waiting` for stable start-order sorting.
     private var activityTracker = PCodeSidebarActivityTracker()
-    /// Bumped when Next/Previous Unread finds nothing, so the toggle can nudge.
+    /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
     @Published private(set) var nothingUnreadSignal = 0
     /// Since when the selected pane has been continuously viewed, for the read dwell.
     private var viewedSince: Date?
@@ -8032,10 +8034,13 @@ final class PCodeWorkspace: ObservableObject {
                 let idx = entries.count
                 entries.append((row: row, folder: group.name))
                 let isDraft: Bool
+                let unreadOpenedAt: Date?
                 if case .pane(let pane) = row {
                     isDraft = drafts.contains(pane.id)
+                    unreadOpenedAt = pane.unreadOpenedAt
                 } else {
                     isDraft = false
+                    unreadOpenedAt = nil
                 }
                 let isStarred = row.sessionID.map(starred.contains) == true
                 let resolvedActivity = group.rowActivities[row.key] ?? activity(for: row)
@@ -8052,7 +8057,8 @@ final class PCodeWorkspace: ObservableObject {
                     finishedAt: responseDate(for: row),
                     runningSince: activityTracker.runningSince[row.key],
                     recencyDate: recencyDate(for: row),
-                    createdDate: createdDate(for: row)
+                    createdDate: createdDate(for: row),
+                    unreadOpenedAt: unreadOpenedAt
                 ))
             }
         }
@@ -8539,10 +8545,6 @@ final class PCodeWorkspace: ObservableObject {
         activate(row)
     }
 
-    func toggleUnreadFilter() {
-        unreadFilterOn.toggle()
-    }
-
     // MARK: Session search
 
     /// Turn the sidebar into session search (`/resume`, ⌘⇧O, the sidebar's magnifier),
@@ -8620,6 +8622,7 @@ final class PCodeWorkspace: ObservableObject {
             leaving.newDividerPosition = nil
         }
         if changing {
+            if pane.unseen { pane.unreadOpenedAt = Date() }
             // Unread as it is opened: the transcript marks where the new part starts.
             pane.newDividerPosition = pane.unseen
                 ? pane.sessionID.flatMap { lastSeenPositions[$0] }.flatMap(PCodeNewDivider.Position.init(encoded:))
@@ -10095,9 +10098,7 @@ private struct PCodeSidebarView: View {
 
     /// Keep workspace destinations separate from controls that change the session list.
     private var sidebarHeader: some View {
-        // Compute once so ViewThatFits doesn't recount unread sessions twice.
-        let unreadCount = workspace.unreadCount
-        return VStack(spacing: 8) {
+        VStack(spacing: 8) {
             PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
                 workspace.newSession()
             }
@@ -10105,20 +10106,14 @@ private struct PCodeSidebarView: View {
                 PCodeSidebarDestinations(workspace: workspace, registry: workspace.browserRegistry, boardEnabled: taskBoard.enabled)
                 Divider()
             }
-            ViewThatFits(in: .horizontal) {
-                sidebarHeaderRow(unreadCount: unreadCount, unread: .full)
-                sidebarHeaderRow(unreadCount: unreadCount, unread: .compact)
-            }
+            sidebarHeaderRow
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 6)
     }
 
-    private func sidebarHeaderRow(
-        unreadCount: Int,
-        unread: PCodeUnreadFilterToggle.Style
-    ) -> some View {
+    private var sidebarHeaderRow: some View {
         HStack(spacing: 4) {
             sidebarIconButton(
                 "magnifyingglass",
@@ -10127,28 +10122,37 @@ private struct PCodeSidebarView: View {
             ) {
                 if workspace.sessionSearchActive { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
             }
-            if !workspace.sessionSearchActive {
-                PCodeUnreadFilterToggle(
-                    count: unreadCount,
-                    isOn: workspace.unreadFilterOn,
-                    style: unread,
-                    action: { workspace.toggleUnreadFilter() }
-                )
-                // Next/Previous Unread with nothing unread: a short nudge, no sound.
-                .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
-                .padding(.horizontal, 1)
+            if !workspace.sessionSearchActive && workspace.unreadFilterOn {
+                Button { workspace.unreadFilterOn = false } label: {
+                    Label("Unread", systemImage: "xmark.circle.fill")
+                        .labelStyle(.titleAndIcon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help("Show all sessions")
+                .accessibilityLabel("Clear unread filter")
             }
             Spacer(minLength: 4)
             sidebarIconButton("folder.badge.plus", help: "Open or add project… (⌘⇧N)") {
                 workspace.openDirectoryPicker()
             }
-            if !workspace.sessionSearchActive && !workspace.unreadFilterOn {
+            if !workspace.sessionSearchActive {
                 PCodeSidebarSortControl(
                     groupMode: workspace.sidebarGroupMode,
                     sortMode: workspace.sidebarSortMode,
-                    onSelectGroup: { workspace.setSidebarGroupMode($0) },
-                    onSelectSort: { workspace.setSidebarSortMode($0) }
+                    unreadOnly: $workspace.unreadFilterOn,
+                    unreadCount: workspace.unreadCount,
+                    onSelectGroup: {
+                        workspace.unreadFilterOn = false
+                        workspace.setSidebarGroupMode($0)
+                    },
+                    onSelectSort: {
+                        workspace.unreadFilterOn = false
+                        workspace.setSidebarSortMode($0)
+                    }
                 )
+                .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
             }
         }
     }

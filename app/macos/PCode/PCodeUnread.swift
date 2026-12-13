@@ -394,89 +394,23 @@ struct PCodeUnreadDot: View {
     }
 }
 
-/// An unread count in a small capsule (folder headers, the Unread toggle).
+/// An unread count in a small capsule for folder headers.
 struct PCodeUnreadCountPill: View {
     let count: Int
-    /// On an accent fill (the toggle when on) rather than tinted.
-    var prominent = false
 
     var body: some View {
         if let label = PCodeUnread.badgeLabel(count) {
             Text(label)
                 .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(prominent ? Color.white : Color.accentColor)
+                .foregroundStyle(Color.accentColor)
                 .padding(.horizontal, 5)
                 .frame(minWidth: 16, minHeight: 15)
                 .background(
-                    Capsule().fill(prominent ? Color.white.opacity(0.24) : Color.accentColor.opacity(0.16))
+                    Capsule().fill(Color.accentColor.opacity(0.16))
                 )
                 .fixedSize()
                 .accessibilityLabel(PCodeUnread.countDescription(count))
         }
-    }
-}
-
-/// The sidebar's `Unread` filter toggle with its count.
-struct PCodeUnreadFilterToggle: View {
-    /// `full` names the filter ("Unread 4"); `compact`, for narrow sidebars, is the
-    /// filter icon and the count.
-    enum Style {
-        case full
-        case compact
-    }
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let count: Int
-    let isOn: Bool
-    var style: Style = .full
-    let action: () -> Void
-    @State private var hovering = false
-
-    /// Off with nothing unread there is nothing to filter to; on, it must still turn off.
-    private var enabled: Bool { isOn || count > 0 }
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                switch style {
-                case .full:
-                    Text("Unread")
-                        .font(.system(size: 11, weight: .medium))
-                        .fixedSize()
-                case .compact:
-                    Image(systemName: isOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                PCodeUnreadCountPill(count: count, prominent: isOn)
-            }
-            .foregroundStyle(isOn ? Color.white : (enabled ? Color.primary.opacity(0.88) : Color.secondary.opacity(0.85)))
-            .padding(.leading, style == .full ? 8 : 6)
-            .padding(.trailing, count > 0 ? 4 : (style == .full ? 8 : 6))
-            .frame(height: 22)
-            .fixedSize()
-            .background(
-                Capsule().fill(
-                    isOn
-                        ? Color.accentColor
-                        : Color.primary.opacity(hovering && enabled ? 0.12 : 0.07))
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    Color.primary.opacity(isOn ? 0 : 0.08),
-                    lineWidth: 0.5
-                )
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .onHover { hovering = $0 }
-        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isOn)
-        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: hovering)
-        .help(isOn ? "Show all sessions" : (count > 0 ? "Show only unread sessions" : "No unread sessions"))
-        .accessibilityLabel("Unread filter")
-        .accessibilityValue("\(isOn ? "On" : "Off"), \(PCodeUnread.countDescription(count))")
-        .accessibilityAddTraits(isOn ? [.isSelected] : [])
     }
 }
 
