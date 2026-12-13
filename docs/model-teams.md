@@ -50,7 +50,7 @@ The composer, titlebar, and `/status` show the active pair (`lead → worker`). 
 ### How a team runs
 
 - The session runs on the lead model. Each turn, pcode appends a short reminder to delegate implementation and broad exploration to workers with self-contained briefs, and to check each worker's diff and focused tests before calling work done (small edits the lead can still make itself).
-- Every `delegate_task` call without an explicit `model` uses the team's worker model. An explicit model on a specific worker wins; `/side` threads and nested sub-agents are untouched.
+- General-purpose workers default to the team's worker model unless [global Implementation Routing](app/settings.md#implementation-routing) selects a different one. An explicit model on a specific worker wins; `/side` threads and nested sub-agents are untouched.
 - Switching to or from a team (even mid-turn) leaves the system prompt and tool list identical, so your prompt cache stays intact.
 - Definitions live in `teams.json` inside your config directory (shared across profiles, like `/chain`s), while picking `team:NAME` sets the default for the current profile only. Sessions record their resolved lead and worker in their manifest so `/resume` and background hosts restore the pair even if the team is later edited or deleted.
 - With [Manager mode](manager.md) active on top of a team, the team's worker model takes precedence over `manager_worker_model` while manager mode enforces its review gates and `manager_token_budget`.

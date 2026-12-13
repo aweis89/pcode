@@ -43,6 +43,16 @@ MCP server definitions live in one shared `mcp.json`, while OAuth sign-ins and *
 
 Each profile also owns a separate WebKit cookie store, site storage, and browsing history. You can turn off **Allow agent to control this profile's browser tabs** per profile to keep signed-in tabs off-limits to agent browser tools, or clear browsing history without touching cookies (see [the built-in browser](browser.md)).
 
+## Implementation Routing
+
+To conserve Codex while keeping Astra as your lead, open **Plan Usage** (`⇧⌘U`), click **Configure…**, and add the Antigravity and Claude Code models you want doing the work. Choose a mode in the panel or from the branching icon beside the title-bar meters. This setting applies to **all existing and new sessions**, not just the focused pane.
+
+- **Manual** uses the first model in your list for new worker delegations.
+- **Auto** uses each profile's plan usage to decide when to conserve the lead's subscription and which other provider has capacity. Without recent usage for the lead, normal session defaults apply.
+- **Off** restores normal delegation immediately, including any [model team](../model-teams.md) or manager worker default.
+
+Routing never switches the lead or changes workers already running. On the next turn, the lead gets a reminder to delegate implementation and broad exploration, then check the result. It can still make small edits. An explicit model on a delegation wins; specialized agents, nested workers and side questions are unaffected. Choose only providers you trust with work from every project.
+
 ## Live Plan Usage meters (`⇧⌘U`)
 
 Pcode.app tracks subscription quotas for **Claude**, **Codex**, and **AGY** (Antigravity) side by side in the title bar and in the non-modal **Plan Usage** panel (`⇧⌘U` or bare `/usage`).
