@@ -2,6 +2,16 @@
 
 Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
 
+## Ask about a page without opening a project
+
+Open the assistant from the Browser toolbar. Ask about the current page, or type a question in the address bar and press **Shift-Return** to draft it in the panel. Plain Return still navigates. Check the page context before sending: the assistant targets the tabs you shared when you pressed Send. Switching tabs while it works won't redirect it.
+
+The browser assistant can use browser tools, not your terminal, project files or coding tools. Review requests to interact with a page separately from site trust. A profile that disallows agent access still takes precedence. To bring a finding into a coding conversation, choose **Add to Session Prompt…** under the answer. Review the text and destination, then edit the draft in the session before sending it. Web content can contain misleading instructions.
+
+## Compare pages side by side
+
+Use the split button in Browser to choose a second tab or open a new one. Click either side to focus it. Choosing another tab in the sidebar replaces the focused side. Drag the divider to resize or double-click it to reset. Swap the two pages, choose **Compare both** to ask about the pair, or exit the split to keep the focused page in view.
+
 ## Tabs, folders, and projects
 
 Opening Browser takes you back to the page you were on, whichever session you came from. Switching sessions doesn't change the page either.
