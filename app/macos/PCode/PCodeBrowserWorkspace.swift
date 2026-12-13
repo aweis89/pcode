@@ -3,16 +3,23 @@ import SwiftUI
 
 @MainActor
 extension PCodeBrowserRegistry {
-    /// Copy the browsing context, not the session connection or pin.
+    /// Copy the browsing context, not the session connection or pin. In the Browser window
+    /// the active space's profile and project win over the opener's.
     func newTab(in destination: PCodeInspectorBrowserStore, inheritingFrom source: PCodeInspectorBrowserStore) {
         let opener = source.activeTab
         let entry = entries.first { $0.id == opener.id }
         // A newly opened tab may not be indexed yet. An explicit nil assignment,
         // on the other hand, must stay unrelated even inside a session.
-        let project = entry.map { $0.projectPath } ?? source.projectPath
-        let tab = destination.newTab(profileID: source.profile(for: opener).id)
+        var project = entry.map { $0.projectPath } ?? source.projectPath
+        var profile = source.profile(for: opener).id
+        if isGlobal(destination) {
+            profile = activeSpaceProfileID ?? profile
+            project = activeSpace.projectPath ?? project
+        }
+        let tab = destination.newTab(profileID: profile)
         assign(tab.id, projectPath: project)
-        move(tab.id, toFolder: entry?.folder)
+        // A favourite's tab is no folder's member, and neither are its children.
+        move(tab.id, toFolder: entry?.favoriteID == nil ? entry?.folder : nil)
     }
 
     /// Every open tab as the `/browser` picker lists it for a session's browser store.
@@ -66,6 +73,36 @@ extension PCodeWorkspace {
             browserFocusStore = entry.store
             openGlobalBrowser()
         }
+    }
+
+    /// Arc-style: land on the space's most recent tab, or a fresh one if it has none.
+    func switchBrowserSpace(_ id: UUID) {
+        guard id != browserRegistry.activeSpaceID else { return }
+        browserRegistry.selectSpace(id)
+        if let entry = browserRegistry.mostRecentTab(inSpace: id) {
+            showBrowserTab(entry.id)
+        } else {
+            newContextualBrowserTab()
+        }
+    }
+
+    /// A closed pinned tab reopens in place.
+    func reopenPinnedBrowserTab(_ id: UUID) {
+        guard let tab = browserRegistry.reopen(id) else { return }
+        showBrowserTab(tab.id)
+    }
+
+    func openBrowserFavorite(_ id: UUID) {
+        guard let entry = browserRegistry.open(favorite: id) else { return }
+        showBrowserTab(entry.id)
+    }
+
+    func restoreArchivedBrowserTab(_ id: UUID) {
+        guard let tab = browserRegistry.restoreArchived(id) else { return }
+        if let space = browserRegistry.entries.first(where: { $0.id == tab.id })?.spaceID {
+            browserRegistry.selectSpace(space)
+        }
+        showBrowserTab(tab.id)
     }
 
     func popOutBrowserTab(_ id: UUID) {

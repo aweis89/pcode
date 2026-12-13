@@ -1,0 +1,325 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+@MainActor
+struct PCodeBrowserSpacesTests {
+    private func settle() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    private func makeStore(_ settings: PCodeBrowserSettingsStore) -> PCodeInspectorBrowserStore {
+        PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+    }
+
+    private func tab(_ store: PCodeInspectorBrowserStore, _ url: String) -> PCodeBrowserTab {
+        let tab = store.newTab()
+        tab.currentURLString = url
+        return tab
+    }
+
+    @Test func closingAPinnedTabKeepsItPinnedAndReopensItInPlace() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let pinned = tab(global, "https://example.org/docs")
+        let loose = tab(global, "https://example.org/other")
+        await settle()
+        registry.setPinned([pinned.id], true)
+        registry.rename(pinned.id, to: " Team docs ")
+        #expect(registry.entries.first { $0.id == pinned.id }?.title == "Team docs")
+
+        global.closeTab(pinned.id)
+        await settle()
+        #expect(!registry.entries.contains { $0.id == pinned.id })
+        let closed = try #require(registry.dormant.first)
+        #expect(registry.dormant.count == 1)
+        #expect(closed.title == "Team docs")
+        #expect(closed.url == PCodeBrowserRegistry.safeURL("https://example.org/docs"))
+
+        let reopened = try #require(registry.reopen(closed.id))
+        await settle()
+        #expect(registry.dormant.isEmpty)
+        let entry = try #require(registry.entries.first { $0.id == reopened.id })
+        #expect(entry.pinned)
+        #expect(entry.customTitle == "Team docs")
+        #expect(entry.order == closed.order)
+
+        // Clearing the name shows the page's own title again.
+        registry.rename(reopened.id, to: "  ")
+        #expect(registry.entries.first { $0.id == reopened.id }?.title == reopened.displayTitle)
+
+        // An unpinned tab simply closes, and unpinning a closed pin forgets it.
+        global.closeTab(loose.id)
+        await settle()
+        #expect(registry.dormant.isEmpty)
+        global.closeTab(reopened.id)
+        await settle()
+        registry.forgetDormant(registry.dormant.map(\.id))
+        #expect(registry.dormant.isEmpty)
+    }
+
+    @Test func autoArchiveOnlyTakesIdleTabsNobodyIsUsing() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        defer {
+            global.teardown()
+            session.teardown()
+        }
+        let registry = PCodeBrowserRegistry(file: nil)
+        let sessionID = UUID()
+        registry.sync(global: global, sessions: [(sessionID, { "Agent" }, session)])
+        let idle = tab(global, "https://example.org/idle")
+        let fresh = tab(global, "https://example.org/fresh")
+        let pinned = tab(global, "https://example.org/pinned")
+        let favorite = tab(global, "https://example.org/favorite")
+        let waiting = tab(global, "https://example.org/waiting")
+        let owned = tab(session, "https://example.org/session")
+        let visible = tab(global, "https://example.org/visible")
+        await settle()
+        #expect(global.activeTabID == visible.id)
+        let old = Date().addingTimeInterval(-13 * 3600)
+        for item in [idle, pinned, favorite, waiting, owned, visible] { registry.setLastActive(item.id, old) }
+        registry.setPinned([pinned.id], true)
+        registry.addFavorite(from: favorite.id)
+        waiting.isWaitingForHuman = true
+
+        #expect(registry.archiveInactiveTabs() == 1)
+        await settle()
+        let archived = try #require(registry.archive.first)
+        #expect(registry.archive.count == 1)
+        #expect(archived.url == PCodeBrowserRegistry.safeURL("https://example.org/idle"))
+        #expect(archived.spaceID == registry.activeSpaceID)
+        let ids = Set(registry.entries.map(\.id))
+        #expect(!ids.contains(idle.id))
+        #expect(ids.isSuperset(of: [fresh.id, pinned.id, favorite.id, waiting.id, owned.id, visible.id]))
+        // Archiving is a close, not an unload: nothing joins the closed pins.
+        #expect(registry.dormant.isEmpty)
+
+        // "Never" turns it off.
+        waiting.isWaitingForHuman = false
+        settings.setAutoArchive(.never)
+        #expect(registry.archiveInactiveTabs() == 0)
+        settings.setAutoArchive(.twelveHours)
+        #expect(registry.archiveInactiveTabs() == 1)
+
+        let restored = try #require(registry.restoreArchived(archived.id))
+        await settle()
+        #expect(registry.archive.count == 1)
+        #expect(registry.entries.first { $0.id == restored.id }?.spaceID == registry.activeSpaceID)
+        registry.removeArchived(registry.archive.map(\.id))
+        #expect(registry.archive.isEmpty)
+    }
+
+    @Test func spacesKeepTheirOwnTabsProfileAndProject() async throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let work = try #require(settings.addProfile(name: "Work"))
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let first = tab(global, "https://example.org/personal")
+        await settle()
+        let personal = registry.activeSpaceID
+        #expect(registry.spaces.map(\.name) == ["Personal"])
+        #expect(registry.entries.first?.spaceID == personal)
+
+        let space = registry.addSpace(name: " Work ", profileID: work.id, projectPath: "/tmp/work")
+        #expect(space.name == "Work")
+        #expect(registry.activeSpaceID == space.id)
+        registry.newTab(in: global, inheritingFrom: global)
+        await settle()
+        let made = try #require(registry.entries.first { $0.id == global.activeTabID })
+        #expect(made.spaceID == space.id)
+        #expect(made.tab.profileID == work.id)
+        #expect(made.projectPath == "/tmp/work")
+        #expect(made.belongs(to: space.id) && !made.belongs(to: personal))
+        #expect(registry.mostRecentTab(inSpace: personal)?.id == first.id)
+        #expect(registry.adjacentSpace(1)?.id == personal)
+
+        registry.move([first.id], toSpace: space.id)
+        #expect(registry.mostRecentTab(inSpace: personal) == nil)
+        registry.selectSpace(personal)
+        registry.deleteSpace(space.id)
+        #expect(registry.spaces.map(\.id) == [personal])
+        #expect(registry.entries.allSatisfy { $0.spaceID == personal })
+        // The last space stays.
+        registry.deleteSpace(personal)
+        #expect(registry.spaces.count == 1)
+    }
+
+    @Test func favouritesReopenTheirAddressInTheirProfile() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let source = tab(global, "https://example.org/inbox")
+        await settle()
+        let favorite = try #require(registry.addFavorite(from: source.id))
+        #expect(favorite.url == PCodeBrowserRegistry.safeURL("https://example.org/inbox"))
+        #expect(registry.tab(for: favorite.id)?.id == source.id)
+
+        global.closeTab(source.id)
+        await settle()
+        #expect(registry.tab(for: favorite.id) == nil)
+        #expect(registry.dormant.isEmpty)
+        let reopened = try #require(registry.open(favorite: favorite.id))
+        #expect(reopened.tab.historyProfileID == favorite.profileID)
+        #expect(reopened.url == favorite.url)
+        #expect(registry.open(favorite: favorite.id)?.id == reopened.id)
+
+        registry.renameFavorite(favorite.id, to: "Mail")
+        #expect(registry.favorites.first?.title == "Mail")
+        // Removing the favourite drops its open tab back into the tab list.
+        registry.removeFavorite(favorite.id)
+        #expect(registry.favorites.isEmpty)
+        #expect(registry.entries.first { $0.id == reopened.id }?.favoriteID == nil)
+    }
+
+    @Test func linksDroppedOnTheSidebarOpenInTheBackgroundInTheirFolder() async throws {
+        #expect(PCodeBrowserTabDrag.webLink(" https://example.org/read ") == URL(string: "https://example.org/read"))
+        #expect(PCodeBrowserTabDrag.webLink(PCodeBrowserTabDrag.payload([UUID()])) == nil)
+        #expect(PCodeBrowserTabDrag.webLink("mailto:someone@example.org") == nil)
+        #expect(PCodeBrowserTabDrag.webLink("just some words") == nil)
+
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        registry.sync(global: global, sessions: [])
+        let current = tab(global, "https://example.org/current")
+        await settle()
+        let dropped = try #require(registry.openLink(try #require(URL(string: "https://example.org/read")),
+                                                     folder: "Reading"))
+        await settle()
+        #expect(global.activeTabID == current.id)
+        let entry = try #require(registry.entries.first { $0.id == dropped.id })
+        #expect(entry.folder == "Reading")
+        #expect(entry.spaceID == registry.activeSpaceID)
+        #expect(PCodeBrowserTabList(registry.entries).folders.map(\.name) == ["Reading"])
+        #expect(registry.openLink(try #require(URL(string: "file:///etc/hosts"))) == nil)
+    }
+
+    @Test func spacesFavouritesClosedPinsNamesAndArchiveSurviveRestart() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let spacesFile = PCodeBrowserRegistry.spacesFile(for: file)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: spacesFile)
+        }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let workID: UUID
+        do {
+            let registry = PCodeBrowserRegistry(file: file)
+            registry.sync(global: global, sessions: [])
+            let pinned = tab(global, "https://example.org/pinned")
+            let favorite = tab(global, "https://example.org/favorite")
+            let named = tab(global, "https://example.org/named")
+            let archived = tab(global, "https://example.org/archived")
+            _ = tab(global, "https://example.org/last")
+            await settle()
+            workID = registry.addSpace(name: "Work", color: .green).id
+            registry.move([named.id], toSpace: workID)
+            registry.rename(named.id, to: "Named")
+            registry.setPinned([pinned.id], true)
+            global.closeTab(pinned.id)
+            await settle()
+            registry.addFavorite(from: favorite.id)
+            #expect(registry.archive([archived.id]) == 1)
+            await settle()
+            registry.flush()
+            registry.stop()
+        }
+        // Builds from before spaces still read the tabs file: it's still a plain array.
+        #expect(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) is [[String: Any]])
+
+        let restoredStore = makeStore(settings)
+        defer { restoredStore.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: restoredStore, sessions: [])
+        registry.restore()
+        #expect(registry.spaces.map(\.name) == ["Personal", "Work"])
+        #expect(registry.spaces.last?.color == .green)
+        #expect(registry.activeSpaceID == workID)
+        #expect(registry.dormant.map(\.url) == [PCodeBrowserRegistry.safeURL("https://example.org/pinned")])
+        #expect(registry.dormant.first?.spaceID == registry.spaces.first?.id)
+        let favorite = try #require(registry.favorites.first)
+        #expect(registry.tab(for: favorite.id)?.url == favorite.url)
+        let named = try #require(registry.entries.first { $0.customTitle == "Named" })
+        #expect(named.spaceID == workID)
+        #expect(named.title == "Named")
+        #expect(registry.archive.map(\.url) == [PCodeBrowserRegistry.safeURL("https://example.org/archived")])
+        #expect(registry.archive.first?.pageTitle == nil)
+        #expect(!registry.entries.contains { $0.url.hasSuffix("/archived") })
+    }
+
+    @Test func tabFilesFromBeforeSpacesLoadIntoTheFirstSpace() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let legacy = """
+        [{"profileID":"\(PCodeBrowserProfile.defaultID.uuidString)","url":"https://example.org/old",\
+        "pinned":true,"folder":"Docs","order":3},
+         {"profileID":"\(PCodeBrowserProfile.defaultID.uuidString)","url":"https://example.org/loose",\
+        "pinned":false}]
+        """
+        try Data(legacy.utf8).write(to: file)
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+        let entry = try #require(registry.entries.first { $0.url.hasSuffix("/old") })
+        #expect(registry.entries.count == 2)
+        #expect(registry.entries.allSatisfy { $0.spaceID == registry.spaces.first?.id })
+        #expect(entry.pinned)
+        #expect(entry.folder == "Docs")
+        #expect(entry.customTitle == nil)
+        #expect(registry.dormant.isEmpty)
+        // A file from before auto-archive doesn't count its tabs as idle.
+        #expect(registry.archiveInactiveTabs() == 0)
+    }
+
+    @Test func spacesStateDecodesLeniently() throws {
+        let id = UUID()
+        let json = """
+        {"spaces":[{"name":"No id"},{"id":"\(id.uuidString)","name":"Work","color":"chartreuse"}],
+         "activeSpaceID":"\(UUID().uuidString)","favorites":[{"url":"https://example.org"}],
+         "archive":[{"nope":1}]}
+        """
+        let state = try JSONDecoder().decode(PCodeBrowserSpacesState.self, from: Data(json.utf8))
+        #expect(state.spaces.map(\.id) == [id])
+        #expect(state.spaces.first?.color == nil)
+        #expect(state.activeSpaceID == id)
+        #expect(state.favorites.isEmpty && state.archive.isEmpty)
+        let empty = try JSONDecoder().decode(PCodeBrowserSpacesState.self, from: Data("{}".utf8))
+        #expect(empty.spaces.map(\.name) == ["Personal"])
+        #expect(empty.activeSpaceID == empty.spaces.first?.id)
+
+        var full = PCodeBrowserSpacesState()
+        full.archive = [PCodeBrowserArchivedTab(url: "https://example.org", profileID: PCodeBrowserProfile.defaultID,
+                                                pageTitle: "Secret title", archivedAt: Date())]
+        #expect(full.saved.archive.first?.pageTitle == nil)
+    }
+
+    @Test func autoArchiveSettingDefaultsToTwelveHoursAndRoundTrips() throws {
+        let old = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data(#"{"openLinksIn":"pcode"}"#.utf8))
+        #expect(old.autoArchive == .twelveHours)
+        #expect(old.openLinksIn == .pcode)
+        var settings = PCodeBrowserSettings()
+        settings.autoArchive = .never
+        let decoded = try JSONDecoder().decode(PCodeBrowserSettings.self, from: JSONEncoder().encode(settings))
+        #expect(decoded.autoArchive == .never)
+        #expect(PCodeBrowserAutoArchive.never.interval == nil)
+        #expect(PCodeBrowserAutoArchive.twelveHours.interval == 12 * 3600)
+    }
+}

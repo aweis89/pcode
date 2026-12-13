@@ -2690,6 +2690,8 @@ private struct PCodeBrowserSettingsPane: View {
             Divider()
             PCodeSettingRow(label: "Open Links In") { openLinksIn }
             Divider()
+            PCodeSettingRow(label: "Archive Tabs") { autoArchive }
+            Divider()
             PCodeSettingRow(label: "Agent Sites") { trust }
             Divider()
             PCodeSettingRow(label: "Search") { search }
@@ -2711,6 +2713,25 @@ private struct PCodeBrowserSettingsPane: View {
             Text(store.openLinksIn == .pcode
                 ? "Web links clicked in a session open in its browser tab, using that session's profile."
                 : "Web links clicked in a session open in your macOS default browser.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Archive
+
+    private var autoArchive: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("", selection: Binding(get: { store.autoArchive }, set: { store.setAutoArchive($0) })) {
+                ForEach(PCodeBrowserAutoArchive.allCases) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            Text(store.autoArchive == .never
+                ? "Browser tabs stay open until you close them."
+                : "Unpinned Browser tabs you haven't used for this long close into the Archive. Favourites, pinned tabs and tabs a session or agent is using are never archived.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

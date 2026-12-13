@@ -34,13 +34,29 @@ Switch to **Projects** to group tabs by project instead. This view follows the s
 
 A detached Browser stays on the page you're reading when you switch sessions. Turn on **Follow active project** in its toolbar to switch to each project's most recent tab instead. If a project has no tabs, Browser stays on the current page.
 
+## Spaces, favourites, and the Archive
+
+Spaces keep separate sets of tabs, so work, research and personal browsing don't crowd one list. The dots at the bottom of the sidebar are your spaces. Click one, or swipe sideways with two fingers over the sidebar, to switch. Browser lands on that space's most recent tab. Click **+** to add a space. Right-click a space to rename it, give it an emoji or SF Symbol icon and a colour, or delete it. Deleting a space moves its tabs to the neighbouring one. Drag tabs onto a dot to move them there, or use **Move to Space** in a tab's menu. Tabs connected to a session show in every space.
+
+A space can pick a **Profile for New Tabs**, so new tabs there sign in as that profile. It can also name a **Project**, which files its new tabs under that project. Neither is required. Spaces don't change your coding projects or sessions.
+
+Favourites are the icon grid at the top of the sidebar, shared by every space. Choose **Add to Favourites** from a tab's menu, or drop a tab or link onto the grid. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
+
+Pinned tabs stay put. Closing a pinned tab only unloads its page. The row stays in **Pinned**, dimmed, and clicking it reopens the saved address. Pinned tabs, open or closed, come back after a restart.
+
+Double-click a tab's title to rename it, or choose **Rename Tab…**. Clear the name to use the page's title again. Custom names are kept across restarts.
+
+Tabs you haven't used for a while close into the Archive on their own. Click the archive box at the bottom of the sidebar to search the space's archived tabs and reopen one where it was. You can also archive tabs by hand from their menu. Pinned tabs, favourites, and the tab on screen are never archived. Neither are tabs a session owns, tabs an agent is using, or tabs waiting for you to finish a sign-in or approval. Set the delay, or turn it off, under **Settings > Browser > Archive Tabs**.
+
+Drag a link out of a page onto a sidebar folder to open it there as a background tab. Dropping it on **Tabs** or **Pinned** works the same way.
+
 ## Projects, profiles, and sessions
 
 - **Project** sets a tab's default profile and where it appears in the **Projects** view. Drag a tab to a project there, or use **Move to Project** in its context menu. Pin frequently used tabs to keep them above everything else.
 - **Profile** determines which logins, site storage, and history a tab uses. Moving a tab between projects never switches accounts. If the destination uses a different profile, you can open a separate copy there. The original stays signed in. Unrelated tabs use the last explicitly chosen browsing profile or Default.
 - **Session** is an optional connection. Use the connection menu to connect or disconnect a tab. Viewing a page beside a session doesn't transfer control to it. Human tabs require permission for that tab as well as session browser control. A profile that blocks agent control still takes precedence.
 
-Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that session and project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, and project assignments, but without session connections or agent grants. A restart doesn't preserve unsaved page state.
+Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that session and project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, spaces, custom names, and project assignments, but without session connections or agent grants. Page titles aren't saved, so archived tabs show their address after a restart. A restart doesn't preserve unsaved page state.
 
 ## Share tabs with a coding session
 
@@ -124,6 +140,7 @@ Configure link handling, trust rules, and search in **Settings > Browser** (`⌘
 | Setting | Options and default | What it controls |
 | --- | --- | --- |
 | **Open Links In** | **Default Browser** (default) or **Pcode Browser** | Where `http://` and `https://` links clicked in a session's transcript or terminal open (using that project's profile when set to **Pcode Browser**) |
+| **Archive Tabs** | **After 12 Hours** (default), **After 24 Hours**, **After 7 Days**, **After 30 Days**, or **Never** | How long an unpinned Browser tab can sit unused before it closes into the Archive |
 | **Agent Sites** | **Ask for New Sites** (default) or **Allow All but Blocked**, plus **Trusted** and **Blocked** lists | Which hosts the agent may open without prompting. Entries match subdomains, **Blocked** overrides **Trusted**, bare public suffixes (`com`, `co.uk`) are rejected, and shared hosts (`vercel.app`, `github.io`) require an explicit `*.` wildcard |
 | **Search** | **Google** (default), **DuckDuckGo**, **Bing**, **Kagi**, or **Custom** | Search engine for non-URL address bar input (**Custom** takes an `http://` or `https://` template with `%s`) |
 

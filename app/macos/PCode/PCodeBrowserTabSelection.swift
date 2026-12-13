@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// Finder-style multi-selection for the browser sidebar. The open tab is the implicit
 /// selection; `ids` only fills once the user Command- or Shift-clicks.
@@ -94,5 +95,68 @@ enum PCodeBrowserTabDrag {
     static func ids(from items: [String], among live: Set<UUID>) -> [UUID] {
         var seen = Set<UUID>()
         return items.flatMap(ids(from:)).filter { live.contains($0) && seen.insert($0).inserted }
+    }
+
+    /// A web page link dragged out of a page or another app, as text or a URL.
+    static func webLink(_ text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.hasPrefix(prefix), !trimmed.contains(where: \.isNewline),
+              let url = URL(string: trimmed), PCodeBrowserLinkTarget.isWebLink(url) else { return nil }
+        return url
+    }
+
+    /// Reads dropped items: their text (tab payloads) and, when `links` is set, the web
+    /// links among them. Calls back on the main actor once every item has loaded.
+    static func load(_ providers: [NSItemProvider], links: Bool,
+                     completion: @escaping @MainActor ([String], [URL]) -> Void) {
+        let group = DispatchGroup()
+        let found = Found()
+        for provider in providers {
+            // Tab payloads are plain text, so text goes first; a bare URL drag has none.
+            let hasText = provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+            if links, !hasText, provider.canLoadObject(ofClass: URL.self) {
+                group.enter()
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url, PCodeBrowserLinkTarget.isWebLink(url) { found.add(url: url) }
+                    group.leave()
+                }
+            } else if provider.canLoadObject(ofClass: String.self) {
+                group.enter()
+                _ = provider.loadObject(ofClass: String.self) { text, _ in
+                    if let text { found.add(text: text, link: links ? webLink(text) : nil) }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            let (texts, urls) = found.contents
+            MainActor.assumeIsolated { completion(texts, urls) }
+        }
+    }
+
+    /// Item providers call back on arbitrary queues.
+    private final class Found: @unchecked Sendable {
+        private let lock = NSLock()
+        private var texts: [String] = []
+        private var urls: [URL] = []
+
+        func add(url: URL) {
+            lock.lock()
+            urls.append(url)
+            lock.unlock()
+        }
+
+        func add(text: String, link: URL?) {
+            lock.lock()
+            texts.append(text)
+            if let link { urls.append(link) }
+            lock.unlock()
+        }
+
+        var contents: ([String], [URL]) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (texts, urls)
+        }
     }
 }
