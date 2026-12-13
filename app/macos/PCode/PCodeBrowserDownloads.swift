@@ -31,6 +31,13 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
 
     private func record(_ transfer: Transfer, _ outcome: Outcome) {
         if outcome == .completed { completed += 1 }
+        list.finished(id: transfer.id, state: {
+            switch outcome {
+            case .completed: return .completed
+            case .cancelled: return .cancelled
+            case .failed: return .failed
+            }
+        }())
         recent.insert("\(transfer.id): \(outcome.rawValue)", at: 0)
         if recent.count > 20 { recent.removeLast() }
     }
@@ -74,9 +81,16 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
         }
     }
 
+    /// The toolbar's downloads popover (`PCodeBrowserDownloadList`); tests pass their own.
+    var list = PCodeBrowserDownloadList.shared
+
     func start(_ download: WKDownload) {
-        transfers[ObjectIdentifier(download)] = Transfer(download)
+        let transfer = Transfer(download)
+        transfers[ObjectIdentifier(download)] = transfer
         download.delegate = self
+        list.started(id: transfer.id, progress: download.progress) { [weak download] in
+            download?.cancel { _ in }
+        }
     }
 
     func cancelAll() {
@@ -123,6 +137,7 @@ final class PCodeBrowserDownloads: NSObject, WKDownloadDelegate, NSOpenSavePanel
                                                        appropriateFor: destination, create: true)
             transfer.staging = directory
             transfer.destination = destination
+            list.destinationChosen(id: transfer.id, destination: destination)
             return directory.appendingPathComponent("download")
         } catch {
             transfers[key] = nil

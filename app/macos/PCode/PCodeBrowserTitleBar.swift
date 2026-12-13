@@ -115,6 +115,8 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             }
             PCodeBrowserAssistantToggle(workspace: workspace, compact: !inline.contains(.assistantLabel))
                 .fixedSize()
+            // Appears only once something has downloaded this run.
+            PCodeBrowserDownloadsButton()
             overflowMenu(inline)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in

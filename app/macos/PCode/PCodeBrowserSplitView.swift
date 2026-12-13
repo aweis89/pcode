@@ -66,6 +66,9 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }
+        .overlay(alignment: .top) { PCodeBrowserToastView() }
+        .onAppear(perform: registerEdgeDrop)
+        .onChange(of: store.storeID) { _, _ in registerEdgeDrop() }
         .onChange(of: ActivationKey(store: store.storeID, tab: store.activeTabID)) { _, key in
             split.activated(key.tab)
             syncSplitToWorkspace()
@@ -80,7 +83,39 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
             // Unmounting (dismiss, pop-out, dock) ends the split; the focused tab stays active.
             split.end()
             workspace.clearGlobalBrowserSplit(owner: splitOwner)
+            PCodeBrowserEdgeDrop.unregister(owner: splitOwner)
         }
+    }
+
+    /// A sidebar tab dropped on the page's left or right edge opens beside it on that side;
+    /// dropped on a split pane, it replaces that pane.
+    private func registerEdgeDrop() {
+        PCodeBrowserEdgeDrop.register(owner: splitOwner, PCodeBrowserEdgeDrop.Handler(
+            preview: { page, side in
+                if split.isActive { return split.side(of: page) == nil ? nil : .whole }
+                return page == store.activeTabID ? .half(side) : nil
+            },
+            perform: { id, page, side in dropOnEdge(id, page: page, side: side) }))
+    }
+
+    private func dropOnEdge(_ id: UUID, page: UUID, side: PCodeBrowserSplit.Side) -> Bool {
+        guard workspace.browserSplitTab(id) != nil else { return false }
+        if split.isActive {
+            guard let paneSide = split.side(of: page) else { return false }
+            show(id, on: paneSide)
+            return true
+        }
+        guard id != page else { return false }
+        switch side {
+        case .trailing:
+            beginSplit(with: id)
+        case .leading:
+            split.begin(primary: id, secondary: page)
+            split.focus(.leading)
+            syncSplitToWorkspace()
+            workspace.focusBrowserSplitTab(id)
+        }
+        return true
     }
 
     private func assistantDivider(totalWidth: CGFloat, currentWidth: CGFloat) -> some View {
@@ -145,6 +180,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         } else {
             PCodeInspectorBrowserView(store: store, scopeMode: scope, toolbarInTitleBar: toolbarInTitleBar) {
                 HStack(spacing: 4) {
+                    PCodeBrowserDownloadsButton()
                     PCodeBrowserSplitMenu(registry: registry, excluding: store.activeTabID, begin: beginSplit)
                     assistantToggle
                     windowControls()
@@ -392,6 +428,7 @@ private struct PCodeBrowserSplitBar<WindowControls: View>: View {
                 sideMenu(trailing, side: .trailing)
                 Spacer(minLength: isCompact ? 4 : 8)
                 compareButton
+                PCodeBrowserDownloadsButton()
                 iconButton("rectangle", help: "Exit split view (keeps the focused tab)", action: end)
                 PCodeBrowserAssistantToggle(workspace: workspace, compact: (barWidth ?? 0) < 620)
                 windowControls()

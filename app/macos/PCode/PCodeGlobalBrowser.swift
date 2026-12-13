@@ -260,6 +260,7 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
     private let onClose: () -> Void
     private var titleSub: AnyCancellable?
     private var configSub: AnyCancellable?
+    private var keyMonitor: Any?
     private var didNotifyClose = false
 
     init(
@@ -303,6 +304,11 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
 
         super.init(window: window)
         window.delegate = self
+        // The Browser's shortcuts (⇧⌘T, ⇧⌘C, ⌘1–9, ⌘F, page zoom), as in the main window.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak workspace] event in
+            guard let self, let workspace, event.window === self.window else { return event }
+            return MainActor.assumeIsolated { workspace.handleBrowserShortcut(event) } ? nil : event
+        }
 
         titleSub = workspace.browserRegistry.$entries
             .receive(on: DispatchQueue.main)
@@ -333,7 +339,13 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
         window?.makeKeyAndOrderFront(nil)
     }
 
+    private func removeKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
     func closeProgrammatically() {
+        removeKeyMonitor()
         titleSub = nil
         configSub = nil
         didNotifyClose = true
@@ -343,6 +355,7 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
     }
 
     func windowWillClose(_ notification: Notification) {
+        removeKeyMonitor()
         titleSub = nil
         configSub = nil
         window?.contentViewController = nil

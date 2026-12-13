@@ -180,6 +180,9 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
 
                 PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
             }
+            .overlay(alignment: .topTrailing) {
+                if tab.pdfDocument == nil { PCodeBrowserFindBar(model: tab.find) }
+            }
             .onAppear(perform: connectAskAgent)
             .onChange(of: tab.id) { _, _ in connectAskAgent() }
 

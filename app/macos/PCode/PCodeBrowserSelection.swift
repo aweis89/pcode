@@ -98,6 +98,43 @@ final class PCodeBrowserWebView: WKWebView {
         for (index, item) in added.enumerated() { menu.insertItem(item, at: index) }
     }
 
+    // A sidebar tab dragged onto the page's left or right edge opens a split
+    // (`PCodeBrowserEdgeDrop`); any other drag is WebKit's.
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let target = edgeDropTarget(sender) else {
+            showEdgeHighlight(nil)
+            return draggedTab(sender) == nil ? super.draggingEntered(sender) : []
+        }
+        showEdgeHighlight(target.preview)
+        return .move
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let target = edgeDropTarget(sender) else {
+            showEdgeHighlight(nil)
+            return draggedTab(sender) == nil ? super.draggingUpdated(sender) : []
+        }
+        showEdgeHighlight(target.preview)
+        return .move
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        showEdgeHighlight(nil)
+        if sender.flatMap(draggedTab) == nil { super.draggingExited(sender) }
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        showEdgeHighlight(nil)
+        guard let page = browserTab?.id, let id = draggedTab(sender) else { return super.performDragOperation(sender) }
+        guard let target = edgeDropTarget(sender) else { return false }
+        return PCodeBrowserEdgeDrop.drop(id, page: page, side: target.side)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        showEdgeHighlight(nil)
+        if sender.flatMap(draggedTab) == nil { super.concludeDragOperation(sender) }
+    }
+
     private static func item(_ title: String, _ action: Selector, _ target: AnyObject) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = target

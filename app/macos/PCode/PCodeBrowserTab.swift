@@ -132,6 +132,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     let downloads = PCodeBrowserDownloads()
+    /// The find bar over this tab's page (`PCodeBrowserInteractions.swift`).
+    let find = PCodeBrowserFindModel()
     private var pendingUpload: UploadRequest?
 
     /// Set by `teardown()`. A closed tab refuses page work instead of rebuilding its WebView.
@@ -2058,6 +2060,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             if webView === self._webView {
                 self.committedMainFrameResponse = self.pendingMainFrameResponse
                 self.pendingMainFrameResponse = nil
+                self.applySavedZoom(webView)
             }
             self.resetPageTools()
             if self.resumeOnNavigation {

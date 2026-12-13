@@ -219,6 +219,8 @@ struct PCodeBrowserPDFView: View {
     var body: some View {
         PCodeBrowserPDFContainer(document: document, tab: tab, controls: controls)
             .overlay(alignment: .bottom) { controlBar.padding(.bottom, 10) }
+            // ⌘F on a PDF lands in this find field (`PCodeBrowserShortcut.find`).
+            .onReceive(tab.find.$focusRequest.dropFirst()) { _ in findFocused = true }
     }
 
     private var controlBar: some View {
