@@ -71,7 +71,7 @@ def test_removed_worktree(project, legacy):
         project=None if legacy else str(project),
     )
     assert evidence(project, "session") == Evidence(
-        workspace, ["1234567", "abcdef12"], ["src/b", "src/a"], False, "last"
+        workspace, ["1234567", "abcdef12"], ["src/b", "src/a"], False, "last", True
     )
 
 
@@ -88,7 +88,20 @@ def test_chained_commit_queries(project):
             shell("git commit -qm e && cd .. && git rev-parse HEAD", "ccccccc"),
         ),
     )
-    assert evidence(project, "session").commits == ["abcdef0", "1234567", "abcdef1"]
+    assert evidence(project, "session").commits == ["abcdef0", "abcdef1"]
+
+
+def test_failed_commit_cannot_claim_head(project):
+    save(project, *turn(shell("git commit -m fix; git rev-parse HEAD", "deadbeef")))
+    assert evidence(project, "session").commits == []
+
+
+def test_shell_write_after_receipt_requires_full_status(project):
+    save(
+        project,
+        *turn(shell("git commit -m fix", "[main abcdef0] fix"), shell("touch outstanding", "")),
+    )
+    assert evidence(project, "session").unscoped
 
 
 def test_shared_checkout_does_not_claim_unrelated_commits(project):

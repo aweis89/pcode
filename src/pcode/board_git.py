@@ -50,7 +50,9 @@ class _Checks:
     def git(self, *args: str, cwd: Path | None = None) -> str:
         return self.run("git", *args, cwd=cwd)
 
-    def clean(self, workspace: Path, paths: set[str]) -> tuple[set[str], str | None]:
+    def clean(
+        self, workspace: Path, paths: set[str], unscoped: bool
+    ) -> tuple[set[str], str | None]:
         try:
             workspace.stat()
         except FileNotFoundError:
@@ -61,9 +63,7 @@ class _Checks:
             raise _Blocked("Workspace is not in this repository")
         top = ("rev-parse", "--show-toplevel")
         shared = self.git(*top, cwd=workspace) == self.git(*top)
-        if shared and not paths:
-            return paths, None
-        scope = sorted(paths) if shared else []
+        scope = sorted(paths) if shared and not unscoped else []
         if self.git(
             "--literal-pathspecs",
             "status",
@@ -147,7 +147,12 @@ class _Checks:
         return data
 
     def check(
-        self, workspace: Path, commits: list[str], paths: set[str], policy: dict[str, object]
+        self,
+        workspace: Path,
+        commits: list[str],
+        paths: set[str],
+        policy: dict[str, object],
+        unscoped: bool,
     ) -> str:
         mode = policy.get("requirement", "merged")
         if mode == "manual":
@@ -158,7 +163,7 @@ class _Checks:
             raise _Blocked("Invalid completion policy")
         if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
             raise _Blocked("Invalid session path")
-        relative, head = self.clean(workspace, {str(Path(p)) for p in paths})
+        relative, head = self.clean(workspace, {str(Path(p)) for p in paths}, unscoped)
         verified = self.verify_commits(commits, relative)
         # A later commit may lack a recorded receipt. In a dedicated worktree,
         # don't call the session merged or pushed while its tip is still outstanding.
@@ -233,12 +238,18 @@ class _Checks:
 
 
 def completion_reason(
-    project: Path, workspace: Path, commits: list[str], paths: list[str], policy: dict[str, object]
+    project: Path,
+    workspace: Path,
+    commits: list[str],
+    paths: list[str],
+    policy: dict[str, object],
+    *,
+    unscoped: bool = False,
 ) -> str | None:
     """Return a positive completion reason only when all checks succeeded."""
     if not commits:
         return None
     try:
-        return _Checks(project).check(workspace, commits, set(paths), policy)
+        return _Checks(project).check(workspace, commits, set(paths), policy, unscoped)
     except _Blocked, OSError, ValueError, TypeError:
         return None

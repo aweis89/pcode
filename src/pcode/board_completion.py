@@ -22,7 +22,14 @@ def check(project: Path, session_id: str, policy: dict[str, object]) -> str | No
         if session.read_only and not session.paths and policy.get("readOnly") is True:
             return "Read-only session"
         return None
-    return completion_reason(project, session.workspace, session.commits, session.paths, policy)
+    return completion_reason(
+        project,
+        session.workspace,
+        session.commits,
+        session.paths,
+        policy,
+        unscoped=session.unscoped,
+    )
 
 
 def main(args: list[str]) -> int:

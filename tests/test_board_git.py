@@ -30,6 +30,8 @@ def test_coverage_and_shared_status(repo):
     (repo / "unrelated").write_text("pending")
     git(repo, "add", "unrelated")
     assert completion_reason(repo, repo, [sha], ["a[1]"], {})
+    assert completion_reason(repo, repo, [sha], ["a[1]"], {}, unscoped=True) is None
+    assert completion_reason(repo, repo, [sha], [], {}) is None
     assert completion_reason(repo, repo, [sha], ["README"], {}) is None
     for invalid in ("HEAD", "deadbeef", "--help"):
         assert completion_reason(repo, repo, [sha, invalid], [], {}) is None

@@ -1,6 +1,7 @@
 """Project-scoped evidence for board tasks, never transcript text or checkout-wide diffs."""
 
 import re
+import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,7 @@ class Evidence:
     paths: list[str]
     read_only: bool
     revision: str
+    unscoped: bool = False
 
 
 _KINDS = (
@@ -91,9 +93,22 @@ def _commits(record: dict) -> list[str]:
         r"\s*(?:&&|;|\n|$)",
         tail,
     )
-    if not query or re.search(
-        r"(?:&&|;|\n)\s*(?:cd |git (?:checkout|switch|merge|rebase|reset|commit)\b)",
-        tail[: query.start()],
+    if not query:
+        return []
+    # A semicolon or newline can mask a failed commit with a successful HEAD query.
+    # Accept only an uninterrupted success chain, with optional status checks.
+    try:
+        lexer = shlex.shlex(tail[: query.start()], posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        prefix = list(lexer)
+    except ValueError:
+        return []
+    if not query.group().startswith("&&") or "\n" in tail[: query.start()]:
+        return []
+    if any(word != "&&" and re.fullmatch(r"[;&|()]+", word) for word in prefix):
+        return []
+    if any(
+        word == "&&" and prefix[i + 1 : i + 3] != ["git", "status"] for i, word in enumerate(prefix)
     ):
         return []
     hashes = re.findall(r"^([0-9a-f]{7,40})(?: |$)", result, re.MULTILINE)
@@ -152,6 +167,7 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
     revision = answer = ""
     complete = pending = False
     read_only = True
+    unscoped = False
     for record in records:
         kind = record["kind"]
         run = record.get("run_id") or ""
@@ -191,6 +207,14 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
                 return None
             if name not in _READ_TOOLS:
                 read_only = False
+            # After committing, an arbitrary shell command may introduce new edits
+            # without EditCompleted events. Require a clean checkout in that case.
+            if commits and name in {"shell", "run_command", "start_command"}:
+                command = record.get("command")
+                if not isinstance(command, str) or not re.fullmatch(
+                    r"\s*git (?:status|log|rev-parse|push)(?: [\w ./=-]+)?\s*", command
+                ):
+                    unscoped = True
             if (
                 kind == "ToolStarted"
                 or record.get("failed")
@@ -204,6 +228,10 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
                         paths[path] = None
             for sha in _commits(record):
                 commits[sha] = None
+                # Redirections and compound commands can also write after commit.
+                tail = record["command"].split("git commit", 1)[-1]
+                if re.search(r"[>\n;|]|&&\s*(?!\s*git (?:status|log|rev-parse|push)\b)", tail):
+                    unscoped = True
     if (
         not revision
         or not complete
@@ -212,4 +240,4 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
         or answer.rstrip("*_`").endswith(("?", "？"))
     ):
         return None
-    return Evidence(workspace, list(commits), list(paths), read_only, revision)
+    return Evidence(workspace, list(commits), list(paths), read_only, revision, unscoped)
