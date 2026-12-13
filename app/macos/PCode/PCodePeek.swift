@@ -1560,8 +1560,7 @@ final class PCodePeekController: ObservableObject {
         return pointerTrail[idx]
     }
 
-    /// True when recent pointer motion is heading rightward toward the Peek card (which sits
-    /// immediately to the right of the sidebar) within the aim cone.
+    /// True when recent pointer motion is heading rightward toward Peek within the aim cone.
     private func isMovingTowardOverlay(at current: TimeInterval) -> Bool {
         guard let first = pointerTrail.first, let latest = pointerTrail.last, pointerTrail.count >= 2 else {
             return false
@@ -1816,7 +1815,7 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
     }
 }
 
-/// Scrollable floating preview of a session, in a card beside the sidebar that is capped
+/// Scrollable floating preview of a session, in a card centered over the detail area that is capped
 /// at `cardMaxWidth` so the selected session stays visible behind it. A session's card has a
 /// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
@@ -1827,6 +1826,8 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
 /// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
+    /// Keep a clickable way back to the active pane even when the card fills its available width.
+    static let cardSideInset: CGFloat = 56
     /// Gap above and below the floating card. The docked Conductor card shares it so the two
     /// line up when shown side by side.
     static let cardVerticalInset: CGFloat = 14
@@ -1883,7 +1884,7 @@ struct PCodePeekOverlay: View {
             ? nil
             : PCodeMotion.peek(isOpen: isOpen, reduceMotion: reduceMotion)
 
-        ZStack(alignment: .leading) {
+        ZStack {
             if let target = peek.target, showsBackdrop(for: target) {
                 Color.black.opacity(0.28)
                     .contentShape(Rectangle())
@@ -1912,7 +1913,7 @@ struct PCodePeekOverlay: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(isOpen)
         .animation(animation, value: isOpen)
     }
@@ -1945,7 +1946,7 @@ struct PCodePeekOverlay: View {
         .environment(\.colorScheme, transcriptColorScheme)
     }
 
-    /// Floating card beside the sidebar (backdrop is managed separately so it fades edge-to-edge).
+    /// Keep the gutters outside the hover region so stopping there dismisses a passive Peek.
     private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return content()
@@ -1956,10 +1957,9 @@ struct PCodePeekOverlay: View {
                     .fill(ghostty.config.backgroundColor)
                     .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
             )
-            .padding(.leading, 8)
             .contentShape(Rectangle())
             .onHover { peek.overlayHoverChanged($0) }
-            .padding(.trailing, 16)
+            .padding(.horizontal, Self.cardSideInset)
             .padding(.vertical, Self.cardVerticalInset)
     }
 
