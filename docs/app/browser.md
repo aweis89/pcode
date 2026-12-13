@@ -16,7 +16,11 @@ Use the split button in Browser to choose a second tab or open a new one. Click 
 
 Opening Browser takes you back to the page you were on, whichever session you came from. Switching sessions doesn't change the page either.
 
-The **Tabs** view is a plain list. Pinned tabs come first, then your tabs, newest first. Using a tab doesn't move it. To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. Press `⌘T` for a new tab with the current tab's profile, project, and folder.
+The **Tabs** view puts pins first. New tabs start at the top of their group. Drag a tab above another to reorder it and adopt its folder and pin status. Using a tab doesn't change the order.
+
+Command-click to add or remove tabs from a selection. Shift-click selects a range of visible tabs. Choose **Ask Agent** to compare those pages, drag the selection together, or use the selection menu to pin, move, or **Group by Site**. Esc clears the selection.
+
+To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. Press `⌘T` for a new tab with the current tab's profile, project, and folder.
 
 Switch to **Projects** to group tabs by project instead. This view follows the session sidebar's project order but keeps its own collapsed folders. It hides empty projects except the current one. Use **Show All Projects** to see them all. Use a project's **+** to open a tab with its default profile, or **Unsorted** for an unrelated tab. Browser remembers which view you last used.
 
@@ -85,8 +89,8 @@ Before the agent opens or acts on an untrusted host, Pcode shows a confirmation 
 
 ## PDFs, reader mode, and asking about a selection
 
-- PDFs open in a native viewer with real text selection, find, zoom, and page controls along the bottom. Links in the PDF open in the same tab. Password-protected PDFs and files over 64 MB stay in WebKit's built-in viewer.
-- Select text on a page, in a PDF, or in reader mode, then right-click and choose **Ask Agent About Selection** (or use the speech-bubble toolbar button) to send it to the agent along with the tab.
+- PDFs open in a native viewer with real text selection, find, zoom, and page controls along the bottom. Links in the PDF open in the same tab. Password-protected PDFs, files over 64 MB and documents the native viewer can't read from the cache stay in WebKit's built-in viewer.
+- Select text on a page, in a PDF, or in reader mode, then right-click and choose **Ask Agent About Selection** (or use the speech-bubble toolbar button) to preview it in the panel. It isn't sent until you submit a question. To ask about a web page element instead, use the pointer tool, click the element, and review the captured snippet. Press Esc to cancel.
 - Right-click a link and choose **Peek Link** to preview it in a popover using the tab's profile, then **Open** to load it in the tab.
 - The reader-mode toolbar button shows the page's main article as clean, script-free text. A clicked link leaves reader mode and loads in the tab, and reader mode hides itself while the agent acts on the tab.
 
