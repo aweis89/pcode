@@ -6,6 +6,9 @@ import Foundation
 final class PCodeImplementationRouting: ObservableObject {
     static let shared = PCodeImplementationRouting()
 
+    nonisolated static let preferredWorkers = ["antigravity:gemini-4-neon", "claude:claude-opus-5-5"]
+    nonisolated static let alternateWorkers = ["antigravity:gemini-4-hydrogen", "claude:claude-sonnet-5"]
+
     struct Decision: Codable, Equatable {
         var routes: [String: String]
         var updatedAt: TimeInterval
@@ -13,7 +16,7 @@ final class PCodeImplementationRouting: ObservableObject {
 
     private struct Configuration: Codable, Equatable {
         var mode = "off"
-        var models: [String] = []
+        var models = PCodeImplementationRouting.preferredWorkers
         var reserve = 20
         var expiresAt: TimeInterval?
         var profiles: [String: Decision] = [:]
@@ -36,6 +39,7 @@ final class PCodeImplementationRouting: ObservableObject {
             config = Configuration()
         } catch {
             config = Configuration()
+            config.models = []
             saveError = "Could not read routing: \(error.localizedDescription)"
             return
         }
@@ -108,10 +112,12 @@ final class PCodeImplementationRouting: ObservableObject {
         } else if next.mode == "auto" {
             label = "Auto: no active routes"
             if let usage {
+                for id in usage.routingProfileIDs {
+                    next.profiles[id.uuidString.lowercased()] = Self.decide(
+                        usage: usage, models: next.models, reserve: next.reserve, now: now, profile: id)
+                }
                 let key = usage.activeProfileID.uuidString.lowercased()
-                let decision = Self.decide(usage: usage, models: next.models, reserve: next.reserve, now: now)
-                next.profiles[key] = decision
-                if let routes = decision?.routes, !routes.isEmpty {
+                if let routes = next.profiles[key]?.routes, !routes.isEmpty {
                     label = routes.sorted(by: { $0.key < $1.key }).map { provider, model in
                         "\(PCodeUsageStore.shortName(for: provider)) → \(model)"
                     }.joined(separator: ", ")
@@ -144,9 +150,10 @@ final class PCodeImplementationRouting: ObservableObject {
         if summary != label { summary = label }
     }
 
-    static func decide(usage: PCodeUsageStore, models: [String], reserve: Int, now: Date) -> Decision? {
+    static func decide(usage: PCodeUsageStore, models: [String], reserve: Int, now: Date, profile: UUID? = nil) -> Decision? {
+        let bucket = usage.routingBucket(for: profile ?? usage.activeProfileID)
         func freshSync(_ provider: String) -> Date? {
-            guard let date = usage.lastUpdatedByProvider[provider],
+            guard let date = bucket.lastUpdatedByProvider[provider],
                   (0..<900).contains(now.timeIntervalSince(date)) else { return nil }
             return date
         }
@@ -158,26 +165,40 @@ final class PCodeImplementationRouting: ObservableObject {
         var routes: [String: String] = [:]
         var oldest = now
         for lead in PCodeUsageStore.orderedProviders {
-            guard let synced = freshSync(lead), usage.windows(forProvider: lead).contains(where: pressured) else { continue }
+            guard let synced = freshSync(lead), let limits = bucket.usageByProvider[lead] else { continue }
+            // Antigravity's Gemini and Claude/GPT pools can be under different pressure.
+            // Never decide for all sessions based on the last model shown in the title bar.
+            let keys: [String]
+            if lead == "antigravity", let groups = limits.groups, !groups.isEmpty {
+                keys = ["gemini", "claude"].compactMap { family in
+                    let key = "antigravity:\(family)"
+                    return limits.windows(forModel: key).contains(where: pressured) ? key : nil
+                }
+            } else {
+                keys = limits.windows.contains(where: pressured) ? [lead] : []
+            }
+            guard !keys.isEmpty else { continue }
             var fallback: String?
             var best: (model: String, surplus: Double, measured: Date)?
             for model in models {
                 guard let provider = PCodeSessionMetadataDisplay.splitModel(model).provider, provider != lead,
-                      !PCodeUsageStore.isLoggedOutError(usage.errorByProvider[provider]) else { continue }
-                let windows = usage.windows(forModel: model).filter { !$0.hasReset(now: now) }
+                      !PCodeUsageStore.isLoggedOutError(bucket.errorByProvider[provider]) else { continue }
+                let windows = (bucket.usageByProvider[provider]?.windows(forModel: model) ?? [])
+                    .filter { !$0.hasReset(now: now) }
                 guard !windows.contains(where: pressured) else { continue }
                 guard !windows.isEmpty, let measured = freshSync(provider) else {
                     if fallback == nil { fallback = model }
                     continue
                 }
                 // The tightest window determines headroom. An undated window has
-                // no pace signal, so rank it by remaining quota alone. Ties keep pool order.
+                // no pace signal, so rank it by remaining quota alone.
                 let surplus = windows.map { ($0.evenPacePercent(now: now) ?? 100) - Double($0.usedPercent) }.min()!
                 if surplus > (best?.surplus ?? -.infinity) { best = (model, surplus, measured) }
             }
-            routes[lead] = best?.model ?? fallback
+            guard let worker = best?.model ?? fallback else { continue }
+            for key in keys { routes[key] = worker }
             if let best { oldest = min(oldest, best.measured) }
-            if routes[lead] != nil { oldest = min(oldest, synced) }
+            oldest = min(oldest, synced)
         }
         // Never renew a recommendation by re-reading cached usage or a local estimate.
         return routes.isEmpty ? nil : Decision(routes: routes, updatedAt: oldest.timeIntervalSince1970)
@@ -902,7 +923,16 @@ final class PCodeUsageStore: ObservableObject {
     static let defaultRecentWindowDays: Int = 14
     static let defaultCacheKey = "PCodeUsageStoreCache"
 
-    private struct ProfileBucket {
+    fileprivate var routingProfileIDs: Set<UUID> { Set(bucketsByProfile.keys).union([activeProfileID]) }
+
+    fileprivate func routingBucket(for profile: UUID) -> ProfileBucket {
+        if profile != activeProfileID { return bucketsByProfile[profile] ?? ProfileBucket() }
+        return ProfileBucket(
+            usageByProvider: usageByProvider.merging(estimatedUsageByProvider) { _, projected in projected },
+            lastUpdatedByProvider: lastUpdatedByProvider, errorByProvider: errorByProvider)
+    }
+
+    fileprivate struct ProfileBucket {
         var usageByProvider: [String: PCodeProviderUsage] = [:]
         var emailByProvider: [String: String] = [:]
         var lastUpdatedByProvider: [String: Date] = [:]
@@ -1360,7 +1390,7 @@ final class PCodeUsageStore: ObservableObject {
                     self.loadingProviders.remove(provider)
                 }
                 defer {
-                    if isCurrent { self.routing?.refresh(from: self, now: completedAt) }
+                    self.routing?.refresh(from: self, now: completedAt)
                 }
                 switch result {
                 case .success(let usage):

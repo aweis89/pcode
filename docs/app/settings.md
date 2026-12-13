@@ -45,7 +45,7 @@ Each profile also owns a separate WebKit cookie store, site storage, and browsin
 
 ## Implementation Routing
 
-To conserve Codex while keeping Astra as your lead, open **Plan Usage** (`⇧⌘U`), click **Configure…**, and add the Antigravity and Claude Code models you want doing the work. The same controls are in **Settings → Routing**. Choose a mode in the panel or from the branching icon beside the title-bar meters. This setting applies to **all existing and new sessions**, not just the focused pane.
+To conserve Codex while keeping Astra as your lead, open **Plan Usage** (`⇧⌘U`) and choose **Auto**. Routing starts off, with Antigravity's Gemini 4 Neon and Claude Code's Opus 5.5 ready to use. Click **Configure…** or open **Settings → Routing** to switch to Hydrogen and Sonnet 5 or build your own list. You can also switch modes from the branching icon beside the title-bar meters. This setting applies to **all existing and new sessions**, not just the focused pane.
 
 - **Manual** uses the first model in your list for new worker delegations. Set an end time to turn routing off automatically.
 - **Auto** conserves the lead's subscription when usage is ahead of pace or remaining quota reaches your reserve. It prefers another provider with quota to spare, then falls back to your list order for unknown usage. Each profile uses its own quota data. Without recent usage for the lead, normal session defaults apply.

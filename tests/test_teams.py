@@ -497,6 +497,11 @@ def test_live_global_routing(tmp_path, monkeypatch):
         save("auto", profiles={"aabb": snapshot})
         assert await route(lead=SimpleNamespace(system="openai-codex")) == second
         assert await route(lead=first) == team.worker
+        grouped = {"routes": {"antigravity:claude": second}, "updated_at": 9999}
+        save("auto", profiles={"aabb": grouped})
+        assert await route(lead=first) == team.worker
+        assert await route(lead="antigravity:gpt-5") == second
+        assert await route(lead="antigravity:claude-sonnet-5") == second
         save("auto", profiles={"other": snapshot})
         assert await route() == team.worker
         save("auto", profiles={"aabb": {**snapshot, "updated_at": 9100}})

@@ -111,10 +111,19 @@ struct PCodeImplementationRoutingSettings: View {
                     }
                 }
                 Stepper("Auto reserve: \(routing.reserve)%", value: $routing.reserve, in: 0...100)
-                Text("Manual uses the first worker. Auto delegates implementation when the lead is over pace or reaches its reserve. It picks the other provider with the most quota ahead of pace. List order breaks ties and sets priority when usage is unknown.")
+                Text("Manual uses the first worker. Auto delegates when the lead is over pace or reaches its reserve. It picks the other provider with the most quota to spare.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section("Worker models in priority order") {
+                Menu("Set worker pair") {
+                    Button("Neon 4 and Opus 5.5 (Default)") {
+                        routing.models = PCodeImplementationRouting.preferredWorkers
+                    }
+                    Button("Hydrogen and Sonnet 5") {
+                        routing.models = PCodeImplementationRouting.alternateWorkers
+                    }
+                }
+                .help("Replace the worker list with this pair")
                 ForEach(routing.models, id: \.self) { item in
                     if let index = routing.models.firstIndex(of: item) {
                         HStack {

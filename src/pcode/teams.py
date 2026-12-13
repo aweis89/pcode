@@ -260,11 +260,17 @@ def _implementation_worker(ctx) -> str | None:
                     return None
                 worker = models[0]
             case "auto":
-                provider = session_provider(getattr(ctx, "model", None))
+                model = getattr(ctx, "model", None)
+                provider = session_provider(model)
                 snapshot = policy["profiles"][active_profile_id().lower()]
                 if not provider or not 0 <= now - float(snapshot["updated_at"]) < 900:
                     return None
-                worker = snapshot["routes"][provider]
+                routes = snapshot["routes"]
+                if provider == "antigravity" and provider not in routes:
+                    name = str(getattr(model, "model_name", model)).lower()
+                    family = "claude" if "claude" in name or "gpt" in name else "gemini"
+                    provider = f"antigravity:{family}"
+                worker = routes[provider]
             case _:
                 return None
         if isinstance(worker, str) and worker in models:

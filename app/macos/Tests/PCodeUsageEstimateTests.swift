@@ -554,6 +554,22 @@ struct PCodeImplementationRoutingTests {
         #expect(decision(0, models: ["google:b", "openai:x"])?.routes["claude"] == "google:b")
     }
 
+    @Test @MainActor func autoSeparatesAntigravityLeadQuotas() {
+        let now = Date()
+        let store = PCodeUsageStore(cacheDefaults: nil, profileResolver: { _ in PCodeProfile.defaultID }) { provider, _, done in
+            let full = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 99)
+            let free = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 5)
+            done(.success(PCodeProviderUsage(provider: provider, windows: [full], groups: [
+                PCodeUsageGroup(name: "Gemini", windows: [full]),
+                PCodeUsageGroup(name: "Claude / GPT", windows: [free]),
+            ])))
+        }
+        store.refreshIfNeeded(forModel: "antigravity:claude-sonnet-5", directory: "/tmp", now: now)
+        let decision = PCodeImplementationRouting.decide(
+            usage: store, models: ["claude:a"], reserve: 20, now: now)
+        #expect(decision?.routes == ["antigravity:gemini": "claude:a"])
+    }
+
     @Test @MainActor func autoRanksWorkersByTheirTightestWindow() {
         let now = Date(timeIntervalSince1970: 1_750_000_000)
         let store = PCodeUsageStore(cacheDefaults: nil, profileResolver: { _ in PCodeProfile.defaultID }) { provider, _, done in
@@ -577,6 +593,11 @@ struct PCodeImplementationRoutingTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let routing = PCodeImplementationRouting(directory: dir)
+        #expect(routing.mode == "off")
+        #expect(routing.models == ["antigravity:gemini-4-neon", "claude:claude-opus-5-5"])
+        routing.models = PCodeImplementationRouting.alternateWorkers
+        #expect(routing.models == ["antigravity:gemini-4-hydrogen", "claude:claude-sonnet-5"])
+        routing.models = []
         routing.mode = "auto"
         #expect(routing.mode == "off")
         routing.models = ["google:b", "claude:a"]
