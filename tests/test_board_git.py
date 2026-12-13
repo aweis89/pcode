@@ -1,0 +1,115 @@
+"""Real local Git checks; no network or GitHub credentials required."""
+
+import json
+import subprocess
+
+import pytest
+from test_worktree import commit, git
+from test_worktree import repo as repo
+
+from pcode.board_git import _Checks, completion_reason
+
+
+@pytest.fixture
+def feature(repo, tmp_path):
+    tree = tmp_path / "feature"
+    git(repo, "worktree", "add", "-b", "feature", str(tree))
+    commit(tree, "first")
+    one = git(tree, "rev-parse", "--short", "HEAD")
+    commit(tree, "second")
+    return tree, [one, git(tree, "rev-parse", "HEAD")]
+
+
+def test_no_commits_left_to_caller(tmp_path):
+    assert completion_reason(tmp_path, tmp_path, [], ["edited"], {}) is None
+
+
+def test_coverage_and_shared_status(repo):
+    commit(repo, "a[1]")
+    sha = git(repo, "rev-parse", "HEAD")
+    (repo / "unrelated").write_text("pending")
+    git(repo, "add", "unrelated")
+    assert completion_reason(repo, repo, [sha], ["a[1]"], {}) is None
+    assert completion_reason(repo, repo, [sha], ["README"], {})
+    for invalid in ("HEAD", "deadbeef", "--help"):
+        assert completion_reason(repo, repo, [sha, invalid], [], {})
+    (repo / "a[1]").unlink()
+    assert completion_reason(repo, repo, [sha], ["a[1]"], {})
+    git(repo, "add", "-u")
+    assert completion_reason(repo, repo, [sha], ["a[1]"], {})
+
+
+def test_linked_and_removed_worktree(repo, feature):
+    tree, commits = feature
+    paths = ["first", "second"]
+    policy = {"requirement": "committed"}
+    assert completion_reason(repo, tree, commits, paths, policy) is None
+    assert completion_reason(repo, tree, commits[1:], paths, policy)
+    assert completion_reason(repo, tree, commits, paths, {})
+    assert completion_reason(repo, tree, commits, paths, {"baseline": "feature"}) is None
+    (tree / "unrelated").touch()
+    assert completion_reason(repo, tree, commits, paths, policy)
+    (tree / "unrelated").unlink()
+    git(repo, "merge", "--ff-only", "feature")
+    git(repo, "worktree", "remove", str(tree))
+    (repo / "first").unlink()
+    assert completion_reason(repo, tree, commits, paths, {}) is None
+    for mode in ("manual", "unknown"):
+        assert completion_reason(repo, tree, commits, paths, {"requirement": mode})
+
+
+def test_origin_default_and_live_push(repo, feature, tmp_path):
+    tree, commits = feature
+    remote = tmp_path / "remote.git"
+    git(repo, "init", "--bare", str(remote))
+    git(repo, "remote", "add", "origin", str(remote))
+    git(repo, "push", "origin", "main", "feature")
+    git(repo, "remote", "set-head", "origin", "feature")
+    assert completion_reason(repo, tree, commits, [], {"requirePush": True}) is None
+    git(repo, "merge", "--ff-only", "feature")
+    assert completion_reason(repo, tree, commits, [], {"baseline": "main", "requirePush": True})
+    pushed = {"requirement": "pushed"}
+    assert completion_reason(repo, tree, commits, [], pushed) is None
+    git(remote, "update-ref", "-d", "refs/heads/feature")
+    assert completion_reason(repo, tree, commits, [], pushed)
+
+
+def test_pr_and_ci(repo, feature, monkeypatch):
+    tree, commits = feature
+    tip = commits[-1]
+    policy = {"requirement": "pr", "requireCI": True}
+    pr = {"headRefOid": tip, "state": "OPEN", "baseRefName": "main"}
+    run = {"headSha": tip, "status": "completed", "conclusion": "success"}
+    responses = {"pr": [pr], "run": [run]}
+    original = _Checks.run
+
+    def fake(self, tool, *args, **kwargs):
+        if tool == "gh":
+            return json.dumps(responses[args[0]])
+        return original(self, tool, *args, **kwargs)
+
+    monkeypatch.setattr(_Checks, "run", fake)
+    assert completion_reason(repo, tree, commits, [], policy) is None
+    for bad in ({"state": "CLOSED"}, {"baseRefName": "other"}, {"headRefOid": "bad"}):
+        responses["pr"] = [pr | bad]
+        assert completion_reason(repo, tree, commits, [], policy)
+    responses["pr"] = [pr]
+    for runs in ([], [run | {"headSha": "bad"}], [run, run | {"conclusion": "failure"}]):
+        responses["run"] = runs
+        assert completion_reason(repo, tree, commits, [], policy)
+    git(repo, "merge", "--no-ff", "-m", "merge", "feature")
+    responses["run"] = [run]
+    assert completion_reason(repo, tree, commits, [], {"requireCI": True})
+    run["headSha"] = git(repo, "rev-parse", "HEAD")
+    assert completion_reason(repo, tree, commits, [], {"requireCI": True}) is None
+
+
+def test_timeout_blocks(repo, monkeypatch):
+    sha = git(repo, "rev-parse", "HEAD")
+
+    def timeout(args, **kwargs):
+        assert 0 < kwargs["timeout"] <= 15
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert completion_reason(repo, repo, [sha], [], {})
