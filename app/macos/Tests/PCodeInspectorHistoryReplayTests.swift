@@ -236,23 +236,6 @@ struct PCodeInspectorHistoryReplayTests {
         #expect(!pane.hasDeferredInspectorEvents)
         #expect(pane.commandsStore.commands.contains { $0.id == "sh-bg" && $0.isRunning && $0.isBackgroundJob })
 
-        // Live delegates drive the strip without opening Activity. The historical
-        // delegate above is settled, and re-announcing a call doesn't double count it.
-        pane.applyInspectorEvent(.history(history))
-        #expect(session.activeAgentCount == 0)
-        for id in ["live1", "live1", "live2"] {
-            pane.applyInspectorEvent(.toolStarted(
-                callID: id, parentCallID: "", name: "delegate_task", detail: "audit",
-                command: "", purpose: ""))
-        }
-        #expect(session.activeAgentCount == 2)
-        pane.applyInspectorEvent(.toolSummary(
-            callID: "live1", parentCallID: "", name: "delegate_task", detail: "audit",
-            command: "", failed: false, elapsedSeconds: 1, error: "", result: "done", isBackgroundJob: false))
-        #expect(session.activeAgentCount == 1)
-        pane.applyInspectorEvent(.turnEnded(status: .complete))
-        #expect(session.activeAgentCount == 0)
-
         // Conversation reset clears deferred state cleanly.
         pane.inspectorState.close()
         pane.applyInspectorEvent(.history(history))

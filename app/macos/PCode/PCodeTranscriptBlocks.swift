@@ -4254,7 +4254,8 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         case .running: return "Tools running"
         case .failed: return "Tools failed"
         case .attention: return "Tools completed with failures"
-        case .none: return "Tools completed"
+        case .stopped: return "Tools stopped"
+        case .none, .succeeded: return "Tools completed"
         }
     }
 

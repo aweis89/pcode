@@ -348,7 +348,7 @@ final class PCodeComposerSession: ObservableObject {
         didSet { updatePhaseClock() }
     }
     /// Feed the count through the same debounce and elapsed clock as socket phases.
-    var activeAgentCount = 0 {
+    private var activeAgentCount = 0 {
         didSet { if oldValue != activeAgentCount { updatePhaseClock() } }
     }
     /// The plan's checklist is pinned beside the composer (`PCodePlanCard.swift`). It shows
@@ -499,6 +499,7 @@ final class PCodeComposerSession: ObservableObject {
             initialState.sessionID = resumeSessionID
         }
         state = initialState
+        transcript.onActiveAgentCount = { [weak self] count in self?.activeAgentCount = count }
         transcript.onPlanPreloaded = { [weak self] items in
             guard let self, self.connection != .attached, self.state.plan.isEmpty, !items.isEmpty else { return }
             var next = self.state

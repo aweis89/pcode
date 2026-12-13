@@ -1131,7 +1131,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private var progressSubscription: AnyCancellable?
     private var browserPauseSubscription: AnyCancellable?
     private var inspectorOpenSubscription: AnyCancellable?
-    private var agentCountSubscription: AnyCancellable?
     private var lastBrowserPaused = false
     private var readyFallbackWork: DispatchWorkItem?
     private var readySafetyWork: DispatchWorkItem?
@@ -1272,7 +1271,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         case .history:
             // Applying `.history` resets `commandsStore`, including any post-turn failed job pill.
             commandsStore.clearPostTurnFailedJobs()
-            composer?.activeAgentCount = 0
             // Replace any older buffered history + live tail; the Inspector only needs the latest.
             pendingDeferredInspectorEvents = [(event, now)]
         case .conversationReset:
@@ -1290,7 +1288,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             if case .turnStarted(_, let isSide, _, _, _) = event, !isSide {
                 commandsStore.clearPostTurnFailedJobs()
             }
-            if Self.requiresImmediateActivityUpdate(event) {
+            if Self.requiresImmediateCommandsStoreUpdate(event) {
                 flushDeferredInspectorEvents()
                 filesStore.apply(event)
                 agentsStore.apply(event, now: now)
@@ -1309,15 +1307,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
     }
 
-    /// Live delegates and background jobs drive the composer even with the Inspector closed.
-    @MainActor
-    private static func requiresImmediateActivityUpdate(_ event: PCodeHostEvent) -> Bool {
+    /// Background job events drive the composer footer's running/failed job pills even while
+    /// the Inspector is closed, so flush before applying them.
+    private static func requiresImmediateCommandsStoreUpdate(_ event: PCodeHostEvent) -> Bool {
         switch event {
         case .toolStarted(let callID, _, let name, _, _, _, _, _, _, _, let isBackgroundJob, _, _, _):
-            return isBackgroundJob || PCodeInspectorAgentsStore.isDelegateTool(name)
-                || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
-        case .workerStatus:
-            return true
+            return isBackgroundJob || PCodeInspectorCommandsStore.looksLikeBackgroundJob(name: name, callID: callID)
         case .toolSummary(
             callID: let callID, parentCallID: let parentCallID, name: let name,
             detail: _, command: _, failed: let failed, elapsedSeconds: _, error: _,
@@ -1471,12 +1466,6 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.resolver.setHost(status)
                 self.resolve()
             }
-        agentCountSubscription = MainActor.assumeIsolated {
-            self.agentsStore.$agents
-                .map { agents in agents.lazy.filter(\.isActive).count }
-                .removeDuplicates()
-                .sink { [weak self] count in self?.composer?.activeAgentCount = count }
-        }
         inspectorOpenSubscription = MainActor.assumeIsolated {
             self.inspectorState.$isOpen
                 .removeDuplicates()

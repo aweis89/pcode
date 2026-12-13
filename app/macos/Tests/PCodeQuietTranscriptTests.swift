@@ -330,6 +330,30 @@ extension PCodeTranscriptTests {
         #expect(doc.indexOfItem(id: "call-c2") != nil)
     }
 
+    @Test @MainActor func liveAgentCountFollowsRowsAndMissingSummariesNeverShowSuccess() {
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot,
+            theme: .make(background: .black, foreground: .white))
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        var counts: [Int] = []
+        reducer.onActiveAgentCount = { counts.append($0) }
+        let start = PCodeHostEvent.toolStarted(callID: "d1", parentCallID: "", name: "delegate_task",
+            detail: "worker · Review", command: "", purpose: "")
+        reducer.apply(start, reveal: false, isLive: true)
+        reducer.apply(start, reveal: false, isLive: true)
+        reducer.apply(.workerStatus(callID: "d1", workerID: "w1", question: nil, answered: nil,
+                                    status: "done"), reveal: false, isLive: true)
+        #expect(counts == [1])
+        reducer.apply(.turnEnded(status: .cancelled), reveal: false, isLive: true)
+        #expect(counts == [1, 0])
+        guard case .tool(let cancelled, _) = doc.items.first?.payload else { Issue.record("Missing delegate"); return }
+        #expect(cancelled.detail.hasSuffix("→ Cancelled"))
+        #expect(PCodeToolCardView.glyphStatus(for: cancelled) == .stopped)
+        reducer.loadHistory([start])
+        guard case .tool(let unresolved, _) = doc.items.first?.payload else { Issue.record("Missing history"); return }
+        #expect(PCodeToolCardView.glyphStatus(for: unresolved) == .stopped)
+        #expect(counts == [1, 0])
+    }
+
     @Test func runningDelegateShowsInlineTickerAndPreservesTurnEndSpacing() {
         let lastChild = PCodeTranscriptItem(
             id: "call-c2",

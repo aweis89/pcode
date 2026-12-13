@@ -83,6 +83,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Called when `preloadJournal` recovers a settled plan from `transcript.jsonl`
     /// before the session host has attached.
     var onPlanPreloaded: (([PCodePlanItem]) -> Void)?
+    var onActiveAgentCount: ((Int) -> Void)?
     /// Live `thinking_mode` already known by an attached composer session (covers hosts
     /// started before `HostEntry.show_thinking` existed, without waiting for `welcome`).
     var liveThinkingMode: (() -> String?)?
@@ -296,6 +297,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             : .starting
 
         let newReducer = PCodeTranscriptEventReducer(documentView: documentView)
+        newReducer.onActiveAgentCount = onActiveAgentCount
         self.reducer = newReducer
 
         guard normalizedSession != nil || normalizedHost != nil else {
@@ -417,6 +419,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         isHydratingInspectorFromJournal = false
         bufferedInspectorLiveEvents.removeAll()
         reducer = nil
+        onActiveAgentCount?(0)
         documentView?.onHasItemsChange = nil
         documentView = nil
         if hasItems { hasItems = false }
