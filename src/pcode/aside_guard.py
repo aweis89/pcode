@@ -53,7 +53,17 @@ SEND_TO_HOST_TOOL = "send_to_host"
 # in user-initiated `/btw`, but refused in headless side questions (`ask_host`,
 # `/rename`) and `/summarize` runs to prevent cross-host cycles and unintended mutations.
 CONDUCTOR_TOOLS = (
-    frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host", "start_session"})
+    frozenset(
+        {
+            "ask_host",
+            "send_to_host",
+            "wait_for_hosts",
+            "stop_host",
+            "start_session",
+            "request_conductor",
+            "cancel_request",
+        }
+    )
     | WORKSPACE_MUTATING_TOOLS
 )
 # Project-session board mutations are fine in interactive `/btw`, but must not run
