@@ -35,34 +35,49 @@ enum PCodeBrowserFixBrief {
         var sourceHints: [String] = []
         /// A saved screenshot's prompt reference (`PCodePastedImage.reference`).
         var screenshotReference: String?
-        /// Set when the tab is being shared with the session: the draft asks to verify there.
-        var sharedTabTitle: String?
+        /// The tab is being shared with the session: the draft asks to verify there. (Its
+        /// title is the page's own text, so it is never named outside the untrusted block.)
+        var sharesTab = false
     }
 
     static let lead = "Fix this in the project:"
 
-    /// An http(s) page on this machine (`localhost`, `*.localhost`, loopback/IPv4, IPv6).
+    /// An http(s) page served from this machine: `localhost`, `*.localhost`, `127.0.0.0/8` or
+    /// `::1`. Not any IP address (the address bar's `isLocal` takes those as "looks like a URL").
     static func isLocalDevPage(_ url: URL?) -> Bool {
         guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host?.lowercased(), !host.isEmpty else { return false }
-        return PCodeBrowserAddressBar.isLocal(host) || (host.contains(":") && PCodeBrowserAddressBar.isLocal("[\(host)]"))
+              var host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host == "localhost" || host.hasSuffix(".localhost") || host == "::1" { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts[0] == "127"
+            && parts.allSatisfy { !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber)
+                && Int($0)! <= 255 }
     }
 
     static func pageURL(_ url: URL?) -> String? {
         url.flatMap(PCodeBrowserPointSnippet.sanitizedURL)
     }
 
-    /// The most recent console errors and failed requests, newest last, bounded and cleaned.
-    static func recentProblems(_ entries: [PCodeBrowserConsoleEntry]) -> (console: [String], requests: [String]) {
+    /// The most recent console errors and failed requests since `since` (the current
+    /// document's commit), newest last, bounded and cleaned.
+    static func recentProblems(
+        _ all: [PCodeBrowserConsoleEntry], since: Date? = nil
+    ) -> (console: [String], requests: [String]) {
+        let entries = since.map { start in all.filter { $0.timestamp >= start } } ?? all
         let console = entries.filter { $0.level == "error" }.suffix(maxConsoleErrors).map { clean($0.message) }
         let requests = entries.filter { $0.level == "network" }.suffix(maxFailedRequests).map { clean($0.message) }
         return (console.filter { !$0.isEmpty }, requests.filter { !$0.isEmpty })
     }
 
-    /// One line: sanitized, query strings and fragments dropped from URLs, length capped.
+    /// One line: sanitized, URL credentials, query strings and fragments dropped, length capped.
     static func clean(_ text: String) -> String {
-        let stripped = text.replacingOccurrences(
-            of: #"(https?://[^\s?#"'<>]+)[?#][^\s"'<>]*"#, with: "$1", options: .regularExpression)
+        let stripped = text
+            .replacingOccurrences(
+                of: #"(?i)\b((?:https?|wss?)://)[^\s/?#@"'<>]*@"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(
+                of: #"(?i)(\b(?:https?|wss?)://[^\s?#"'<>]*|(?<![\w/])/[\w.~%-][^\s?#"'<>]*)[?#][^\s"'<>]*"#,
+                with: "$1", options: .regularExpression)
         return PCodeBrowserPointSnippet.collapse(PCodeBrowserBrief.sanitized(stripped), limit: maxLineLength)
     }
 
@@ -91,10 +106,10 @@ enum PCodeBrowserFixBrief {
     private static func trailer(_ context: Context) -> [String] {
         var lines: [String] = []
         if let reference = context.screenshotReference { lines.append("Screenshot of the element: \(reference)") }
-        if let title = context.sharedTabTitle {
-            let name = PCodeBrowserPointSnippet.collapse(PCodeBrowserBrief.sanitized(title), limit: 80)
-            let tab = name.isEmpty ? "the shared browser tab" : "the shared browser tab \"\(name)\""
-            lines.append("After fixing it, reload \(tab) and verify the problem is gone.")
+        if context.sharesTab {
+            lines.append(
+                "I'm sharing this page's browser tab with this session. After fixing it, reload that tab and "
+                    + "verify the problem is gone. If you can't use the tab, tell me instead of guessing.")
         }
         return lines
     }
@@ -240,8 +255,11 @@ enum PCodeBrowserFixHandoff {
             pane = found
         case .newSession(let path):
             let directory = PCodeWorkspace.normalizePath(path)
+            let before = workspace.selectedPane
             workspace.newSession(directory: directory, reuseDraft: false)
-            guard let created = workspace.selectedPane, workspace.projectPath(for: created) == directory else {
+            // A failed launch leaves the old selection: never fall back to an existing session.
+            guard let created = workspace.selectedPane, workspace.projectPath(for: created) == directory,
+                  created !== before || created.isBlank else {
                 return NSSound.beep()
             }
             pane = created
@@ -250,7 +268,7 @@ enum PCodeBrowserFixHandoff {
         var context = base
         let composer = pane.composer
         let sharing = share && composer != nil && !tab.isClosed
-        context.sharedTabTitle = sharing ? tab.displayTitle : nil
+        context.sharesTab = sharing
         if sharing, let composer {
             if composer.connection == .attached {
                 workspace.shareBrowser(.share(tab.id), with: pane, toast: { composer.showToast($0) })
@@ -341,7 +359,8 @@ struct PCodeBrowserFixReview: View {
         self.isStillAllowed = isStillAllowed
         self.dismiss = dismiss
         _share = State(initialValue: PCodeBrowserFixBrief.isLocalDevPage(pick.pageURL))
-        _problems = State(initialValue: PCodeBrowserFixBrief.recentProblems(tab.consoleEntries))
+        _problems = State(initialValue: PCodeBrowserFixBrief.recentProblems(
+            tab.consoleEntries, since: tab.documentCommittedAt))
     }
 
     private var targets: [PCodeBrowserFixTarget] {
@@ -378,7 +397,7 @@ struct PCodeBrowserFixReview: View {
         if includeRequests { context.failedRequests = problems.requests }
         if includeHints { context.sourceHints = pick.sourceHints }
         if includeScreenshot, case .ready = screenshot { context.screenshotReference = "<screenshot>" }
-        if share && targetCanShare { context.sharedTabTitle = tab.displayTitle }
+        context.sharesTab = share && targetCanShare
         return context
     }
 
@@ -442,6 +461,8 @@ struct PCodeBrowserFixReview: View {
         }
         .padding(14)
         .frame(width: 460)
+        // Pin the default so a session opening meanwhile can't silently change the target.
+        .onAppear { if targetChoice == nil { targetChoice = targets.first } }
         .task { await captureScreenshot() }
     }
 
@@ -483,14 +504,15 @@ struct PCodeBrowserFixReview: View {
 
     private func insert() {
         // Re-check: the tab may have navigated to a sign-in page or changed profile meanwhile.
-        guard isStillAllowed(), tab.webView.url.flatMap(PCodeBrowserFixBrief.pageURL) == PCodeBrowserFixBrief.pageURL(pick.pageURL) else {
+        guard !tab.isClosed, isStillAllowed(),
+              tab.webView.url.flatMap(PCodeBrowserFixBrief.pageURL) == PCodeBrowserFixBrief.pageURL(pick.pageURL) else {
             refusal = "This page changed or no longer allows the agent. Point at the element again."
             return
         }
         guard let target else { return }
         var base = context
         base.screenshotReference = nil
-        base.sharedTabTitle = nil
+        base.sharesTab = false
         var capture: Data?
         if includeScreenshot, case .ready(let data) = screenshot { capture = data }
         let png = capture, prepared = base

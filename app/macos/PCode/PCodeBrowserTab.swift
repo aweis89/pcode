@@ -705,6 +705,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         consoleEntries.removeAll()
     }
 
+    /// When the current document committed; console entries older than this came from an
+    /// earlier page (the console isn't cleared on navigation).
+    private(set) var documentCommittedAt: Date?
+
     // MARK: - Per-Tab Pause & Human Handoff
 
     /// Serializes agent page actions on this tab across concurrent callers/sessions so
@@ -2065,6 +2069,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.suppressedDialogViews.remove(ObjectIdentifier(webView))
             self.userLoadInFlight = false
             self.committedURL = webView.url
+            self.documentCommittedAt = Date()
             if webView === self._webView {
                 self.committedMainFrameResponse = self.pendingMainFrameResponse
                 self.pendingMainFrameResponse = nil
