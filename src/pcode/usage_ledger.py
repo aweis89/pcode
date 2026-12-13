@@ -821,11 +821,10 @@ def ensure_backfilled(
 ) -> None:
     """Run the one-time session backfill if this ledger hasn't run it yet.
 
-    With `require_full=True` (used for all-time totals), backfills full history
-    (`backfill_v2_all`). With `require_full=False` (used for 5h/weekly windows),
-    returns immediately if recent (`backfill_v1`) or full backfill already ran,
-    and otherwise runs a fast 8-day backfill with a short lock timeout so
-    provider quota fetches never time out waiting behind a full-history scan.
+    With `require_full=True`, backfills full history (`backfill_v2_all`). With
+    `require_full=False`, returns immediately if recent (`backfill_v1`) or full
+    backfill already ran, and otherwise runs a fast 8-day backfill with a short
+    lock timeout.
     """
     db_path = path or ledger_path()
     lock_timeout = (

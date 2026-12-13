@@ -1061,10 +1061,8 @@ final class PCodeUsageStore: ObservableObject {
     func refreshIfNeeded(
         forModel model: String,
         directory: String,
-        afterTurn: Bool = false,
         now: Date = Date()
     ) {
-        _ = afterTurn
         switchProfileIfNeeded(forDirectory: directory)
         recordUsage(forModel: model, now: now)
         guard let provider = Self.provider(forModel: model) else {
@@ -1079,10 +1077,8 @@ final class PCodeUsageStore: ObservableObject {
     func refreshRecentIfNeeded(
         activeModel: String,
         directory: String,
-        afterTurn: Bool = false,
         now: Date = Date()
     ) {
-        _ = afterTurn
         switchProfileIfNeeded(forDirectory: directory)
         recordUsage(forModel: activeModel, now: now)
         var recent = recentProviders(activeModel: activeModel, now: now)
@@ -1308,17 +1304,31 @@ final class PCodeUsageStore: ObservableObject {
 
     /// Remember each window's percentage and ledger cost at this sync.
     private func recordBaselines(for usage: PCodeProviderUsage, profileID: UUID, now: Date) {
-        guard let connection = ledger?.open() else { return }
+        guard let ledger else { return }
+        let connection = ledger.open()
+        if connection == nil && FileManager.default.fileExists(atPath: ledger.path) {
+            // The ledger exists but could not be opened; avoid recording a bogus zero cost.
+            return
+        }
         let nowTS = now.timeIntervalSince1970
         let tracked: [(group: String?, window: PCodeUsageWindow)] = Self.usesGroups(usage)
             ? (usage.groups ?? []).flatMap { group in group.windows.map { (group.name, $0) } }
             : usage.windows.map { (nil, $0) }
         for (group, window) in tracked {
             guard let start = Self.estimateWindowStart(window, now: nowTS),
-                  let resetAt = window.resetAt,
-                  let cost = connection.cost(
-                      profileID: profileID, provider: usage.provider, from: start, to: nowTS, group: group)
+                  let resetAt = window.resetAt
             else { continue }
+            let cost: Double
+            if let connection {
+                guard let measured = connection.cost(
+                    profileID: profileID, provider: usage.provider, from: start, to: nowTS, group: group)
+                else { continue }
+                cost = measured
+            } else {
+                // Before the first local turn creates the ledger file, pcode spend is 0;
+                // recording that baseline keeps prior external usage out of the next sync's rate.
+                cost = 0
+            }
             let key = Self.baselineKey(profileID: profileID, provider: usage.provider, group: group, window: window.key)
             baselines[key] = .synced(percent: window.usedPercent, resetAt: resetAt, cost: cost, previous: baselines[key])
         }
@@ -1472,9 +1482,9 @@ final class PCodeUsageStore: ObservableObject {
     nonisolated private static func runUsageJSONProcess(
         args: [String],
         directory: String,
-        timeoutSeconds: TimeInterval = 35.0,
         completion: @escaping @Sendable (CLIProcessResult) -> Void
     ) {
+        let timeoutSeconds: TimeInterval = 35.0
         DispatchQueue.global(qos: .utility).async {
             var isDir: ObjCBool = false
             let dir = (FileManager.default.fileExists(atPath: directory, isDirectory: &isDir) && isDir.boolValue)

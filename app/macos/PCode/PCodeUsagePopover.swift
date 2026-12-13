@@ -388,9 +388,9 @@ enum PCodeUsagePanelLayout {
     /// Minimum visual breathing space between the transcript column's right edge
     /// and the usage panel when docked in the right margin.
     static let columnGap: CGFloat = 14
-    /// Approximate combined height of the panel header, optional all-time total row,
-    /// and status footer outside the scrollable provider list.
-    static let chromeHeight: CGFloat = 122
+    /// Approximate combined height of the panel header and status footer outside the
+    /// scrollable provider list.
+    static let chromeHeight: CGFloat = 74
     static let minBodyHeight: CGFloat = 140
 
     static func resolve(

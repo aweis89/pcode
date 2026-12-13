@@ -401,22 +401,65 @@ def test_usage_report_and_usage_json_omit_api_value(monkeypatch, tmp_path, capsy
     db = tmp_path / "ledger.sqlite3"
     monkeypatch.setenv("PCODE_USAGE_LEDGER", str(db))
     now = 1_800_000_000.0
+    req = RequestUsage(
+        input_tokens=1_000_000,
+        output_tokens=100_000,
+        cache_read_tokens=800_000,
+        cache_write_tokens=100_000,
+    )
     usage_ledger.record_usage(
-        provider="claude",
-        model="claude-opus-5-5",
-        usage=RequestUsage(
-            input_tokens=1_000_000,
-            output_tokens=100_000,
-            cache_read_tokens=800_000,
-            cache_write_tokens=100_000,
-        ),
-        timestamp=now - 1800,
-        path=db,
+        provider="claude", model="claude-opus-5-5", usage=req, timestamp=now - 1800, path=db
+    )
+    usage_ledger.record_usage(
+        provider="openai-codex", model="gpt-6.3-astra", usage=req, timestamp=now - 1800, path=db
+    )
+    usage_ledger.record_usage(
+        provider="antigravity", model="gemini-4-neon", usage=req, timestamp=now - 1800, path=db
     )
 
-    monkeypatch.setattr(usage, "claude_usage", lambda: ["Current session: 12% used"])
-    monkeypatch.setattr(usage, "codex_usage", lambda: ["Plan: plus"])
-    monkeypatch.setattr(usage, "antigravity_usage", lambda: ["Gemini Models (5h): 5% used"])
+    claude_text = "Current session: 12% used · resets in 3h\nCurrent week (all models): 34% used"
+    claude_sum = usage.claude_summary(claude_text, now=now)
+    assert all("api_equivalent_usd" not in w for w in claude_sum["windows"])
+    assert not any("API value" in line for line in usage.claude_lines(claude_text, now=now))
+
+    codex_body = {
+        "plan_type": "plus",
+        "rate_limit": {
+            "primary_window": {
+                "used_percent": 5,
+                "limit_window_seconds": 5 * 3600,
+                "reset_at": now + 3 * 3600,
+            },
+        },
+    }
+    codex_sum = usage.codex_summary(codex_body)
+    assert all("api_equivalent_usd" not in w for w in codex_sum["windows"])
+    assert not any("API value" in line for line in usage.codex_lines(codex_body, now=now))
+
+    r5_iso = datetime.fromtimestamp(now + 2 * 3600, tz=UTC).isoformat()
+    agy_body = {
+        "command": {
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"window": "5h", "remaining_fraction": 0.8, "reset_time": r5_iso}
+                        ],
+                    }
+                ]
+            }
+        }
+    }
+    agy_sum = usage.antigravity_summary(agy_body)
+    assert all("api_equivalent_usd" not in w for w in agy_sum["windows"])
+    assert not any("API value" in line for line in usage.antigravity_lines(agy_body, now=now))
+
+    monkeypatch.setattr(usage, "claude_usage", lambda: usage.claude_lines(claude_text, now=now))
+    monkeypatch.setattr(usage, "codex_usage", lambda: usage.codex_lines(codex_body, now=now))
+    monkeypatch.setattr(
+        usage, "antigravity_usage", lambda: usage.antigravity_lines(agy_body, now=now)
+    )
     report = usage.usage_report()
     assert not any("API value" in line or "All-time total" in line for line in report)
 

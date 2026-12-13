@@ -383,7 +383,7 @@ struct PCodeHostStateTests {
 
         // Within TTL, does not refetch, even after a turn: estimates cover turns between syncs.
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(30))
-        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(90))
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(90))
         #expect(fetches.count == 1)
 
         // Past TTL, refetches; if it fails, enforces failureBackoff (120s).
@@ -953,6 +953,35 @@ struct PCodeHostStateTests {
         #expect(legacy.windows[0].usedAmount == nil)
         #expect(!legacy.windows[0].isSpendLimit)
         #expect(!legacy.windows[0].rowTooltip(now: dec1UTC).contains("API"))
+    }
+
+    @Test @MainActor func legacyPersistedUsageCacheWithRemovedApiValueFieldsDecodesCleanly() {
+        let scratch = PCodeScratchDefaults("legacyUsageCache")
+        defer { scratch.remove() }
+        let cacheJSON = """
+        {
+          "usageByProvider": {
+            "claude": {
+              "provider": "claude",
+              "email": "dev@example.com",
+              "windows": [{"key":"5h","label":"5h","used_percent":25,"api_equivalent_usd":12.5,"api_equivalent_partial":true}]
+            }
+          },
+          "lastUpdatedByProvider": {"claude": 800000000},
+          "lastUsedByProvider": {"claude": 800000000},
+          "lastModelByProvider": {"claude": "claude:claude-opus-5-5"},
+          "hiddenProviders": [],
+          "totalUsage": {"api_equivalent_usd": 412.37, "since": 1790000000, "by_provider": {"claude": 412.37}}
+        }
+        """
+        scratch.defaults.set(Data(cacheJSON.utf8), forKey: "legacy-cache")
+        let restored = PCodeUsageStore(
+            cacheDefaults: scratch.defaults,
+            cacheKey: "legacy-cache",
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        #expect(restored.usageByProvider["claude"]?.windows.first?.usedPercent == 25)
+        #expect(restored.email(forProvider: "claude") == "dev@example.com")
     }
 
     @Test func resolvesUsagePanelPlacementInRightMarginAndFallbacks() {

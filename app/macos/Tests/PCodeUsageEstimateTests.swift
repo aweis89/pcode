@@ -215,7 +215,7 @@ struct PCodeUsageEstimateTests {
 
         // $2 more pcode spend at 2 points per dollar: the pill moves to ~24% with no fetch.
         scratch.add(ts: t0.timeIntervalSince1970 + 30, cost: 2)
-        store.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(40))
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(40))
         #expect(fetches == 1)
         let window = try #require(store.windows(forModel: model).first)
         #expect(window.usedPercent == 24)
@@ -227,11 +227,11 @@ struct PCodeUsageEstimateTests {
 
         // Drifting 10+ points from the sync asks for a real one, but only after syncCooldown.
         scratch.add(ts: t0.timeIntervalSince1970 + 45, cost: 3)
-        store.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(50))
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(50))
         #expect(store.windows(forModel: model).first?.usedPercent == 30)
         #expect(fetches == 1)
         percent = 27
-        store.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(70))
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(70))
         #expect(fetches == 2)
         // The real value replaces the estimate until more spend arrives.
         #expect(store.windows(forModel: model).map(\.usedPercent) == [27])
@@ -272,7 +272,7 @@ struct PCodeUsageEstimateTests {
         // Reloaded store immediately projects from persisted baseline without refetching.
         scratch.add(ts: t0.timeIntervalSince1970 + 30, cost: 2)
         let reloaded = makeStore()
-        reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(40))
+        reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(40))
         #expect(reloaded.windows(forModel: model).first?.usedPercent == 24)
         #expect(reloaded.windows(forModel: model).first?.isEstimated == true)
 
@@ -281,7 +281,7 @@ struct PCodeUsageEstimateTests {
         percent = 1
         reloaded.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(100))
         scratch.add(ts: t0.timeIntervalSince1970 + 110, cost: 2)
-        reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(120))
+        reloaded.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(120))
         // percent=1 is below minimumPercent (3) and old baseline was cleared, so no estimate.
         #expect(reloaded.windows(forModel: model).first?.usedPercent == 1)
         #expect(reloaded.windows(forModel: model).first?.isEstimated == false)
@@ -318,7 +318,7 @@ struct PCodeUsageEstimateTests {
         // Even though drift is only 4 pts (< 10) and well below 80%, crossing into `.over` triggers a sync.
         scratch.add(ts: t0.timeIntervalSince1970 + 65, cost: 2)
         percent = 28
-        store.refreshIfNeeded(forModel: model, directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(70))
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(70))
         #expect(fetches == 2)
 
         // When the window's reset time passes before TTL expires, it triggers a sync once past cooldown.
@@ -366,7 +366,7 @@ struct PCodeUsageEstimateTests {
         // +$1 pushes claude from 78% -> 80% (only +2 pts drift, still onTrack), hitting estimateSyncPercent.
         scratch.add(ts: t0.timeIntervalSince1970 + 65, cost: 1)
         claudePercent = 80
-        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(70))
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(70))
         #expect(fetchedProviders == ["claude"])
 
         // Once reset passes, refreshRecentIfNeeded must NOT sync hidden openai-codex.
@@ -413,7 +413,6 @@ struct PCodeUsageEstimateTests {
         store.refreshIfNeeded(
             forModel: "antigravity:claude-opus-4-6",
             directory: "/tmp",
-            afterTurn: true,
             now: t0.addingTimeInterval(30))
 
         let geminiWin = try #require(store.windows(forModel: "antigravity:gemini-3-pro").first)
@@ -464,7 +463,7 @@ struct PCodeUsageEstimateTests {
         scratch.add(ts: t0.timeIntervalSince1970 + 20, cost: 1, profile: PCodeProfile.defaultID)
         scratch.add(ts: t0.timeIntervalSince1970 + 20, cost: 1, profile: workProfile)
 
-        store.refreshIfNeeded(forModel: model, directory: "/work", afterTurn: true, now: t0.addingTimeInterval(30))
+        store.refreshIfNeeded(forModel: model, directory: "/work", now: t0.addingTimeInterval(30))
         #expect(store.windows(forModel: model).first?.usedPercent == 24)
         // Switching to default on a non-subscription model still recomputes default's estimates.
         store.refreshIfNeeded(forModel: "anthropic:claude-sonnet", directory: "/default", now: t0.addingTimeInterval(31))
@@ -492,6 +491,63 @@ struct PCodeUsageEstimateTests {
         // Read from a separate read-only connection while writer still holds the WAL open.
         let reader = try #require(scratch.ledger.open())
         #expect(reader.cost(profileID: PCodeProfile.defaultID, provider: "claude", from: 0, to: 2000) == 3.5)
+    }
+
+    @Test @MainActor func recordsZeroCostBaselineBeforeLedgerFileExists() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-fresh-ledger-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dbPath = dir.appendingPathComponent("usage_ledger.sqlite3").path
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let reset = t0.timeIntervalSince1970 + 3 * 3600
+        var percent = 20
+        let store = PCodeUsageStore(
+            ttl: 300,
+            syncCooldown: 60,
+            cacheDefaults: nil,
+            ledger: PCodeUsageLedger(path: dbPath)
+        ) { provider, _, done in
+            done(.success(PCodeProviderUsage(
+                provider: provider,
+                windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: percent, resetAt: reset)])))
+        }
+        let model = "claude:claude-sonnet"
+
+        // First sync runs before the ledger file exists (external spend already at 20%).
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0)
+        #expect(store.windows(forModel: model).first?.usedPercent == 20)
+
+        // First pcode turn creates the ledger DB and records $2 of spend, then the next sync reads 24%.
+        var db: OpaquePointer?
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        let sql = """
+            CREATE TABLE usage_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, profile_id TEXT NOT NULL,
+                provider TEXT NOT NULL, model TEXT NOT NULL, api_cost_usd REAL);
+            INSERT INTO usage_events (ts, profile_id, provider, model, api_cost_usd)
+            VALUES (\(t0.timeIntervalSince1970 + 60), '\(PCodeProfile.defaultID.uuidString)', 'claude', 'claude-sonnet', 2.0);
+            """
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+
+        percent = 24
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(310))
+
+        // Delta rate is (24 - 20) / (2 - 0) = 2 pts/$ (not windowRate 24 / 2 = 12 pts/$).
+        // Another $2 of local spend should project 24 + 4 = 28%, not 48%.
+        #expect(sqlite3_open(dbPath, &db) == SQLITE_OK)
+        let sql2 = """
+            INSERT INTO usage_events (ts, profile_id, provider, model, api_cost_usd)
+            VALUES (\(t0.timeIntervalSince1970 + 320), '\(PCodeProfile.defaultID.uuidString)', 'claude', 'claude-sonnet', 2.0);
+            """
+        #expect(sqlite3_exec(db, sql2, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+
+        store.refreshIfNeeded(forModel: model, directory: "/tmp", now: t0.addingTimeInterval(330))
+        #expect(store.windows(forModel: model).first?.usedPercent == 28)
+        #expect(store.windows(forModel: model).first?.isEstimated == true)
     }
 }
 
