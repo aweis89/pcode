@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Network
 import Testing
+import WebKit
 @testable import Ghostty
 
 /// Accepts TCP connections on localhost and holds them open without replying, so a
