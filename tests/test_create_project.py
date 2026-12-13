@@ -188,6 +188,18 @@ def test_git_env_prevents_ssh_prompts(monkeypatch: pytest.MonkeyPatch, command: 
     assert project_create._git_env()["GIT_SSH_COMMAND"] == f"{command or 'ssh'} -o BatchMode=yes"
 
 
+def test_clone_keeps_command_scope_ssh_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.sshCommand")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "ssh -i override")
+    assert (
+        project_create._git_env(tmp_path)["GIT_SSH_COMMAND"] == "ssh -i override -o BatchMode=yes"
+    )
+
+
 @pytest.mark.parametrize("conditional", [False, True])
 def test_clone_preserves_git_ssh_precedence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conditional: bool

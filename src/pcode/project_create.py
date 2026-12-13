@@ -174,7 +174,26 @@ def _git_env(clone_target: Path | None = None) -> dict[str, str]:
     }
     env.setdefault("SSH_ASKPASS_REQUIRE", "never")
     # SSH can still prompt on /dev/tty for host keys. Preserve custom keys and options.
-    if command := env.get("GIT_SSH_COMMAND"):
+    command = env.get("GIT_SSH_COMMAND")
+    if (
+        not command
+        and clone_target
+        and (env.get("GIT_CONFIG_COUNT") or env.get("GIT_CONFIG_PARAMETERS"))
+    ):
+        # Git strips command-scope config before invoking SSH. Carry only the
+        # SSH override, not unrelated config (which may contain credentials).
+        result = subprocess.run(
+            ["git", "config", "--show-scope", "--get", "core.sshCommand"],
+            cwd="/",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        scope, _, value = result.stdout.rstrip("\n").partition("\t")
+        if scope == "command":
+            command = value
+    if command:
         env["GIT_SSH_COMMAND"] = f"{command} -o BatchMode=yes"
     elif clone_target is not None:
         env["PCODE_CLONE_TARGET"] = str(clone_target)
