@@ -7973,6 +7973,13 @@ final class PCodeWorkspacePreview: NSView {
     private weak var previousResponder: NSResponder?
     private weak var preview: QLPreviewView?
 
+    static func dismissActive(in window: NSWindow?) -> Bool {
+        guard let overlay = window?.contentView?.subviews.last(where: { $0 is PCodeWorkspacePreview })
+            as? PCodeWorkspacePreview else { return false }
+        overlay.dismiss()
+        return true
+    }
+
     static func show(_ block: NSAttributedString, background: NSColor, from source: NSView) {
         let scroll = NSTextView.scrollableTextView()
         guard let text = scroll.documentView as? NSTextView else { return }

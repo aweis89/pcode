@@ -757,7 +757,9 @@ struct PCodeInspectorFilesTabView: View {
     /// A changed row was picked: scroll the diff to it, or open it as source.
     private func select(_ row: PCodeChangedFileRow) {
         let mode = row.kind == .deleted ? PCodeFileViewerMode.diff : state.viewerMode
-        filesStore.willNavigate?(mode == .diff ? row.path : (row.absolutePath ?? row.path), nil, nil, mode)
+        filesStore.willNavigate?(mode == .diff
+            ? .diff(row.path, scope: state.diffScope)
+            : .source(row.absolutePath ?? row.path))
         state.isFileListDropdownPresented = false
         state.unseenUpdatedFiles.remove(row.path)
         // A deleted file has no source to show; its diff is the file.
@@ -781,7 +783,7 @@ struct PCodeInspectorFilesTabView: View {
 
     /// A file was picked from the tree or quick open: it opens as source.
     private func openSource(_ path: String) {
-        filesStore.willNavigate?(path, nil, nil, .source)
+        filesStore.willNavigate?(.source(path))
         state.isFileListDropdownPresented = false
         _ = filesStore.openFile(path: path)
         state.viewerMode = .source

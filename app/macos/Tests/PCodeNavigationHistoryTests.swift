@@ -90,6 +90,30 @@ struct PCodeNavigationHistoryTests {
         #expect(attempts == [anchor, anchor, .bottom])
     }
 
+    @Test @MainActor func closeConsumesWorkspacePreviewOnlyOnce() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let source = try #require(window.contentView)
+        PCodeWorkspacePreview.show(NSAttributedString(string: "sample"), background: .white, from: source)
+        #expect(PCodeWorkspacePreview.dismissActive(in: window))
+        #expect(!PCodeWorkspacePreview.dismissActive(in: window))
+    }
+
+    @Test @MainActor func sameDiffFileIsOnlyVisibleInTheMatchingScope() {
+        let dir = FileManager.default.temporaryDirectory.path
+        let session = PCodeComposerSession(directory: dir, resumeSessionID: nil,
+                                           launchHostID: "deadbeef", existingHostID: "deadbeef")
+        defer { session.stop() }
+        let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: nil)
+        let edit = PCodeInspectorFilesStore.Destination.diff("sample", scope: .singleEdit(callID: "a"))
+        pane.inspectorState.openChanges(filePath: "sample", scope: .session)
+        #expect(!edit.isVisible(in: pane))
+        pane.inspectorState.openChanges(filePath: "sample", scope: .singleEdit(callID: "a"))
+        #expect(edit.isVisible(in: pane))
+        pane.inspectorState.openChanges(filePath: "sample", scope: .singleEdit(callID: "b"))
+        #expect(!edit.isVisible(in: pane))
+    }
+
     @Test @MainActor func fileRestorePreservesDirtyBufferAndDoesNotRecordAutomaticOpens() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -101,7 +125,7 @@ struct PCodeNavigationHistoryTests {
         defer { session.stop() }
         let pane = PCodeSessionPane(composer: session, directory: dir.path, sessionID: nil)
         var gestures = 0
-        pane.filesStore.willNavigate = { _, _, _, _ in gestures += 1 }
+        pane.filesStore.willNavigate = { _ in gestures += 1 }
         pane.openFileInInspector(path: file.path, line: 2, endLine: 3)
         #expect(gestures == 1)
         let snapshot = PCodeNavigationLocation.Inspector(pane)
