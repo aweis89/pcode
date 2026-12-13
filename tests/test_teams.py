@@ -459,6 +459,56 @@ def _call(args: dict):
     return ToolCallPart(tool_name="delegate_task", args=args)
 
 
+def test_live_global_routing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", "AABB")
+    monkeypatch.setattr("pcode.teams.time.time", lambda: 10000)
+    path = tmp_path / "implementation-routing.json"
+    team = Team("duo", "openai-codex:gpt-6.3-astra", "openai:gpt-5")
+    cap = TeamCapability(team)
+    first, second = "antigravity:gemini-4-carbon", "claude:claude-sonnet-5"
+
+    def save(mode, **data):
+        path.write_text(json.dumps(dict(mode=mode, models=[first, second], **data)))
+
+    async def route(*, side=False, lead=team.lead, **args):
+        ctx = _ctx(side=side)
+        ctx.model = lead
+        result = await cap.before_tool_execute(
+            ctx, call=_call(args), tool_def=SimpleNamespace(name="delegate_task"), args=args
+        )
+        return result.get("model")
+
+    async def run():
+        assert await route() == team.worker
+        save("manual")
+        assert await route() == first
+        assert await route(model="openai:o3") == "openai:o3"
+        assert await route(side=True) is None
+        assert await route(agent_name="specialist") is None
+        request = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
+        await cap.before_model_request(_ctx(messages=request.messages), request)
+        assert len(request.messages[0].parts) == 2
+        assert first in request.messages[0].parts[-1].content
+        save("manual", expires_at=10000)
+        assert await route() == team.worker
+        snapshot = {"routes": {"openai-codex": second}, "updated_at": 9999}
+        save("auto", profiles={"aabb": snapshot})
+        assert await route(lead=SimpleNamespace(system="openai-codex")) == second
+        assert await route(lead=first) == team.worker
+        save("auto", profiles={"other": snapshot})
+        assert await route() == team.worker
+        save("auto", profiles={"aabb": {**snapshot, "updated_at": 9100}})
+        assert await route() == team.worker
+        save("off")
+        assert await route() == team.worker
+        for broken in ("{", "null", '{"mode":"manual","models":["team:bad"]}'):
+            path.write_text(broken)
+            assert await route() == team.worker
+
+    asyncio.run(run())
+
+
 def test_team_capability_worker_injection_rules(monkeypatch):
     team = Team("duo", "anthropic:claude-opus-4-6", "openai:gpt-5.4")
     cap = TeamCapability(team)
