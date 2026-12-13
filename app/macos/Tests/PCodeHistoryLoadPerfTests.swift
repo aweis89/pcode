@@ -467,7 +467,17 @@ extension PCodeTranscriptTests {
                 }
             }
             if coalesced {
-                changes.coalescingRebuilds { agents.coalescingRebuilds { commands.coalescingRebuilds(applyAll) } }
+                changes.coalescingRebuilds {
+                    agents.coalescingRebuilds {
+                        commands.coalescingRebuilds {
+                            applyAll()
+                            // Deferred: nothing is published until the batch ends.
+                            #expect(commands.commands.isEmpty)
+                            #expect(agents.agents.isEmpty)
+                            #expect(changes.sessionFiles.isEmpty)
+                        }
+                    }
+                }
             } else {
                 applyAll()
             }
