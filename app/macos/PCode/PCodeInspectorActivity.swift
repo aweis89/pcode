@@ -805,7 +805,7 @@ struct PCodeActivityRowHeader<Status: View, Trailing: View, Subtitle: View>: Vie
                     .frame(width: 16)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2.5) {
+                VStack(alignment: .leading, spacing: hasCustomSubtitle ? 2.5 : 2) {
                     Text(title)
                         .font(titleIsCode
                             ? .system(size: 11.5, design: .monospaced)

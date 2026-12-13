@@ -1182,8 +1182,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         PCodeToolGrouper.isDelegateTool(name)
     }
 
-    /// Returns `incoming` when `existing` is missing or bare (no provider prefix) and
-    /// `incoming` carries a provider-qualified spec; otherwise `nil`.
+    /// Returns `incoming` when `existing` is missing or unresolved (bare name, unknown tag,
+    /// `chain:...`, or `@*` wildcard) and `incoming` carries a concrete provider-qualified spec.
     private static func backfillModel(existing: String?, incoming: String?) -> String? {
         let trimmedIncoming = (incoming ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedIncoming.isEmpty else { return nil }
@@ -1191,10 +1191,19 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         if trimmedExisting.isEmpty {
             return trimmedIncoming
         }
-        if !trimmedExisting.contains(":"), trimmedIncoming.contains(":") {
+        guard let incomingParsed = PCodeAgentModelPresentation.parse(trimmedIncoming),
+              Self.hasConcreteProvider(incomingParsed)
+        else { return nil }
+        let existingParsed = PCodeAgentModelPresentation.parse(trimmedExisting)
+        if existingParsed == nil || !Self.hasConcreteProvider(existingParsed!) {
             return trimmedIncoming
         }
         return nil
+    }
+
+    private static func hasConcreteProvider(_ presentation: PCodeAgentModelPresentation) -> Bool {
+        guard let providerID = presentation.providerID, providerID != "chain" else { return false }
+        return presentation.profile != "*"
     }
 
     struct DelegateArguments: Equatable, Sendable {
