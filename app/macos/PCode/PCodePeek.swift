@@ -989,7 +989,9 @@ final class PCodePeekController: ObservableObject {
     static let aimMinHorizontalTravel: CGFloat = 4
     static let aimSlopeRatio: CGFloat = 0.5
     static let aimSwitchMaxDelay: TimeInterval = 0.75
-    static let aimCloseMaxGrace: TimeInterval = 0.65
+    // Allow a steady 500 pt/s glide across a 750 pt gutter on a wide display.
+    // Stopping or turning away still closes at the next check after hoverCloseGrace.
+    static let aimCloseMaxGrace: TimeInterval = 1.55
     static let aimClosePollInterval: TimeInterval = 0.06
     /// Pointer position in screen points; replaceable for tests.
     var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
