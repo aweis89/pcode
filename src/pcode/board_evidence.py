@@ -98,12 +98,16 @@ def _commits(record: dict) -> list[str]:
     # A semicolon or newline can mask a failed commit with a successful HEAD query.
     # Accept only an uninterrupted success chain, with optional status checks.
     try:
-        lexer = shlex.shlex(tail[: query.start()], posix=True, punctuation_chars=True)
+        # Treat unquoted newlines as command separators; multiline commit
+        # messages keep their punctuation inside the same quoted token.
+        lexer = shlex.shlex(
+            tail[: query.start()].replace("\n", ";"), posix=True, punctuation_chars=True
+        )
         lexer.whitespace_split = True
         prefix = list(lexer)
     except ValueError:
         return []
-    if not query.group().startswith("&&") or "\n" in tail[: query.start()]:
+    if not query.group().startswith("&&"):
         return []
     if any(word != "&&" and re.fullmatch(r"[;&|()]+", word) for word in prefix):
         return []

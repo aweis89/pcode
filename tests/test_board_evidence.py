@@ -66,7 +66,10 @@ def test_removed_worktree(project, legacy):
             dict(kind="ToolSummary", name="write_file", detail="src/a → Write finished"),
             shell("git add . && git commit -m message", "[topic 1234567] private subject\n"),
         ),
-        *turn(shell("git commit -qm 'a; b' && git log --oneline -1", "abcdef12 msg"), run="last"),
+        *turn(
+            shell("git commit -qm 'a; b\n\nbody' && git log --oneline -1", "abcdef12 msg"),
+            run="last",
+        ),
         workspace=str(workspace),
         project=None if legacy else str(project),
     )
