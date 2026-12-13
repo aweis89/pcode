@@ -540,6 +540,40 @@ struct PCodeComposerTests {
         #expect(catalog.handling(for: "/compact") == .session)
     }
 
+    @Test @MainActor func commandAccentOnlyRendersOnTheLeadingToken() throws {
+        let editor = PCodeComposerEditorView()
+        let view = editor.textView
+        let layout = try #require(view.textLayoutManager)
+        let content = try #require(layout.textContentManager)
+        let cat = catalog()
+        func edit(_ text: String) {
+            view.string = text
+            editor.updateCommandColor(for: .classify(text, catalog: cat))
+        }
+        func accented(_ color: NSColor) -> [NSRange] {
+            layout.ensureLayout(for: layout.documentRange)
+            var ranges: [NSRange] = []
+            layout.enumerateRenderingAttributes(from: layout.documentRange.location, reverse: false) { _, attributes, range in
+                if attributes[.foregroundColor] as? NSColor == color {
+                    ranges.append(NSRange(location: content.offset(from: layout.documentRange.location, to: range.location),
+                                          length: content.offset(from: range.location, to: range.endLocation)))
+                }
+                return true
+            }
+            return ranges
+        }
+        edit("  /btw 🐈 /other")
+        editor.applyColors(foreground: .black, accent: .blue)
+        #expect(accented(.blue) == [NSRange(location: 2, length: 4)])
+        #expect(view.typingAttributes[.foregroundColor] as? NSColor == .black)
+        editor.applyColors(foreground: .black, accent: .purple)
+        #expect(accented(.purple) == [NSRange(location: 2, length: 4)])
+        edit("/model\nnext")
+        #expect(accented(.purple) == [NSRange(location: 0, length: 6)])
+        edit("/tmp/file")
+        #expect(accented(.purple).isEmpty)
+    }
+
     @Test func draftModeClassifiesNormalShellAndCommand() {
         let cat = catalog()
         #expect(PCodeComposerDraftMode.classify("", catalog: cat) == .normal)

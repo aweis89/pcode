@@ -7,21 +7,22 @@ Pcode.app tracks sessions across every repository in one sidebar, grouped by wha
 
 *The sidebar across three projects: Unread filter at the top, running and unread sessions above idle ones, a pinned session, Backlog count, and Archived footer.*
 
-## Status-grouped sidebar: Inbox, Running, Idle
+## Sidebar views
 
-When you have several agents working across different repos, the sidebar sorts each project by status so anything needing attention rises to the top. Pinned sessions sit above all of it, oldest first, and stay put while their turns start and finish (their row marks still show when one is running or needs you):
+Use the options button above the session list to switch views. Pcode remembers your choice.
 
-1. **Inbox**: sessions flagged with a question or blocker, paused on an approval, failed or interrupted, or holding an unread reply. Waiting sessions come first (longest-waiting on top), followed by failed and unread ones.
-2. **Running**: sessions with an active turn, longest-running first.
-3. **Idle**: everything else, most recent first.
+**Status** (the default) shows all projects together. Click a heading to collapse or expand its section. Empty sections disappear.
 
-The sections have no labels: each row's mark (pin, spinner, waiting or unread dot) already says where it stands, and a pinned session can need you just like one in Inbox.
+1. **Needs You** puts questions, approval requests and blockers first, longest wait first, followed by failed or interrupted turns. A new request reopens the section. You can clear or restore a failure from its row menu.
+2. **Unread** shows finished replies, newest first. Opening a reply keeps it in place while you read.
+3. **Running** shows active turns, longest-running first.
+4. **Idle** shows drafts and pinned sessions, then the 12 most recent sessions. Choose **Show more** to see older work. The selected session stays visible even if it is older.
 
-The session you have open stays put in Inbox while you read it so the list never jumps under your pointer. Sending a prompt clears any Inbox state; for failed turns, you can also clear or restore the error from the row menu. Forks stay grouped with their parent: if any fork needs you, the whole family moves into Inbox.
+**Projects** gives each project a folder. Collapse a folder to see activity counts, or drag it to reorder it within its section. Under **Sort Within Projects**, choose **Status** to keep pinned sessions near the top and bring work needing attention above running and idle sessions. Forks stay with their parent. Choose **Recent** for open sessions followed by recent history. **View > Sort Sessions by Status** also switches between these orders.
+
+**Recent** shows one chronological list across projects, newest first, with drafts at the top. Use it to find a conversation without remembering which project it belonged to.
 
 A session becomes **unread** whenever a turn finishes while you are not looking at it (including while the app is in the background or closed), incrementing its project count and the Dock badge. Use the **Unread** filter at the top of the sidebar for a single oldest-first triage queue across every repo, or step through unread sessions with `⌃⌘U` and `⌃⇧⌘U` (`⌥⌘U` toggles read state; see [keyboard shortcuts](shortcuts.md)).
-
-The options button at the top of the sidebar picks how sessions are grouped. **Group By > Project** shows a folder per project, and **Status** shows Running, Unread, and Idle across every project. **None** shows one list, most recent first. When grouped by project, **Sort By** switches each folder between **Status** (the order above) and **Recent** (open sessions, then most recent), which **View > Sort Sessions by Status** also toggles.
 
 ## Peek and quick-reply without switching sessions
 
@@ -38,7 +39,7 @@ Clicking into the Peek composer pins the card open so you can steer a running ag
 
 Pcode.app tracks approvals, failures and completions. Agents can also raise four kinds of notifications:
 
-| Kind | When it fires | Moves to Inbox |
+| Kind | When it fires | Moves to Needs You |
 | --- | --- | --- |
 | **Question** | The agent needs a choice or clarification | Yes |
 | **Blocked** | Something outside the agent's reach stopped it (missing credentials, permissions) | Yes |

@@ -513,12 +513,35 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.insertionPointColor = accent
         textView.placeholderColor = foreground.withAlphaComponent(0.38)
         textView.typingAttributes[.foregroundColor] = foreground
+        refreshCommandColor()
+    }
+
+    private var commandRange: NSRange?
+
+    func updateCommandColor(for mode: PCodeComposerDraftMode) {
+        guard mode == .command || commandRange != nil else { return }
+        let text = textView.string
+        let token = mode == .command ? text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first : nil
+        commandRange = token.map { NSRange($0.startIndex..<$0.endIndex, in: text) }
+        refreshCommandColor()
+    }
+
+    // Draw the accent without changing the plain-text draft, undo stack or typing attributes.
+    private func refreshCommandColor() {
+        guard let layout = textView.textLayoutManager else { return }
+        layout.removeRenderingAttribute(.foregroundColor, for: layout.documentRange)
+        guard let commandRange, let lastAccent, let content = layout.textContentManager,
+              let start = content.location(layout.documentRange.location, offsetBy: commandRange.location),
+              let end = content.location(start, offsetBy: commandRange.length),
+              let range = NSTextRange(location: start, end: end) else { return }
+        layout.addRenderingAttribute(.foregroundColor, value: lastAccent, for: range)
     }
 
     private func applyFont(_ snapshot: PCodeTypographySnapshot) {
         let font = snapshot.proseNSFont()
         textView.font = font
         textView.typingAttributes[.font] = font
+        refreshCommandColor()
         reportHeight()
     }
 
@@ -701,9 +724,7 @@ struct PCodeNativeSessionPaneContent: View {
         switch draftMode {
         case .shell:
             return Color.orange.opacity(theme.isDark ? 0.50 : 0.55)
-        case .command:
-            return Color(nsColor: theme.accent).opacity(theme.isDark ? 0.48 : 0.42)
-        case .normal:
+        case .normal, .command:
             if isFocused {
                 return Color(nsColor: theme.accent).opacity(contrast == .increased ? 0.85 : 0.32)
             }
@@ -1247,9 +1268,6 @@ struct PCodeNativeSessionPaneContent: View {
 
             if draftMode == .shell {
                 modeBadge(icon: "terminal", title: "Shell", tint: .orange)
-                    .layoutPriority(1)
-            } else if draftMode == .command {
-                modeBadge(icon: "slash.circle", title: "Command", tint: Color(nsColor: theme.accent))
                     .layoutPriority(1)
             }
 

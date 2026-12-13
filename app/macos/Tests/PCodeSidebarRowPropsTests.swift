@@ -16,6 +16,8 @@ struct PCodeSidebarRowPropsTests {
         var starred: Set<String> = []
         var schedules: [String: String] = [:]
         var paneInfo: PCodeSessionInfo?
+        var activitySince: Date?
+        func observedSince(_ activity: PCodeSessionPane.Activity, for pane: PCodeSessionPane) -> Date? { activitySince }
         var hosts: [String: PCodeHostStatus] = [:]
 
         func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution {
@@ -157,6 +159,15 @@ struct PCodeSidebarRowPropsTests {
         let pane = PCodeSessionPane(composer: session, directory: dir, sessionID: "p1")
         let source = FakeSource()
         source.paneInfo = try makeInfo("p1")
+
+        source.activitySince = now.addingTimeInterval(-120)
+        source.resolutions[PCodeSidebarRow.pane(pane).id] = .init(
+            activity: .running, hasUnderlyingFailure: false, isFailureAcknowledged: false, failureReason: nil)
+        let recent = make(.pane(pane), source, folderName: "proj")
+        #expect(recent.state.activitySince == source.activitySince)
+        source.activitySince = nil
+        #expect(make(.pane(pane), source, folderName: "proj") != recent)
+        source.resolutions.removeAll()
 
         let unselected = make(.pane(pane), source)
         #expect(unselected.state.content == .pane(info: source.paneInfo, now: now))
@@ -372,6 +383,41 @@ struct PCodeSidebarRowPropsTests {
             selection.choose("s:a") { continuation.resume(returning: drawn) }
         }
         #expect(drawnAtSwitch.last == "s:a")
+    }
+
+    @Test func needsYouUsesRequestTimeRatherThanLastAnswer() throws {
+        let source = FakeSource()
+        let row = PCodeSidebarRow.recent(try makeInfo("q"))
+        source.resolutions[row.id] = .init(
+            activity: .waiting, hasUnderlyingFailure: false, isFailureAcknowledged: false, failureReason: nil,
+            attention: .init(id: "a", sessionID: "q", kind: "question", message: "Which?",
+                             createdAt: "2027-01-15T07:57:00Z"))
+        let props = PCodeSidebarRowProps.make(
+            row: row, source: source, isPeeked: { _, _ in false }, now: now,
+            folderName: "proj", flatSection: .needsYou)
+        #expect(props.state.content == .session(title: "Saved", subtitle: "proj · 3m elapsed", ageText: "3m elapsed"))
+    }
+
+    @Test func recentUsesWorkingHostStartForElapsedTime() throws {
+        let source = FakeSource()
+        let host = PCodeHostStatus(
+            hostID: "h", pid: 1, sessionID: "s", state: "working", title: "Working", outcome: "", turns: 1,
+            unseen: false, updated: now.timeIntervalSince1970 - 120)
+        let row = PCodeSidebarRow.hosted(PCodeHostedSession(info: try makeInfo("s"), host: host))
+        source.resolutions[row.id] = .init(
+            activity: .running, hasUnderlyingFailure: false, isFailureAcknowledged: false, failureReason: nil)
+        let props = make(row, source, folderName: "proj")
+        #expect(props.state.content == .session(title: "Working", subtitle: "proj · 2m elapsed", ageText: "2m elapsed"))
+    }
+
+    @Test func activeTimingUsesOnlyObservedIntervals() {
+        func elapsed(_ seconds: TimeInterval) -> String? {
+            PCodeSidebarRowProps.timing(
+                activity: .running, since: now.addingTimeInterval(-seconds), updated: now, now: now)
+        }
+        #expect(elapsed(-1) == nil)
+        #expect(elapsed(30) == "<1m elapsed")
+        #expect(elapsed(125) == "2m elapsed")
     }
 
     @Test func flatSectionChangeInvalidatesRowPropsEquality() throws {

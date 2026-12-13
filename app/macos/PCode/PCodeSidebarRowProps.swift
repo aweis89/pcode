@@ -7,6 +7,7 @@ protocol PCodeSidebarRowPropsSource: AnyObject {
     var selected: UUID? { get }
     var trafficCues: [String: PCodeSessionTraffic.Cue] { get }
     func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution
+    func observedSince(_ activity: PCodeSessionPane.Activity, for pane: PCodeSessionPane) -> Date?
     func isUnread(_ row: PCodeSidebarRow) -> Bool
     func isStarred(_ sessionID: String?) -> Bool
     func scheduleTitle(forSession sessionID: String?) -> String?
@@ -46,7 +47,8 @@ struct PCodeSidebarRowProps: Equatable {
         var isPinned: Bool
         var scheduleTitle: String?
         var forkLayout: PCodeSidebarForkTree.LaidOut<String>?
-        /// Non-nil when rendered in Flat sidebar mode (`Running`, `Unread`, `Idle`).
+        var activitySince: Date? = nil
+        /// Non-nil for Status. Recent also supplies a project, but has no section.
         var flatSection: PCodeSidebarFlatSectionKind? = nil
     }
 
@@ -71,6 +73,26 @@ struct PCodeSidebarRowProps: Equatable {
         }
     }
 
+    static func subtitle(project: String?, age: String?) -> String? {
+        let parts = [project, age].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Only show elapsed time with evidence of a start, never from the previous answer.
+    @MainActor
+    static func timing(
+        activity: PCodeSessionPane.Activity, since: Date?, updated: Date?, now: Date
+    ) -> String? {
+        switch activity {
+        case .running, .waiting:
+            guard let since, since <= now, let age = PCodeWorkspace.relativeTime(since, now: now) else { return nil }
+            let duration = age == "now" ? "<1m" : age
+            return "\(duration) elapsed"
+        case .idle, .failed:
+            return PCodeWorkspace.relativeTime(updated, now: now)
+        }
+    }
+
     @MainActor
     static func make(
         row: PCodeSidebarRow,
@@ -84,9 +106,27 @@ struct PCodeSidebarRowProps: Equatable {
         forkEntry: PCodeSidebarForkTree.Entry? = nil,
         flatSection: PCodeSidebarFlatSectionKind? = nil
     ) -> PCodeSidebarRowProps {
-        func subtitle(worktreeName: String?, updatedDate: Date?) -> String? {
-            PCodeWorkspace.sessionSubtitle(
-                folderName: folderName, worktreeName: worktreeName, updatedDate: updatedDate, now: now)
+        let resolution = source.statusResolution(for: row)
+        let showsProject = flatSection != nil || folderName != nil
+        var activitySince = showsProject && resolution.activity == .waiting
+            ? resolution.attention.flatMap { PCodeWorkspace.parseISO8601($0.createdAt) } : nil
+        if showsProject, resolution.activity == .running {
+            // Working hosts stamp the turn start; streaming and attach don't touch it.
+            let host: PCodeHostStatus?
+            switch row {
+            case .hosted(let hosted): host = hosted.host
+            case .pane(let pane): host = pane.hostStatus
+            case .dormant(let info), .recent(let info): host = source.hostStatus(forSession: info.id)
+            }
+            if let host, host.sessionID == row.sessionID, host.isWorking, host.updated > 0 {
+                activitySince = Date(timeIntervalSince1970: host.updated)
+            }
+        }
+        func session(_ title: String, updated: Date?) -> Content {
+            let age = showsProject
+                ? timing(activity: resolution.activity, since: activitySince, updated: updated, now: now)
+                : PCodeWorkspace.relativeTime(updated, now: now)
+            return .session(title: title, subtitle: subtitle(project: folderName, age: age), ageText: age)
         }
         let sessionID = row.sessionID
         let content: Content
@@ -94,25 +134,21 @@ struct PCodeSidebarRowProps: Equatable {
         var isSelected = false
         switch row {
         case .pane(let pane):
+            if showsProject, activitySince == nil {
+                activitySince = source.observedSince(resolution.activity, for: pane)
+            }
             paneID = pane.id
             isSelected = pane.id == source.selected
             content = .pane(info: source.info(for: pane), now: now)
         case .dormant(let info):
             let host = source.hostStatus(forSession: info.id)
-            content = .session(
-                title: PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
-                subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
-                ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now))
+            content = session(
+                PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
+                updated: info.updatedDate)
         case .hosted(let hosted):
-            content = .session(
-                title: hosted.title,
-                subtitle: subtitle(worktreeName: hosted.info.worktreeName, updatedDate: hosted.updatedDate),
-                ageText: PCodeWorkspace.relativeTime(hosted.updatedDate, now: now))
+            content = session(hosted.title, updated: showsProject ? hosted.info.updatedDate : hosted.updatedDate)
         case .recent(let info):
-            content = .session(
-                title: info.label,
-                subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
-                ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now))
+            content = session(info.label, updated: info.updatedDate)
         }
         if let pendingRowKey { isSelected = row.key == pendingRowKey }
         let state = State(
@@ -120,13 +156,14 @@ struct PCodeSidebarRowProps: Equatable {
             traffic: sessionID.flatMap { source.trafficCues[$0] },
             content: content,
             folderName: folderName,
-            resolution: source.statusResolution(for: row),
+            resolution: resolution,
             unread: source.isUnread(row),
             isSelected: isSelected,
             isPeeked: isPeeked(paneID, sessionID),
             isPinned: source.isStarred(sessionID),
             scheduleTitle: source.scheduleTitle(forSession: sessionID),
             forkLayout: forkEntry.map(forkLayout(of:)),
+            activitySince: activitySince,
             flatSection: flatSection)
         return PCodeSidebarRowProps(row: row, forkEntry: forkEntry, state: state)
     }
