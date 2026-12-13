@@ -224,6 +224,10 @@ final class PCodeComposerSession: ObservableObject {
     }
     @Published private(set) var state = PCodeHostClientState()
     @Published private(set) var outbox: [Outgoing] = []
+    /// `set_browser_pane` in flight (what it asked for) and the last refusal, for `browserShareStatus`.
+    @Published private(set) var browserSharePending: Bool?
+    @Published private(set) var browserShareFailure: String?
+    private var browserShareTicket: UUID?
     /// The saved send mode (`send_mode`) and a one-send override from the toggle.
     @Published private(set) var sendMode: String
     @Published private(set) var sendModeOnce: String?
@@ -1847,12 +1851,38 @@ final class PCodeComposerSession: ObservableObject {
         }
     }
 
+    /// Whether this session's agent can drive its browser pane, as `/browser` and the
+    /// Browser toolbar show it: host state, an in-flight request, or the last refusal.
+    var browserShareStatus: PCodeBrowserShareStatus {
+        .resolve(hostEnabled: state.browserPaneEnabled, pending: browserSharePending, failure: browserShareFailure)
+    }
+
     /// Toggle `/browser pane` agent control for this session over host RPC.
-    /// Waits for the host's `session_state` push rather than mutating optimistically,
-    /// so refused changes (another browser open, session still starting) never stick.
-    func setBrowserPaneEnabled(_ enabled: Bool) {
-        guard let client, connection == .attached else { return }
-        client.notify("set_browser_pane", [enabled])
+    /// Waits for the host's reply rather than mutating optimistically, so refused
+    /// changes (another browser open, remote host) never stick and show as failed.
+    /// `completion` gets nil on success, else the reason.
+    func setBrowserPaneEnabled(_ enabled: Bool, completion: ((String?) -> Void)? = nil) {
+        guard let client, connection == .attached else {
+            let message = "The session isn't connected yet."
+            browserShareFailure = message
+            completion?(message)
+            return
+        }
+        browserSharePending = enabled
+        browserShareFailure = nil
+        let ticket = UUID()
+        browserShareTicket = ticket
+        client.request("set_browser_pane", [enabled]) { [weak self] result, error in
+            DispatchQueue.main.async {
+                let failure = PCodeBrowserShareStatus.failure(result: result, error: error, wanted: enabled)
+                // A newer toggle owns the status; this reply only answers its caller.
+                if let self, self.browserShareTicket == ticket {
+                    self.browserSharePending = nil
+                    self.browserShareFailure = failure
+                }
+                completion?(failure)
+            }
+        }
     }
 
     /// Grant write access to an extra path for this session, this project, or globally.

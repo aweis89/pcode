@@ -200,7 +200,17 @@ struct PCodeCommandCatalog: Equatable, Sendable {
             !builtIn.contains(command.name)
                 && !excludedCommands.contains(command.name)
                 && !command.aliases.contains(where: excludedCommands.contains)
-        }
+        }.map(Self.nativeDescription)
+    }
+
+    /// Bare `/browser` is the app's tab picker; its host modes stay as arguments.
+    static let browserDescription = "Share a browser tab with this session, or pick a mode"
+
+    private static func nativeDescription(_ command: PCodeCommand) -> PCodeCommand {
+        guard command.name == "/browser" else { return command }
+        var shown = command
+        shown.description = browserDescription
+        return shown
     }
 
     /// The command for a name or alias.
@@ -218,6 +228,8 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         let name = String(first)
         // `background_prompt`: `/new` with a prompt; bare `/new` resets the session.
         if name == "/new", parts.count == 2, !parts[1].allSatisfy(\.isWhitespace) { return .native }
+        // Bare `/browser` opens the app's tab picker; `/browser pane|off|...` are the host's.
+        if name == "/browser", parts.count == 1 || parts[1].allSatisfy(\.isWhitespace) { return .native }
         if Self.builtInCommands.contains(where: { $0.name == name || $0.aliases.contains(name) }) { return .native }
         return Self.hiddenCommands.contains(name) ? .terminal : .session
     }
