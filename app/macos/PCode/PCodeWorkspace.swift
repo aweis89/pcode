@@ -2752,6 +2752,9 @@ final class PCodeWorkspace: ObservableObject {
                 self?.handleNotificationEvent(event)
             }
         }
+        notificationWatcher.isForeground = { [weak self] in
+            NSApp.isActive && !NSApp.isHidden && self?.window?.isMiniaturized == false
+        }
         notificationWatcher.isViewingSession = { [weak self] sessionID in
             guard let self, !self.showingBoard, !self.isConductorSplitOverlay,
                   !self.isGlobalBrowserFullWidth,
@@ -7321,6 +7324,9 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     private func markSeen(_ pane: PCodeSessionPane) {
+        if let id = pane.sessionID {
+            MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
+        }
         if pane.unseen {
             pane.unseen = false
             objectWillChange.send()
@@ -7437,7 +7443,10 @@ final class PCodeWorkspace: ObservableObject {
     /// next-session shortcuts never reads it.
     private func restartDwell() {
         cancelDwell()
-        guard let pane = selectedPane, pane.unseen, isViewed(pane) else { return }
+        guard let pane = selectedPane, isViewed(pane),
+              pane.unseen || notificationWatcher.history.contains(where: {
+                  $0.sessionID == pane.sessionID && !notificationWatcher.readIDs.contains($0.id)
+              }) else { return }
         viewedSince = Date()
         let id = pane.id
         let work = DispatchWorkItem { [weak self] in

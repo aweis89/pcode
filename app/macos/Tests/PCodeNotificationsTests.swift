@@ -251,13 +251,19 @@ struct PCodeNotificationsTests {
         let question = PCodeSessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
         let done = PCodeSessionAttention(id: "d", sessionID: "s", kind: "completed", message: "Done")
         let info = PCodeSessionAttention(id: "i", sessionID: "s", kind: "info", message: "FYI")
-        #expect(watcher.nativeDelivery(for: question, active: true) == .silent)
-        #expect(watcher.nativeDelivery(for: done, active: true) == .none)
-        #expect(watcher.nativeDelivery(for: done, active: false) == .alert)
-        defaults.set("always", forKey: PCodeNotificationSettings.modeKey)
-        #expect(watcher.nativeDelivery(for: done, active: true) == .silent)
-        defaults.set("inAppOnly", forKey: PCodeNotificationSettings.modeKey)
-        #expect(watcher.nativeDelivery(for: question, active: false) == .none)
+        typealias Settings = PCodeNotificationSettings
+        #expect(watcher.escalationDelay == 60)
+        #expect(Settings(defaults: defaults).backgroundOnly)
+        defaults.set("always", forKey: "PCodeNotificationMode")
+        #expect(!Settings(defaults: defaults).backgroundOnly)
+        defaults.set("inAppOnly", forKey: "PCodeNotificationMode")
+        #expect(!Settings(defaults: defaults).native)
+        defaults.set(true, forKey: Settings.nativeKey)
+        #expect(Settings(defaults: defaults).native)
+        var posted: [String] = []
+        watcher.postNative = { posted.append($0.id) }
+        watcher.deliver(done, isAppActive: false)
+        #expect(posted == [done.id])
         watcher.deliver(info, isAppActive: true)
         #expect(watcher.activeToasts.isEmpty)
         #expect(watcher.readIDs.contains(info.id))
@@ -267,7 +273,66 @@ struct PCodeNotificationsTests {
         watcher.deliver(question, isAppActive: true)
         #expect(received == question) // settings never suppress Inbox state
         #expect(watcher.activeToasts.isEmpty)
-        #expect(watcher.history == [question, info])
+        #expect(watcher.history == [question, info, done])
+        #expect(posted == [done.id])
+    }
+
+    @Test @MainActor func independentDeliveryToggles() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for inApp in [true, false] {
+            for native in [true, false] {
+                for backgroundOnly in [true, false] {
+                    defaults.set(inApp, forKey: PCodeNotificationSettings.inAppKey)
+                    defaults.set(native, forKey: PCodeNotificationSettings.nativeKey)
+                    defaults.set(backgroundOnly, forKey: PCodeNotificationSettings.backgroundOnlyKey)
+                    let watcher = PCodeNotificationWatcher(defaults: defaults)
+                    var posted: [String] = []
+                    watcher.postNative = { posted.append($0.id) }
+                    watcher.deliver(.init(id: "a", sessionID: "a", kind: "question", message: "Choose"), isAppActive: true)
+                    watcher.deliver(.init(id: "b", sessionID: "b", kind: "completed", message: "Done"), isAppActive: false)
+                    #expect(watcher.activeToasts.map(\.id) == (inApp ? ["a"] : []))
+                    #expect(posted == (native ? (backgroundOnly ? ["b"] : ["a", "b"]) : []))
+                    #expect(watcher.history.count == 2)
+                }
+            }
+        }
+    }
+
+    @Test @MainActor func escalationRequiresContinuousAbsenceAndUnacknowledgedAction() async throws {
+        let watcher = PCodeNotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!, escalationDelay: 0)
+        var foreground = true
+        watcher.isForeground = { foreground }
+        var posted: [String] = []
+        watcher.postNative = { posted.append($0.id) }
+        for id in ["waiting", "read", "snoozed", "resolved", "closed", "completed", "peeked"] {
+            watcher.deliver(.init(id: id, sessionID: id, kind: id == "completed" ? id : "question", message: id))
+        }
+        watcher.dismissToast(id: "waiting") // automatic timeout, not acknowledgement
+        watcher.closeCard(id: "closed")
+        watcher.acknowledge(sessionID: "read")
+        watcher.resolve(sessionID: "resolved")
+        watcher.peek(try #require(watcher.history.first { $0.id == "peeked" }))
+        watcher.snooze(try #require(watcher.history.first { $0.id == "snoozed" }), minutes: 5)
+        #expect(posted.isEmpty)
+        foreground = false
+        watcher.focusChanged()
+        foreground = true
+        watcher.focusChanged()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(posted.isEmpty)
+        foreground = false
+        watcher.focusChanged()
+        watcher.deliver(.init(id: "away", sessionID: "away", kind: "blocked", message: "Away"))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(posted == ["away", "waiting"])
+        foreground = true
+        watcher.focusChanged()
+        foreground = false
+        watcher.focusChanged()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(posted == ["away", "waiting"])
     }
 
     @Test @MainActor func historyAndRepliesAreIndependentOfDismissal() async {
