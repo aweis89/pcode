@@ -352,4 +352,68 @@ struct PCodeBrowserAssistantTests {
         #expect(transport.stopped)
         guard case .failed = assistant.connection else { Issue.record("connection"); return }
     }
+
+    @Test @MainActor
+    func scopeSnapshotTracksActiveTabStoreTitleAndProfileChanges() throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let work = try #require(settings.addProfile(name: "Work"))
+        let storeA = makeStore(settings: settings)
+        let storeB = makeStore(settings: settings)
+        defer { storeA.teardown(); storeB.teardown() }
+
+        let tabA1 = storeA.activeTab
+        tabA1.pageTitle = "Docs"
+        let tabA2 = storeA.newTab(activate: false)
+        tabA2.pageTitle = "Issues"
+        let tabB = storeB.newTab(profileID: work.id, activate: true)
+        tabB.pageTitle = "Work Dashboard"
+
+        var activeStore = storeA
+        let transport = FakeBrowserAssistantTransport()
+        let assistant = PCodeBrowserAssistant(
+            source: .init(stores: { [storeA, storeB] }, currentTabID: { activeStore.activeTab.id }),
+            makeTransport: { transport }
+        )
+        assistant.draft = "Summarize"
+
+        let initial = BrowserAssistantScopeSnapshot(assistant: assistant)
+        #expect(initial.isFollowingCurrentTab)
+        #expect(initial.nextScope.map(\.id) == [tabA1.id])
+        #expect(initial.nextScope.first?.title == "Docs")
+        #expect(initial.canSend)
+
+        // Switching tabs in the active store updates the snapshot.
+        storeA.selectTab(tabA2.id)
+        let switchedTab = BrowserAssistantScopeSnapshot(assistant: assistant)
+        #expect(switchedTab != initial)
+        #expect(switchedTab.nextScope.map(\.id) == [tabA2.id])
+        #expect(switchedTab.nextScope.first?.title == "Issues")
+
+        // Updating page title on the active tab updates the chip title.
+        tabA2.pageTitle = "Bug #42"
+        let retitled = BrowserAssistantScopeSnapshot(assistant: assistant)
+        #expect(retitled != switchedTab)
+        #expect(retitled.nextScope.first?.title == "Bug #42")
+
+        // Switching active store (e.g. clicking the other split pane) updates the snapshot.
+        activeStore = storeB
+        let switchedStore = BrowserAssistantScopeSnapshot(assistant: assistant)
+        #expect(switchedStore != retitled)
+        #expect(switchedStore.nextScope.map(\.id) == [tabB.id])
+        #expect(switchedStore.canSend)
+
+        // Disabling agent access on the active tab's profile blocks scope and disables Send.
+        settings.setAllowAgent(false, forProfile: work.id)
+        let blocked = BrowserAssistantScopeSnapshot(assistant: assistant)
+        #expect(blocked != switchedStore)
+        #expect(blocked.nextScope.isEmpty)
+        #expect(blocked.blockedScope.map(\.id) == [tabB.id])
+        #expect(!blocked.canSend)
+
+        // Re-enabling agent access restores scope and Send.
+        settings.setAllowAgent(true, forProfile: work.id)
+        let restored = BrowserAssistantScopeSnapshot(assistant: assistant)
+        #expect(restored == switchedStore)
+        #expect(restored.canSend)
+    }
 }

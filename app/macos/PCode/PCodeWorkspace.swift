@@ -2272,6 +2272,10 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// When true, `globalBrowserStore` is hosted in its own detached macOS window.
     @Published var isGlobalBrowserPoppedOut = false
+    /// Active tabs and stores mounted in the global Browser's split view (empty when unsplit).
+    @Published private(set) var globalBrowserSplitState = PCodeGlobalBrowserSplitState()
+    var globalBrowserSplitTabIDs: Set<UUID> { globalBrowserSplitState.tabIDs }
+    var globalBrowserSplitStoreIDs: Set<UUID> { globalBrowserSplitState.storeIDs }
     @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
     @Published var browserFocusStore: PCodeInspectorBrowserStore?
     @Published var browserRevealID = UUID()
@@ -3379,8 +3383,47 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
+    func updateGlobalBrowserSplit(tabIDs: Set<UUID>, owner: UUID) {
+        var next = globalBrowserSplitState
+        next.update(tabIDs: tabIDs, owner: owner) { [self] id in
+            browserSplitTab(id)?.store.storeID
+        }
+        if next != globalBrowserSplitState {
+            globalBrowserSplitState = next
+        }
+    }
+
+    @MainActor
+    func clearGlobalBrowserSplit(owner: UUID? = nil) {
+        var next = globalBrowserSplitState
+        next.clear(owner: owner)
+        if next != globalBrowserSplitState {
+            globalBrowserSplitState = next
+        }
+    }
+
+    @MainActor
+    func isPoppedOutBrowserDisplaying(store: PCodeInspectorBrowserStore) -> Bool {
+        globalBrowserSplitState.isPoppedOutDisplaying(
+            store: store,
+            isPoppedOut: isGlobalBrowserPoppedOut,
+            displayedStore: displayedBrowserStore
+        )
+    }
+
+    @MainActor
+    func isPoppedOutBrowserDisplaying(tabID: UUID) -> Bool {
+        globalBrowserSplitState.isPoppedOutDisplaying(
+            tabID: tabID,
+            isPoppedOut: isGlobalBrowserPoppedOut,
+            displayedStore: displayedBrowserStore
+        )
+    }
+
+    @MainActor
     func dismissGlobalBrowser() {
         guard showingGlobalBrowser else { return }
+        clearGlobalBrowserSplit()
         showingGlobalBrowser = false
         if let pane = selectedPane {
             DispatchQueue.main.async { [weak pane] in
@@ -3395,6 +3438,7 @@ final class PCodeWorkspace: ObservableObject {
     func popOutGlobalBrowser() {
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
+        clearGlobalBrowserSplit()
         let store = displayedBrowserStore
         // Unmount from the main window before mounting in the pop-out window so `WKWebView`
         // never fights over two superviews.
@@ -3423,6 +3467,7 @@ final class PCodeWorkspace: ObservableObject {
             globalBrowserWindowController = nil
             controller.closeProgrammatically()
         }
+        clearGlobalBrowserSplit()
         isGlobalBrowserPoppedOut = false
         showingBoard = false
         showingDirectoryPicker = false
@@ -3433,6 +3478,7 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     private func globalBrowserWindowDidClose() {
         globalBrowserWindowController = nil
+        clearGlobalBrowserSplit()
         isGlobalBrowserPoppedOut = false
     }
 
@@ -3442,6 +3488,7 @@ final class PCodeWorkspace: ObservableObject {
             globalBrowserWindowController = nil
             controller.closeProgrammatically()
         }
+        clearGlobalBrowserSplit()
         isGlobalBrowserPoppedOut = false
         showingGlobalBrowser = false
         _globalBrowserStore?.teardown()

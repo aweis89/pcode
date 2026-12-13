@@ -228,7 +228,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             PCodeBrowserAddressField(tab: tab, askAgent: scopeMode.map { scope in
                 { tab, prompt in scope.workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) }
             })
-                .frame(minWidth: isCompactToolbar ? 60 : 80, maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: isCompactToolbar ? 44 : 80, maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, isCompactToolbar ? 6 : 8)
                 .padding(.vertical, 4)
                 .background(
@@ -624,8 +624,26 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
 }
 
 /// Lets a responsive bar report a compact minimum width to `NSHostingController(sizingOptions: [.minSize])`
-/// even while currently showing its wider layout, so narrowing a window or split pane never jams.
-struct PCodeBrowserToolbarWidthBox: Layout {
+/// even while currently showing its wider layout, so narrowing a window or split pane never jams,
+/// while clipping any content that cannot shrink further so it never bleeds across panes.
+struct PCodeBrowserToolbarWidthBox<Content: View>: View {
+    var fallbackMeasureWidth: CGFloat
+    @ViewBuilder var content: () -> Content
+
+    init(fallbackMeasureWidth: CGFloat = 320, @ViewBuilder content: @escaping () -> Content) {
+        self.fallbackMeasureWidth = fallbackMeasureWidth
+        self.content = content
+    }
+
+    var body: some View {
+        PCodeBrowserToolbarWidthLayout(fallbackMeasureWidth: fallbackMeasureWidth) {
+            content()
+        }
+        .clipped()
+    }
+}
+
+struct PCodeBrowserToolbarWidthLayout: Layout {
     var fallbackMeasureWidth: CGFloat = 320
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

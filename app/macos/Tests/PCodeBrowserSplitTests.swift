@@ -115,4 +115,70 @@ struct PCodeBrowserSplitTests {
         #expect(PCodeBrowserSplit.clampedFraction(0.1, width: min * 2 - 1) == PCodeBrowserSplit.defaultFraction)
         #expect(PCodeBrowserSplit.clampedFraction(.nan, width: 1000) == PCodeBrowserSplit.defaultFraction)
     }
+
+    @Test func poppedOutSplitDetectsUnfocusedSessionStoreAndTab() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/proj", settings: settings)
+        let other = PCodeInspectorBrowserStore(projectPath: "/tmp/other", settings: settings)
+        defer { global.teardown(); session.teardown(); other.teardown() }
+
+        let globalTab = global.activeTab
+        let sessionTab = session.activeTab
+        let stores = [global, session, other]
+        let resolveStoreID: (UUID) -> UUID? = { id in
+            stores.first { store in store.tabs.contains { $0.id == id && !$0.isClosed } }?.storeID
+        }
+
+        let ownerA = UUID(), ownerB = UUID()
+        var state = PCodeGlobalBrowserSplitState()
+        state.update(tabIDs: [globalTab.id, sessionTab.id], owner: ownerA, resolveStoreID: resolveStoreID)
+        #expect(state.tabIDs == [globalTab.id, sessionTab.id])
+        #expect(state.storeIDs == [global.storeID, session.storeID])
+
+        // Focused side is `global`; `session` is on the unfocused side and must still be treated as mounted.
+        #expect(state.isPoppedOutDisplaying(store: global, isPoppedOut: true, displayedStore: global))
+        #expect(state.isPoppedOutDisplaying(store: session, isPoppedOut: true, displayedStore: global))
+        #expect(state.isPoppedOutDisplaying(tabID: sessionTab.id, isPoppedOut: true, displayedStore: global))
+        #expect(!state.isPoppedOutDisplaying(store: other, isPoppedOut: true, displayedStore: global))
+        #expect(!state.isPoppedOutDisplaying(store: session, isPoppedOut: false, displayedStore: global))
+
+        // Transferring the unfocused split tab immediately protects the destination store and releases the source.
+        #expect(session.transferTab(sessionTab.id, to: other) === sessionTab)
+        #expect(!state.isPoppedOutDisplaying(store: session, isPoppedOut: true, displayedStore: global))
+        #expect(state.isPoppedOutDisplaying(store: other, isPoppedOut: true, displayedStore: global))
+
+        // A stale owner's clear must not wipe a newer window's split state.
+        state.update(tabIDs: [globalTab.id, sessionTab.id], owner: ownerB, resolveStoreID: resolveStoreID)
+        state.clear(owner: ownerA)
+        #expect(state.tabIDs == [globalTab.id, sessionTab.id])
+        state.clear(owner: ownerB)
+        #expect(state.tabIDs.isEmpty && state.storeIDs.isEmpty)
+        #expect(!state.isPoppedOutDisplaying(store: other, isPoppedOut: true, displayedStore: global))
+    }
+
+    @Test func assistantWidthKeepsBrowserAndAssistantUsableAcrossWindowWidths() {
+        // Wide window respects default and user bounds.
+        #expect(PCodeBrowserAssistantLayout.clampedWidth(340, totalWidth: 1000) == 340)
+        #expect(PCodeBrowserAssistantLayout.clampedWidth(80, totalWidth: 1000) == PCodeBrowserAssistantLayout.minimumWidth)
+        #expect(PCodeBrowserAssistantLayout.clampedWidth(900, totalWidth: 1000) == PCodeBrowserAssistantLayout.maximumWidth)
+        #expect(PCodeBrowserAssistantLayout.clampedWidth(.nan, totalWidth: 1000) == PCodeBrowserAssistantLayout.defaultWidth)
+
+        // Detached window minSize (680pt) minus 224pt sidebar + 1pt divider = 455pt content width.
+        let narrowTotal: CGFloat = 455
+        let narrowAssistant = PCodeBrowserAssistantLayout.clampedWidth(340, totalWidth: narrowTotal)
+        let narrowBrowser = narrowTotal - PCodeBrowserAssistantLayout.dividerWidth - narrowAssistant
+        #expect(narrowAssistant >= PCodeBrowserAssistantLayout.minimumWidth)
+        #expect(narrowBrowser >= PCodeBrowserAssistantLayout.minimumBrowserWidth)
+
+        // Ultra-narrow window splits proportionally so neither pane collapses.
+        let tinyTotal: CGFloat = 360
+        let tinyAssistant = PCodeBrowserAssistantLayout.clampedWidth(340, totalWidth: tinyTotal)
+        let tinyBrowser = tinyTotal - PCodeBrowserAssistantLayout.dividerWidth - tinyAssistant
+        #expect(tinyAssistant > 0)
+        #expect(tinyBrowser > 0)
+        #expect(tinyAssistant + tinyBrowser + PCodeBrowserAssistantLayout.dividerWidth == tinyTotal)
+
+        #expect(PCodeBrowserAssistantLayout.clampedWidth(340, totalWidth: 0) == 0)
+    }
 }

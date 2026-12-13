@@ -1020,9 +1020,9 @@ private struct PCodeBrowserBeside: View {
         let preview = registry.entries.first { $0.id == pane.browserPreviewID && $0.store.activeTabID == $0.id }
         let store = preview?.store ?? pane.browserStore
         let scope = PCodeBrowserScopeMode(workspace: workspace, pane: pane)
-        if workspace.isGlobalBrowserPoppedOut && workspace.displayedBrowserStore === store {
+        if workspace.isPoppedOutBrowserDisplaying(store: store) {
             Button("Show Here") {
-                if store.activeTab.isPlaceholder {
+                if store.activeTab.isPlaceholder || !registry.entries.contains(where: { $0.id == store.activeTabID }) {
                     workspace.dockGlobalBrowser()
                     workspace.openBrowser(for: pane)
                 } else {

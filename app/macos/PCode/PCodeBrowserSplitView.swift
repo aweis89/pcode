@@ -23,6 +23,10 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     @ObservedObject var registry: PCodeBrowserRegistry
     @ViewBuilder let windowControls: () -> WindowControls
     @StateObject private var split = PCodeBrowserSplit()
+    @State private var splitOwner = UUID()
+    @AppStorage(PCodeBrowserAssistantLayout.storageKey) private var savedAssistantWidth = Double(PCodeBrowserAssistantLayout.defaultWidth)
+    @State private var assistantDragWidth: CGFloat?
+    @State private var assistantDragStart: CGFloat?
 
     init(
         workspace: PCodeWorkspace,
@@ -38,26 +42,78 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     private var scope: PCodeBrowserScopeMode { PCodeBrowserScopeMode(workspace: workspace, pane: nil) }
 
     var body: some View {
-        HStack(spacing: 0) {
-            browser
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            PCodeObserved(workspace.browserAssistant) { assistant in
-                if assistant.isPresented {
-                    Divider()
-                    BrowserAssistantPanel(workspace: workspace)
-                        .frame(width: 340)
-                        .frame(maxHeight: .infinity)
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                browser
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                PCodeObserved(workspace.browserAssistant) { assistant in
+                    if assistant.isPresented {
+                        let assistantWidth = PCodeBrowserAssistantLayout.clampedWidth(
+                            assistantDragWidth ?? CGFloat(savedAssistantWidth),
+                            totalWidth: geometry.size.width
+                        )
+                        assistantDivider(totalWidth: geometry.size.width, currentWidth: assistantWidth)
+                        BrowserAssistantPanel(workspace: workspace)
+                            .frame(width: assistantWidth)
+                            .frame(maxHeight: .infinity)
+                            .clipped()
+                    }
                 }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height)
         }
         .onChange(of: ActivationKey(store: store.storeID, tab: store.activeTabID)) { _, key in
             split.activated(key.tab)
+            syncSplitToWorkspace()
         }
         .onReceive(registry.$entries) { _ in reconcileSoon() }
         .onReceive(store.$tabs) { _ in reconcileSoon() }
         .onDisappear {
             // Unmounting (dismiss, pop-out, dock) ends the split; the focused tab stays active.
             split.end()
+            workspace.clearGlobalBrowserSplit(owner: splitOwner)
+        }
+    }
+
+    private func assistantDivider(totalWidth: CGFloat, currentWidth: CGFloat) -> some View {
+        ZStack {
+            Color.clear
+            Rectangle()
+                .fill(Color.primary.opacity(assistantDragWidth == nil ? 0.12 : 0.3))
+                .frame(width: 1)
+        }
+        .frame(width: PCodeBrowserAssistantLayout.dividerWidth)
+        .contentShape(Rectangle())
+        .backport.pointerStyle(.resizeLeftRight)
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { gesture in
+                    let start = assistantDragStart ?? currentWidth
+                    assistantDragStart = start
+                    assistantDragWidth = PCodeBrowserAssistantLayout.clampedWidth(
+                        start - gesture.translation.width,
+                        totalWidth: totalWidth
+                    )
+                }
+                .onEnded { _ in
+                    if let assistantDragWidth {
+                        savedAssistantWidth = Double(assistantDragWidth)
+                    }
+                    assistantDragWidth = nil
+                    assistantDragStart = nil
+                }
+        )
+        .onTapGesture(count: 2) {
+            savedAssistantWidth = Double(PCodeBrowserAssistantLayout.defaultWidth)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Browser assistant divider")
+        .accessibilityValue("\(Int(currentWidth.rounded())) points")
+        .accessibilityAdjustableAction { direction in
+            let step: CGFloat = direction == .increment ? 20 : -20
+            savedAssistantWidth = Double(
+                PCodeBrowserAssistantLayout.clampedWidth(currentWidth + step, totalWidth: totalWidth)
+            )
         }
     }
 
@@ -114,6 +170,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         let other = secondary ?? workspace.newBrowserSplitTab(beside: primary)
         guard other != primary, workspace.browserSplitTab(other) != nil else { return }
         split.begin(primary: primary, secondary: other)
+        syncSplitToWorkspace()
         workspace.focusBrowserSplitTab(other)
     }
 
@@ -122,6 +179,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         let next = id ?? workspace.newBrowserSplitTab(beside: current)
         guard workspace.browserSplitTab(next) != nil else { return }
         split.show(next, on: side)
+        syncSplitToWorkspace()
         workspace.focusBrowserSplitTab(next)
     }
 
@@ -135,6 +193,7 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
     private func endSplit() {
         guard let kept = split.end() else { return }
         keep(kept)
+        workspace.clearGlobalBrowserSplit(owner: splitOwner)
     }
 
     private func keep(_ id: UUID) {
@@ -146,13 +205,33 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
         }
     }
 
+    private func syncSplitToWorkspace() {
+        let ids: Set<UUID>
+        if split.isActive, let leading = split.leadingID, let trailing = split.trailingID, leading != trailing {
+            ids = [leading, trailing]
+        } else {
+            ids = []
+        }
+        workspace.updateGlobalBrowserSplit(tabIDs: ids, owner: splitOwner)
+    }
+
     /// Publishers fire before the change lands, so look at the stores on the next turn.
     private func reconcileSoon() {
         guard split.isActive else { return }
+        let owner = splitOwner
         DispatchQueue.main.async { [weak workspace, weak split] in
             guard let workspace, let split else { return }
             if let survivor = split.reconcile(isLive: { workspace.browserSplitTab($0) != nil }) {
                 keep(survivor)
+                workspace.clearGlobalBrowserSplit(owner: owner)
+            } else {
+                let ids: Set<UUID>
+                if split.isActive, let leading = split.leadingID, let trailing = split.trailingID, leading != trailing {
+                    ids = [leading, trailing]
+                } else {
+                    ids = []
+                }
+                workspace.updateGlobalBrowserSplit(tabIDs: ids, owner: owner)
             }
         }
     }
@@ -374,9 +453,11 @@ private struct PCodeBrowserSplitPanes<Pane: View>: View {
             HStack(spacing: 0) {
                 pane(.leading)
                     .frame(width: (width * fraction).rounded())
+                    .clipped()
                 divider(width: width, fraction: fraction)
                 pane(.trailing)
                     .frame(maxWidth: .infinity)
+                    .clipped()
             }
         }
     }

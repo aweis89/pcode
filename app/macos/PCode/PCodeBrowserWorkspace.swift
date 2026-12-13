@@ -36,7 +36,9 @@ extension PCodeWorkspace {
         entry.store.selectTab(id)
         browserRegistry.touch(id)
         if let pane {
-            if isGlobalBrowserPoppedOut && displayedBrowserStore === entry.store { dockGlobalBrowser() }
+            if isPoppedOutBrowserDisplaying(store: entry.store) || isPoppedOutBrowserDisplaying(tabID: id) {
+                dockGlobalBrowser()
+            }
             openBrowser(for: pane)
             pane.browserPreviewID = entry.store === pane.browserStore ? nil : id
         } else {
@@ -53,7 +55,7 @@ extension PCodeWorkspace {
     func newContextualBrowserTab(beside pane: PCodeSessionPane? = nil) {
         if let pane {
             // A borrowed preview must not bring another session's profile into this pane.
-            if isGlobalBrowserPoppedOut && displayedBrowserStore === pane.browserStore { dockGlobalBrowser() }
+            if isPoppedOutBrowserDisplaying(store: pane.browserStore) { dockGlobalBrowser() }
             browserRegistry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
             openBrowser(for: pane)
         } else {
