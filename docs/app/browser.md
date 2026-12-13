@@ -83,6 +83,13 @@ To reuse a routine, ask the agent to start a named workflow, perform the steps a
 
 Before the agent opens or acts on an untrusted host, Pcode shows a confirmation sheet: **Block** (default, also auto-blocks after 5 minutes), **Allow Once** (current tab until the host changes), or **Always Allow** (adds the host and its subdomains to **Trusted**). `localhost`, `127.0.0.1`, and `[::1]` are always allowed so local dev servers work without prompts, and your own manual browsing is never gated.
 
+## PDFs, reader mode, and asking about a selection
+
+- PDFs open in a native viewer with real text selection, find, zoom, and page controls along the bottom. Links in the PDF open in the same tab. Password-protected PDFs and files over 64 MB stay in WebKit's built-in viewer.
+- Select text on a page, in a PDF, or in reader mode, then right-click and choose **Ask Agent About Selection** (or use the speech-bubble toolbar button) to send it to the agent along with the tab.
+- Right-click a link and choose **Peek Link** to preview it in a popover using the tab's profile, then **Open** to load it in the tab.
+- The reader-mode toolbar button shows the page's main article as clean, script-free text. A clicked link leaves reader mode and loads in the tab, and reader mode hides itself while the agent acts on the tab.
+
 ## Clean history, console debugging, and native auth
 
 Each session's tabs stay alive in the background when you switch inspector tabs or sessions (a globe icon on the sidebar row marks sessions with an active or waiting browser; see [projects and sessions](sessions.md)).

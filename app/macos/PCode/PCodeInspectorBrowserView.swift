@@ -106,12 +106,23 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 PCodeBrowserWebViewContainer(webView: tab.webView)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
+                // Both sit over the live page, which keeps history and agent access as is.
+                if let document = tab.pdfDocument {
+                    PCodeBrowserPDFView(document: document, tab: tab)
+                        .id(ObjectIdentifier(document))
+                } else if let article = tab.readerArticle, !tab.isAgentDriving {
+                    // Hidden while the agent acts, so the user sees what it does.
+                    PCodeBrowserReaderView(article: article, tab: tab)
+                }
+
                 if tab.currentURLString.isEmpty && !tab.isLoading {
                     emptyStateOverlay
                 }
 
                 PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
             }
+            .onAppear(perform: connectAskAgent)
+            .onChange(of: tab.id) { _, _ in connectAskAgent() }
 
             if consoleOpen {
                 Divider()
@@ -174,6 +185,22 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 tabControls(scope)
             }
 
+            if tab.canUseReaderMode {
+                toolbarButton(
+                    tab.readerArticle != nil ? "doc.plaintext.fill" : "doc.plaintext",
+                    help: tab.readerArticle != nil ? "Leave reader mode" : "Reader mode",
+                    active: tab.readerArticle != nil
+                ) {
+                    Task { if !(await tab.toggleReaderMode()) { NSSound.beep() } }
+                }
+            }
+
+            if scopeMode != nil {
+                toolbarButton("text.bubble", help: "Ask agent about the selected text", active: false) {
+                    Task { if !(await tab.askAgentAboutSelection()) { NSSound.beep() } }
+                }
+            }
+
             Button {
                 tab.openInDefaultBrowser()
             } label: {
@@ -212,6 +239,33 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
+    }
+
+    private func toolbarButton(
+        _ symbol: String, help: String, active: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 22, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.primary.opacity(active ? 0.1 : 0))
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    /// Selected text from this tab (context menus, toolbar) goes to the workspace's agent.
+    private func connectAskAgent() {
+        guard let workspace = scopeMode?.workspace else { return }
+        let tab = self.tab
+        tab.onAskAgent = { [weak workspace, weak tab] text in
+            guard let workspace, let tab else { return }
+            workspace.askBrowserAgent(tabIDs: [tab.id], selection: text)
+        }
     }
 
     private func tabControls(_ scope: PCodeBrowserScopeMode) -> some View {
