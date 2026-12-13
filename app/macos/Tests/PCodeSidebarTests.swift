@@ -183,8 +183,9 @@ struct PCodeSidebarTests {
     @Test func sessionLoadIncludesZeroTurnLiveHostedAndFailedOrInterruptedSessions() throws {
         let root = try SessionRoot("sessions-test")
         defer { root.remove() }
-        try root.write("empty-idle", turns: 0, updated: "2026-11-26T01:00:00+00:00", status: "new")
-        try root.write("live-zero-turns", turns: 0, updated: "2026-11-26T02:00:00+00:00")
+        // A title alone is activity, so these zero-turn fixtures must be unnamed.
+        try root.write("empty-idle", turns: 0, updated: "2026-11-26T01:00:00+00:00", title: "", status: "new")
+        try root.write("live-zero-turns", turns: 0, updated: "2026-11-26T02:00:00+00:00", title: "")
         try root.write("failed-turn-1", turns: 0, updated: "2026-11-26T02:30:00+00:00", status: "failed")
         try root.write("crashed-turn-1", turns: 0, updated: "2026-11-26T02:15:00+00:00", status: "running")
         try root.write("completed-new", turns: 2, updated: "2026-11-26T03:00:00+00:00", status: "complete")
@@ -915,7 +916,7 @@ struct PCodeSidebarTests {
         func info(_ id: String, workspace: String, updated: String, turns: Int = 1, project: String? = nil) throws -> PCodeSessionInfo {
             let projectField = project.map { #","project":"\#($0)""# } ?? ""
             let json = """
-            {"id":"\(id)","workspace":"\(workspace)","updated":"\(updated)","title":"\(id)","turns":\(turns)\(projectField)}
+            {"id":"\(id)","workspace":"\(workspace)","updated":"\(updated)","title":"\(turns == 0 ? "" : id)","turns":\(turns)\(projectField)}
             """
             return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
         }
