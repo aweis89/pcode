@@ -413,7 +413,9 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 commandLMonitor = nil
             } else if commandLMonitor == nil {
                 commandLMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                    MainActor.assumeIsolated { self?.handleCommandL(event) ?? event }
+                    guard let self else { return event }
+                    let handled = MainActor.assumeIsolated { self.handleCommandL(event) == nil }
+                    return handled ? nil : event
                 }
             }
         }

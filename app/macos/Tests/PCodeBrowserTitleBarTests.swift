@@ -165,7 +165,7 @@ struct PCodeBrowserTitleBarTests {
 
     private typealias Layout = PCodeBrowserTitleBarLayout
     private let widths: [Layout.Item: CGFloat] = [
-        .navigationExtras: 50, .point: 22, .tabControls: 156, .split: 22, .fill: 22, .assistantLabel: 64,
+        .navigationExtras: 50, .tabControls: 156, .split: 22, .fill: 22, .assistantLabel: 64,
     ]
 
     @Test
@@ -188,7 +188,7 @@ struct PCodeBrowserTitleBarTests {
         #expect(Layout.inlineItems(width: 0, widths: widths, addressFocused: false).isEmpty)
         // A middling bar drops the label and fill before navigation or the tab controls.
         let middling = Layout.inlineItems(width: fixed + 300, widths: widths, addressFocused: false)
-        #expect(middling.isSuperset(of: [.navigationExtras, .point, .tabControls]))
+        #expect(middling.isSuperset(of: [.navigationExtras, .tabControls]))
         #expect(!middling.contains(.assistantLabel))
     }
 

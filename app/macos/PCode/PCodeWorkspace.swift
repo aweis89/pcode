@@ -13937,6 +13937,10 @@ private struct PCodeWindowTitleBar: View {
         workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut && !workspace.showingBoard
     }
 
+    private var showingBrowserToolbar: Bool {
+        showingGlobalBrowserTitle && workspace.globalBrowserSplitTabIDs.isEmpty
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
@@ -13945,11 +13949,11 @@ private struct PCodeWindowTitleBar: View {
             Group {
                 let leading = leadingClearance + 3 * Self.toggleWidth
                 let trailing = trailingClearance
-                if showingGlobalBrowserTitle && workspace.globalBrowserSplitTabIDs.isEmpty {
+                if showingBrowserToolbar {
                     PCodeBrowserTitleBarChrome(
                         workspace: workspace,
                         store: workspace.displayedBrowserStore,
-                        leadingClearance: leading + 4,
+                        leadingClearance: leadingClearance + Self.toggleWidth + 4,
                         trailingClearance: trailing
                     )
                 } else if showingGlobalBrowserTitle {
@@ -13986,10 +13990,13 @@ private struct PCodeWindowTitleBar: View {
                     help: workspace.sidebarAutoHide ? "Keep sidebar visible (⌥⌘S)" : "Auto-hide sidebar (⌥⌘S)"
                 ) { workspace.toggleSidebarAutoHide() }
                     .padding(.leading, leadingClearance - 4)
-                titleBarToggle("chevron.left", help: "Back (⌘[)", action: { workspace.navigateBack() })
-                    .disabled(!workspace.canNavigateBack)
-                titleBarToggle("chevron.right", help: "Forward (⌘])", action: { workspace.navigateForward() })
-                    .disabled(!workspace.canNavigateForward)
+                // Browser supplies page history here; avoid two indistinguishable arrow pairs.
+                if !showingBrowserToolbar {
+                    titleBarToggle("chevron.left", help: "Back (⌘[)", action: { workspace.navigateBack() })
+                        .disabled(!workspace.canNavigateBack)
+                    titleBarToggle("chevron.right", help: "Forward (⌘])", action: { workspace.navigateForward() })
+                        .disabled(!workspace.canNavigateForward)
+                }
                 Spacer(minLength: 0)
                 PCodeNotificationBell(watcher: workspace.notificationWatcher)
                     .frame(width: Self.toggleWidth)

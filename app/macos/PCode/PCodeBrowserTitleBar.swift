@@ -7,15 +7,14 @@ enum PCodeBrowserTitleBarLayout {
     enum Item: CaseIterable, Hashable {
         // Listed by priority: earlier items keep their inline slot longest.
         case navigationExtras
-        case point
         case tabControls
         case split
         case fill
         case assistantLabel
     }
 
-    /// Back, the ⋯ menu, the agent icon and spacing, plus the address field's floor.
-    static let fixedWidth: CGFloat = 96
+    /// Back, Point, the ⋯ menu, the agent icon and spacing. Point needs a live overlay.
+    static let fixedWidth: CGFloat = 124
     static let restingAddressWidth: CGFloat = 180
     /// Focus widens the address floor, folding more controls away to make room to edit.
     static let focusedAddressWidth: CGFloat = 380
@@ -73,7 +72,6 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     private var inline: Set<PCodeBrowserTitleBarLayout.Item> {
         var widths: [PCodeBrowserTitleBarLayout.Item: CGFloat] = [
             .navigationExtras: 50,
-            .point: 22,
             // Profile pill, connection pill (a link icon until connected) and New Tab.
             .tabControls: 96 + (isConnectedOrBusy ? 112 : 28) + 22 + 10,
             .split: 22,
@@ -101,9 +99,7 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             addressField
             Spacer(minLength: 0)
 
-            if inline.contains(.point) {
-                BrowserPointButton(workspace: workspace, tab: tab)
-            }
+            BrowserPointButton(workspace: workspace, tab: tab)
             if inline.contains(.tabControls) {
                 PCodeBrowserTabControls(
                     workspace: workspace, store: store, tab: tab, settings: settings, pane: nil,
@@ -211,6 +207,10 @@ private struct PCodeBrowserTitleBarTabChrome: View {
             }
             PCodeBrowserPageMenuItems(store: store, tab: tab, asksAgent: true, includeFill: !inline.contains(.fill))
             Divider()
+            Menu("Workspace History") {
+                Button("Back (⌘[)") { workspace.navigateBack() }.disabled(!workspace.canNavigateBack)
+                Button("Forward (⌘])") { workspace.navigateForward() }.disabled(!workspace.canNavigateForward)
+            }
             Button { workspace.popOutGlobalBrowser() } label: {
                 Label("Pop Out into Separate Window", systemImage: "macwindow")
             }
