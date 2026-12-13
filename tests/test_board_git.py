@@ -39,6 +39,17 @@ def test_coverage_and_shared_status(repo):
     assert completion_reason(repo, repo, [sha], ["a[1]"], {})
 
 
+def test_workspace_relative_paths_and_abandoned_commit(repo):
+    nested = repo / "nested"
+    nested.mkdir()
+    commit(nested, "edited")
+    sha = git(repo, "rev-parse", "HEAD")
+    policy = {"requirement": "committed"}
+    assert completion_reason(repo, nested, [sha], ["./edited"], policy) is None
+    git(repo, "reset", "--hard", "HEAD~1")
+    assert completion_reason(repo, repo, [sha], ["nested/edited"], policy)
+
+
 def test_linked_and_removed_worktree(repo, feature):
     tree, commits = feature
     paths = ["first", "second"]
@@ -101,6 +112,7 @@ def test_pr_and_ci(repo, feature, monkeypatch):
     responses["run"] = [run]
     assert completion_reason(repo, tree, commits, [], {"requireCI": True})
     run["headSha"] = git(repo, "rev-parse", "HEAD")
+    assert completion_reason(repo, repo, [run["headSha"]], ["second"], {}) is None
     assert completion_reason(repo, tree, commits, [], {"requireCI": True}) is None
 
 

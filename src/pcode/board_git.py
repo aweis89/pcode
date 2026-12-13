@@ -50,19 +50,19 @@ class _Checks:
     def git(self, *args: str, cwd: Path | None = None) -> str:
         return self.run("git", *args, cwd=cwd)
 
-    def clean(self, workspace: Path, paths: set[str]) -> None:
+    def clean(self, workspace: Path, paths: set[str]) -> set[str]:
         try:
             workspace.stat()
         except FileNotFoundError:
             # Removed worktrees can still be verified against the project's history.
-            return
+            return paths
         common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
         if self.git(*common, cwd=workspace) != self.git(*common):
             raise _Blocked("Workspace is not in this repository")
         top = ("rev-parse", "--show-toplevel")
         shared = self.git(*top, cwd=workspace) == self.git(*top)
         if shared and not paths:
-            return
+            return paths
         scope = sorted(paths) if shared else []
         if self.git(
             "--literal-pathspecs",
@@ -76,6 +76,8 @@ class _Checks:
             cwd=workspace,
         ):
             raise _Blocked("Uncommitted changes remain in the workspace")
+        prefix = self.git("rev-parse", "--show-prefix", cwd=workspace)
+        return {prefix + path for path in paths}
 
     def verify_commits(self, commits: list[str], paths: set[str]) -> list[str]:
         missing = paths.copy()
@@ -91,6 +93,7 @@ class _Checks:
                 changed = self.git(
                     "diff-tree",
                     "--root",
+                    "--diff-merges=first-parent",
                     "--no-commit-id",
                     "--name-only",
                     "--no-renames",
@@ -154,8 +157,8 @@ class _Checks:
             raise _Blocked("Invalid completion policy")
         if any(not p or Path(p).is_absolute() or ".." in Path(p).parts for p in paths):
             raise _Blocked("Invalid session path")
-        self.clean(workspace, paths)
-        verified = self.verify_commits(commits, paths)
+        relative = self.clean(workspace, {str(Path(p)) for p in paths})
+        verified = self.verify_commits(commits, relative)
         tip = verified[-1]
         branch = None
         if mode in ("merged", "pr"):
@@ -169,6 +172,8 @@ class _Checks:
                 raise _Blocked(f"Session commits not merged into {branch}")
         elif not self.contains(tip, verified):
             raise _Blocked("Session commits not all included in the latest commit")
+        if mode == "committed" and self.git("rev-list", "--max-count=1", tip, "--not", "--all"):
+            raise _Blocked("Session commit is no longer reachable from a Git ref")
         if mode == "pushed" or policy.get("requirePush"):
             self.pushed(verified, branch if mode == "merged" else None)
         if mode == "pr":
