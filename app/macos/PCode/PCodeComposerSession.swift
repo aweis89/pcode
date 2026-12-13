@@ -250,7 +250,6 @@ final class PCodeComposerSession: ObservableObject {
     /// One-shot popover to open on mount (used when waking a closed Peek session from a toolbar pill).
     enum PendingPopover: Equatable {
         case model
-        case file
         case effort
         case sandbox
         case mcp
@@ -387,8 +386,8 @@ final class PCodeComposerSession: ObservableObject {
     @Published var modelPopover: PCodePicker?
     /// Interactive composer toolbars showing a model pill to anchor that popover on.
     var modelPillAnchors = 0
-    /// The same for the File pill and its `@` popover.
-    var filePillAnchors = 0
+    /// Interactive editors anchoring the file picker popover.
+    var filePickerAnchors = 0
     /// False while a picker popover (model, files) closes from outside (a click
     /// elsewhere, its pill going away): the composer must not take the keyboard back.
     var popoverRefocuses = true
