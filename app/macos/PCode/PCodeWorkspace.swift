@@ -13177,10 +13177,10 @@ private struct PCodeWindowTitleBar: View {
 
     /// Room for toggles at each end: the sidebar's after the traffic lights, and the
     /// views (shell, board, browser), Conductor and inspector toggles at the trailing edge.
-    private static let toggleWidth: CGFloat = 26
+    private static let toggleWidth: CGFloat = 30
     private static let trailingInset: CGFloat = 12
     /// Gap around the divider between the views toggles and Conductor + inspector.
-    private static let dividerWidth: CGFloat = 9
+    private static let dividerWidth: CGFloat = 13
 
     /// Shell, Task Board (unless turned off) and Browser.
     private var viewToggleCount: Int { taskBoard.enabled ? 3 : 2 }
@@ -13241,40 +13241,68 @@ private struct PCodeWindowTitleBar: View {
                 ) { workspace.toggleSidebarAutoHide() }
                     .padding(.leading, leadingClearance - 4)
                 Spacer(minLength: 0)
-                titleBarToggle("terminal", help: "Toggle the shell under this session (⌘J)") {
-                    workspace.toggleShell()
+                if let pane = workspace.selectedPane {
+                    PaneToggles(
+                        pane: pane,
+                        inspector: pane.inspectorState,
+                        drawer: pane.composer?.btwDrawer ?? pane.surface?.pcodeDrawer ?? .empty,
+                        content: trailingToggles
+                    )
+                } else {
+                    trailingToggles(false, false)
                 }
-                // Mirrors `toggleShell`'s guard; with the board up the shell would toggle unseen.
-                .disabled(workspace.selectedPane == nil || workspace.isGlobalBrowserFullWidth
-                    || workspace.showingBoard)
-                if taskBoard.enabled {
-                    titleBarToggle("rectangle.3.group", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
-                        workspace.toggleBoard()
-                    }
-                }
-                titleBarToggle("rectangle.stack", active: globalBrowserShowing, help: "Browse all tabs (⌥⌘G)") {
-                    workspace.toggleGlobalBrowser()
-                }
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.22))
-                    .frame(width: 1, height: 14)
-                    .padding(.horizontal, (Self.dividerWidth - 1) / 2)
-                    .accessibilityHidden(true)
-                conductorTitleBarToggle
-                    .padding(.trailing, 2)
-                titleBarToggle("sidebar.right", help: "Toggle Session Inspector (⌘I)") {
-                    workspace.toggleInspector()
-                }
-                // Mirrors `toggleInspector`: with no pane it only dismisses an in-window browser.
-                .disabled(workspace.selectedPane == nil
-                    && !(workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut))
-                .padding(.trailing, Self.trailingInset - 4)
             }
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
             .frame(maxHeight: .infinity)
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
+    }
+
+    // These changes are published by the pane and its panels, not by the workspace.
+    private struct PaneToggles<Content: View>: View {
+        @ObservedObject var pane: PCodeSessionPane
+        @ObservedObject var inspector: PCodeInspectorState
+        @ObservedObject var drawer: PCodeDrawer
+        let content: (Bool, Bool) -> Content
+
+        var body: some View {
+            content(pane.shellVisible, inspector.isOpen && !drawer.isOpen)
+        }
+    }
+
+    @ViewBuilder
+    private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
+        let sessionVisible = !workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
+        let conductorDocked = workspace.showingConductor && !workspace.isConductorPoppedOut
+        titleBarToggle("terminal", active: shellOpen && sessionVisible, help: "Toggle the shell under this session (⌘J)") {
+            workspace.toggleShell()
+        }
+        // Mirrors `toggleShell`'s guard; with the board up the shell would toggle unseen.
+        .disabled(workspace.selectedPane == nil || !sessionVisible)
+        if taskBoard.enabled {
+            titleBarToggle("rectangle.split.3x1", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
+                workspace.toggleBoard()
+            }
+        }
+        titleBarToggle("globe", active: globalBrowserShowing, help: "Browse all tabs (⌥⌘G)") {
+            workspace.toggleGlobalBrowser()
+        }
+        Rectangle()
+            .fill(Color.secondary.opacity(0.22))
+            .frame(width: 1, height: 14)
+            .padding(.horizontal, (Self.dividerWidth - 1) / 2)
+            .accessibilityHidden(true)
+        conductorTitleBarToggle
+            .padding(.trailing, 2)
+        titleBarToggle("sidebar.right", active: inspectorOpen && sessionVisible && !conductorDocked,
+                       help: "Toggle Session Inspector (⌘I)") {
+            workspace.toggleInspector()
+        }
+        // Mirrors `toggleInspector`: with no pane it only dismisses an in-window browser.
+        .disabled(workspace.selectedPane == nil
+            && !(workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut))
+        .padding(.trailing, Self.trailingInset - 4)
     }
 
     private var conductorTitleBarToggle: some View {
@@ -13285,44 +13313,59 @@ private struct PCodeWindowTitleBar: View {
         let help = unread > 0
             ? "\(base) — \(PCodeUnread.countDescription(unread))"
             : base
-        return Button {
-            workspace.toggleConductor()
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: PCodeConductor.systemImage)
-                    .font(.system(size: 12.5, weight: isOpen || isRunning ? .semibold : .regular))
-                    .foregroundStyle((isOpen || isRunning) ? Color.accentColor : Color.secondary)
-                    .frame(width: Self.toggleWidth, height: 22)
-                    .contentShape(Rectangle())
-                if unread > 0 && !isOpen {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 5, height: 5)
-                        .offset(x: -3, y: 3)
-                }
-            }
-        }
-        .buttonStyle(.borderless)
-        .help(help)
-        .accessibilityLabel("Toggle Conductor")
+        return titleBarToggle(
+            PCodeConductor.systemImage, active: isOpen, running: isRunning,
+            unread: unread > 0, help: help, label: "Toggle Conductor"
+        ) { workspace.toggleConductor() }
     }
 
     private func titleBarToggle(
         _ systemName: String,
         active: Bool = false,
+        running: Bool = false,
+        unread: Bool = false,
         help: String,
+        label: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 12.5, weight: .regular))
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                .frame(width: Self.toggleWidth, height: 22)
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(active || running ? Color.accentColor : Color.secondary)
+                .frame(width: Self.toggleWidth, height: 26)
+                .overlay(alignment: .topTrailing) {
+                    if unread && !active {
+                        Circle().fill(Color.accentColor)
+                            .frame(width: 5, height: 5)
+                            .offset(x: -3, y: 3)
+                    }
+                }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(ToggleStyle(active: active))
         .help(help)
-        .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
+        .accessibilityLabel(label ?? PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
+    }
+
+    private struct ToggleStyle: ButtonStyle {
+        @Environment(\.isEnabled) private var enabled
+        @State private var hovering = false
+        let active: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let highlight = enabled && (hovering || configuration.isPressed)
+            return configuration.label
+                .background {
+                    ZStack {
+                        if active { Color.accentColor.opacity(0.16) }
+                        if highlight { Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07) }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(1)
+                }
+                .opacity(enabled ? 1 : 0.4)
+                .onHover { hovering = $0 }
+        }
     }
 }
 
