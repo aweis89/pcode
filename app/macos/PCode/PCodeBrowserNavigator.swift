@@ -112,6 +112,13 @@ struct PCodeBrowserTabList {
         }
     }
 
+    var groupKeys: [String] { (folders + sessions).map(\.key) }
+
+    /// Top-to-bottom rows a Shift-click range can cover; collapsed groups hide theirs.
+    func visibleIDs(collapsed: Set<String>) -> [UUID] {
+        loose.map(\.id) + (folders + sessions).filter { !collapsed.contains($0.key) }.flatMap { $0.entries.map(\.id) }
+    }
+
     static func folderKey(_ name: String) -> String { "folder:\(name)" }
 
     /// A folder is the user's choice, so it wins over a session connection.
@@ -128,6 +135,7 @@ struct PCodeBrowserNavigator: View {
     let selectedID: UUID?
     @State private var query = ""
     @State private var dropTarget: String?
+    @State private var selection = PCodeBrowserTabSelection()
 
     @ObservedObject private var profiles = PCodeProfileStore.shared
     @State private var disclosure = PCodeBrowserProjectTree.Disclosure()
@@ -135,22 +143,37 @@ struct PCodeBrowserNavigator: View {
     @AppStorage("browser.showAllProjects") private var showAll = false
     @AppStorage("browser.groupByProject") private var byProject = false
 
+    /// What every row needs to resolve a click, drag or menu against the selection.
+    private struct Rows {
+        let tree: PCodeBrowserProjectTree
+        /// Top-to-bottom rows on screen, for Shift ranges.
+        let visible: [UUID]
+        /// `visible` then every tab, so hidden selected tabs keep a stable position.
+        let order: [UUID]
+    }
+
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searching = !search.isEmpty
         let matches = registry.entries.filter { search.isEmpty || $0.matches(search) }
         // Projects keeps recency for pins; the Tabs view never moves a tab because you used it.
         let pins = matches.filter(\.pinned)
         let pinned = byProject ? pins : pins.sorted { $0.order > $1.order }
         let rest = matches.filter { !$0.pinned }
         let groups = Dictionary(grouping: rest, by: \.projectPath)
+        let list = PCodeBrowserTabList(rest)
         let selected = registry.entries.first { $0.id == selectedID }
-        let selection = PCodeBrowserProjectTree.Selection(
+        let selectionState = PCodeBrowserProjectTree.Selection(
             id: selected?.id, path: selected?.projectPath, pinned: selected?.pinned ?? false,
             revealID: workspace.browserRevealID)
         let tree = PCodeBrowserProjectTree(
             groups: workspace.projectGroups, assigned: registry.entries.compactMap(\.projectPath),
             current: workspace.browserCurrentProjectPath, populated: Set(rest.compactMap(\.projectPath)),
-            showAll: showAll, searching: !search.isEmpty, tag: { profiles.tag(forProject: $0) })
+            showAll: showAll, searching: searching, tag: { profiles.tag(forProject: $0) })
+        let shown = pinned.map(\.id) + (byProject
+            ? projectRows(tree, groups: groups, searching: searching)
+            : list.visibleIDs(collapsed: searching ? [] : collapsedGroups))
+        let ctx = Rows(tree: tree, visible: shown, order: shown + registry.entries.map(\.id))
         VStack(spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -180,24 +203,29 @@ struct PCodeBrowserNavigator: View {
                 }
                 .buttonStyle(.plain).help("New tab")
             }
+            if !selection.isEmpty { selectionBar(ctx) }
             ScrollViewReader { proxy in
                 ScrollView {
                     // Nested tab IDs must be mounted for scrollTo even in offscreen folders.
                     VStack(alignment: .leading, spacing: 2) {
                         if !pinned.isEmpty {
                             heading("Pinned", icon: "pin.fill", count: pinned.count)
-                            rows(pinned, tree: tree)
+                                .help("Drop tabs here to pin them")
+                                .modifier(TabDrop(key: "pinned:", dropTarget: $dropTarget, registry: registry) { ids in
+                                    registry.setPinned(ids, true)
+                                })
+                            rows(pinned, ctx, reorderable: !byProject)
                         }
-                        if !search.isEmpty && matches.isEmpty {
+                        if searching && matches.isEmpty {
                             Text("No matching tabs").foregroundStyle(.secondary).padding(8)
                         } else if byProject {
-                            folders(tree, groups: groups, searching: !search.isEmpty)
+                            folders(groups: groups, ctx, searching: searching)
                         } else {
-                            tabList(PCodeBrowserTabList(rest), tree: tree, searching: !search.isEmpty)
+                            tabList(list, ctx, searching: searching)
                         }
                     }
                 }
-                .onChange(of: selection, initial: true) { old, new in
+                .onChange(of: selectionState, initial: true) { old, new in
                     // Passive project following may have no tab to select yet.
                     if byProject,
                        let current = new.folderToFollow(from: old, current: workspace.browserCurrentProjectPath) {
@@ -217,6 +245,41 @@ struct PCodeBrowserNavigator: View {
         }
         .padding(9)
         .background(.bar)
+        .onExitCommand { selection.clear() }
+        .onChange(of: registry.entries.map(\.id)) { _, ids in selection.prune(keeping: Set(ids)) }
+    }
+
+    /// Mirrors `folders` so a Shift range in Projects skips collapsed projects.
+    private func projectRows(_ tree: PCodeBrowserProjectTree, groups: [String?: [PCodeBrowserEntry]],
+                             searching: Bool) -> [UUID] {
+        let inactiveCount = tree.inactive.reduce(0) { $0 + $1.paths.count }
+        let hideInactive = !searching && disclosure.inactiveCollapsed && PCodeInactiveFolders.isCollapsible(
+            activeCount: tree.active.count, inactiveCount: inactiveCount)
+        let paths: [String?] = (tree.active + (hideInactive ? [] : tree.inactive.flatMap(\.paths))).map { $0 } + [nil]
+        return paths.filter { searching || !disclosure.collapsed.contains($0) }
+            .flatMap { (groups[$0] ?? []).map(\.id) }
+    }
+
+    private func selectionBar(_ ctx: Rows) -> some View {
+        let ids = selection.ordered(in: ctx.order)
+        return HStack(spacing: 8) {
+            Text(ids.count == 1 ? "1 tab selected" : "\(ids.count) tabs selected")
+                .font(.system(size: 11, weight: .semibold)).monospacedDigit()
+            Spacer(minLength: 0)
+            Button { workspace.askBrowserAgent(tabIDs: ids) } label: {
+                Label("Ask Agent", systemImage: "sparkles").font(.system(size: 11, weight: .medium))
+            }
+            .help("Ask the agent about the selected tabs")
+            Menu { organizeItems(ids, tree: ctx.tree) } label: { Image(systemName: "folder.badge.gearshape") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Organize selected tabs")
+            Button { close(ids) } label: { Image(systemName: "xmark.bin") }.help("Close selected tabs")
+            Button { selection.clear() } label: { Image(systemName: "xmark.circle.fill") }
+                .foregroundStyle(.secondary).help("Clear selection (Esc)")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
     }
 
     private func addButton(_ path: String?) -> some View {
@@ -241,10 +304,10 @@ struct PCodeBrowserNavigator: View {
     }
 
     @ViewBuilder
-    private func folders(_ tree: PCodeBrowserProjectTree, groups: [String?: [PCodeBrowserEntry]],
-                         searching: Bool) -> some View {
+    private func folders(groups: [String?: [PCodeBrowserEntry]], _ ctx: Rows, searching: Bool) -> some View {
+        let tree = ctx.tree
         ForEach(tree.active, id: \.self) { path in
-            project(path, entries: groups[path] ?? [], tree: tree, searching: searching)
+            project(path, entries: groups[path] ?? [], ctx, searching: searching)
         }
         let count = tree.inactive.reduce(0) { $0 + $1.paths.count }
         let collapsible = !searching && PCodeInactiveFolders.isCollapsible(
@@ -263,31 +326,35 @@ struct PCodeBrowserNavigator: View {
                         .lineLimit(1).padding(.leading, 10).padding(.top, 5)
                 }
                 ForEach(group.paths, id: \.self) { path in
-                    project(path, entries: groups[path] ?? [], tree: tree, searching: searching)
+                    project(path, entries: groups[path] ?? [], ctx, searching: searching)
                 }
             }
         }
         if !searching || groups[nil] != nil {
-            project(nil, entries: groups[nil] ?? [], tree: tree, searching: searching)
+            project(nil, entries: groups[nil] ?? [], ctx, searching: searching)
         }
     }
 
     @ViewBuilder
-    private func tabList(_ list: PCodeBrowserTabList, tree: PCodeBrowserProjectTree, searching: Bool) -> some View {
+    private func tabList(_ list: PCodeBrowserTabList, _ ctx: Rows, searching: Bool) -> some View {
         if !searching || !list.loose.isEmpty {
             heading("Tabs", icon: "square.on.square", count: list.loose.count)
-                .help("Drop a tab here to take it out of its folder")
-                .modifier(TabDrop(key: "tabs:", dropTarget: $dropTarget, registry: registry) { id in
-                registry.move(id, toFolder: nil)
-            })
-            rows(list.loose, tree: tree)
+                .help("Drop tabs here to take them out of their folder")
+                .modifier(TabDrop(key: "tabs:", dropTarget: $dropTarget, registry: registry) { ids in
+                    registry.move(ids, toFolder: nil)
+                    registry.setPinned(ids, false)
+                })
+            rows(list.loose, ctx, reorderable: true)
         }
         ForEach(list.folders, id: \.key) { folder in
-            group(folder, icon: "folder", tree: tree, searching: searching)
-                .modifier(TabDrop(key: folder.key, dropTarget: $dropTarget, registry: registry) { id in
-                    registry.move(id, toFolder: folder.name)
+            group(folder, icon: "folder", ctx, searching: searching, reorderable: true)
+                .modifier(TabDrop(key: folder.key, dropTarget: $dropTarget, registry: registry) { ids in
+                    registry.move(ids, toFolder: folder.name)
+                    registry.setPinned(ids, false)
                 })
                 .contextMenu {
+                    groupItems(folder)
+                    Divider()
                     Button("Rename Folder…") {
                         if let name = Self.askFolderName(title: "Rename Folder", initial: folder.name) {
                             if collapsedGroups.remove(folder.key) != nil {
@@ -300,15 +367,37 @@ struct PCodeBrowserNavigator: View {
                         collapsedGroups.remove(folder.key)
                         registry.renameFolder(folder.name, to: nil)
                     }
+                    Divider()
+                    collapseItems(list)
                 }
         }
         ForEach(list.sessions, id: \.key) { session in
-            group(session, icon: "link", tree: tree, searching: searching)
+            group(session, icon: "link", ctx, searching: searching, reorderable: false)
+                .contextMenu {
+                    groupItems(session)
+                    Divider()
+                    collapseItems(list)
+                }
         }
     }
 
-    private func group(_ group: PCodeBrowserTabList.Group, icon: String, tree: PCodeBrowserProjectTree,
-                       searching: Bool) -> some View {
+    @ViewBuilder
+    private func groupItems(_ group: PCodeBrowserTabList.Group) -> some View {
+        let ids = group.entries.map(\.id)
+        Button("Ask Agent About \(ids.count == 1 ? "Tab" : "\(ids.count) Tabs")") {
+            workspace.askBrowserAgent(tabIDs: ids)
+        }
+        Button("Select Tabs") { selection.select(ids) }
+    }
+
+    @ViewBuilder
+    private func collapseItems(_ list: PCodeBrowserTabList) -> some View {
+        Button("Collapse All Groups") { collapsedGroups.formUnion(list.groupKeys) }
+        Button("Expand All Groups") { collapsedGroups.subtract(list.groupKeys) }
+    }
+
+    private func group(_ group: PCodeBrowserTabList.Group, icon: String, _ ctx: Rows, searching: Bool,
+                       reorderable: Bool) -> some View {
         let collapsed = !searching && collapsedGroups.contains(group.key)
         return VStack(spacing: 2) {
             Button { collapsedGroups.formSymmetricDifference([group.key]) } label: {
@@ -322,7 +411,7 @@ struct PCodeBrowserNavigator: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(searching)
-            if !collapsed { rows(group.entries, tree: tree).padding(.leading, 12) }
+            if !collapsed { rows(group.entries, ctx, reorderable: reorderable).padding(.leading, 12) }
         }
         .id(group.key)
     }
@@ -342,8 +431,7 @@ struct PCodeBrowserNavigator: View {
         return name.isEmpty ? nil : name
     }
 
-    private func project(_ path: String?, entries: [PCodeBrowserEntry], tree: PCodeBrowserProjectTree,
-                         searching: Bool) -> some View {
+    private func project(_ path: String?, entries: [PCodeBrowserEntry], _ ctx: Rows, searching: Bool) -> some View {
         let target = path ?? ""
         let collapsed = !searching && disclosure.collapsed.contains(path)
         return VStack(spacing: 2) {
@@ -354,7 +442,7 @@ struct PCodeBrowserNavigator: View {
                             Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                                 .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 12)
                         }
-                        heading(tree.name(path), icon: path == nil ? "tray" : "folder", count: entries.count)
+                        heading(ctx.tree.name(path), icon: path == nil ? "tray" : "folder", count: entries.count)
                     }
                     .contentShape(Rectangle())
                 }
@@ -362,80 +450,140 @@ struct PCodeBrowserNavigator: View {
                 .help(path ?? "Tabs without a project")
                 addButton(path)
             }
-            if !collapsed { rows(entries, tree: tree).padding(.leading, 12) }
+            if !collapsed { rows(entries, ctx, reorderable: false).padding(.leading, 12) }
         }
             .id(target)
-            .modifier(TabDrop(key: target, dropTarget: $dropTarget, registry: registry) { id in
-                workspace.assignBrowserTab(id, projectPath: path)
+            .modifier(TabDrop(key: target, dropTarget: $dropTarget, registry: registry) { ids in
+                assign(ids, projectPath: path)
             })
     }
 
-    private func rows(_ entries: [PCodeBrowserEntry], tree: PCodeBrowserProjectTree) -> some View {
+    private func rows(_ entries: [PCodeBrowserEntry], _ ctx: Rows, reorderable: Bool) -> some View {
         ForEach(entries, id: \.id) { entry in
             PCodeBrowserListRow(entry: entry, selected: selectedID == entry.id,
-                                showProject: !byProject || entry.pinned, projectLabel: tree.name(entry.projectPath),
-                                open: { workspace.showBrowserTab(entry.id) },
+                                marked: selection.ids.contains(entry.id),
+                                showProject: !byProject || entry.pinned, projectLabel: ctx.tree.name(entry.projectPath),
+                                open: { click(entry.id, ctx) },
                                 pin: { registry.togglePin(entry.id) },
                                 close: { entry.store.closeTab(entry.id) })
                 .id(entry.id)
-                .draggable("pcode-tab:\(entry.id.uuidString)")
+                .draggable(PCodeBrowserTabDrag.payload(selection.targets(for: entry.id, in: ctx.order)))
+                .modifier(RowDrop(enabled: reorderable, registry: registry) { ids in drop(ids, before: entry) })
                 .contextMenu {
-                    Button("Open in Browser") { workspace.showBrowserTab(entry.id) }
-                    if let pane = workspace.selectedPane {
-                        Button("Open Beside Session") { workspace.showBrowserTab(entry.id, beside: pane) }
+                    let ids = selection.targets(for: entry.id, in: ctx.order)
+                    if ids.count > 1 {
+                        Button("Ask Agent About \(ids.count) Tabs") { workspace.askBrowserAgent(tabIDs: ids) }
+                        Divider()
+                        organizeItems(ids, tree: ctx.tree)
+                        Divider()
+                        Button("Copy \(ids.count) URLs") { copyURLs(ids) }
+                        Button("Close \(ids.count) Tabs") { close(ids) }
+                    } else {
+                        Button("Open in Browser") { workspace.showBrowserTab(entry.id) }
+                        if let pane = workspace.selectedPane {
+                            Button("Open Beside Session") { workspace.showBrowserTab(entry.id, beside: pane) }
+                        }
+                        Button("Ask Agent About Tab") { workspace.askBrowserAgent(tabIDs: [entry.id]) }
+                        Divider()
+                        organizeItems([entry.id], tree: ctx.tree)
+                        Divider()
+                        Button("Copy URL") { copyURLs([entry.id]) }.disabled(entry.url.isEmpty)
+                        Button("Close Tab") { entry.store.closeTab(entry.id) }
                     }
-                    Button(entry.pinned ? "Unpin Tab" : "Pin Tab") { registry.togglePin(entry.id) }
-                    let folders = Set(registry.entries.compactMap(\.folder))
-                        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-                    Menu("Move to Folder") {
-                        Button("New Folder…") {
-                            if let name = Self.askFolderName(title: "New Folder") { registry.move(entry.id, toFolder: name) }
-                        }
-                        if !folders.isEmpty { Divider() }
-                        ForEach(folders, id: \.self) { folder in
-                            Button(folder) { registry.move(entry.id, toFolder: folder) }
-                                .disabled(folder == entry.folder)
-                        }
-                        if entry.folder != nil {
-                            Divider()
-                            Button("Remove from Folder") { registry.move(entry.id, toFolder: nil) }
-                        }
-                    }
-                    Menu("Move to Project") {
-                        ForEach(tree.targets, id: \.self) { path in
-                            Button(tree.name(path)) { workspace.assignBrowserTab(entry.id, projectPath: path) }
-                                .disabled(path == entry.projectPath)
-                        }
-                        Button("Unsorted") { workspace.assignBrowserTab(entry.id, projectPath: nil) }
-                            .disabled(entry.projectPath == nil)
-                    }
-                    Divider()
-                    Button("Copy URL") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(entry.url, forType: .string)
-                    }.disabled(entry.url.isEmpty)
-                    Button("Close Tab") { entry.store.closeTab(entry.id) }
                 }
         }
     }
+
+    /// Pin, folder and project actions shared by the row menu and the selection bar.
+    @ViewBuilder
+    private func organizeItems(_ ids: [UUID], tree: PCodeBrowserProjectTree) -> some View {
+        let members = registry.entries.filter { ids.contains($0.id) }
+        let noun = ids.count == 1 ? "Tab" : "\(ids.count) Tabs"
+        let allPinned = !members.isEmpty && members.allSatisfy(\.pinned)
+        Button(allPinned ? "Unpin \(noun)" : "Pin \(noun)") { registry.setPinned(ids, !allPinned) }
+        let folders = Set(registry.entries.compactMap(\.folder))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        Menu("Move to Folder") {
+            Button("New Folder…") {
+                let title = ids.count == 1 ? "New Folder" : "New Folder with \(ids.count) Tabs"
+                if let name = Self.askFolderName(title: title) {
+                    registry.move(ids, toFolder: name)
+                    selection.clear()
+                }
+            }
+            if !folders.isEmpty { Divider() }
+            ForEach(folders, id: \.self) { folder in
+                Button(folder) { registry.move(ids, toFolder: folder) }
+                    .disabled(members.allSatisfy { $0.folder == folder })
+            }
+            if members.contains(where: { $0.folder != nil }) {
+                Divider()
+                Button("Remove from Folder") { registry.move(ids, toFolder: nil) }
+            }
+        }
+        Menu("Move to Project") {
+            ForEach(tree.targets, id: \.self) { path in
+                Button(tree.name(path)) { assign(ids, projectPath: path) }
+                    .disabled(members.allSatisfy { $0.projectPath == path })
+            }
+            Button("Unsorted") { assign(ids, projectPath: nil) }
+                .disabled(members.allSatisfy { $0.projectPath == nil })
+        }
+        if ids.count > 1 {
+            Button("Group by Site") { registry.groupBySite(ids) }
+                .help("File tabs that share a site into a folder named after it")
+        }
+    }
+
+    private func click(_ id: UUID, _ ctx: Rows) {
+        let kind = PCodeBrowserTabSelection.Click(NSApp.currentEvent?.modifierFlags ?? [])
+        if selection.click(id, kind, current: selectedID, in: ctx.visible) { workspace.showBrowserTab(id) }
+    }
+
+    /// Dropping onto a row files the tabs beside it: same folder, same pin state, just above it.
+    private func drop(_ ids: [UUID], before target: PCodeBrowserEntry) {
+        let moving = ids.filter { $0 != target.id }
+        guard !moving.isEmpty else { return }
+        registry.move(moving, toFolder: target.folder)
+        registry.setPinned(moving, target.pinned)
+        registry.reorder(moving, before: target.id)
+    }
+
+    /// Each tab may offer its project's profile, so this goes through the workspace.
+    private func assign(_ ids: [UUID], projectPath: String?) {
+        for id in ids { workspace.assignBrowserTab(id, projectPath: projectPath) }
+    }
+
+    private func copyURLs(_ ids: [UUID]) {
+        let wanted = Set(ids)
+        let urls = registry.entries.filter { wanted.contains($0.id) && !$0.url.isEmpty }.map(\.url)
+        guard !urls.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(urls.joined(separator: "\n"), forType: .string)
+    }
+
+    private func close(_ ids: [UUID]) {
+        let wanted = Set(ids)
+        for entry in registry.entries where wanted.contains(entry.id) { entry.store.closeTab(entry.id) }
+        selection.clear()
+    }
 }
 
-/// Accepts a dragged sidebar tab and highlights while one hovers.
+/// Accepts dragged sidebar tabs and highlights while they hover.
 private struct TabDrop: ViewModifier {
     let key: String
     @Binding var dropTarget: String?
     let registry: PCodeBrowserRegistry
-    let perform: (UUID) -> Void
+    let perform: ([UUID]) -> Void
 
     func body(content: Content) -> some View {
         content
             .background(Color.accentColor.opacity(dropTarget == key ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
             .dropDestination(for: String.self) { items, _ in
-                guard let item = items.first, item.hasPrefix("pcode-tab:"),
-                      let id = UUID(uuidString: String(item.dropFirst("pcode-tab:".count))),
-                      registry.entries.contains(where: { $0.id == id }) else { return false }
-                perform(id)
+                let ids = PCodeBrowserTabDrag.ids(from: items, among: Set(registry.entries.map(\.id)))
+                guard !ids.isEmpty else { return false }
+                perform(ids)
                 return true
             } isTargeted: { active in
                 if active { dropTarget = key } else if dropTarget == key { dropTarget = nil }
@@ -443,10 +591,39 @@ private struct TabDrop: ViewModifier {
     }
 }
 
+/// Lets a row take a drop to insert above it, showing an insertion line while targeted.
+private struct RowDrop: ViewModifier {
+    let enabled: Bool
+    let registry: PCodeBrowserRegistry
+    let perform: ([UUID]) -> Void
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .overlay(alignment: .top) {
+                    if targeted {
+                        Capsule().fill(Color.accentColor).frame(height: 2).offset(y: -2).allowsHitTesting(false)
+                    }
+                }
+                .dropDestination(for: String.self) { items, _ in
+                    let ids = PCodeBrowserTabDrag.ids(from: items, among: Set(registry.entries.map(\.id)))
+                    guard !ids.isEmpty else { return false }
+                    perform(ids)
+                    return true
+                } isTargeted: { targeted = $0 }
+        } else {
+            content
+        }
+    }
+}
+
 @MainActor
 private struct PCodeBrowserListRow: View {
     let entry: PCodeBrowserEntry
     let selected: Bool
+    /// Part of a multi-selection, as opposed to the tab on screen.
+    var marked = false
     let showProject: Bool
     var projectLabel: String? = nil
     let open: () -> Void
@@ -486,9 +663,15 @@ private struct PCodeBrowserListRow: View {
         .font(.system(size: 10, weight: .medium))
         .buttonStyle(.plain)
         .padding(6)
-        .background(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(hovered ? 0.06 : 0),
-                    in: RoundedRectangle(cornerRadius: 6))
+        .background(background, in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(marked ? 0.55 : 0)))
         .onHover { hovered = $0 }
+    }
+
+    private var background: Color {
+        if selected { return Color.accentColor.opacity(0.18) }
+        if marked { return Color.accentColor.opacity(0.1) }
+        return Color.primary.opacity(hovered ? 0.06 : 0)
     }
 
     private var detail: String {
