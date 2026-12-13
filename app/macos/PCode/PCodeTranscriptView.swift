@@ -1134,6 +1134,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var lastTurnAnswer: (messageID: String, lastItemID: String, fullMarkdown: String)?
     private var revealQueue = PCodeRevealQueue()
     private var smoothGlide = PCodeSmoothScrollGlide()
+    fileprivate var followsStreamingGrowth: Bool {
+        smoothGlide.isActive && !smoothGlide.isResumeGlide && stickyBottom.shouldProgrammaticallyPin
+    }
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
     private var streamingTurnCounter: Int = 0
     /// The last row of a failed turn whose status badge its error note replaced, with the
@@ -4295,7 +4298,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// the viewport, or nil when nothing limits it. An answer whose top is already above the
     /// viewport has been passed, so it never holds.
     private func answerHoldLimit(in scrollView: NSScrollView) -> (messageID: String, originY: CGFloat)? {
-        guard holdsAtAnswers,
+        guard holdsAtAnswers, (scrollView as? PCodeTranscriptScrollView)?.pausePolicy != .peek,
               let answer = PCodeNarration.latestAnswerStart(in: items),
               answer.messageID != answerHoldDoneID,
               layoutEngine.entries.indices.contains(answer.index)
@@ -4362,6 +4365,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private func releaseAnswerHoldForReader() {
         heldAnswerID = nil
         answerRevealPending = false
+    }
+
+    /// A running Peek is a live tail, not a request to read the answer from the start.
+    /// An automatic answer hold can resume, but a reader's own scroll or selection wins.
+    func openPeek(running: Bool) {
+        guard running else { return revealLatestAnswer() }
+        guard stickyBottom.mode != .userScrolledUp || heldAnswerID != nil,
+              !stickyBottom.isLiveScrolling, !isDraggingSelection, selection?.isEmpty != false else { return }
+        scrollToBottomAndPin()
     }
 
     /// Bring the latest answer into view for someone glancing at the transcript (Peek): its
@@ -7826,6 +7838,22 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     let textFinder = NSTextFinder()
     let jumpToBottomButton = PCodeJumpToBottomButton()
     private let bottomDissolveView = PCodeBottomDissolveView()
+
+    /// AppKit sees each new block's full height immediately. While following, size the
+    /// overlay thumb to the content that has actually glided into view instead. Never
+    /// change the document, the clip view, or the reader's scrollable range.
+    override func reflectScrolledClipView(_ clip: NSClipView) {
+        super.reflectScrolledClipView(clip)
+        guard clip === contentView, scrollerStyle == .overlay,
+              transcriptDocumentView.followsStreamingGrowth,
+              let thumb = verticalScroller, thumb.hitPart == .noPart,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let height = clip.bounds.height - contentInsets.top - contentInsets.bottom
+        let revealed = max(0, clip.bounds.minY + contentInsets.top)
+        guard height > 0 else { return }
+        thumb.knobProportion = height / (height + revealed)
+        thumb.doubleValue = 1
+    }
     private var observers: [NSObjectProtocol] = []
     private var windowObservers: [NSObjectProtocol] = []
     private var firstResponderObservation: NSKeyValueObservation?
@@ -8009,7 +8037,10 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
             }
         }
         transcriptDocumentView.onSmoothGlideActiveChanged = { [weak self] active in
-            self?.bottomDissolveView.setActive(active)
+            guard let self else { return }
+            self.bottomDissolveView.setActive(active)
+            // A hold, focus loss or manual scroll may stop a glide before its last tick.
+            if !active { self.reflectScrolledClipView(self.contentView) }
         }
 
         let nc = NotificationCenter.default

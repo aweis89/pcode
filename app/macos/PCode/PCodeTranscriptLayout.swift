@@ -340,8 +340,10 @@ struct PCodePaneActivity: Equatable {
 /// `pausedAway`. Either way, a hidden transcript or one whose window is off screen is paused.
 enum PCodeTranscriptPausePolicy: Equatable {
     /// Active only while its window is key and keyboard focus is in the transcript or its
-    /// composer: the docked Conductor's session and Peek cards, which sit beside the main one.
+    /// composer, as in the docked Conductor.
     case focus
+    /// A live preview follows output without taking keyboard focus from the main session.
+    case peek
     /// The workspace's main session transcript: active whenever its text is on screen, wherever
     /// focus is, so side panels laid out beside it (inspector split, `/btw`, docked Conductor,
     /// Usage card) never stop it following. Paused only while something covers the text: an
@@ -361,6 +363,9 @@ enum PCodeTranscriptPausePolicy: Equatable {
         case .focus:
             isCovered = hasAttachedSheet
             isActive = onScreen && isKeyWindow && focusInPane && !hasAttachedSheet
+        case .peek:
+            isCovered = hasAttachedSheet
+            isActive = onScreen && !isCovered
         case .coverage(let covered):
             isCovered = covered || hasAttachedSheet
             isActive = onScreen && !isCovered

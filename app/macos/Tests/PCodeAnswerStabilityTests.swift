@@ -38,6 +38,65 @@ extension PCodeTranscriptTests {
         return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
     }
 
+    @Test @MainActor func streamingThumbTracksTheGlideAndReleasesOnManualScroll() throws {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let (view, doc) = Self.stabilityDoc()
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.scrollerStyle = .overlay
+        view.layoutSubtreeIfNeeded()
+        doc.beginStreamingTurn(prompt: "Explain")
+        doc.beginStreamingMessage(id: "answer")
+        for i in 0..<50 { doc.appendStreamingDelta("Paragraph \(i).\n\n") }
+        let thumb = try #require(view.verticalScroller)
+        let clip = view.contentView
+        view.reflectScrolledClipView(clip)
+        let initial = thumb.knobProportion
+        for _ in 0..<10 { doc.stepDisplayLinkForTesting(dt: 1.0 / 60) }
+        let moving = thumb.knobProportion
+        #expect(moving < initial)
+        #expect(thumb.doubleValue == 1)
+        let origin = clip.bounds.origin
+        doc.handleWillStartLiveScroll()
+        #expect(thumb.knobProportion < moving)
+        #expect(thumb.doubleValue < 1)
+        #expect(clip.bounds.origin == origin)
+        doc.handleDidEndLiveScroll()
+    }
+
+    @Test @MainActor func livePeekFollowsWithoutFocusUntilTheReaderScrolls() {
+        let (view, doc) = Self.stabilityDoc()
+        doc.holdsAtAnswers = true
+        doc.beginStreamingTurn(prompt: "Explain")
+        doc.beginStreamingMessage(id: "answer")
+        for i in 0..<40 { doc.appendStreamingDelta("Paragraph \(i).\n\n") }
+        #expect(doc.stickyBottom.mode == .userScrolledUp) // automatic answer hold
+        view.paneActivityProvider = { [weak view] in
+            (view?.pausePolicy ?? .focus).evaluate(
+                onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false)
+        }
+        view.refreshPaneActiveState()
+        #expect(!doc.isPaneActive)
+        view.pausePolicy = .peek
+        doc.openPeek(running: true)
+        #expect(doc.isPaneActive)
+        let start = view.contentView.bounds.minY
+        doc.beginStreamingMessage(id: "next")
+        for i in 0..<40 { doc.appendStreamingDelta("More \(i).\n\n") }
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(view.contentView.bounds.minY > start)
+
+        doc.handleWillStartLiveScroll()
+        view.contentView.scroll(to: CGPoint(x: 0, y: start))
+        doc.handleBoundsDidChange()
+        doc.handleDidEndLiveScroll()
+        doc.openPeek(running: true)
+        doc.appendStreamingDelta("One more.\n\n")
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(abs(view.contentView.bounds.minY - start) < 0.5)
+    }
+
     @Test @MainActor func answerBelowAShrinkingRowNeverMovesUp() throws {
         let (scrollView, doc) = Self.stabilityDoc()
         var items = (0..<20).map { Self.prose("filler-\($0)", "Earlier paragraph \($0) with enough text to take some room.") }

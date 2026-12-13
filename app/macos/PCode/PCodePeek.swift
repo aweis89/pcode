@@ -1990,13 +1990,14 @@ struct PCodePeekOverlay: View {
         .id(pane.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor)
+        .environment(\.pcodeTranscriptPausePolicy, .peek)
         .onAppear {
             guard isNativePane else { return }
-            // Open on the latest answer. Next turn, so the pane's transcript view has moved in
-            // here; the reveal runs on its next layout, at the card's size, and leaves a pane
-            // the reader scrolled away from the bottom alone.
+            // Wait for the parked transcript to move into the card. A quick promotion
+            // may already have returned it to the main pane by then.
             DispatchQueue.main.async { [weak pane] in
-                pane?.transcriptScrollView?.transcriptDocumentView.revealLatestAnswer()
+                guard let pane, let view = pane.transcriptScrollView, view.pausePolicy == .peek else { return }
+                view.transcriptDocumentView.openPeek(running: pane.composer?.isBusy == true || pane.activity == .running)
             }
         }
 
