@@ -79,18 +79,61 @@ struct PCodeBrowserProjectTree {
     }
 }
 
+/// The default Tabs view: loose tabs, then the user's folders, then tabs connected to
+/// each session. Newest first, by opening order, so a tab never moves because you used it.
+struct PCodeBrowserTabList {
+    struct Group {
+        let key: String
+        let name: String
+        let entries: [PCodeBrowserEntry]
+    }
+
+    let loose: [PCodeBrowserEntry]
+    let folders: [Group]
+    let sessions: [Group]
+
+    init(_ entries: [PCodeBrowserEntry]) {
+        let sorted = entries.sorted { $0.order > $1.order }
+        loose = sorted.filter { Self.key(for: $0) == nil }
+        let foldered = Dictionary(grouping: sorted.filter { $0.folder != nil }) { $0.folder ?? "" }
+        folders = foldered.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map {
+            Group(key: Self.folderKey($0), name: $0, entries: foldered[$0] ?? [])
+        }
+        var sessionOrder: [UUID] = []
+        var bySession: [UUID: [PCodeBrowserEntry]] = [:]
+        for entry in sorted where entry.folder == nil {
+            guard let id = entry.sessionID else { continue }
+            if bySession[id] == nil { sessionOrder.append(id) }
+            bySession[id, default: []].append(entry)
+        }
+        sessions = sessionOrder.map { id in
+            let members = bySession[id] ?? []
+            return Group(key: "session:\(id.uuidString)", name: members.first?.sessionName ?? "Session", entries: members)
+        }
+    }
+
+    static func folderKey(_ name: String) -> String { "folder:\(name)" }
+
+    /// A folder is the user's choice, so it wins over a session connection.
+    static func key(for entry: PCodeBrowserEntry) -> String? {
+        if let folder = entry.folder { return folderKey(folder) }
+        return entry.sessionID.map { "session:\($0.uuidString)" }
+    }
+}
+
 @MainActor
 struct PCodeBrowserNavigator: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var registry: PCodeBrowserRegistry
     let selectedID: UUID?
     @State private var query = ""
-    @State private var recent = false
     @State private var dropTarget: String?
 
     @ObservedObject private var profiles = PCodeProfileStore.shared
     @State private var disclosure = PCodeBrowserProjectTree.Disclosure()
+    @State private var collapsedGroups: Set<String> = []
     @AppStorage("browser.showAllProjects") private var showAll = false
+    @AppStorage("browser.groupByProject") private var byProject = false
 
     var body: some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,12 +161,12 @@ struct PCodeBrowserNavigator: View {
             .padding(6)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
             HStack {
-                Picker("Group tabs", selection: $recent) {
-                    Text("Projects").tag(false)
-                    Text("Recent").tag(true)
+                Picker("Group tabs", selection: $byProject) {
+                    Text("Tabs").tag(false)
+                    Text("Projects").tag(true)
                 }
                 .pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                if !recent {
+                if byProject {
                     Toggle(isOn: $showAll) {
                         Label("Show all projects", systemImage: "folder.badge.plus")
                     }
@@ -145,26 +188,26 @@ struct PCodeBrowserNavigator: View {
                         }
                         if !search.isEmpty && matches.isEmpty {
                             Text("No matching tabs").foregroundStyle(.secondary).padding(8)
-                        } else if recent {
-                            if !rest.isEmpty {
-                                heading("Recent", icon: "clock", count: rest.count)
-                                rows(rest, tree: tree)
-                            }
-                        } else {
+                        } else if byProject {
                             folders(tree, groups: groups, searching: !search.isEmpty)
+                        } else {
+                            tabList(PCodeBrowserTabList(rest), tree: tree, searching: !search.isEmpty)
                         }
                     }
                 }
                 .onChange(of: selection, initial: true) { old, new in
                     // Passive project following may have no tab to select yet.
-                    if let current = new.folderToFollow(from: old, current: workspace.browserCurrentProjectPath) {
-                        recent = false
+                    if byProject,
+                       let current = new.folderToFollow(from: old, current: workspace.browserCurrentProjectPath) {
                         query = ""
                         disclosure.reveal(current, in: tree)
                         DispatchQueue.main.async { proxy.scrollTo(current) }
                     } else if let id = new.id {
                         if !matches.contains(where: { $0.id == id }) { query = "" }
-                        if !new.pinned { disclosure.reveal(new.path, in: tree) }
+                        if !new.pinned {
+                            disclosure.reveal(new.path, in: tree)
+                            if let key = selected.flatMap(PCodeBrowserTabList.key(for:)) { collapsedGroups.remove(key) }
+                        }
                         DispatchQueue.main.async { proxy.scrollTo(id) }
                     }
                 }
@@ -227,6 +270,70 @@ struct PCodeBrowserNavigator: View {
         }
     }
 
+    @ViewBuilder
+    private func tabList(_ list: PCodeBrowserTabList, tree: PCodeBrowserProjectTree, searching: Bool) -> some View {
+        if !searching || !list.loose.isEmpty {
+            heading("Tabs", icon: "square.on.square", count: list.loose.count)
+                .help("Drop a tab here to take it out of its folder")
+                .modifier(TabDrop(key: "tabs:", dropTarget: $dropTarget, registry: registry) { id in
+                registry.move(id, toFolder: nil)
+            })
+            rows(list.loose, tree: tree)
+        }
+        ForEach(list.folders, id: \.key) { folder in
+            group(folder, icon: "folder", tree: tree, searching: searching)
+                .modifier(TabDrop(key: folder.key, dropTarget: $dropTarget, registry: registry) { id in
+                    registry.move(id, toFolder: folder.name)
+                })
+                .contextMenu {
+                    Button("Rename Folder…") {
+                        if let name = Self.askFolderName(title: "Rename Folder", initial: folder.name) {
+                            registry.renameFolder(folder.name, to: name)
+                        }
+                    }
+                    Button("Ungroup Tabs") { registry.renameFolder(folder.name, to: nil) }
+                }
+        }
+        ForEach(list.sessions, id: \.key) { session in
+            group(session, icon: "link", tree: tree, searching: searching)
+        }
+    }
+
+    private func group(_ group: PCodeBrowserTabList.Group, icon: String, tree: PCodeBrowserProjectTree,
+                       searching: Bool) -> some View {
+        let collapsed = !searching && collapsedGroups.contains(group.key)
+        return VStack(spacing: 2) {
+            Button { collapsedGroups.formSymmetricDifference([group.key]) } label: {
+                HStack(spacing: 0) {
+                    if !searching {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 12)
+                    }
+                    heading(group.name, icon: icon, count: group.entries.count)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).disabled(searching)
+            if !collapsed { rows(group.entries, tree: tree).padding(.leading, 12) }
+        }
+        .id(group.key)
+    }
+
+    private static func askFolderName(title: String, initial: String = "") -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        let field = NSTextField(string: initial)
+        field.placeholderString = "Folder name"
+        field.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
     private func project(_ path: String?, entries: [PCodeBrowserEntry], tree: PCodeBrowserProjectTree,
                          searching: Bool) -> some View {
         let target = path ?? ""
@@ -250,23 +357,15 @@ struct PCodeBrowserNavigator: View {
             if !collapsed { rows(entries, tree: tree).padding(.leading, 12) }
         }
             .id(target)
-            .background(Color.accentColor.opacity(dropTarget == target ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
-            .dropDestination(for: String.self) { items, _ in
-                guard let item = items.first, item.hasPrefix("pcode-tab:"),
-                      let id = UUID(uuidString: String(item.dropFirst("pcode-tab:".count))),
-                      registry.entries.contains(where: { $0.id == id }) else { return false }
+            .modifier(TabDrop(key: target, dropTarget: $dropTarget, registry: registry) { id in
                 workspace.assignBrowserTab(id, projectPath: path)
-                return true
-            } isTargeted: { active in
-                if active { dropTarget = target } else if dropTarget == target { dropTarget = nil }
-            }
+            })
     }
 
     private func rows(_ entries: [PCodeBrowserEntry], tree: PCodeBrowserProjectTree) -> some View {
         ForEach(entries, id: \.id) { entry in
             PCodeBrowserListRow(entry: entry, selected: selectedID == entry.id,
-                                showProject: recent || entry.pinned, projectLabel: tree.name(entry.projectPath),
+                                showProject: !byProject || entry.pinned, projectLabel: tree.name(entry.projectPath),
                                 open: { workspace.showBrowserTab(entry.id) },
                                 pin: { registry.togglePin(entry.id) },
                                 close: { entry.store.closeTab(entry.id) })
@@ -278,6 +377,22 @@ struct PCodeBrowserNavigator: View {
                         Button("Open Beside Session") { workspace.showBrowserTab(entry.id, beside: pane) }
                     }
                     Button(entry.pinned ? "Unpin Tab" : "Pin Tab") { registry.togglePin(entry.id) }
+                    let folders = Set(registry.entries.compactMap(\.folder))
+                        .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                    Menu("Move to Folder") {
+                        Button("New Folder…") {
+                            if let name = Self.askFolderName(title: "New Folder") { registry.move(entry.id, toFolder: name) }
+                        }
+                        if !folders.isEmpty { Divider() }
+                        ForEach(folders, id: \.self) { folder in
+                            Button(folder) { registry.move(entry.id, toFolder: folder) }
+                                .disabled(folder == entry.folder)
+                        }
+                        if entry.folder != nil {
+                            Divider()
+                            Button("Remove from Folder") { registry.move(entry.id, toFolder: nil) }
+                        }
+                    }
                     Menu("Move to Project") {
                         ForEach(tree.targets, id: \.self) { path in
                             Button(tree.name(path)) { workspace.assignBrowserTab(entry.id, projectPath: path) }
@@ -294,6 +409,29 @@ struct PCodeBrowserNavigator: View {
                     Button("Close Tab") { entry.store.closeTab(entry.id) }
                 }
         }
+    }
+}
+
+/// Accepts a dragged sidebar tab and highlights while one hovers.
+private struct TabDrop: ViewModifier {
+    let key: String
+    @Binding var dropTarget: String?
+    let registry: PCodeBrowserRegistry
+    let perform: (UUID) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .background(Color.accentColor.opacity(dropTarget == key ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+            .dropDestination(for: String.self) { items, _ in
+                guard let item = items.first, item.hasPrefix("pcode-tab:"),
+                      let id = UUID(uuidString: String(item.dropFirst("pcode-tab:".count))),
+                      registry.entries.contains(where: { $0.id == id }) else { return false }
+                perform(id)
+                return true
+            } isTargeted: { active in
+                if active { dropTarget = key } else if dropTarget == key { dropTarget = nil }
+            }
     }
 }
 
@@ -347,7 +485,9 @@ private struct PCodeBrowserListRow: View {
 
     private var detail: String {
         let host = URL(string: entry.url)?.host
-        return [host, showProject ? (projectLabel ?? browserProjectName(entry.projectPath)) : nil, entry.profileName]
+        // An unassigned tab has nothing worth naming here.
+        let project = entry.projectPath.map { projectLabel ?? browserProjectName($0) }
+        return [host, showProject ? project : nil, entry.profileName]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

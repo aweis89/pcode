@@ -169,4 +169,73 @@ struct PCodeBrowserRegistryTests {
         #expect(entry.store === global)
         #expect(!entry.store.supportsAgent)
     }
+
+    @Test func tabListKeepsOpeningOrderAndGroupsFoldersBeforeSessions() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { session.teardown(); global.teardown() }
+        let registry = PCodeBrowserRegistry(file: nil)
+        let paneID = UUID()
+        registry.sync(global: global, sessions: [(paneID, { "Research" }, session)])
+        let first = global.newTab()
+        let second = global.newTab()
+        let agent = session.newTab()
+        let filed = session.newTab()
+        await settle()
+        registry.move(filed.id, toFolder: "  Release  ")
+        registry.move(second.id, toFolder: "   ")
+        global.selectTab(first.id)
+        await settle()
+
+        // Recency reorders `entries` (the switcher), never the Tabs view.
+        #expect(registry.entries.first?.id == first.id)
+        let list = PCodeBrowserTabList(registry.entries)
+        #expect(list.loose.map(\.id) == [second.id, first.id])
+        #expect(list.folders.map(\.name) == ["Release"])
+        #expect(list.folders.first?.entries.map(\.id) == [filed.id])
+        #expect(list.sessions.map(\.name) == ["Research"])
+        #expect(list.sessions.first?.entries.map(\.id) == [agent.id])
+        #expect(registry.entries.first { $0.id == filed.id }?.matches("release") == true)
+
+        registry.renameFolder("Release", to: "Ship")
+        #expect(PCodeBrowserTabList(registry.entries).folders.map(\.name) == ["Ship"])
+        registry.renameFolder("Ship", to: nil)
+        let ungrouped = PCodeBrowserTabList(registry.entries)
+        #expect(ungrouped.folders.isEmpty)
+        #expect(ungrouped.sessions.first?.entries.map(\.id) == [filed.id, agent.id])
+    }
+
+    @Test func foldersAndOpeningOrderSurviveRestart() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+        do {
+            let registry = PCodeBrowserRegistry(file: file)
+            registry.sync(global: global, sessions: [])
+            let older = global.newTab()
+            older.currentURLString = "https://example.org/older"
+            let newer = global.newTab()
+            newer.currentURLString = "https://example.org/newer"
+            await settle()
+            registry.move(older.id, toFolder: "Docs")
+            registry.touch(older.id)
+            registry.flush()
+            registry.stop()
+        }
+        let restoredStore = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { restoredStore.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: restoredStore, sessions: [])
+        registry.restore()
+        let byURL = Dictionary(registry.entries.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        let older = try #require(byURL["https://example.org/older"])
+        let newer = try #require(byURL["https://example.org/newer"])
+        #expect(older.folder == "Docs")
+        #expect(newer.folder == nil)
+        #expect(newer.order > older.order)
+        #expect(registry.entries.first?.id == older.id)
+    }
 }
