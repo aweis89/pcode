@@ -245,21 +245,29 @@ struct PCodeGlobalBrowserContent<WindowControls: View>: View {
 /// Toolbar toggle for the Browser agent panel.
 struct PCodeBrowserAssistantToggle: View {
     @ObservedObject var workspace: PCodeWorkspace
+    var compact = false
 
     var body: some View {
         PCodeObserved(workspace.browserAssistant) { assistant in
             Button {
                 assistant.isPresented.toggle()
             } label: {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(assistant.isPresented ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-                    .frame(width: 22, height: 22)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(assistant.isPresented ? 0.1 : 0))
-                    )
-                    .contentShape(Rectangle())
+                ViewThatFits(in: .horizontal) {
+                    if !compact {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles")
+                            Text("Ask agent")
+                        }
+                        .padding(.horizontal, 9)
+                        .fixedSize()
+                    }
+                    Image(systemName: "sparkles").frame(width: 22)
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .frame(height: 22)
+                .foregroundStyle(assistant.isPresented ? Color.white : Color.accentColor)
+                .background(Color.accentColor.opacity(assistant.isPresented ? 1 : 0.14), in: Capsule())
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(assistant.isPresented ? "Hide Browser agent" : "Show Browser agent")
@@ -349,7 +357,7 @@ private struct PCodeBrowserSplitBar<WindowControls: View>: View {
                 Spacer(minLength: isCompact ? 4 : 8)
                 compareButton
                 iconButton("rectangle", help: "Exit split view (keeps the focused tab)", action: end)
-                PCodeBrowserAssistantToggle(workspace: workspace)
+                PCodeBrowserAssistantToggle(workspace: workspace, compact: (barWidth ?? 0) < 620)
                 windowControls()
             }
             .padding(.horizontal, 8)
