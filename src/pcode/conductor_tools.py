@@ -674,7 +674,7 @@ def build_start_session_tool(
         from pcode import remote
         from pcode import worktree as worktree_mod
         from pcode.gateway import send as gateway_send
-        from pcode.gateway import send_nowait
+        from pcode.gateway import send_nowait, wait_for_session_id
         from pcode.host_protocol import find_host, host_dir, socket_path
         from pcode.models import has_provider, qualify_model
         from pcode.preferences import effort_setting, effort_unavailable, load_preferences
@@ -956,17 +956,9 @@ def build_start_session_tool(
             sid = started_id
             if sid or wait_seconds <= 0:
                 return sid
-            end = time.monotonic() + wait_seconds
-            while True:
-                try:
-                    current = await asyncio.to_thread(find_host, entry.id, directory)
-                    if current.session_id:
-                        return current.session_id
-                except LookupError:
-                    pass
-                if time.monotonic() >= end:
-                    break
-                await asyncio.sleep(0.1)
+            sid = await wait_for_session_id(entry, wait_seconds=wait_seconds)
+            if sid:
+                return sid
             try:
                 latest = await remote.request_host(entry, "peek", timeout=5.0)
                 if latest.get("session_id"):

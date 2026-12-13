@@ -268,6 +268,23 @@ async def submit(
     await view.finished.wait()
 
 
+async def wait_for_session_id(entry: HostEntry, *, wait_seconds: float) -> str:
+    """An unsaved host can register its first session shortly after accepting a prompt."""
+    if entry.session_id:
+        return entry.session_id
+    end = time.monotonic() + wait_seconds
+    while True:
+        try:
+            current = await asyncio.to_thread(find_host, entry.id)
+            if current.id == entry.id and current.session_id:
+                return current.session_id
+        except LookupError, OSError:
+            pass
+        if time.monotonic() >= end:
+            return ""
+        await asyncio.sleep(0.1)
+
+
 async def send_nowait(
     entry: HostEntry,
     text: str,

@@ -1296,6 +1296,45 @@ def test_interactive_side_thread_self_catchup_and_capped_two_way_round_trips(tmp
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("wait", [False, True])
+def test_send_to_host_first_turn_announces_new_session(tmp_path, wait):
+    async def run():
+        async with _short_host_dir() as directory:
+            entry = HostEntry(
+                id="fresh", pid=os.getpid(), model="test:fake", workspace=str(tmp_path)
+            )
+            write_entry(entry, directory)
+            loaded, tools = _load_conductor(tmp_path)
+            mod = _conductor_mod(loaded)
+            announced = asyncio.Event()
+
+            def save_session():
+                entry.session_id = "first-session"
+                write_entry(entry, directory)
+
+            async def accept(target, text, *, on_queued=None, **kwargs):
+                assert not target.session_id
+                asyncio.get_running_loop().call_later(0.02, save_session)
+                if on_queued is None:
+                    return "sent"
+                on_queued()
+                # The cue must not wait for the turn to finish.
+                await asyncio.wait_for(announced.wait(), timeout=2)
+                return SimpleNamespace(outcome="completed", reply="ok", notes=())
+
+            with (
+                patch.object(mod, "_current_pid", return_value=-1),
+                patch.object(mod, "send_nowait", side_effect=accept),
+                patch("pcode.gateway.send", side_effect=accept),
+                patch.object(mod, "publish_traffic", side_effect=lambda *_: announced.set()) as cue,
+            ):
+                result = await tools["send_to_host"](_ctx(), "fresh", "hello", wait=wait)
+                assert result["session_id"] == "first-session"
+                cue.assert_called_once_with("parent-00000000", "first-session", "send_to_host")
+
+    asyncio.run(run())
+
+
 def test_send_to_host_propagates_conductor_source_and_falls_back(tmp_path):
     """Non-self send_to_host passes source='conductor' on both wait=False and wait=True."""
     from pcode.gateway import send_nowait

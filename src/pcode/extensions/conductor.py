@@ -32,7 +32,7 @@ from pydantic_ai.tools import ToolDefinition
 from pcode import remote, remote_profile
 from pcode.aside import ASIDE_TIMEOUT_SECONDS
 from pcode.conversation_ids import base_conversation
-from pcode.gateway import send_nowait
+from pcode.gateway import send_nowait, wait_for_session_id
 from pcode.host_protocol import HostEntry, host_dir, list_stopped
 from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.notifications import publish_traffic
@@ -604,6 +604,12 @@ def setup(pcode) -> None:
         )
 
         prompt_source = "side" if is_self else "conductor"
+        target_id = entry.session_id
+
+        async def announce_send() -> None:
+            nonlocal target_id
+            target_id = await wait_for_session_id(entry, wait_seconds=0.5)
+            publish_traffic(my_session, target_id, "send_to_host")
 
         if not wait:
             try:
@@ -616,11 +622,11 @@ def setup(pcode) -> None:
                 raise ToolFailed(f"Host {entry.id} rejected prompt: {error}") from None
             except (HostError, OSError) as error:
                 raise ToolFailed(f"Could not send to host {entry.id}: {error}") from None
-            publish_traffic(my_session, entry.session_id, "send_to_host")
+            await announce_send()
             result = {
                 "status": status,
                 "host_id": entry.id,
-                "session_id": entry.session_id,
+                "session_id": target_id,
                 "workspace": entry.workspace,
                 "attached": entry.attached,
                 "resumed": resumed,
@@ -632,25 +638,28 @@ def setup(pcode) -> None:
 
         from pcode.gateway import send as gateway_send
 
-        queued = False
+        announcement: asyncio.Task[None] | None = None
 
         def mark_queued() -> None:
-            nonlocal queued
-            queued = True
-            publish_traffic(my_session, entry.session_id, "send_to_host")
+            nonlocal announcement
+            # Publish while the turn runs, even if it outlasts our wait.
+            announcement = asyncio.create_task(announce_send())
 
         try:
-            turn = await asyncio.wait_for(
-                gateway_send(
-                    entry,
-                    cleaned,
-                    on_queued=mark_queued,
-                    mode="steering",
-                    source=prompt_source,
-                ),
-                timeout=timeout,
-            )
+            try:
+                async with asyncio.timeout(timeout):
+                    turn = await gateway_send(
+                        entry,
+                        cleaned,
+                        on_queued=mark_queued,
+                        mode="steering",
+                        source=prompt_source,
+                    )
+            finally:
+                if announcement is not None:
+                    await announcement
         except TimeoutError:
+            queued = announcement is not None
             status = "still_running" if queued else "timed_out_before_queue"
             note = (
                 f"Turn is still running after {timeout:g}s; "
@@ -662,7 +671,7 @@ def setup(pcode) -> None:
             result = {
                 "status": status,
                 "host_id": entry.id,
-                "session_id": entry.session_id,
+                "session_id": target_id,
                 "workspace": entry.workspace,
                 "attached": entry.attached,
                 "resumed": resumed,
@@ -679,7 +688,7 @@ def setup(pcode) -> None:
         result = {
             "status": turn.outcome,
             "host_id": entry.id,
-            "session_id": entry.session_id,
+            "session_id": target_id,
             "workspace": entry.workspace,
             "attached": entry.attached,
             "resumed": resumed,
