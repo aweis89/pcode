@@ -656,7 +656,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 "active": tab.id == activeTabID,
             ]
         }
-        return [
+        var info: [String: Any] = [
             "id": tab.id.uuidString,
             "title": tab.pageTitle,
             "url": Self.agentFacingURL(tab.currentURLString),
@@ -664,9 +664,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             "profile_id": profile.id.uuidString,
             "agent_allowed": profile.allowAgent,
             "active": tab.id == activeTabID,
-            "status": tab.isWaitingForHuman ? "waiting_for_human" : (tab.isPausedByUser ? "paused" : "ready"),
+            "status": tab.isWaitingForHuman ? "waiting_for_human" : (tab.isAgentBlocked ? "paused" : "ready"),
             "handoff_kind": (tab.handoff?.kind.rawValue as Any?) ?? NSNull(),
         ]
+        if tab.isAgentBlocked {
+            info["block_reasons"] = tab.activeAgentBlockReasons.map(\.rawValue).sorted()
+        }
+        return info
     }
 
     /// A tab's URL as tab listings show it to the agent: without a fragment, `user:password@`,
@@ -727,6 +731,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             if agentBlockedError(for: tab) != nil {
                 // Don't reveal what the user has open in a profile the agent may not use.
                 return ["ok": true, "tab_id": tab.id.uuidString, "agent_allowed": false]
+            }
+            if tab.isAgentBlocked {
+                return tab.agentBlockedResult(for: action)
             }
             return [
                 "ok": true,
@@ -804,8 +811,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
             }
             let version = tab.agentAccessVersion
-            // Never let an agent close a tab while the user has paused it or is in a handoff.
-            if tab.isPausedOrWaiting {
+            // Never let an agent close a tab while any access-gate block is active.
+            while tab.isAgentBlocked {
+                if tab.shouldRefuseImmediately(
+                    for: currentAgentOwnerID,
+                    action: action,
+                    isSecondarySession: Self.assistantGrant != nil
+                ) {
+                    return tab.agentBlockedResult(for: action)
+                }
                 let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
                 if !resumed || tab.isClosed || self.tab(withID: tab.id) == nil {
                     return ["ok": false, "error": "Cancelled by user while browser was paused."]
@@ -838,11 +852,18 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
 
         let version = tab.agentAccessVersion
-        // Hold incoming agent actions on THIS tab while the user has control or a handoff is active.
-        // Also hold `request_human` when `isPausedByUser` is already set so an agent cannot spoof
-        // the banner during user credential entry.
-        let blockedByPause = (action == "request_human") ? tab.isPausedByUser : tab.isPausedOrWaiting
-        if blockedByPause {
+        // Enforce the per-tab access gate across all overlapping block reasons (human control,
+        // authentication, extension popover, permission prompt). Refuse immediately during auth,
+        // extension popover, permission prompt, or when a second session touches a paused tab;
+        // hold same-session human-control pauses until every active block clears.
+        while (action == "request_human") ? (tab.isPausedByUser || tab.isAuthBlocked || tab.isAgentBlocked(for: .extensionPopover) || tab.isAgentBlocked(for: .permissionPrompt)) : tab.isAgentBlocked {
+            if tab.shouldRefuseImmediately(
+                for: currentAgentOwnerID,
+                action: action,
+                isSecondarySession: Self.assistantGrant != nil
+            ) {
+                return tab.agentBlockedResult(for: action)
+            }
             let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
             if !resumed || tab.isClosed || self.tab(withID: tab.id) == nil {
                 return ["ok": false, "error": "Cancelled by user while browser was paused."]
@@ -1012,6 +1033,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 endAgentScope(tab.id)
                 return Self.accessDenied
             }
+            guard !tab.isAgentBlocked else {
+                endAgentScope(tab.id)
+                return tab.agentBlockedResult(for: action)
+            }
+            await tab.awaitPendingBridgeStateReset()
+            guard !tab.isAgentBlocked, !tab.isClosed, agentBlockedError(for: tab) == nil else {
+                endAgentScope(tab.id)
+                return tab.isAgentBlocked ? tab.agentBlockedResult(for: action) : Self.accessDenied
+            }
             let observing = Self.observedActions.contains(action)
             var conditions = action == "wait_for" ? params : (params["wait_for"] as? [String: Any] ?? [:])
             conditions.removeValue(forKey: "tab_id")
@@ -1022,9 +1052,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             let before = observing ? await probe(tab)["summary"] as? String : nil
             let transfers = tab.downloads.status()
             let completed = transfers["completed"] as? Int ?? 0
-            guard !tab.isPausedOrWaiting, !tab.isClosed, agentBlockedError(for: tab) == nil else {
+            guard !tab.isAgentBlocked, !tab.isClosed, agentBlockedError(for: tab) == nil else {
                 endAgentScope(tab.id)
-                return ["ok": false, "error": "Tab is no longer available for agent control."]
+                return tab.isAgentBlocked ? tab.agentBlockedResult(for: action) : ["ok": false, "error": "Tab is no longer available for agent control."]
             }
             var result: [String: Any]
             if action == "wait_for" {
@@ -1251,6 +1281,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             if Task.isCancelled || Self.assistantGrant?.isRevoked == true { return .block }
             // An earlier prompt may have trusted this host (Always Allow) while this one waited.
             if self.settings.trust.decision(for: url, isMainFrame: true) == .allowed { return .alwaysAllow }
+            let promptOwner = self.currentAgentOwnerID
+            let promptBlock = self.tab(withID: tabID)?.beginAgentBlock(.permissionPrompt, ownerID: promptOwner)
+            defer {
+                if let promptBlock {
+                    self.tab(withID: tabID)?.endAgentBlock(promptBlock)
+                }
+            }
             let choice = await self.trustPrompt(key, window)
             // Withdrawn while showing: the sheet ended as Block, and a closed tab's or
             // cancelled request's answer never trusts a site.
@@ -1406,6 +1443,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         objectWillChange.send()
         guard self.tab(withID: tab.id) != nil, !tab.isClosed else {
             return ["ok": false, "status": "cancelled", "error": "The browser tab was closed or detached."]
+        }
+        await tab.awaitPendingBridgeStateReset()
+        if tab.isAgentBlocked {
+            return tab.agentBlockedResult(for: "request_human")
         }
         tab.syncNavigationState()
         return [
@@ -3180,6 +3221,15 @@ extension PCodeInspectorBrowserStore {
         },
         isSensitive: function(el) {
           return el.ownerDocument !== bridgeDocument || isSensitive(el);
+        },
+        // Drops stale refs, snapshot diff baselines, and click_at layout state after an auth
+        // handoff resumes. Never clears taint, filledRefs, or agentValues.
+        resetAgentState: function() {
+          refs.clear();
+          nodeRefs = new WeakMap();
+          baselines.clear();
+          forgetLayout();
+          return { ok: true };
         },
         snapshot: snapshot,
         probe: probe,

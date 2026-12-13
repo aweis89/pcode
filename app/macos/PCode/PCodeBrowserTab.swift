@@ -45,16 +45,76 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoForward: Bool = false
     /// True while an agent action runs on this tab (drives the tab/sidebar dot).
     @Published private(set) var isAgentDriving: Bool = false
+    /// Independent, overlapping reasons why agent access to this tab is blocked.
+    /// Releasing one reason never clears another; every active block must clear
+    /// before agent reads or actions may proceed.
+    enum AgentBlockReason: String, Hashable, CaseIterable, Sendable {
+        case humanControl = "human_control"
+        case authentication = "authentication"
+        case extensionPopover = "extension_popover"
+        case permissionPrompt = "permission_prompt"
+    }
+
+    struct AgentBlockToken: Hashable, Sendable {
+        let id: UUID
+        let reason: AgentBlockReason
+    }
+
+    private struct AgentBlockEntry {
+        let token: AgentBlockToken
+        let ownerID: UUID?
+    }
+
+    /// Overlapping per-tab agent blocks. Every active entry blocks agent reads/actions.
+    private var agentBlocks: [UUID: AgentBlockEntry] = [:]
+    /// Token tracking `isPausedByUser` / `takeControl()`.
+    private var userPauseBlockToken: AgentBlockToken?
+    /// Token tracking `isWaitingForHuman` / `requestHumanHandoff(...)`.
+    private var handoffBlockToken: AgentBlockToken?
+    /// True when the user explicitly clicked Resume while a non-user block (e.g. popover) remained open.
+    private var userResumedWhileBlocked = false
+    /// Set whenever an `.authentication` block was entered; cleared after post-auth cleanup on resume.
+    private var needsPostAuthCleanup = false
+    /// Monotonic epoch bumped on auth boundaries so in-flight console tasks from auth are dropped.
+    private var consoleEpoch: UInt64 = 0
+    /// Serializes post-auth JS bridge resets so the next agent action cannot race ahead of clearing refs.
+    private var pendingBridgeResetTask: Task<Void, Never>?
+
     /// Per-tab human-handoff and user-pause state, isolating auth walls to this tab.
     @Published var isWaitingForHuman: Bool = false {
         didSet {
-            if !isWaitingForHuman { handoff = nil }
+            if !isWaitingForHuman {
+                handoff = nil
+                if let token = handoffBlockToken {
+                    handoffBlockToken = nil
+                    agentBlocks.removeValue(forKey: token.id)
+                }
+            } else if handoffBlockToken == nil {
+                let reason: AgentBlockReason = handoff?.kind == .login ? .authentication : .humanControl
+                let token = AgentBlockToken(id: UUID(), reason: reason)
+                handoffBlockToken = token
+                agentBlocks[token.id] = AgentBlockEntry(token: token, ownerID: humanHandoffOwnerID)
+                if reason == .authentication {
+                    needsPostAuthCleanup = true
+                    consoleEpoch &+= 1
+                }
+            }
             if oldValue != isWaitingForHuman { refreshAgentControl() }
         }
     }
     @Published var isPausedByUser: Bool = false {
         didSet {
-            if isPausedByUser { handoff?.armedAt = nil }
+            if isPausedByUser {
+                handoff?.armedAt = nil
+                if userPauseBlockToken == nil {
+                    let token = AgentBlockToken(id: UUID(), reason: .humanControl)
+                    userPauseBlockToken = token
+                    agentBlocks[token.id] = AgentBlockEntry(token: token, ownerID: nil)
+                }
+            } else if let token = userPauseBlockToken {
+                userPauseBlockToken = nil
+                agentBlocks.removeValue(forKey: token.id)
+            }
             if oldValue != isPausedByUser { refreshAgentControl() }
         }
     }
@@ -114,7 +174,22 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var activity = PCodeBrowserDiagnostics()
     @Published var pageHasLoginForm = false
 
-    var isPausedOrWaiting: Bool { isWaitingForHuman || isPausedByUser }
+    var activeAgentBlockReasons: Set<AgentBlockReason> {
+        var reasons = Set(agentBlocks.values.map(\.token.reason))
+        if isPausedByUser { reasons.insert(.humanControl) }
+        if isWaitingForHuman { reasons.insert(handoff?.kind == .login ? .authentication : .humanControl) }
+        return reasons
+    }
+
+    var isAgentBlocked: Bool { !agentBlocks.isEmpty || isWaitingForHuman || isPausedByUser }
+
+    func isAgentBlocked(for reason: AgentBlockReason) -> Bool {
+        activeAgentBlockReasons.contains(reason)
+    }
+
+    var isAuthBlocked: Bool { isAgentBlocked(for: .authentication) }
+
+    var isPausedOrWaiting: Bool { isAgentBlocked }
 
     /// True when this tab is an untouched blank placeholder (no URL, navigation, or console state),
     /// so receiving transferred tabs can replace it instead of leaving a stray "New Tab" pill.
@@ -422,10 +497,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             // world, which every frame and every popup (they share this configuration) can
             // reach, so only this tab's own top document may log here.
             MainActor.assumeIsolated {
-                guard let self, self.acceptsConsoleMessage(from: message) else { return }
+                guard let self, self.acceptsConsoleMessage(from: message), !self.isAuthBlocked else { return }
                 let body = message.body
+                let epoch = self.consoleEpoch
                 Task { @MainActor [weak self] in
-                    self?.handleConsoleMessage(body)
+                    guard let self, epoch == self.consoleEpoch, !self.isAuthBlocked else { return }
+                    self.handleConsoleMessage(body)
                 }
             }
         }
@@ -513,6 +590,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         for entry in waiters {
             entry.cont.resume(returning: false)
         }
+        agentBlocks.removeAll()
+        userPauseBlockToken = nil
+        handoffBlockToken = nil
+        userResumedWhileBlocked = false
+        needsPostAuthCleanup = false
+        pendingBridgeResetTask?.cancel()
+        pendingBridgeResetTask = nil
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
@@ -753,8 +837,116 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return await body()
     }
 
+    /// Begins an independent agent block for `reason` and returns a token that releases only
+    /// this entry when passed to `endAgentBlock(_:)`. Releasing one reason never clears others.
+    @discardableResult
+    func beginAgentBlock(_ reason: AgentBlockReason, ownerID: UUID? = nil) -> AgentBlockToken {
+        let token = AgentBlockToken(id: UUID(), reason: reason)
+        guard !isClosed else { return token }
+        agentBlocks[token.id] = AgentBlockEntry(token: token, ownerID: ownerID)
+        userResumedWhileBlocked = false
+        if reason == .authentication {
+            needsPostAuthCleanup = true
+            consoleEpoch &+= 1
+            handoff?.armedAt = nil
+        } else if reason == .humanControl {
+            handoff?.armedAt = nil
+        }
+        refreshAgentControl()
+        objectWillChange.send()
+        return token
+    }
+
+    /// Releases only the block represented by `token`; all other active blocks remain in force.
+    func endAgentBlock(_ token: AgentBlockToken) {
+        guard let removed = agentBlocks.removeValue(forKey: token.id) else { return }
+        if userPauseBlockToken == token {
+            userPauseBlockToken = nil
+            isPausedByUser = false
+        }
+        if handoffBlockToken == token {
+            handoffBlockToken = nil
+        }
+        if removed.token.reason == .authentication, !isAuthBlocked {
+            performPostAuthCleanup()
+        }
+        if !isAgentBlocked && userResumedWhileBlocked {
+            userResumedWhileBlocked = false
+            let waiters = pauseWaiters
+            pauseWaiters.removeAll()
+            for entry in waiters {
+                entry.cont.resume(returning: true)
+            }
+        }
+        refreshAgentControl()
+        objectWillChange.send()
+    }
+
+    /// Whether an incoming RPC action from `ownerID` must be refused immediately rather than
+    /// waiting for a same-session user pause to resume.
+    func shouldRefuseImmediately(for ownerID: UUID, action: String, isSecondarySession: Bool) -> Bool {
+        guard isAgentBlocked else { return false }
+        if isAuthBlocked || isAgentBlocked(for: .extensionPopover) || isAgentBlocked(for: .permissionPrompt) {
+            return true
+        }
+        if isSecondarySession {
+            return true
+        }
+        if let handoffOwner = humanHandoffOwnerID, handoffOwner != ownerID {
+            return true
+        }
+        if agentBlocks.values.contains(where: { $0.ownerID != nil && $0.ownerID != ownerID }) {
+            return true
+        }
+        return false
+    }
+
+    func agentBlockedResult(for action: String? = nil) -> [String: Any] {
+        let reasons = activeAgentBlockReasons.map(\.rawValue).sorted()
+        let reasonList = reasons.isEmpty ? "paused" : reasons.joined(separator: ", ")
+        let verb = action.map { "Refused `\($0)`: " } ?? ""
+        return [
+            "ok": false,
+            "blocked": true,
+            "block_reasons": reasons,
+            "error": "\(verb)Tab is blocked for agent access (\(reasonList)).",
+        ]
+    }
+
+    private func performPostAuthCleanup() {
+        needsPostAuthCleanup = false
+        consoleEpoch &+= 1
+        clearConsole()
+        activity.clear()
+        scheduleBridgeStateReset()
+    }
+
+    private func scheduleBridgeStateReset() {
+        guard !isClosed, _webView != nil else { return }
+        let previous = pendingBridgeResetTask
+        pendingBridgeResetTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, !self.isClosed else { return }
+            _ = await self.evalBridge(
+                "window.__pcodeBrowser && window.__pcodeBrowser.resetAgentState ? window.__pcodeBrowser.resetAgentState() : {ok: true}",
+                arguments: [:]
+            )
+        }
+    }
+
+    func awaitPendingBridgeStateReset() async {
+        while let task = pendingBridgeResetTask {
+            await task.value
+            if pendingBridgeResetTask == task {
+                pendingBridgeResetTask = nil
+                break
+            }
+        }
+    }
+
     func takeControl(reason: String? = nil) {
         guard !isClosed else { return }
+        userResumedWhileBlocked = false
         isPausedByUser = true
         if let reason {
             humanHandoffReason = reason
@@ -764,24 +956,47 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     func resumeAgent() {
+        let wasAuth = isAuthBlocked || needsPostAuthCleanup
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
+        // Explicit Resume clears human-control and auth blocks, but never clears independent
+        // non-user blocks such as an open extension popover or permission prompt.
+        agentBlocks = agentBlocks.filter { _, entry in
+            entry.token.reason != .humanControl && entry.token.reason != .authentication
+        }
+        userPauseBlockToken = nil
+        handoffBlockToken = nil
+        if wasAuth {
+            performPostAuthCleanup()
+        }
         if let cont = humanContinuation {
             humanContinuation = nil
             humanHandoffOwnerID = nil
             cont.resume(returning: "resumed")
         }
-        let waiters = pauseWaiters
-        pauseWaiters.removeAll()
-        for entry in waiters {
-            entry.cont.resume(returning: true)
+        if !isAgentBlocked {
+            userResumedWhileBlocked = false
+            let waiters = pauseWaiters
+            pauseWaiters.removeAll()
+            for entry in waiters {
+                entry.cont.resume(returning: true)
+            }
+        } else {
+            userResumedWhileBlocked = true
         }
+        refreshAgentControl()
+        objectWillChange.send()
     }
 
     /// Fail-closed reset of all pause/handoff state when a tab leaves a store (e.g., detaching
     /// to Global Browser): any lingering handoff/waiter is cancelled, never resumed.
     func clearPauseState() {
+        agentBlocks.removeAll()
+        userPauseBlockToken = nil
+        handoffBlockToken = nil
+        userResumedWhileBlocked = false
+        needsPostAuthCleanup = false
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
@@ -795,12 +1010,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         for entry in waiters {
             entry.cont.resume(returning: false)
         }
+        refreshAgentControl()
+        objectWillChange.send()
     }
 
     func cancelHumanHandoff() {
         let wasWaitingForHuman = isWaitingForHuman
         isWaitingForHuman = false
-        // Rejecting an agent-initiated handoff must not silently clear an explicit user pause.
+        // Rejecting an agent-initiated handoff must not silently clear an explicit user pause
+        // or independent blocks held by other owners (e.g. extension popover, permission prompt).
         if !wasWaitingForHuman {
             isPausedByUser = false
             humanHandoffReason = nil
@@ -814,18 +1032,21 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             humanHandoffOwnerID = nil
             cont.resume(returning: "cancelled")
         }
-        if !isPausedByUser {
+        if !isAgentBlocked {
+            userResumedWhileBlocked = false
             let waiters = pauseWaiters
             pauseWaiters.removeAll()
             for entry in waiters {
                 entry.cont.resume(returning: false)
             }
         }
+        refreshAgentControl()
+        objectWillChange.send()
     }
 
     /// Cancels only the handoff and pause waiters belonging to `ownerID` (e.g., when a
     /// session disables `/browser off` or closes), never clearing `isPausedByUser` or
-    /// another session's handoff on a shared pinned tab.
+    /// another session's handoff or independent block on a shared pinned tab.
     func cancelOwnedHandoffs(ownerID: UUID) {
         if humanHandoffOwnerID == ownerID {
             isWaitingForHuman = false
@@ -838,6 +1059,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 cont.resume(returning: "cancelled")
             }
         }
+        agentBlocks = agentBlocks.filter { _, entry in entry.ownerID != ownerID }
         var remaining: [(ownerID: UUID?, cont: CheckedContinuation<Bool, Never>)] = []
         var cancelled: [CheckedContinuation<Bool, Never>] = []
         for entry in pauseWaiters {
@@ -851,6 +1073,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         for cont in cancelled {
             cont.resume(returning: false)
         }
+        refreshAgentControl()
+        objectWillChange.send()
     }
 
     /// Suspends until this tab is resumed (`true`) or cancelled/closed (`false`).
@@ -871,17 +1095,34 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             humanHandoffOwnerID = nil
             existing.resume(returning: "superseded")
         }
+        if let oldToken = handoffBlockToken {
+            handoffBlockToken = nil
+            agentBlocks.removeValue(forKey: oldToken.id)
+        }
+        userResumedWhileBlocked = false
+        let blockReason: AgentBlockReason = details.kind == .login ? .authentication : .humanControl
+        let token = AgentBlockToken(id: UUID(), reason: blockReason)
+        handoffBlockToken = token
+        agentBlocks[token.id] = AgentBlockEntry(token: token, ownerID: ownerID)
+        if blockReason == .authentication {
+            needsPostAuthCleanup = true
+            consoleEpoch &+= 1
+        }
         handoff = details
         isWaitingForHuman = true
         humanHandoffOwnerID = ownerID
         humanHandoffReason = reason
+        refreshAgentControl()
+        objectWillChange.send()
         return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
             self.humanContinuation = cont
         }
     }
 
     var canOfferNavigationResume: Bool {
-        isWaitingForHuman && !isPausedByUser && !pageHasLoginForm && handoff?.resumeOnNavigation == true
+        isWaitingForHuman && !isPausedByUser && !isAuthBlocked
+            && !isAgentBlocked(for: .extensionPopover) && !isAgentBlocked(for: .permissionPrompt)
+            && !pageHasLoginForm && handoff?.resumeOnNavigation == true
     }
 
     var resumeOnNavigation: Bool {
@@ -924,10 +1165,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     // MARK: - Agent Actions
 
-    /// Runs one page-level agent action on this tab. The pane gate and auth-wall pause are the
-    /// store's job; this only marks the tab as agent-driven while the action runs.
+    /// Runs one page-level agent action on this tab. Refuses immediately while any access-gate
+    /// block is active, and flushes any pending post-auth bridge state reset first.
     func performAgentAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: action) }
+        await awaitPendingBridgeStateReset()
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: action) }
         markUsed()
         activeAgentActions += 1
         isAgentDriving = true
@@ -942,6 +1187,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             endAgentMark(markSerial)
         }
         guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: action) }
 
         switch action {
         case "navigate":
@@ -1703,7 +1949,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func handleConsoleMessage(_ body: Any) {
-        guard let dict = body as? [String: Any] else { return }
+        guard !isAuthBlocked, let dict = body as? [String: Any] else { return }
         if dict["kind"] != nil {
             if let failure = activity.receive(dict) {
                 appendConsoleEntry(level: "network", message: failure)
@@ -2394,6 +2640,8 @@ extension PCodeBrowserTab: WKUIDelegate {
             }()
 
             let choice: ExternalAppChoice
+            let promptBlock = self.beginAgentBlock(.permissionPrompt)
+            defer { self.endAgentBlock(promptBlock) }
             if let customPrompt = self.externalAppPrompt {
                 choice = await customPrompt(url, appName, source.display, targetWindow)
             } else if let targetWindow {
