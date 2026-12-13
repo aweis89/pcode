@@ -241,6 +241,26 @@ struct PCodeComposerTests {
         #expect(state.stripIdle == .empty)
     }
 
+    @Test @MainActor func idleStripPrefersOutstandingAttentionUntilCleared() {
+        var strip = PCodeStripIdleLabel(idle: .title(outcome: .done, name: "Login"), frozen: false)
+        for kind in ["question", "blocked", "incomplete"] {
+            let event = PCodeSessionAttention(id: "a", sessionID: "s", kind: kind, message: "Help")
+            strip.attention = event
+            #expect(strip.badge?.symbol == event.symbolName)
+            #expect(strip.badge?.tint == event.tintColor)
+            #expect(strip.accessibilityText == "\(event.label), Login")
+        }
+        strip.attention = nil
+        #expect(strip.badge?.symbol == "checkmark.circle.fill")
+        #expect(strip.accessibilityText == "Turn finished, Login")
+        strip.attention = PCodeSessionAttention(id: "b", sessionID: "s", kind: "info", message: "FYI")
+        #expect(strip.accessibilityText == "Turn finished, Login")
+
+        let question = PCodeSessionAttention(id: "c", sessionID: "s", kind: "question", message: "Help")
+        let unnamed = PCodeStripIdleLabel(idle: .empty, frozen: false, attention: question)
+        #expect(unnamed.accessibilityText == "Question")
+    }
+
     @Test func tipsSetTheirCommandsApart() {
         let parts = PCodeStripIdle.tipParts("Run `/browser attach` to let me drive `Chrome`")
         #expect(parts.map(\.text) == ["Run ", "/browser attach", " to let me drive ", "Chrome"])

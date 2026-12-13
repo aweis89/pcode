@@ -831,6 +831,7 @@ struct PCodeNativeSessionPaneContent: View {
                     // tray and jolt the transcript above it (e.g. as the host starts up).
                     PCodeNativeActivityStrip(
                         draftProject: draftProject,
+                        sessionID: pane.sessionID,
                         status: session.composerStatus,
                         startedAt: session.phaseStartedAt,
                         tasks: session.state.plan,
@@ -1695,7 +1696,9 @@ private struct PCodeTurnFailureNotice: View {
 /// MCP status) anchored to the right so spinner and elapsed-clock updates never shift them.
 private struct PCodeNativeActivityStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeWorkspace) private var workspace
     let draftProject: PCodeDraftProjectControls?
+    let sessionID: String?
     let status: PCodeComposerStatus
     let startedAt: Date?
     var tasks: [PCodePlanItem] = []
@@ -1773,6 +1776,9 @@ private struct PCodeNativeActivityStrip: View {
                 .layoutPriority(1)
             } else if let draftProject {
                 draftProject
+            } else if let workspace, let sessionID {
+                PCodeSessionIdleLabel(workspace: workspace, sessionID: sessionID,
+                                      idle: session.state.stripIdle, frozen: session.hasDraft)
             } else {
                 // Idle, the row says what the session is, or what a new one can do.
                 PCodeStripIdleLabel(idle: session.state.stripIdle, frozen: session.hasDraft)
@@ -1859,6 +1865,18 @@ private struct PCodeNativeActivityStrip: View {
     }
 }
 
+/// Attention can clear without a host update. Observe the workspace only in the idle label.
+private struct PCodeSessionIdleLabel: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let sessionID: String
+    let idle: PCodeStripIdle
+    let frozen: Bool
+
+    var body: some View {
+        PCodeStripIdleLabel(idle: idle, frozen: frozen, attention: workspace.attention(for: sessionID))
+    }
+}
+
 /// The activity strip's left side while no turn runs: the last turn's outcome and the
 /// session's name, or a new session's capability tips, one at a time.
 struct PCodeStripIdleLabel: View {
@@ -1885,27 +1903,42 @@ struct PCodeStripIdleLabel: View {
         return text
     }
 
+    var attention: PCodeSessionAttention? = nil
+
+    var badge: (symbol: String, tint: Color, label: String)? {
+        if let attention, attention.isActionable {
+            return (attention.symbolName, attention.tintColor, attention.label)
+        }
+        guard case .title(let outcome?, _) = idle else { return nil }
+        return (outcome.symbol, Self.tint(outcome), outcome.label)
+    }
+
+    private var name: String {
+        if case .title(_, let name) = idle { return name }
+        return ""
+    }
+
+    var accessibilityText: String {
+        [badge?.label, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
     var body: some View {
-        switch idle {
-        case .empty:
-            EmptyView()
-        case .title(let outcome, let name):
+        if badge != nil || !name.isEmpty {
             HStack(spacing: 5) {
-                if let outcome {
-                    Image(systemName: outcome.symbol)
+                if let badge {
+                    Image(systemName: badge.symbol)
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Self.tint(outcome))
+                        .foregroundStyle(badge.tint)
                 }
-                Text(name.isEmpty ? (outcome?.label ?? "") : name)
+                Text(name.isEmpty ? (badge?.label ?? "") : name)
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(.secondary.opacity(0.78))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel([outcome?.label, name].compactMap { $0 }.filter { !$0.isEmpty }
-                .joined(separator: ", "))
-        case .tips(let tips):
+            .accessibilityLabel(accessibilityText)
+        } else if case .tips(let tips) = idle {
             let tip = tips.isEmpty ? "" : tips[step % tips.count]
             HStack(spacing: 5) {
                 Image(systemName: "sparkle")
