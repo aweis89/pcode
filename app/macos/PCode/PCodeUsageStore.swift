@@ -232,9 +232,10 @@ final class PCodeImplementationRouting: ObservableObject {
             if window.isAtLimit || window.usedPercent >= 100 - reserve - Self.clearReserveMargin {
                 return false
             }
+            // Same rounded pace signal `pace()` uses, so the two thresholds can't drift apart.
             if window.usedPercent >= PCodeUsagePace.minimumUsed,
-               let evenPace = window.evenPacePercent(now: now),
-               Double(window.usedPercent) - evenPace > Double(PCodeUsagePace.overMargin - Self.clearPaceMargin) + 1e-9 {
+               let ahead = window.pointsOverPace(now: now),
+               ahead > PCodeUsagePace.overMargin - Self.clearPaceMargin {
                 return false
             }
             return true
@@ -282,7 +283,8 @@ final class PCodeImplementationRouting: ObservableObject {
                         fallbacks.append(model)
                         continue
                     }
-                    guard !windows.contains(where: { $0.isAtLimit || $0.usedPercent >= 100 }) else { continue }
+                    // The reserve protects workers too: never spend a worker's last `reserve` percent.
+                    guard !windows.contains(where: { $0.isAtLimit || $0.usedPercent >= 100 - reserve }) else { continue }
                     // The tightest window determines headroom. An undated window has
                     // no pace signal, so rank it by remaining quota alone.
                     let score = windows.map(headroom).min()!
@@ -544,7 +546,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
 
     /// Whole percentage points used beyond even pace (negative when under it). The level
     /// and the tooltip both read this, so they cannot disagree at a threshold.
-    private func pointsOverPace(now: Date) -> Int? {
+    fileprivate func pointsOverPace(now: Date) -> Int? {
         evenPacePercent(now: now).map { Int((Double(usedPercent) - $0).rounded()) }
     }
 
@@ -1061,10 +1063,8 @@ final class PCodeUsageStore: ObservableObject {
         self._usageByProvider = Published(initialValue: initialUsage)
         self._emailByProvider = Published(initialValue: initialEmails)
         self._lastUpdatedByProvider = Published(initialValue: decoded?.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
+        // Not seeded into `lastUsedByProviderByProfile`: the persisted map mixes every profile.
         self._lastUsedByProvider = Published(initialValue: initialLastUsed)
-        if !initialLastUsed.isEmpty {
-            self.lastUsedByProviderByProfile[PCodeProfile.defaultID] = initialLastUsed
-        }
         self.lastModelByProvider = decoded?.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
         self._hiddenProviders = Published(initialValue: (decoded?.hiddenProviders ?? []).filter { Self.supportedProviders.contains($0) })
         if let savedBaselines = decoded?.baselines {
@@ -1295,16 +1295,22 @@ final class PCodeUsageStore: ObservableObject {
             now: now)
     }
 
-    /// Sync the providers Auto implementation routing needs across every tracked profile
-    /// without changing `activeProfileID`, respecting each profile's TTL and failure backoff.
+    /// How recently a lead provider must have been used in a profile for Auto routing to keep
+    /// syncing that profile unattended. Bounds background CLI syncs to profiles still in use.
+    static let routingActivityWindow: TimeInterval = 3600
+
+    /// Sync the providers Auto implementation routing needs for every profile with a recently
+    /// used lead, without changing `activeProfileID`, respecting each profile's TTL and backoff.
     func refreshForRouting(models: [String], now: Date = Date()) {
         let workerProviders = models.compactMap(Self.provider(forModel:))
         for profileID in routingProfileIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
             guard let directory = directoryByProfile[profileID] else { continue }
             var providers = Self.orderedProviders.filter { provider in
                 guard let lastUsed = lastUsedByProviderByProfile[profileID]?[provider] else { return false }
-                return now.timeIntervalSince(lastUsed) <= recentWindowSeconds
+                return (0...Self.routingActivityWindow).contains(now.timeIntervalSince(lastUsed))
             }
+            // No lead in use here: nothing to route, so don't spend syncs on its workers.
+            guard !providers.isEmpty else { continue }
             for provider in workerProviders where !providers.contains(provider) {
                 providers.append(provider)
             }

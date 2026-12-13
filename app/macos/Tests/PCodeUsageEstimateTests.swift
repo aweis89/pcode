@@ -575,7 +575,8 @@ struct PCodeImplementationRoutingTests {
         #expect(decision(30, models: pool)?.updatedAt == now.timeIntervalSince1970)
         #expect(decision(120, models: pool)?.routes == ["openai-codex": "antigravity:d"])
         #expect(decision(900, models: pool) == nil)
-        #expect(decision(0, models: ["claude:a", "openai-codex:c"])?.routes == ["openai-codex": "claude:a"])
+        // Claude (90% used) is past its own 15% reserve, so it can't take Codex's work either.
+        #expect(decision(0, models: ["claude:a", "openai-codex:c"]) == nil)
         #expect(decision(0, models: ["google:b", "openai:x"])?.routes["claude"] == "google:b")
     }
 
@@ -719,6 +720,19 @@ struct PCodeImplementationRoutingTests {
         let withFallback = PCodeImplementationRouting.decide(
             usage: store, models: ["openai-codex:c", "google:b"], reserve: 20, now: now)
         #expect(withFallback?.routes["claude"] == "google:b")
+
+        // The reserve protects workers too: a worker with more headroom than the lead but
+        // inside its own reserve (85% used, reserve 20) is never chosen.
+        usedByProvider = ["claude": 100, "openai-codex": 85, "antigravity": 85]
+        resetByProvider = [
+            "claude": halfFiveHour,
+            "openai-codex": now.timeIntervalSince1970 + 600, // evenPace ≈ 97% -> score ≈ 12
+            "antigravity": now.timeIntervalSince1970 + 600,
+        ]
+        store.refreshAll(directory: "/tmp", force: true, now: now)
+        let inReserve = PCodeImplementationRouting.decide(
+            usage: store, models: ["openai-codex:c", "antigravity:d"], reserve: 20, now: now)
+        #expect(inReserve?.routes["claude"] == nil)
     }
 
     @Test @MainActor func autoHysteresisHoldsRouteUntilClearlyClear() throws {
@@ -812,7 +826,8 @@ struct PCodeImplementationRoutingTests {
 
         // Previous worker hitting limit stops being eligible and switches immediately.
         usedByProvider["openai-codex"] = 100
-        usedByProvider["antigravity"] = 85
+        // Antigravity at 70% stays outside its reserve (score -20 vs the lead's -40).
+        usedByProvider["antigravity"] = 70
         store.refreshAll(directory: "/tmp", force: true, now: now)
         #expect(PCodeImplementationRouting.decide(
             usage: store, models: models, reserve: 20, now: now, previous: previous)?.routes["claude"] == "antigravity:d")
@@ -882,5 +897,10 @@ struct PCodeImplementationRoutingTests {
         #expect(otherDecision["routes"] as? [String: String] == ["openai-codex": "antigravity:d"])
         // Oldest underlying sync for other's route is antigravity (t1) vs openai-codex (t2) -> t1.
         #expect(otherDecision["updated_at"] as? Double == t1.timeIntervalSince1970)
+        calls.removeAll()
+
+        // An hour after any lead was used, unattended routing stops syncing those profiles.
+        routing.tick(now: t0.addingTimeInterval(PCodeUsageStore.routingActivityWindow + 400))
+        #expect(calls.isEmpty)
     }
 }

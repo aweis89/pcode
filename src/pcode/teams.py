@@ -302,6 +302,8 @@ class TeamCapability(AbstractCapability):
         ):
             decision = routing.select_route(ctx)
             routed = decision.worker if decision is not None else None
+            if routed and routing.known_unusable(routed, getattr(ctx, "model", None)):
+                routed = None
             if team := _current_team(self.team):
                 parts.append(UserPromptPart(reminder(team, worker=routed)))
             elif routed is not None:

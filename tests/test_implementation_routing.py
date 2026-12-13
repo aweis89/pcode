@@ -369,6 +369,12 @@ def test_unusable_routed_model_falls_back_and_caches(monkeypatch, caplog):
     assert len(warnings) == 1
     assert FIRST in warnings[0].message and "not logged in" in warnings[0].message
 
+    # The reminder stops naming a worker delegations already refused, and names the team's.
+    req = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("implement")])])
+    asyncio.run(TeamCapability(TEAM).before_model_request(_ctx(messages=req.messages), req))
+    note = str(req.messages[0].parts[-1].content)
+    assert FIRST not in note and TEAM.worker in note
+
     # Different session provider has its own cache slot.
     assert asyncio.run(_route(plain_cap, lead="claude:claude-opus-5-5")) is None
     assert len(attempts) == 2
@@ -385,6 +391,19 @@ def test_unusable_routed_model_falls_back_and_caches(monkeypatch, caplog):
     assert asyncio.run(_route(plain_cap)) == FIRST
     assert asyncio.run(_route(plain_cap)) == FIRST
     assert recovered == [FIRST]
+
+
+def test_distinct_problems_in_one_file_version_each_warn_once(caplog):
+    from pcode.implementation_routing import _warn_once
+
+    path = routing_path()
+    with caplog.at_level(logging.WARNING, logger="pcode.implementation_routing"):
+        for _ in range(2):
+            _warn_once(path, 7, "problem A %s", path)
+            _warn_once(path, 7, "problem B %s", path)
+        _warn_once(path, 8, "problem A %s", path)  # A rewrite warns again.
+    messages = [r.message.split()[1] for r in caplog.records if r.levelno == logging.WARNING]
+    assert messages == ["A", "B", "A"]
 
 
 def test_unusable_routed_model_unexpected_exception_falls_back(monkeypatch, caplog):

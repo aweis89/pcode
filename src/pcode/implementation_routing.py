@@ -72,8 +72,8 @@ class RouteDecision:
     provider_key: str | None = None
 
 
-# Last warned `st_mtime_ns` per policy path so broken/unsupported files warn once per rewrite.
-_warned_mtimes: dict[Path, int] = {}
+# Last warned `st_mtime_ns` per (policy path, problem) so each problem warns once per rewrite.
+_warned_mtimes: dict[tuple[Path, str], int] = {}
 # Cached `(expires_at_monotonic, usable)` outcome per `(worker_spec, session_provider)`.
 _usability_cache: dict[tuple[str, str], tuple[float, bool]] = {}
 
@@ -95,9 +95,10 @@ def reminder(worker: str) -> str:
 
 
 def _warn_once(path: Path, mtime_ns: int, message: str, *args) -> None:
-    if _warned_mtimes.get(path) == mtime_ns:
+    key = (path, message)
+    if _warned_mtimes.get(key) == mtime_ns:
         return
-    _warned_mtimes[path] = mtime_ns
+    _warned_mtimes[key] = mtime_ns
     logger.warning(message, *args)
 
 
@@ -328,6 +329,15 @@ def select_route(ctx) -> RouteDecision | None:
     except Exception as error:  # noqa: BLE001 - an optional setting must never break a turn.
         logger.warning("Implementation routing failed unexpectedly: %s", error)
         return None
+
+
+def known_unusable(worker: str, session) -> bool:
+    """Whether a recent check already found `worker` unusable; never resolves anything.
+
+    Lets the once-per-turn reminder avoid naming a worker delegations will refuse.
+    """
+    cached = _usability_cache.get((worker, session_provider(session)))
+    return cached is not None and time.monotonic() < cached[0] and not cached[1]
 
 
 async def _is_worker_usable(worker: str, session) -> bool:
