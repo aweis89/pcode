@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from pcode.board_evidence import Evidence, evidence
+from pcode.board_evidence import Evidence, _cleanup, evidence
 from pcode.sessions import SessionInfo, write_info
 
 
@@ -85,7 +85,8 @@ def test_merge_output_and_reverted_paths(project):
             dict(kind="EditCompleted", path="config"),
             dict(kind="EditCompleted", path="scratch"),
             shell("git checkout config && pytest", ""),
-            shell("pytest; rm -f scratch", ""),
+            shell("pytest tests; rm -f scratch", ""),
+            shell("git merge old && git rev-parse HEAD", "abcdabcd"),
             dict(kind="EditCompleted", path="config"),
             shell("git log -1", "badcafe"),
             shell("git merge topic && git rev-parse HEAD", "deadbeef"),
@@ -96,6 +97,19 @@ def test_merge_output_and_reverted_paths(project):
     assert session.merge_candidates == ("deadbeef",)
     assert session.withdrawn == ("scratch",)
     assert session.unscoped
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "false && rm config; true",
+        "cd subdir && rm -f config",
+        "git checkout config",
+        "git restore config; true",
+    ],
+)
+def test_ambiguous_cleanup_is_not_evidence(command):
+    assert _cleanup(command, "") is None
 
 
 def test_chained_commit_queries(project):

@@ -121,6 +121,24 @@ def _commits(record: dict) -> list[str]:
     return hashes if len(hashes) == 1 else []
 
 
+def _cleanup(command: str, result: str) -> str | None:
+    # A successful compound command need not have run the cleanup. Allow only
+    # standalone operations, an unconditional final rm after a test command,
+    # or checkout with Git's explicit path (not branch switch) receipt.
+    path = r"(?!-)([\w./-]+)"
+    if match := re.fullmatch(r"git (?:restore (?:-- )?|checkout -- )" + path, command):
+        return match[1]
+    if match := re.match(r"git checkout " + path + r"(?: && |$)", command):
+        if result.startswith("Updated 1 path from the index"):
+            return match[1]
+    if match := re.fullmatch(
+        r"(?:(?:uv|[\w./-]*pytest) [\w./= :|>-]*; )?rm (?:-f )?(?:-- )?" + path,
+        command.replace("2>&1", ""),
+    ):
+        return match[1]
+    return None
+
+
 def _relative_path(workspace: Path, value: object) -> str | None:
     if not isinstance(value, str) or not value.isprintable() or value.endswith("…"):
         return None
@@ -208,6 +226,7 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
         elif kind == "EditCompleted":
             read_only = False
             if path := _relative_path(workspace, record.get("path")):
+                merge_candidates.clear()
                 paths[path] = None
                 withdrawn.discard(path)
         elif kind in {"ToolStarted", "ToolSummary", "JobFinished"}:
@@ -234,6 +253,7 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
                 detail = record.get("detail")
                 if isinstance(detail, str) and " → " in detail:
                     if path := _relative_path(workspace, detail.partition(" → ")[0]):
+                        merge_candidates.clear()
                         paths[path] = None
                         withdrawn.discard(path)
             if name in {"shell", "run_command", "start_command"} and record.get("exit_code") == 0:
@@ -246,16 +266,8 @@ def _extract(workspace: Path, records: Iterable[dict]) -> Evidence | None:
                 if re.search(r"(?:^|&&|;)\s*git (?:-C \S+ )?merge\s", command, re.MULTILINE):
                     for oid in re.findall(r"^([0-9a-f]{7,40})(?: |$)", result, re.MULTILINE)[:8]:
                         merge_candidates[oid] = None
-                # Historical worktrees can contain scratch files and reverted edits.
-                # Only count explicit, literal single-path cleanup commands.
-                for path in re.findall(
-                    r"(?:^|&&|;)\s*(?:git (?:checkout|restore)|rm(?: -f)?) (?:-- )?"
-                    r"([\w./-]+)[ \t]*(?=$|&&|;)",
-                    command,
-                    re.MULTILINE,
-                ):
-                    if path in paths:
-                        withdrawn.add(path)
+                if (path := _cleanup(command, result)) and path in paths:
+                    withdrawn.add(path)
             for sha in _commits(record):
                 commits[sha] = None
                 # Redirections and compound commands can also write after commit.
