@@ -1,7 +1,6 @@
 """Project-scoped evidence for board tasks, never transcript text or checkout-wide diffs."""
 
 import re
-import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,44 +70,34 @@ def _commits(record: dict) -> list[str]:
     result = record.get("result") or ""
     if (
         record.get("name") not in {"shell", "run_command", "start_command"}
-        or record.get("exit_code") not in (0, None)
         or not isinstance(command, str)
         or not isinstance(result, str)
-        or not _COMMIT.search(command)
+        or not (commit := _COMMIT.search(command))
     ):
         return []
+    tail = command[commit.end() :]
     receipts = _RECEIPT.findall(result)
     if receipts:
+        # A later push or check may have failed after git printed the receipt.
+        if record.get("exit_code") not in (0, None) and "&&" not in tail:
+            return []
         return receipts
-    # Quiet commits sometimes chain a single HEAD query in lieu of git's receipt.
-    # Tokenize first: quoted commit messages can contain shell punctuation.
-    try:
-        words = shlex.split(command)
-    except ValueError:
+    # Quiet commits often print HEAD separately, alongside tests or status checks.
+    # Don't guess between multiple hashes, or follow a change of branch/workspace.
+    if record.get("exit_code") != 0 or "--dry-run" in command:
         return []
-    chain: list[list[str]] = [[]]
-    for word in words:
-        if word == "&&":
-            chain.append([])
-        else:
-            chain[-1].append(word)
-    if (
-        record.get("exit_code") == 0
-        and len(chain) >= 2
-        and chain[-2][:2] == ["git", "commit"]
-        and "--dry-run" not in chain[-2]
-        and chain[-1]
-        in (
-            ["git", "log", "-1", "--oneline"],
-            ["git", "log", "--oneline", "-1"],
-            ["git", "rev-parse", "HEAD"],
-            ["git", "rev-parse", "--short", "HEAD"],
-        )
+    query = re.search(
+        r"(?:&&|;|\n)\s*git (?:log (?:-1 --oneline|--oneline -1)|rev-parse (?:--short )?HEAD)"
+        r"\s*(?:&&|;|\n|$)",
+        tail,
+    )
+    if not query or re.search(
+        r"(?:&&|;|\n)\s*(?:cd |git (?:checkout|switch|merge|rebase|reset|commit)\b)",
+        tail[: query.start()],
     ):
-        match = re.match(r"([0-9a-f]{7,40})(?:\s|$)", result)
-        if match:
-            return [match[1]]
-    return []
+        return []
+    hashes = re.findall(r"^([0-9a-f]{7,40})(?: |$)", result, re.MULTILINE)
+    return hashes if len(hashes) == 1 else []
 
 
 def _relative_path(workspace: Path, value: object) -> str | None:

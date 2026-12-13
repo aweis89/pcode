@@ -75,6 +75,22 @@ def test_removed_worktree(project, legacy):
     )
 
 
+def test_chained_commit_queries(project):
+    save(
+        project,
+        *turn(
+            shell("git commit -qm a && git log --oneline -1 && git status", "abcdef0 a\nclean"),
+            shell("git commit -qm b && git status\ngit log --oneline -1", "clean\n1234567 b"),
+            shell("git commit -m c && git push", "[main abcdef1] c\nfailed", exit_code=1),
+            shell(
+                "git rev-parse HEAD && git commit -qm d && git rev-parse HEAD", "aaaaaaa\nbbbbbbb"
+            ),
+            shell("git commit -qm e && cd .. && git rev-parse HEAD", "ccccccc"),
+        ),
+    )
+    assert evidence(project, "session").commits == ["abcdef0", "1234567", "abcdef1"]
+
+
 def test_shared_checkout_does_not_claim_unrelated_commits(project):
     receipt = "[main abcdef0] subject"
     save(
