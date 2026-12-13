@@ -50,7 +50,8 @@ final class PCodeSessionChangesStore: ObservableObject {
         let added: Int
         let removed: Int
         let truncated: Bool
-        let hunks: [PCodeDiffHunk]
+        /// `nil` while `defersHunkParsing` is enabled (Inspector closed); populated lazily when opened.
+        var hunks: [PCodeDiffHunk]?
         let completedAt: Date
         let sequence: Int
     }
@@ -142,6 +143,9 @@ final class PCodeSessionChangesStore: ObservableObject {
     private var syntheticEditCounter: Int = 0
     private var gitRefreshGeneration: Int = 0
     private let tasks = TaskBox()
+    /// When true (Inspector closed), skips `parseHunks` and hunk uniquification during event
+    /// replay while still maintaining exact file paths and `+added / -removed` stats.
+    private(set) var defersHunkParsing: Bool = false
 
     init(
         sessionDirectory: String? = nil,
@@ -181,6 +185,53 @@ final class PCodeSessionChangesStore: ObservableObject {
         gitError = nil
         if activeScope == .branch {
             scheduleGitRefresh(for: activeScope, immediate: true)
+        }
+    }
+
+    func setDefersHunkParsing(_ deferParsing: Bool) {
+        guard defersHunkParsing != deferParsing else { return }
+        defersHunkParsing = deferParsing
+        if !deferParsing {
+            ensureHunksParsed()
+        }
+    }
+
+    func ensureHunksParsed() {
+        var didParseAny = false
+        for path in Array(bucketsByPath.keys) {
+            guard var bucket = bucketsByPath[path] else { continue }
+            var bucketChanged = false
+            for idx in bucket.completedEdits.indices {
+                if bucket.completedEdits[idx].hunks == nil {
+                    let edit = bucket.completedEdits[idx]
+                    let parsed = parseHunks(edit.patch)
+                    bucket.completedEdits[idx].hunks = parsed
+                    if let existingSingle = singleEditsByCallID[edit.callID] {
+                        singleEditsByCallID[edit.callID] = PCodeFileDiff(
+                            id: existingSingle.id,
+                            path: existingSingle.path,
+                            absolutePath: existingSingle.absolutePath,
+                            kind: existingSingle.kind,
+                            added: existingSingle.added,
+                            removed: existingSingle.removed,
+                            hunks: parsed,
+                            rawPatch: existingSingle.rawPatch,
+                            lastModifiedAt: existingSingle.lastModifiedAt,
+                            editCount: existingSingle.editCount,
+                            isStreaming: existingSingle.isStreaming,
+                            truncated: existingSingle.truncated,
+                            callIDs: existingSingle.callIDs)
+                    }
+                    bucketChanged = true
+                    didParseAny = true
+                }
+            }
+            if bucketChanged {
+                bucketsByPath[path] = bucket
+            }
+        }
+        if didParseAny {
+            rebuildSessionFiles()
         }
     }
 
@@ -332,6 +383,25 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     func singleEdit(for callID: String) -> PCodeFileDiff? {
         if let completed = singleEditsByCallID[callID] {
+            if defersHunkParsing && completed.hunks.isEmpty && !completed.rawPatch.isEmpty {
+                let parsed = parseHunks(completed.rawPatch)
+                let hydrated = PCodeFileDiff(
+                    id: completed.id,
+                    path: completed.path,
+                    absolutePath: completed.absolutePath,
+                    kind: completed.kind,
+                    added: completed.added,
+                    removed: completed.removed,
+                    hunks: parsed,
+                    rawPatch: completed.rawPatch,
+                    lastModifiedAt: completed.lastModifiedAt,
+                    editCount: completed.editCount,
+                    isStreaming: completed.isStreaming,
+                    truncated: completed.truncated,
+                    callIDs: completed.callIDs)
+                singleEditsByCallID[callID] = hydrated
+                return hydrated
+            }
             return completed
         }
         if let previewPath = previewPathByCallID[callID],
@@ -732,7 +802,7 @@ final class PCodeSessionChangesStore: ObservableObject {
         clearPreviews(forPath: normalized.displayPath)
 
         sequence += 1
-        let parsedHunks = parseHunks(patch)
+        let parsedHunks: [PCodeDiffHunk]? = defersHunkParsing ? nil : parseHunks(patch)
         let changeKind = PCodeFileChangeKind(operation: operation)
 
         let entry = CompletedEditEntry(
@@ -758,7 +828,7 @@ final class PCodeSessionChangesStore: ObservableObject {
             kind: changeKind,
             added: added,
             removed: removed,
-            hunks: parsedHunks,
+            hunks: parsedHunks ?? [],
             rawPatch: patch,
             lastModifiedAt: now,
             editCount: 1,
@@ -876,7 +946,7 @@ final class PCodeSessionChangesStore: ObservableObject {
                     kind: edit.kind,
                     added: edit.added,
                     removed: edit.removed,
-                    hunks: uniquifyHunks(edit.hunks, prefix: "s\(edit.sequence)"),
+                    hunks: edit.hunks.map { uniquifyHunks($0, prefix: "s\(edit.sequence)") } ?? [],
                     rawPatch: edit.patch,
                     lastModifiedAt: edit.completedAt,
                     editCount: 1,
@@ -935,7 +1005,9 @@ final class PCodeSessionChangesStore: ObservableObject {
             if !edit.patch.isEmpty {
                 patches.append(edit.patch)
             }
-            combinedHunks.append(contentsOf: uniquifyHunks(edit.hunks, prefix: "e\(editIndex)"))
+            if let editHunks = edit.hunks, !editHunks.isEmpty {
+                combinedHunks.append(contentsOf: uniquifyHunks(editHunks, prefix: "e\(editIndex)"))
+            }
         }
 
         if let latestPreview = orderedPreviews.last {

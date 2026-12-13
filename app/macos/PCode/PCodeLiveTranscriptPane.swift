@@ -619,7 +619,11 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 } ?? true
                 let thinkingChanged = thinking != nil && thinking != documentView.showThinking
                 if historyChanged {
-                    reducer.loadHistory(welcome.history, showThinking: thinking)
+                    if let prepared = welcome.preparedHistory {
+                        reducer.loadPreparedHistory(prepared, showThinking: thinking)
+                    } else {
+                        reducer.loadHistory(welcome.history, showThinking: thinking)
+                    }
                     self.restoreLocalPrompts(after: welcome.history)
                     self.onHostEvent?(.history(welcome.history))
                 } else if thinkingChanged, let thinking {
@@ -777,7 +781,11 @@ final class PCodeLiveTranscriptController: ObservableObject {
         // callbacks one run-loop tick because `attach()` can run during SwiftUI's
         // `makeNSView`/`updateNSView`.
         if let cached = PCodeJournalCache.shared.cachedIfFresh(sessionID: sessionID, path: path) {
-            reducer.loadHistory(cached.events)
+            if let prepared = cached.prepared {
+                reducer.loadPreparedHistory(prepared)
+            } else {
+                reducer.loadHistory(cached.events)
+            }
             self.shownHistory = cached.events
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.attachGeneration == generation, !self.hostHistoryDrawn else { return }
@@ -789,16 +797,17 @@ final class PCodeLiveTranscriptController: ObservableObject {
             return
         }
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let initial = PCodeJournalCache.shared.loadSync(sessionID: sessionID, path: path)
-            DispatchQueue.main.async {
-                guard let self, self.attachGeneration == generation, !self.hostHistoryDrawn else { return }
+        PCodeJournalCache.shared.loadAsync(sessionID: sessionID, path: path) { [weak self] initial in
+            guard let self, self.attachGeneration == generation, !self.hostHistoryDrawn else { return }
+            if let prepared = initial.prepared {
+                reducer.loadPreparedHistory(prepared)
+            } else {
                 reducer.loadHistory(initial.events)
-                self.shownHistory = initial.events
-                self.onHostEvent?(.history(initial.events))
-                if !initial.plan.isEmpty {
-                    self.onPlanPreloaded?(initial.plan)
-                }
+            }
+            self.shownHistory = initial.events
+            self.onHostEvent?(.history(initial.events))
+            if !initial.plan.isEmpty {
+                self.onPlanPreloaded?(initial.plan)
             }
         }
     }
@@ -1048,11 +1057,32 @@ final class PCodeLiveTranscriptController: ObservableObject {
     }
 }
 
-/// Settled events and latest active-branch plan parsed from a session's `transcript.jsonl`.
+/// Settled events and latest active-branch plan parsed from a session's `transcript.jsonl`,
+/// together with a pre-reduced `PCodePreparedHistory` built off the main thread.
 struct PCodeSettledJournal: Equatable {
+    let id: UUID
     let events: [PCodeHostEvent]
     let plan: [PCodePlanItem]
     let end: Int
+    let prepared: PCodePreparedHistory?
+
+    init(
+        id: UUID = UUID(),
+        events: [PCodeHostEvent],
+        plan: [PCodePlanItem],
+        end: Int,
+        prepared: PCodePreparedHistory? = nil
+    ) {
+        self.id = id
+        self.events = events
+        self.plan = plan
+        self.end = end
+        self.prepared = prepared
+    }
+
+    static func == (lhs: PCodeSettledJournal, rhs: PCodeSettledJournal) -> Bool {
+        lhs.end == rhs.end && lhs.plan == rhs.plan && lhs.events == rhs.events
+    }
 
     static let empty = PCodeSettledJournal(events: [], plan: [], end: 0)
 }
@@ -1101,6 +1131,15 @@ final class PCodeJournalCache {
     /// Transcript bytes the cache may hold (its parsed events cost about as much again).
     /// Counting entries alone let a few long sessions with big tool outputs pin ~85 MB.
     private let maxBytes: Int64
+    /// Bounded worker queue so sweeping the sidebar across many large transcripts doesn't
+    /// fan out unlimited concurrent parses that contend with the main thread.
+    private let workQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "pcode.journal-cache"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
 
     init(maxBytes: Int64 = 48 * 1024 * 1024) {
         self.maxBytes = maxBytes
@@ -1126,11 +1165,27 @@ final class PCodeJournalCache {
         }
         let stamp = statStamp(path)
         let initial = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: path)
-        let journal = PCodeSettledJournal(events: initial.events, plan: initial.plan, end: Int(initial.offset))
+        let prepared = initial.events.isEmpty
+            ? nil
+            : PCodeTranscriptEventReducer.prepareHistory(initial.events)
+        let journal = PCodeSettledJournal(
+            events: initial.events,
+            plan: initial.plan,
+            end: Int(initial.offset),
+            prepared: prepared)
         if let stamp {
             store(sessionID: sessionID, stamp: stamp, journal: journal)
         }
         return journal
+    }
+
+    /// Asynchronously load from a specific journal path on the bounded cache queue (delivers on main).
+    func loadAsync(sessionID: String, path: String, completion: @escaping (PCodeSettledJournal) -> Void) {
+        workQueue.addOperation { [weak self] in
+            guard let self else { return }
+            let journal = self.loadSync(sessionID: sessionID, path: path)
+            DispatchQueue.main.async { completion(journal) }
+        }
     }
 
     /// Asynchronous load for Peek (delivers on main).
@@ -1167,7 +1222,7 @@ final class PCodeJournalCache {
         inFlight[sessionID] = [completion]
         lock.unlock()
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        workQueue.addOperation { [weak self] in
             guard let self else { return }
             let result: Result<PCodeSettledJournal, Error>
             var dirStat = stat()
@@ -1306,8 +1361,9 @@ extension EnvironmentValues {
 /// and a parked controller holds no host connection. Main thread only.
 final class PCodeParkedTranscripts {
     static let shared = PCodeParkedTranscripts()
-    /// Enough to flip between a few sessions; each one keeps its rows and layout in memory.
-    static let capacity = 4
+    /// Enough to flip between a working set of sessions; parked views already release
+    /// their mounted row views and attributed string caches (`releaseCachesForParking()`).
+    static let capacity = 8
 
     struct Entry {
         weak var pane: PCodeSessionPane?
@@ -1355,6 +1411,11 @@ final class PCodeParkedTranscripts {
             return nil
         }
         return entry
+    }
+
+    /// True when `paneID` currently has a reusable parked transcript view.
+    func contains(paneID: UUID) -> Bool {
+        entries.contains { $0.pane?.id == paneID && $0.isReusable }
     }
 
     /// Forget `pane`'s transcript (the pane closed; nil: none), and any that can no longer
@@ -1554,6 +1615,8 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                pane.changesStore.setDefersHunkParsing(false)
+                pane.flushDeferredInspectorEvents()
                 let displayPath: String
                 let scope: PCodeDiffScope
                 if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {

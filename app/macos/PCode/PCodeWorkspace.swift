@@ -470,19 +470,46 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         let showThinking: String?
     }
 
+    private struct LiveHostJSONEntry: Decodable {
+        let id: String
+        let pid: Int32
+        let session_id: String?
+        let state: String?
+        let show_thinking: String?
+    }
+
+    private static func readLiveHostRecord(
+        at file: URL,
+        uid: uid_t,
+        decoder: JSONDecoder,
+        isAlive: (Int32) -> Bool
+    ) -> LiveHostRecord? {
+        var jsonStat = stat()
+        guard Darwin.lstat(file.path, &jsonStat) == 0,
+              (jsonStat.st_mode & S_IFMT) == S_IFREG,
+              jsonStat.st_uid == uid,
+              let data = try? Data(contentsOf: file),
+              let entry = try? decoder.decode(LiveHostJSONEntry.self, from: data),
+              PCode.valid(entry.id, length: 1...64),
+              entry.id == file.deletingPathExtension().lastPathComponent,
+              (entry.state ?? "") != "stopped",
+              entry.pid > 0,
+              isAlive(entry.pid)
+        else { return nil }
+        let thinking = (entry.show_thinking?.isEmpty == false) ? entry.show_thinking : nil
+        return LiveHostRecord(
+            id: entry.id,
+            pid: entry.pid,
+            sessionID: entry.session_id ?? "",
+            showThinking: thinking)
+    }
+
     /// Running background hosts (`hosts/<id>.json`), including brand-new ones
     /// that do not have a `session_id` yet, with their advertised `show_thinking` mode.
     static func liveHostRecords(
         in directory: URL = hostRoot,
         isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && PCodeProcess.isPCodeOrHost($0) }
     ) -> [LiveHostRecord] {
-        struct Entry: Decodable {
-            let id: String
-            let pid: Int32
-            let session_id: String?
-            let state: String?
-            let show_thinking: String?
-        }
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
             return []
@@ -491,24 +518,9 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         let decoder = JSONDecoder()
         var entries: [LiveHostRecord] = []
         for file in files where file.pathExtension == "json" {
-            var jsonStat = stat()
-            guard Darwin.lstat(file.path, &jsonStat) == 0,
-                  (jsonStat.st_mode & S_IFMT) == S_IFREG,
-                  jsonStat.st_uid == uid,
-                  let data = try? Data(contentsOf: file),
-                  let entry = try? decoder.decode(Entry.self, from: data),
-                  PCode.valid(entry.id, length: 1...64),
-                  entry.id == file.deletingPathExtension().lastPathComponent,
-                  (entry.state ?? "") != "stopped",
-                  entry.pid > 0,
-                  isAlive(entry.pid)
-            else { continue }
-            let thinking = (entry.show_thinking?.isEmpty == false) ? entry.show_thinking : nil
-            entries.append(LiveHostRecord(
-                id: entry.id,
-                pid: entry.pid,
-                sessionID: entry.session_id ?? "",
-                showThinking: thinking))
+            if let record = readLiveHostRecord(at: file, uid: uid, decoder: decoder, isAlive: isAlive) {
+                entries.append(record)
+            }
         }
         return entries
     }
@@ -529,6 +541,16 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         Set(liveHostEntries().map(\.sessionID).filter { !$0.isEmpty })
     }
 
+    private static func validHostSocketPath(hostID: String, in directory: URL, uid: uid_t) -> String? {
+        let sockURL = directory.appendingPathComponent("\(hostID).sock")
+        var sockStat = stat()
+        guard Darwin.lstat(sockURL.path, &sockStat) == 0,
+              (sockStat.st_mode & S_IFMT) == S_IFSOCK,
+              sockStat.st_uid == uid
+        else { return nil }
+        return sockURL.path
+    }
+
     /// Find the live host matching `hostID` or `sessionID`, together with its socket path
     /// (when present and valid) and its advertised `show_thinking` mode (nil from older hosts).
     static func liveHostTarget(
@@ -541,6 +563,16 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         let validSession = (sessionID?.isEmpty == false) ? sessionID : nil
         guard validHost != nil || validSession != nil else { return nil }
         let uid = Darwin.getuid()
+        // Fast path: check the named host's own JSON + socket directly without scanning every
+        // other host file and probing unrelated PIDs.
+        if let validHost, PCode.valid(validHost, length: 1...64) {
+            let directFile = directory.appendingPathComponent("\(validHost).json")
+            if let direct = readLiveHostRecord(at: directFile, uid: uid, decoder: JSONDecoder(), isAlive: isAlive),
+               let sock = validHostSocketPath(hostID: direct.id, in: directory, uid: uid)
+            {
+                return (direct.id, sock, direct.showThinking)
+            }
+        }
         let entries = liveHostRecords(in: directory, isAlive: isAlive)
         // Prefer an exact host ID match, then fall back to matching by session ID
         // (e.g. after `/restart` replaces the host with a successor for the same session).
@@ -549,13 +581,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         var fallback: LiveHostRecord?
         for entry in ordered {
             if fallback == nil { fallback = entry }
-            let sockURL = directory.appendingPathComponent("\(entry.id).sock")
-            var sockStat = stat()
-            if Darwin.lstat(sockURL.path, &sockStat) == 0,
-               (sockStat.st_mode & S_IFMT) == S_IFSOCK,
-               sockStat.st_uid == uid
-            {
-                return (entry.id, sockURL.path, entry.showThinking)
+            if let sock = validHostSocketPath(hostID: entry.id, in: directory, uid: uid) {
+                return (entry.id, sock, entry.showThinking)
             }
         }
         guard let fallback else { return nil }
@@ -1240,6 +1267,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             treeStore.apply(event)
             return
         }
+        changesStore.setDefersHunkParsing(!inspectorState.isOpen)
         changesStore.apply(event)
         if inspectorState.fileListIsAutomatic, !changesStore.sessionFiles.isEmpty {
             inspectorState.sessionEditsBegan(hasOpenFile: filesStore.activeBuffer != nil)
@@ -1257,6 +1285,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     @MainActor
     func flushDeferredInspectorEvents() {
+        if inspectorState.isOpen {
+            changesStore.setDefersHunkParsing(false)
+        }
         guard let queued = pendingDeferredInspectorEvents else { return }
         pendingDeferredInspectorEvents = nil
         for item in queued {
@@ -1476,11 +1507,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.resolve()
             }
         inspectorOpenSubscription = MainActor.assumeIsolated {
-            self.inspectorState.$isOpen
+            self.changesStore.setDefersHunkParsing(!self.inspectorState.isOpen)
+            return self.inspectorState.$isOpen
                 .removeDuplicates()
-                .filter { $0 }
-                .sink { [weak self] _ in
-                    self?.flushDeferredInspectorEvents()
+                .sink { [weak self] isOpen in
+                    self?.changesStore.setDefersHunkParsing(!isOpen)
+                    if isOpen {
+                        self?.flushDeferredInspectorEvents()
+                    }
                 }
         }
         browserPauseSubscription = browserStore.objectWillChange

@@ -212,4 +212,210 @@ extension PCodeTranscriptTests {
             #expect(doc.indexOfRawItem(id: item.id) == idx)
         }
     }
+
+    // MARK: - Job marker scanning
+
+    private static func referenceLastJobMarker(_ result: String?) -> (id: String, outcome: String)? {
+        guard let result, !result.isEmpty else { return nil }
+        let regex = try! NSRegularExpression(pattern: #"\[(j\d+) · (running|stopped|exit -?\d+) · [^\]]*\]"#)
+        let ns = result as NSString
+        guard let last = regex.matches(in: result, range: NSRange(location: 0, length: ns.length)).last else {
+            return nil
+        }
+        return (ns.substring(with: last.range(at: 1)), ns.substring(with: last.range(at: 2)))
+    }
+
+    @Test func lastJobMarkerMatchesReferenceImplementation() {
+        let cases: [String?] = [
+            nil,
+            "",
+            "[j",
+            "[j1 · running · 1s",
+            "[j · running · 1s]",
+            "[j1 · bogus · 1s]",
+            "[j1 · exit · 1s]",
+            "[j1 · exit - · 1s]",
+            "[j1 · running · 1s]",
+            "[j14 · running · pid 99 · 0.1s]",
+            "out\n[j6 · exit 0 · 3m01s]",
+            "out\n[j6 · exit -15 · 2s]",
+            "[j6 · exit 2 · 1s]\n[j7 · running · pid 1 · 1s]",
+            "[j7 · running · pid 1 · 1s]\n[j7 · stopped · 2s]",
+            "prefix [json] [j2 · exit 0 · 0.5s] trailing [jnot]\n",
+            "emoji 👍🏽\n[j42 · exit 127 · 4.2s]\nfooter",
+            "[j1 · exit 0 · line1\nline2]",
+        ]
+        for input in cases {
+            let actual = PCodeInspectorCommandsStore.lastJobMarker(in: input)
+            let expected = Self.referenceLastJobMarker(input)
+            #expect(actual?.id == expected?.id, "id mismatch for \(input.debugDescription)")
+            #expect(actual?.outcome == expected?.outcome, "outcome mismatch for \(input.debugDescription)")
+        }
+    }
+
+    @Test func lastJobMarkerOnMultiMegabyteOutputIsFast() {
+        let body = (0..<80_000).map { "some build log line number \($0) with text" }.joined(separator: "\n")
+        let output = body + "\n[j9 · running · pid 1234 · 5s]"
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let actual = PCodeInspectorCommandsStore.lastJobMarker(in: output)
+        let fastElapsed = CFAbsoluteTimeGetCurrent() - t0
+
+        let t1 = CFAbsoluteTimeGetCurrent()
+        let expected = Self.referenceLastJobMarker(output)
+        let refElapsed = CFAbsoluteTimeGetCurrent() - t1
+
+        #expect(actual?.id == "j9")
+        #expect(actual?.outcome == "running")
+        #expect(actual?.id == expected?.id && actual?.outcome == expected?.outcome)
+        #expect(fastElapsed < refElapsed)
+    }
+
+    // MARK: - Off-main-thread prepared history
+
+    @Test @MainActor func preparedHistoryMatchesLiveLoadHistory() {
+        let events: [PCodeHostEvent] = [
+            .turnStarted(prompt: "First question", isSide: false, runID: "r1"),
+            .thinking(text: "Planning the steps", elapsedSeconds: 0.4),
+            .message(markdown: "Checking files first."),
+            .toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""),
+            .toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false),
+            .toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "sub-agent", command: "", purpose: ""),
+            .toolStarted(callID: "c1", parentCallID: "d1", name: "grep", detail: "foo", command: "", purpose: ""),
+            .toolSummary(callID: "c1", parentCallID: "d1", name: "grep", detail: "foo", command: "", failed: false, elapsedSeconds: 0.2, error: "", result: "hit", isBackgroundJob: false),
+            .toolSummary(callID: "d1", parentCallID: "", name: "delegate_task", detail: "sub-agent → Completed", command: "", failed: false, elapsedSeconds: 1.2, error: "", result: "report", isBackgroundJob: false),
+            .editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, truncated: false),
+            .message(markdown: "# Done\n\nHere is a summary:\n\n```swift\nlet x = 1\n```\n\n| Col |\n| --- |\n| Val |\n\nAll set."),
+            .turnEnded(status: .complete),
+            .turnStarted(prompt: "Second question", isSide: false, runID: "r2"),
+            .error("Rate limit"),
+            .turnEnded(status: .failed),
+            .turnStarted(prompt: "", isSide: false, runID: "r2b", continuation: .retry),
+            .message(markdown: "Recovered answer."),
+            .turnEnded(status: .complete),
+        ]
+
+        let baselineDoc = Self.makeDoc()
+        baselineDoc.demoteNotes = true
+        baselineDoc.showThinking = true
+        PCodeTranscriptEventReducer(documentView: baselineDoc).loadHistory(events, showThinking: true)
+
+        let prepared = PCodeTranscriptEventReducer.prepareHistory(events, showThinking: true)
+        let preparedDoc = Self.makeDoc()
+        preparedDoc.demoteNotes = true
+        preparedDoc.showThinking = true
+        let liveReducer = PCodeTranscriptEventReducer(documentView: preparedDoc)
+        liveReducer.loadPreparedHistory(prepared, showThinking: true)
+
+        #expect(preparedDoc.rawItems.map(\.id) == baselineDoc.rawItems.map(\.id))
+        #expect(preparedDoc.items.map(\.id) == baselineDoc.items.map(\.id))
+        #expect(preparedDoc.rawItems.map(\.spacingAfter) == baselineDoc.rawItems.map(\.spacingAfter))
+        #expect(preparedDoc.items.map(\.spacingAfter) == baselineDoc.items.map(\.spacingAfter))
+        #expect(prepared.matchingProjection(groupTools: true, demoteNotes: true, showThinking: true) != nil)
+        #expect(prepared.matchingProjection(groupTools: true, demoteNotes: true, showThinking: false) == nil)
+
+        // Swapping prepared history over an already-populated doc never publishes an empty frame.
+        var hasItemsChanges: [Bool] = []
+        preparedDoc.onHasItemsChange = { hasItemsChanges.append($0) }
+        liveReducer.loadPreparedHistory(prepared, showThinking: true)
+        #expect(hasItemsChanges.isEmpty)
+
+        // Subsequent live events apply seamlessly on top of the restored reducer state.
+        liveReducer.apply(.turnStarted(prompt: "Follow-up", isSide: false, runID: "r3"), reveal: false, isLive: true)
+        liveReducer.apply(.message(markdown: "Follow-up answer"), reveal: false, isLive: true)
+        liveReducer.apply(.turnEnded(status: .complete), reveal: false, isLive: true)
+        #expect(preparedDoc.rawItems.contains { item in
+            if case .prompt(_, let text, _) = item.payload { return text == "Follow-up" }
+            return false
+        })
+    }
+
+    // MARK: - Deferred changes-store hunk parsing
+
+    @Test @MainActor func deferredChangesStoreHunkParsingPreservesStatsAndHydratesOnDemand() {
+        var parseCalls = 0
+        let store = PCodeSessionChangesStore(
+            sessionDirectory: "/tmp/project",
+            parseHunks: { patch in
+                parseCalls += 1
+                return PCodeDiffParser.parseHunks(patch)
+            })
+        store.setDefersHunkParsing(true)
+        store.apply(.history([
+            .editCompleted(
+                callID: "c1",
+                parentCallID: "",
+                path: "/tmp/project/Foo.swift",
+                operation: "edit",
+                patch: "@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n",
+                added: 2,
+                removed: 1,
+                truncated: false),
+        ]))
+
+        // Stats and file list are immediately accurate with zero hunk parsing.
+        #expect(parseCalls == 0)
+        #expect(store.sessionFiles.count == 1)
+        #expect(store.sessionStats.added == 2)
+        #expect(store.sessionStats.removed == 1)
+        #expect(store.sessionFiles[0].hunks.isEmpty)
+
+        // Opening the inspector parses hunks once and populates both sessionFiles and singleEdit.
+        store.setDefersHunkParsing(false)
+        #expect(parseCalls == 1)
+        #expect(!store.sessionFiles[0].hunks.isEmpty)
+        #expect(!(store.singleEdit(for: "c1")?.hunks.isEmpty ?? true))
+    }
+
+    // MARK: - Direct hostID fast path
+
+    @Test func liveHostTargetDirectHostIDSkipsScanningOtherHosts() throws {
+        // Keep path short enough for macOS `sockaddr_un.sun_path` (104 bytes).
+        let dir = URL(fileURLWithPath: "/tmp/pcode-ht-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetID = "aaaa1111"
+        let otherID = "bbbb2222"
+        let pid = Darwin.getpid()
+        let targetJSON = #"{"id":"aaaa1111","pid":\#(pid),"session_id":"sess-1","state":"idle","show_thinking":"scrollback"}"#
+        let otherJSON = #"{"id":"bbbb2222","pid":\#(pid + 1),"session_id":"sess-2","state":"idle"}"#
+        try targetJSON.write(to: dir.appendingPathComponent("\(targetID).json"), atomically: true, encoding: .utf8)
+        try otherJSON.write(to: dir.appendingPathComponent("\(otherID).json"), atomically: true, encoding: .utf8)
+
+        // Create a real Unix socket for targetID so lstat sees S_IFSOCK.
+        let sockPath = dir.appendingPathComponent("\(targetID).sock").path
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        #expect(fd >= 0)
+        defer { if fd >= 0 { Darwin.close(fd) } }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(sockPath.utf8)
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: UInt8.self, capacity: 104) { dst in
+                for i in 0..<min(bytes.count, 103) { dst[i] = bytes[i] }
+                dst[min(bytes.count, 103)] = 0
+            }
+        }
+        let bindRC = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        #expect(bindRC == 0)
+
+        var probedPIDs: [Int32] = []
+        let found = PCodeSessionInfo.liveHostTarget(
+            forSessionID: "sess-1",
+            hostID: targetID,
+            in: dir,
+            isAlive: { p in
+                probedPIDs.append(p)
+                return p == pid
+            })
+        #expect(found?.hostID == targetID)
+        #expect(found?.socketPath == sockPath)
+        #expect(found?.showThinking == "scrollback")
+        // Fast path only probed the named host's PID, never the unrelated host.
+        #expect(probedPIDs == [pid])
+    }
 }

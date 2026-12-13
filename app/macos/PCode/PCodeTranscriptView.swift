@@ -1670,6 +1670,40 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Replace all transcript items (e.g. when opening Peek or loading history).
     /// Settled history gets no reveal animation.
     func setItems(_ newItems: [PCodeTranscriptItem], pinToBottom: Bool) {
+        setItems(newItems, precomputedProjection: nil, pinToBottom: pinToBottom)
+    }
+
+    /// Replace all transcript items with a history pre-reduced (and optionally pre-projected)
+    /// off the main thread. Never publishes an empty frame while swapping rows.
+    func setPreparedHistory(
+        _ prepared: PCodePreparedHistory,
+        showThinking thinking: Bool? = nil,
+        pinToBottom: Bool = true
+    ) {
+        streamingTurnCounter = max(streamingTurnCounter, prepared.streamingTurnCounter)
+        streamingMessageCounter = max(streamingMessageCounter, prepared.streamingMessageCounter)
+        let effectiveThinking = thinking ?? prepared.showThinkingOverride ?? showThinking
+        if effectiveThinking != showThinking {
+            isReloadingHistory = true
+            setShowThinking(effectiveThinking, animate: false)
+            isReloadingHistory = false
+        }
+        let preprojected = prepared.matchingProjection(
+            groupTools: groupTools,
+            demoteNotes: demoteNotes,
+            showThinking: showThinking)
+        setItems(prepared.rawItems, precomputedProjection: preprojected, pinToBottom: pinToBottom)
+        if pinToBottom {
+            scrollToBottomAndPin()
+        }
+        revealNewDivider()
+    }
+
+    private func setItems(
+        _ newItems: [PCodeTranscriptItem],
+        precomputedProjection: PCodeToolGrouper.Projection?,
+        pinToBottom: Bool
+    ) {
         rowPeek.cancel()
         notifySearchContentWillChange()
         lastTurnAnswer = nil
@@ -1695,9 +1729,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         rawItems = newItems
         resetBottomSlack()
         rebuildRawItemIndexMap()
-        let projection = projectRawItems()
+        let projection = precomputedProjection ?? projectRawItems()
         var projectedItems = projection.items
-        Self.normalizeStackedToolSpacings(&projectedItems)
+        if precomputedProjection == nil {
+            Self.normalizeStackedToolSpacings(&projectedItems)
+        }
         items = projectedItems
         groupIDByRawItemID = projection.groupIDByRawItemID
         narrationIDByRawItemID = projection.narrationIDByRawItemID
@@ -2630,6 +2666,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
             }
             finalRawIdx = targetIdx
+        }
+
+        // During batched history reload, `setItems(rawItems)` projects and builds layout once
+        // at the end; skip all per-row display/layout mutations here.
+        if isReloadingHistory {
+            return finalRawIdx
         }
 
         // Hidden thinking lives only in `rawItems` until the preference changes.
@@ -3640,7 +3682,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return
         }
         rawItems[rawIdx] = item
-        rebuildRawItemIndexMap()
+        rawItemIndexByID.removeValue(forKey: oldID)
+        rawItemIndexByID[item.id] = rawIdx
+        if isReloadingHistory { return }
         // The row has been showing all along: its running look counts from the old row's start.
         let shownSince = activeSinceByRawID.removeValue(forKey: oldID)
         if PCodeToolGrouper.isActive(item) {
@@ -3653,10 +3697,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Remove an item by stable `id`, recycling its mounted view and updating layout.
     func removeItem(id: String) {
-        if let rawIdx = rawItemIndexByID[id] {
+        if let rawIdx = rawItemIndexByID.removeValue(forKey: id) {
             rawItems.remove(at: rawIdx)
-            rebuildRawItemIndexMap()
+            for idx in rawIdx..<rawItems.count {
+                rawItemIndexByID[rawItems[idx].id] = idx
+            }
         }
+        if isReloadingHistory { return }
         activeSinceByRawID.removeValue(forKey: id)
         removeHeldOpen(id)
         deferredSettles.removeValue(forKey: id)
@@ -3750,6 +3797,52 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             setHasUnreadStreamingContent(false)
         }
         upsertItem(item, reveal: reveal)
+    }
+
+    /// Append a complete assistant Markdown message in a single parse pass (used for settled
+    /// history replay and non-delta `Message` events instead of streaming settle + reconcile).
+    func appendCompleteMessage(id: String, markdown: String, reveal: Bool = true) {
+        finishStreamingMessage(reveal: reveal)
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
+        let finalItems = Self.streamingItems(from: blocks, messageID: id, copyMarkdown: markdown)
+        guard !finalItems.isEmpty else { return }
+        if isReloadingHistory {
+            for item in finalItems {
+                let rawIdx = rawItems.count
+                rawItems.append(item)
+                rawItemIndexByID[item.id] = rawIdx
+            }
+            if let last = finalItems.last {
+                lastTurnAnswer = (id, last.id, markdown)
+            }
+            return
+        }
+        flushDeferredSettles()
+        flushHeldOpenToolFolds()
+        notifySearchContentWillChange()
+        for item in finalItems {
+            let rawIdx = rawItems.count
+            rawItems.append(item)
+            rawItemIndexByID[item.id] = rawIdx
+            let estHeight = estimatedHeight(for: item)
+            let idx = items.count
+            items.append(item)
+            itemIndexByID[item.id] = idx
+            layoutEngine.append(id: item.id, height: estHeight, spacingAfter: item.spacingAfter, measured: false)
+            if reveal {
+                enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
+            }
+        }
+        if let last = finalItems.last {
+            lastTurnAnswer = (id, last.id, markdown)
+        }
+        invalidateSearchIndex()
+        if stickyBottom.mode == .userScrolledUp {
+            setHasUnreadStreamingContent(true)
+        }
+        mountViews(in: pcodeClipViewportRect)
+        markUnreadIfOverflowedWhilePaused()
     }
 
     /// Begin streaming a new assistant Markdown message at the tail of the transcript.
@@ -4011,7 +4104,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    private static func streamingItems(
+    static func streamingItems(
         from blocks: [PCodeMarkdownBlock],
         messageID: String,
         copyMarkdown: String
@@ -4036,7 +4129,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return result
     }
 
-    private static func streamingItemID(messageID: String, blockIndex: Int) -> String {
+    static func streamingItemID(messageID: String, blockIndex: Int) -> String {
         "\(messageID)-b\(blockIndex)"
     }
 
@@ -4177,6 +4270,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// gap moves below the newest note instead of splitting the block in two. Only the bottom
     /// row changes, so nothing above it moves.
     func upsertNote(_ item: PCodeTranscriptItem, reveal: Bool) {
+        if isReloadingHistory {
+            if let tail = failedTurnTail,
+               rawItems.last?.id == tail.id,
+               rawItemIndexByID[item.id] == nil
+            {
+                let lastIdx = rawItems.count - 1
+                rawItems[lastIdx] = rawItems[lastIdx].withSpacingAfter(tail.spacingAfter)
+                failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
+                upsertItem(item.withSpacingAfter(Self.turnEndSpacing), reveal: reveal)
+                return
+            }
+            upsertItem(item, reveal: reveal)
+            return
+        }
         guard let tail = failedTurnTail,
               items.last?.id == tail.id,
               itemIndexByID[item.id] == nil
@@ -4213,6 +4320,59 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         finishStreamingMessage(reveal: reveal)
         let answer = lastTurnAnswer
         lastTurnAnswer = nil
+        if isReloadingHistory {
+            if status != .complete {
+                if !suppressStatusBadge {
+                    let item = PCodeTranscriptItem(
+                        id: "stream-turn-\(streamingTurnCounter)-status-\(rawItems.count)",
+                        payload: .status(status),
+                        spacingAfter: 22)
+                    upsertItem(item, reveal: reveal)
+                } else if let lastRawIdx = rawItems.indices.last {
+                    let last = rawItems[lastRawIdx]
+                    failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
+                    rawItems[lastRawIdx] = last.withSpacingAfter(Self.turnEndSpacing)
+                }
+            } else {
+                if let answer,
+                   let lastRawIdx = rawItems.indices.last,
+                   rawItems[lastRawIdx].id == answer.lastItemID
+                {
+                    if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = rawItems[lastRawIdx].payload,
+                       indent.quoteDepth == 0
+                    {
+                        rawItems[lastRawIdx] = PCodeTranscriptItem(
+                            id: answer.lastItemID,
+                            payload: .prose(
+                                markdown: md,
+                                referenceDefinitions: refDefs,
+                                copyMarkdown: copyMD ?? answer.fullMarkdown,
+                                showCopyButton: true,
+                                indent: indent,
+                                quoteCopyText: nil),
+                            spacingAfter: 28,
+                            revision: rawItems[lastRawIdx].revision &+ 1,
+                            depth: rawItems[lastRawIdx].depth,
+                            turnID: rawItems[lastRawIdx].turnID)
+                        return
+                    } else {
+                        rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
+                        let actionsItem = PCodeTranscriptItem(
+                            id: "\(answer.messageID)-actions",
+                            payload: .answerActions(copyMarkdown: answer.fullMarkdown),
+                            spacingAfter: 28)
+                        let rawIdx = rawItems.count
+                        rawItems.append(actionsItem)
+                        rawItemIndexByID[actionsItem.id] = rawIdx
+                        return
+                    }
+                }
+                if let lastRawIdx = rawItems.indices.last {
+                    rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
+                }
+            }
+            return
+        }
         if status != .complete {
             if !suppressStatusBadge {
                 let item = PCodeTranscriptItem(
@@ -5807,7 +5967,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Collapse vertical gaps between consecutive collapsed tool/group rows at the same
     /// depth so a run of one-line rows reads as one even list.
-    private static func normalizeStackedToolSpacings(_ list: inout [PCodeTranscriptItem]) {
+    static func normalizeStackedToolSpacings(_ list: inout [PCodeTranscriptItem]) {
         guard list.count > 1 else { return }
         for i in 0..<(list.count - 1) {
             if isStackableTool(list[i]),
@@ -7590,6 +7750,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         return meta
     }
 
+    private static func utf8LineCount(of text: String, cap: Int = Int.max) -> Int {
+        var lines = 1
+        for byte in text.utf8 where byte == 0x0A {
+            lines += 1
+            if lines >= cap { return cap }
+        }
+        return lines
+    }
+
     private func estimatedHeight(for item: PCodeTranscriptItem) -> CGFloat {
         switch item.payload {
         case .tool: return PCodeToolRowHeader.height
@@ -7598,8 +7767,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             guard rows > 0 else { return PCodeToolGroupCardView.rowHeight }
             return PCodeToolGroupCardView.windowHeight(rowCount: rows, lineHeight: PCodeToolGroupCardView.lineHeight(typography))
         case .note(let text, _):
-            let newlineLines = text.split(separator: "\n", omittingEmptySubsequences: false).count
-            let wrappedLines = text.count / 84 + 1
+            let newlineLines = Self.utf8LineCount(of: text, cap: 40)
+            let wrappedLines = text.utf8.count / 84 + 1
             let lines = max(1, min(40, max(newlineLines, wrappedLines)))
             return 2 + CGFloat(lines) * typography.lineHeight(scale: PCodeNoteRowView.fontScale)
         case .status: return 24
@@ -7607,28 +7776,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .answerActions: return PCodeAnswerActionsRowView.rowHeight
         case .narration(let note): return PCodeNarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
-            let newlineLines = text.reduce(1) { $0 + ($1.isNewline ? 1 : 0) }
-            let wrappedLines = text.count / 68 + 1
+            let newlineLines = Self.utf8LineCount(of: text, cap: 28)
+            let wrappedLines = text.utf8.count / 68 + 1
             let lines = max(1, min(28, max(newlineLines, wrappedLines)))
             let siblingExtra: CGFloat = (!isSide && item.turnID.flatMap({ treeSnapshot.siblingInfoByTurnID[$0] }) != nil)
                 ? (PCodePromptRowView.siblingBarGap + PCodePromptRowView.siblingBarHeight)
                 : 0
             return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight() + siblingExtra
         case .prose(let markdown, _, _, _, _, _):
-            let lines = max(1, min(40, markdown.count / 72 + 1))
+            let lines = max(1, min(40, markdown.utf8.count / 72 + 1))
             return CGFloat(lines) * typography.lineHeight()
         case .codeBlock(_, let code, _, let showHeader, _, _):
-            let lineCount = max(1, code.split(separator: "\n", omittingEmptySubsequences: false).count)
+            let lineCount = Self.utf8LineCount(of: code)
             return (showHeader ? PCodeCodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
         case .table(let table):
             return PCodeTableBlockView.estimatedHeight(for: table, typography: typography)
         case .diff(let diff, let isExpanded):
             guard isExpanded else { return PCodeDiffCardView.headerHeight }
-            let lineCount = max(1, min(200, diff.patch.split(separator: "\n", omittingEmptySubsequences: false).count))
+            let lineCount = Self.utf8LineCount(of: diff.patch, cap: 200)
             return PCodeDiffCardView.headerHeight + 40 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
         case .thinking(let thinking):
             // Always shown in full, so long thoughts need an honest estimate.
-            let lines = max(1, min(400, thinking.text.count / 80 + 1))
+            let lines = max(1, min(400, thinking.text.utf8.count / 80 + 1))
             return PCodeThinkingCardView.verticalPadding * 2
                 + CGFloat(lines) * typography.lineHeight(scale: PCodeThinkingCardView.bodyScale)
         }

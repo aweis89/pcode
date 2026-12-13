@@ -1007,6 +1007,10 @@ final class PCodePeekController: ObservableObject {
     }
     private var pointerTrail: [PointerSample] = []
     private var recentSwitches: [TimeInterval] = []
+    /// Short-lived cache of `PCodeSessionSeed` warmed off the main thread during hover dwell.
+    private var prefetchedSeeds: [String: (seed: PCodeSessionSeed, loadedAt: TimeInterval)] = [:]
+    private static let seedCacheTTL: TimeInterval = 15
+    private static let seedCacheLimit = 16
     static let hoverOpenDelay: TimeInterval = 0.05
     static let hoverCloseGrace: TimeInterval = 0.22
     /// Quiet time after the last scroll event (momentum included) before hovers count again.
@@ -1435,7 +1439,7 @@ final class PCodePeekController: ObservableObject {
             work.perform()
         } else {
             if canOpenHoverNow(countsAsSwitch: false) {
-                Self.prefetch(rowTarget)
+                prefetch(rowTarget)
             }
             scheduleAfter(delay, work)
         }
@@ -1497,7 +1501,7 @@ final class PCodePeekController: ObservableObject {
             if !next.prefetched, !stillAiming, moved <= Self.prefetchDistance,
                self.canOpenHoverNow(countsAsSwitch: next.countsAsSwitch) {
                 next.prefetched = true
-                Self.prefetch(next.rowTarget)
+                self.prefetch(next.rowTarget)
             }
             let elapsed = current - next.start
             let rested = !stillAiming && elapsed + 1e-6 >= next.minDelay && next.stillSamples >= Self.restSamples
@@ -1625,10 +1629,55 @@ final class PCodePeekController: ObservableObject {
         recentSwitches.append(current)
     }
 
-    /// Warm `PCodeJournalCache` for a closed session (parsed off the main thread).
-    private static func prefetch(_ rowTarget: PCodePeekTarget) {
-        guard !rowTarget.isOpen, rowTarget.taskTarget == nil, let sessionID = rowTarget.sessionID else { return }
+    private static func seedCacheKey(for rowTarget: PCodePeekTarget) -> String {
+        let sid = rowTarget.sessionID ?? ""
+        let model = rowTarget.info?.model ?? ""
+        let context = rowTarget.info?.context ?? ""
+        return "\(sid)|\(rowTarget.directory)|\(rowTarget.info?.projectPath ?? "")|\(model)|\(context)"
+    }
+
+    private func cachedSeed(for rowTarget: PCodePeekTarget) -> PCodeSessionSeed? {
+        let key = Self.seedCacheKey(for: rowTarget)
+        guard let entry = prefetchedSeeds[key] else { return nil }
+        if now() - entry.loadedAt > Self.seedCacheTTL {
+            prefetchedSeeds.removeValue(forKey: key)
+            return nil
+        }
+        return entry.seed
+    }
+
+    /// Warm `PCodeJournalCache` (and `PCodeSessionSeed` for closed sessions) off the main thread.
+    private func prefetch(_ rowTarget: PCodePeekTarget) {
+        guard rowTarget.taskTarget == nil, let sessionID = rowTarget.sessionID, !sessionID.isEmpty else { return }
+        if rowTarget.isOpen {
+            // An open pane whose transcript isn't parked will preload its journal on Peek open;
+            // warming `PCodeJournalCache` during dwell builds its `PCodePreparedHistory` off-thread.
+            if let paneID = rowTarget.paneID, PCodeParkedTranscripts.shared.contains(paneID: paneID) {
+                return
+            }
+            PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
+            return
+        }
         PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
+        guard cachedSeed(for: rowTarget) == nil else { return }
+        let key = Self.seedCacheKey(for: rowTarget)
+        let directory = rowTarget.directory
+        let projectPath = rowTarget.info?.projectPath
+        let info = rowTarget.info
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let seed = PCodeSessionSeed.load(
+                directory: directory,
+                projectPath: projectPath,
+                info: info
+            )
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.prefetchedSeeds.count >= Self.seedCacheLimit {
+                    self.prefetchedSeeds.removeAll(keepingCapacity: true)
+                }
+                self.prefetchedSeeds[key] = (seed, self.now())
+            }
+        }
     }
 
     private func scheduleClose(allowAimExtension: Bool) {
@@ -1697,7 +1746,7 @@ final class PCodePeekController: ObservableObject {
             return
         }
 
-        let seed = PCodeSessionSeed.load(
+        let seed = cachedSeed(for: newTarget) ?? PCodeSessionSeed.load(
             directory: newTarget.directory,
             projectPath: newTarget.info?.projectPath,
             info: newTarget.info
@@ -1840,7 +1889,7 @@ struct PCodePeekOverlay: View {
     static let peekButtonsClearance: CGFloat = 70
 
     @EnvironmentObject var ghostty: Ghostty.App
-    @ObservedObject var workspace: PCodeWorkspace
+    let workspace: PCodeWorkspace
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -2235,7 +2284,7 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
         case .loaded(let preview):
             PCodePeekSettledTranscriptView(
                 sessionID: target.sessionID ?? "",
-                events: preview.journal.events,
+                journal: preview.journal,
                 theme: theme,
                 typography: typography,
                 showThinking: effectiveShowThinking,
@@ -2251,13 +2300,27 @@ private struct PCodeClosedSessionPeekCard<Header: View>: View {
 /// nested tool groups, shell results, active `/tree` branch) with zero host process.
 private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
     let sessionID: String
-    let events: [PCodeHostEvent]
+    let journal: PCodeSettledJournal
     let theme: PCodeTranscriptTheme
     let typography: PCodeTypography
     let showThinking: Bool
     let onForkSessionFromTurn: ((String, Int?, String) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    private func applyJournal(to doc: PCodeTranscriptDocumentView) {
+        if let prepared = journal.prepared {
+            doc.setPreparedHistory(prepared, showThinking: showThinking, pinToBottom: true)
+        } else {
+            doc.setItems([], pinToBottom: true)
+            doc.setShowThinking(showThinking, animate: false)
+            let reducer = PCodeTranscriptEventReducer(documentView: doc)
+            reducer.loadHistory(journal.events)
+            doc.scrollToBottomAndPin()
+        }
+        // Open on the last answer, not just the bottom, once the card has a size.
+        doc.revealLatestAnswer()
+    }
 
     func makeNSView(context: Context) -> PCodeTranscriptScrollView {
         let scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme)
@@ -2267,14 +2330,9 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         doc.offscreenMeasureRadius = 0
         doc.holdsAtAnswers = true
         doc.onForkSessionFromTurn = onForkSessionFromTurn
-        doc.setShowThinking(showThinking, animate: false)
-        let reducer = PCodeTranscriptEventReducer(documentView: doc)
-        reducer.loadHistory(events)
-        doc.scrollToBottomAndPin()
-        // Open on the last answer, not just the bottom, once the card has a size.
-        doc.revealLatestAnswer()
+        applyJournal(to: doc)
         context.coordinator.lastSessionID = sessionID
-        context.coordinator.lastEvents = events
+        context.coordinator.lastJournalID = journal.id
         context.coordinator.lastTheme = theme
         context.coordinator.lastTypographySnapshot = typography.snapshot
         context.coordinator.lastShowThinking = showThinking
@@ -2292,16 +2350,11 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
             doc.updateAppearance(typography: snap, theme: theme)
             nsView.applyTheme(theme)
         }
-        if coord.lastSessionID != sessionID || coord.lastEvents != events {
+        if coord.lastSessionID != sessionID || coord.lastJournalID != journal.id {
             coord.lastSessionID = sessionID
-            coord.lastEvents = events
+            coord.lastJournalID = journal.id
             coord.lastShowThinking = showThinking
-            doc.setItems([], pinToBottom: true)
-            doc.setShowThinking(showThinking, animate: false)
-            let reducer = PCodeTranscriptEventReducer(documentView: doc)
-            reducer.loadHistory(events)
-            doc.scrollToBottomAndPin()
-            doc.revealLatestAnswer()
+            applyJournal(to: doc)
         } else if coord.lastShowThinking != showThinking {
             coord.lastShowThinking = showThinking
             doc.setShowThinking(showThinking, animate: false)
@@ -2310,7 +2363,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
 
     final class Coordinator {
         var lastSessionID: String = ""
-        var lastEvents: [PCodeHostEvent] = []
+        var lastJournalID: UUID?
         var lastTheme: PCodeTranscriptTheme?
         var lastTypographySnapshot: PCodeTypographySnapshot?
         var lastShowThinking: Bool = false

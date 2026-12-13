@@ -773,6 +773,382 @@ enum PCodeHostEventDecoder {
     }
 }
 
+/// Minimal sink that `PCodeTranscriptEventReducer` writes raw transcript rows into:
+/// `PCodeTranscriptDocumentView` on the main thread for live streaming, and
+/// `PCodeTranscriptRawBuilder` off the main thread when pre-reducing settled history.
+protocol PCodeTranscriptTarget: AnyObject {
+    var rawItems: [PCodeTranscriptItem] { get }
+    var showThinking: Bool { get set }
+    func indexOfRawItem(id: String) -> Int?
+    func isItemExpanded(id: String) -> Bool
+    func flushDeferredSettles()
+    func flushHeldOpenToolFolds()
+    func beginStreamingTurn(
+        prompt: String,
+        isSide: Bool,
+        turnID: String?,
+        forcePin: Bool,
+        reveal: Bool,
+        isMainTurn: Bool,
+        label: String,
+        fromSide: Bool,
+        promptSource: String
+    )
+    func beginContinuationTurn(
+        kind: PCodeContinuationKind,
+        turnID: String?,
+        forcePin: Bool,
+        reveal: Bool
+    )
+    func appendCompleteMessage(id: String, markdown: String, reveal: Bool)
+    func beginStreamingMessage(id: String)
+    func appendStreamingDelta(_ delta: String, reveal: Bool)
+    func finishStreamingMessage(reveal: Bool)
+    func finishStreamingTurn(status: PCodePeekTurn.Status, reveal: Bool, suppressStatusBadge: Bool)
+    func markErrorNotesResolved(_ ids: [String])
+    @discardableResult
+    func upsertItem(_ item: PCodeTranscriptItem, insertAt: Int?, reveal: Bool) -> Int
+    func upsertNote(_ item: PCodeTranscriptItem, reveal: Bool)
+    func replaceItem(id oldID: String, with item: PCodeTranscriptItem)
+    func removeItem(id: String)
+    func setItems(_ newItems: [PCodeTranscriptItem], pinToBottom: Bool)
+}
+
+extension PCodeTranscriptTarget {
+    func beginStreamingTurn(
+        prompt: String,
+        isSide: Bool = false,
+        turnID: String? = nil,
+        forcePin: Bool = true,
+        reveal: Bool = true,
+        isMainTurn: Bool = true,
+        label: String = "",
+        fromSide: Bool = false,
+        promptSource: String = ""
+    ) {
+        beginStreamingTurn(
+            prompt: prompt,
+            isSide: isSide,
+            turnID: turnID,
+            forcePin: forcePin,
+            reveal: reveal,
+            isMainTurn: isMainTurn,
+            label: label,
+            fromSide: fromSide,
+            promptSource: promptSource)
+    }
+
+    @discardableResult
+    func upsertItem(_ item: PCodeTranscriptItem, reveal: Bool = false) -> Int {
+        upsertItem(item, insertAt: nil, reveal: reveal)
+    }
+
+    func finishStreamingTurn(status: PCodePeekTurn.Status, reveal: Bool = true) {
+        finishStreamingTurn(status: status, reveal: reveal, suppressStatusBadge: false)
+    }
+}
+
+extension PCodeTranscriptDocumentView: PCodeTranscriptTarget {}
+
+/// Pre-reduced transcript history built off the main thread (in `PCodeJournalCache` or
+/// `PCodeHostSocketClient`'s reader thread), carrying the raw rows, reducer state, and
+/// a pre-computed default projection so mounting Peek or switching sessions does no
+/// event replay, Markdown parsing, or tool grouping on the main thread.
+struct PCodePreparedHistory {
+    let rawItems: [PCodeTranscriptItem]
+    let streamingTurnCounter: Int
+    let streamingMessageCounter: Int
+    let showThinkingOverride: Bool?
+    let reducerState: PCodeTranscriptEventReducer.State
+    let precomputedProjection: PCodeToolGrouper.Projection?
+    let projectedGroupTools: Bool
+    let projectedDemoteNotes: Bool
+    let projectedShowThinking: Bool
+
+    func matchingProjection(
+        groupTools: Bool,
+        demoteNotes: Bool,
+        showThinking: Bool
+    ) -> PCodeToolGrouper.Projection? {
+        guard let precomputedProjection,
+              groupTools == projectedGroupTools,
+              demoteNotes == projectedDemoteNotes,
+              showThinking == projectedShowThinking
+        else { return nil }
+        return precomputedProjection
+    }
+}
+
+/// Pure, non-AppKit `PCodeTranscriptTarget` used to reduce `[PCodeHostEvent]` into
+/// `[PCodeTranscriptItem]` off the main thread.
+final class PCodeTranscriptRawBuilder: PCodeTranscriptTarget {
+    private(set) var rawItems: [PCodeTranscriptItem] = []
+    private var rawItemIndexByID: [String: Int] = [:]
+    private(set) var streamingTurnCounter: Int = 0
+    private(set) var streamingMessageCounter: Int = 0
+    private(set) var showThinkingOverride: Bool?
+    private var _showThinking: Bool
+    private var lastTurnAnswer: (messageID: String, lastItemID: String, fullMarkdown: String)?
+    private var failedTurnTail: (id: String, spacingAfter: CGFloat)?
+    private var activeMessageID: String?
+    private var activeMessageMarkdown: String = ""
+
+    init(showThinking: Bool = true, initialTurnCounter: Int = 0, initialMessageCounter: Int = 0) {
+        self._showThinking = showThinking
+        self.streamingTurnCounter = initialTurnCounter
+        self.streamingMessageCounter = initialMessageCounter
+    }
+
+    var showThinking: Bool {
+        get { _showThinking }
+        set {
+            _showThinking = newValue
+            showThinkingOverride = newValue
+        }
+    }
+
+    func indexOfRawItem(id: String) -> Int? { rawItemIndexByID[id] }
+    func isItemExpanded(id: String) -> Bool { false }
+    func flushDeferredSettles() {}
+    func flushHeldOpenToolFolds() {}
+
+    func setItems(_ newItems: [PCodeTranscriptItem], pinToBottom: Bool) {
+        lastTurnAnswer = nil
+        failedTurnTail = nil
+        activeMessageID = nil
+        activeMessageMarkdown = ""
+        rawItems = newItems
+        rawItemIndexByID.removeAll(keepingCapacity: true)
+        for (idx, item) in rawItems.enumerated() {
+            rawItemIndexByID[item.id] = idx
+        }
+    }
+
+    func beginStreamingTurn(
+        prompt: String,
+        isSide: Bool,
+        turnID: String?,
+        forcePin: Bool,
+        reveal: Bool,
+        isMainTurn: Bool,
+        label: String,
+        fromSide: Bool,
+        promptSource: String
+    ) {
+        finishStreamingMessage(reveal: reveal)
+        lastTurnAnswer = nil
+        streamingTurnCounter += 1
+        failedTurnTail = nil
+        let resolvedSource = promptSource.isEmpty ? (fromSide ? "side" : "") : promptSource
+        let resolvedLabel = !label.isEmpty
+            ? label
+            : (isSide ? "/btw" : PCodeTranscriptItem.promptLabel(forSource: resolvedSource))
+        let item = PCodeTranscriptItem(
+            id: "stream-turn-\(streamingTurnCounter)-prompt",
+            payload: .prompt(label: resolvedLabel, text: prompt, isSide: isSide),
+            spacingAfter: 12,
+            turnID: turnID,
+            isMainTurnPrompt: isMainTurn && !isSide,
+            promptSource: resolvedSource)
+        upsertItem(item, insertAt: nil, reveal: reveal)
+    }
+
+    func beginContinuationTurn(
+        kind: PCodeContinuationKind,
+        turnID: String?,
+        forcePin: Bool,
+        reveal: Bool
+    ) {
+        finishStreamingMessage(reveal: reveal)
+        lastTurnAnswer = nil
+        streamingTurnCounter += 1
+        failedTurnTail = nil
+        let item = PCodeTranscriptItem(
+            id: "stream-turn-\(streamingTurnCounter)-continuation",
+            payload: .continuation(kind),
+            spacingAfter: 10,
+            turnID: turnID,
+            isMainTurnPrompt: false)
+        upsertItem(item, insertAt: nil, reveal: reveal)
+    }
+
+    func appendCompleteMessage(id: String, markdown: String, reveal: Bool) {
+        finishStreamingMessage(reveal: reveal)
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
+        let finalItems = PCodeTranscriptDocumentView.streamingItems(
+            from: blocks, messageID: id, copyMarkdown: markdown)
+        guard !finalItems.isEmpty else { return }
+        for item in finalItems {
+            let rawIdx = rawItems.count
+            rawItems.append(item)
+            rawItemIndexByID[item.id] = rawIdx
+        }
+        if let last = finalItems.last {
+            lastTurnAnswer = (id, last.id, markdown)
+        }
+    }
+
+    func beginStreamingMessage(id: String) {
+        finishStreamingMessage(reveal: false)
+        activeMessageID = id
+        activeMessageMarkdown = ""
+    }
+
+    func appendStreamingDelta(_ delta: String, reveal: Bool) {
+        guard !delta.isEmpty else { return }
+        if activeMessageID == nil {
+            streamingMessageCounter += 1
+            activeMessageID = "stream-msg-\(streamingMessageCounter)"
+            activeMessageMarkdown = ""
+        }
+        activeMessageMarkdown.append(delta)
+    }
+
+    func finishStreamingMessage(reveal: Bool) {
+        guard let id = activeMessageID else { return }
+        let markdown = activeMessageMarkdown
+        activeMessageID = nil
+        activeMessageMarkdown = ""
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
+        let finalItems = PCodeTranscriptDocumentView.streamingItems(
+            from: blocks, messageID: id, copyMarkdown: markdown)
+        guard !finalItems.isEmpty else { return }
+        for item in finalItems {
+            let rawIdx = rawItems.count
+            rawItems.append(item)
+            rawItemIndexByID[item.id] = rawIdx
+        }
+        if let last = finalItems.last {
+            lastTurnAnswer = (id, last.id, markdown)
+        }
+    }
+
+    func finishStreamingTurn(status: PCodePeekTurn.Status, reveal: Bool, suppressStatusBadge: Bool) {
+        finishStreamingMessage(reveal: reveal)
+        let answer = lastTurnAnswer
+        lastTurnAnswer = nil
+        if status != .complete {
+            if !suppressStatusBadge {
+                let item = PCodeTranscriptItem(
+                    id: "stream-turn-\(streamingTurnCounter)-status-\(rawItems.count)",
+                    payload: .status(status),
+                    spacingAfter: 22)
+                upsertItem(item, insertAt: nil, reveal: reveal)
+            } else if let lastRawIdx = rawItems.indices.last {
+                let last = rawItems[lastRawIdx]
+                failedTurnTail = (id: last.id, spacingAfter: last.spacingAfter)
+                rawItems[lastRawIdx] = last.withSpacingAfter(PCodeTranscriptDocumentView.turnEndSpacing)
+            }
+        } else {
+            if let answer,
+               let lastRawIdx = rawItems.indices.last,
+               rawItems[lastRawIdx].id == answer.lastItemID
+            {
+                if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = rawItems[lastRawIdx].payload,
+                   indent.quoteDepth == 0
+                {
+                    rawItems[lastRawIdx] = PCodeTranscriptItem(
+                        id: answer.lastItemID,
+                        payload: .prose(
+                            markdown: md,
+                            referenceDefinitions: refDefs,
+                            copyMarkdown: copyMD ?? answer.fullMarkdown,
+                            showCopyButton: true,
+                            indent: indent,
+                            quoteCopyText: nil),
+                        spacingAfter: 28,
+                        revision: rawItems[lastRawIdx].revision &+ 1,
+                        depth: rawItems[lastRawIdx].depth,
+                        turnID: rawItems[lastRawIdx].turnID)
+                    return
+                } else {
+                    rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(4)
+                    let actionsItem = PCodeTranscriptItem(
+                        id: "\(answer.messageID)-actions",
+                        payload: .answerActions(copyMarkdown: answer.fullMarkdown),
+                        spacingAfter: 28)
+                    let rawIdx = rawItems.count
+                    rawItems.append(actionsItem)
+                    rawItemIndexByID[actionsItem.id] = rawIdx
+                    return
+                }
+            }
+            if let lastRawIdx = rawItems.indices.last {
+                rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(28)
+            }
+        }
+    }
+
+    func markErrorNotesResolved(_ ids: [String]) {
+        for id in ids {
+            guard let rawIdx = rawItemIndexByID[id],
+                  case .note(let text, .error) = rawItems[rawIdx].payload
+            else { continue }
+            upsertItem(rawItems[rawIdx].withPayload(.note(text: text, tone: .resolvedError)), insertAt: nil, reveal: false)
+        }
+    }
+
+    @discardableResult
+    func upsertItem(_ item: PCodeTranscriptItem, insertAt: Int?, reveal: Bool) -> Int {
+        if let rawIdx = rawItemIndexByID[item.id] {
+            let prev = rawItems[rawIdx]
+            let bumpedRev = (prev.kind == item.kind) ? max(item.revision, prev.revision &+ 1) : item.revision
+            rawItems[rawIdx] = PCodeTranscriptItem(
+                id: item.id,
+                payload: item.payload,
+                spacingAfter: item.spacingAfter,
+                revision: bumpedRev,
+                depth: item.depth)
+            return rawIdx
+        }
+        let targetIdx = insertAt.map { min(max(0, $0), rawItems.count) } ?? rawItems.count
+        if targetIdx == rawItems.count {
+            rawItems.append(item)
+            rawItemIndexByID[item.id] = targetIdx
+        } else {
+            rawItems.insert(item, at: targetIdx)
+            for idx in targetIdx..<rawItems.count {
+                rawItemIndexByID[rawItems[idx].id] = idx
+            }
+        }
+        return targetIdx
+    }
+
+    func upsertNote(_ item: PCodeTranscriptItem, reveal: Bool) {
+        if let tail = failedTurnTail,
+           rawItems.last?.id == tail.id,
+           rawItemIndexByID[item.id] == nil
+        {
+            let lastIdx = rawItems.count - 1
+            rawItems[lastIdx] = rawItems[lastIdx].withSpacingAfter(tail.spacingAfter)
+            failedTurnTail = (id: item.id, spacingAfter: item.spacingAfter)
+            upsertItem(item.withSpacingAfter(PCodeTranscriptDocumentView.turnEndSpacing), insertAt: nil, reveal: reveal)
+            return
+        }
+        upsertItem(item, insertAt: nil, reveal: reveal)
+    }
+
+    func replaceItem(id oldID: String, with item: PCodeTranscriptItem) {
+        guard oldID != item.id, let rawIdx = rawItemIndexByID[oldID], rawItemIndexByID[item.id] == nil else {
+            upsertItem(item, insertAt: nil, reveal: false)
+            return
+        }
+        rawItems[rawIdx] = item
+        rawItemIndexByID.removeValue(forKey: oldID)
+        rawItemIndexByID[item.id] = rawIdx
+    }
+
+    func removeItem(id: String) {
+        guard let rawIdx = rawItemIndexByID.removeValue(forKey: id) else { return }
+        rawItems.remove(at: rawIdx)
+        for idx in rawIdx..<rawItems.count {
+            rawItemIndexByID[rawItems[idx].id] = idx
+        }
+    }
+}
+
 /// Stateful event reducer that maps `PCodeHostEvent`s into ID-addressed mutations on
 /// `PCodeTranscriptDocumentView`:
 /// - `call_id` upserts (`ToolStarted` -> `CommandOutput`/`EditPreview` -> `ToolSummary`/`JobFinished`/`EditCompleted`)
@@ -781,7 +1157,37 @@ enum PCodeHostEventDecoder {
 final class PCodeTranscriptEventReducer {
     static let maxCommandOutputLines = 80
 
+    struct State {
+        let messageCounter: Int
+        let toolCounter: Int
+        let thinkingCounter: Int
+        let noteCounter: Int
+        let streamedTextInCurrentMessage: Bool
+        let turnAlreadyTerminated: Bool
+        let emittedErrorNoteInCurrentTurn: Bool
+        let failureNoteIDs: [String]
+        let retriedFailureNoteIDs: [String]
+        let hostTurnOutcome: String
+        let currentTurnIsSide: Bool
+        let activeThinkingID: String?
+        let activeThinkingText: String
+        let activeThinkingStartedAt: Date?
+        let activeShellModeCallID: String?
+        let toolCallsByID: [String: PCodePeekToolCall]
+        let diffsByCallID: [String: PCodeDiffPayload]
+        let toolDepthByID: [String: Int]
+        let pendingChildrenByParent: [String: [PCodeTranscriptItem]]
+        let handoffPreviewIDBySuccessor: [String: String]
+        let jobCallIDByJobID: [String: String]
+        let activeBackgroundJobCallIDs: Set<String>
+        let jobWaitTargetByCallID: [String: (target: String, streams: Bool)]
+        let jobCallIDsLaunchedThisTurn: Set<String>
+        let pendingJobHandleStarts: [String: (startedAt: Date?, command: String, purpose: String)]
+    }
+
     private weak var documentView: PCodeTranscriptDocumentView?
+    private weak var targetOverride: (any PCodeTranscriptTarget)?
+    private var currentTarget: (any PCodeTranscriptTarget)? { targetOverride ?? documentView }
     private var messageCounter = 0
     private var toolCounter = 0
     private var thinkingCounter = 0
@@ -841,6 +1247,122 @@ final class PCodeTranscriptEventReducer {
         self.documentView = documentView
     }
 
+    private init(target: any PCodeTranscriptTarget) {
+        self.targetOverride = target
+    }
+
+    private func snapshotState() -> State {
+        State(
+            messageCounter: messageCounter,
+            toolCounter: toolCounter,
+            thinkingCounter: thinkingCounter,
+            noteCounter: noteCounter,
+            streamedTextInCurrentMessage: streamedTextInCurrentMessage,
+            turnAlreadyTerminated: turnAlreadyTerminated,
+            emittedErrorNoteInCurrentTurn: emittedErrorNoteInCurrentTurn,
+            failureNoteIDs: failureNoteIDs,
+            retriedFailureNoteIDs: retriedFailureNoteIDs,
+            hostTurnOutcome: hostTurnOutcome,
+            currentTurnIsSide: currentTurnIsSide,
+            activeThinkingID: activeThinkingID,
+            activeThinkingText: activeThinkingText,
+            activeThinkingStartedAt: activeThinkingStartedAt,
+            activeShellModeCallID: activeShellModeCallID,
+            toolCallsByID: toolCallsByID,
+            diffsByCallID: diffsByCallID,
+            toolDepthByID: toolDepthByID,
+            pendingChildrenByParent: pendingChildrenByParent,
+            handoffPreviewIDBySuccessor: handoffPreviewIDBySuccessor,
+            jobCallIDByJobID: jobCallIDByJobID,
+            activeBackgroundJobCallIDs: activeBackgroundJobCallIDs,
+            jobWaitTargetByCallID: jobWaitTargetByCallID,
+            jobCallIDsLaunchedThisTurn: jobCallIDsLaunchedThisTurn,
+            pendingJobHandleStarts: pendingJobHandleStarts)
+    }
+
+    private func restoreState(_ state: State) {
+        messageCounter = state.messageCounter
+        toolCounter = state.toolCounter
+        thinkingCounter = state.thinkingCounter
+        noteCounter = state.noteCounter
+        streamedTextInCurrentMessage = state.streamedTextInCurrentMessage
+        turnAlreadyTerminated = state.turnAlreadyTerminated
+        emittedErrorNoteInCurrentTurn = state.emittedErrorNoteInCurrentTurn
+        failureNoteIDs = state.failureNoteIDs
+        retriedFailureNoteIDs = state.retriedFailureNoteIDs
+        hostTurnOutcome = state.hostTurnOutcome
+        currentTurnIsSide = state.currentTurnIsSide
+        activeThinkingID = state.activeThinkingID
+        activeThinkingText = state.activeThinkingText
+        activeThinkingStartedAt = state.activeThinkingStartedAt
+        activeShellModeCallID = state.activeShellModeCallID
+        toolCallsByID = state.toolCallsByID
+        liveDelegates.removeAll()
+        diffsByCallID = state.diffsByCallID
+        toolDepthByID = state.toolDepthByID
+        pendingChildrenByParent = state.pendingChildrenByParent
+        handoffPreviewIDBySuccessor = state.handoffPreviewIDBySuccessor
+        jobCallIDByJobID = state.jobCallIDByJobID
+        activeBackgroundJobCallIDs = state.activeBackgroundJobCallIDs
+        jobWaitTargetByCallID = state.jobWaitTargetByCallID
+        jobCallIDsLaunchedThisTurn = state.jobCallIDsLaunchedThisTurn
+        pendingJobHandleStarts = state.pendingJobHandleStarts
+    }
+
+    /// Reduce settled history events into raw rows and a default projection off the main thread.
+    static func prepareHistory(
+        _ events: [PCodeHostEvent],
+        showThinking: Bool? = nil,
+        preproject: Bool = true
+    ) -> PCodePreparedHistory {
+        let builder = PCodeTranscriptRawBuilder(showThinking: showThinking ?? true)
+        let reducer = PCodeTranscriptEventReducer(target: builder)
+        for event in events {
+            reducer.apply(event, reveal: false, isLive: false)
+        }
+        reducer.settleRunningItems(failed: false, includeBackgroundJobs: true, in: builder)
+
+        let projectShowThinking = showThinking ?? builder.showThinkingOverride ?? PCodeThinkingVisibility.loadDefaultFromPreferences()
+        let projection: PCodeToolGrouper.Projection?
+        if preproject {
+            let rawProjection = PCodeToolGrouper.project(
+                rawItems: builder.rawItems,
+                groupTools: true,
+                hideThinking: !projectShowThinking,
+                expandedGroupIDs: [],
+                absorbPulses: [:],
+                heldOpenIDs: [],
+                demoteNotes: true,
+                expandedNoteIDs: [])
+            var items = rawProjection.items
+            PCodeTranscriptDocumentView.normalizeStackedToolSpacings(&items)
+            projection = PCodeToolGrouper.Projection(
+                items: items,
+                groupIDByRawItemID: rawProjection.groupIDByRawItemID,
+                narrationIDByRawItemID: rawProjection.narrationIDByRawItemID)
+        } else {
+            projection = nil
+        }
+
+        return PCodePreparedHistory(
+            rawItems: builder.rawItems,
+            streamingTurnCounter: builder.streamingTurnCounter,
+            streamingMessageCounter: builder.streamingMessageCounter,
+            showThinkingOverride: builder.showThinkingOverride,
+            reducerState: reducer.snapshotState(),
+            precomputedProjection: projection,
+            projectedGroupTools: true,
+            projectedDemoteNotes: true,
+            projectedShowThinking: projectShowThinking)
+    }
+
+    /// Apply a history that was pre-reduced off the main thread in `prepareHistory`.
+    func loadPreparedHistory(_ prepared: PCodePreparedHistory, showThinking: Bool? = nil) {
+        guard let doc = documentView else { return }
+        restoreState(prepared.reducerState)
+        doc.setPreparedHistory(prepared, showThinking: showThinking, pinToBottom: true)
+    }
+
     func reset() {
         messageCounter = 0
         toolCounter = 0
@@ -886,7 +1408,7 @@ final class PCodeTranscriptEventReducer {
     }
 
     func apply(_ event: PCodeHostEvent, reveal: Bool, isLive: Bool? = nil) {
-        guard let doc = documentView else { return }
+        guard let doc = currentTarget else { return }
         let liveClock = isLive ?? reveal
         switch event {
         case .conversationReset:
@@ -894,7 +1416,16 @@ final class PCodeTranscriptEventReducer {
             doc.setItems([], pinToBottom: true)
 
         case .history(let events):
-            loadHistory(events)
+            if documentView != nil && targetOverride == nil {
+                loadHistory(events)
+            } else {
+                reset()
+                doc.setItems([], pinToBottom: true)
+                for historical in events {
+                    apply(historical, reveal: false, isLive: false)
+                }
+                settleRunningItems(failed: false, includeBackgroundJobs: true, in: doc)
+            }
 
         case .turnStarted(let prompt, let isSide, let runID, let continuation, let source):
             doc.flushDeferredSettles()
@@ -950,9 +1481,7 @@ final class PCodeTranscriptEventReducer {
                 doc.finishStreamingMessage(reveal: reveal)
             } else {
                 messageCounter += 1
-                doc.beginStreamingMessage(id: "host-msg-\(messageCounter)")
-                doc.appendStreamingDelta(markdown, reveal: reveal)
-                doc.finishStreamingMessage(reveal: reveal)
+                doc.appendCompleteMessage(id: "host-msg-\(messageCounter)", markdown: markdown, reveal: reveal)
             }
 
         case .thinkingDelta(let delta):
@@ -1566,7 +2095,7 @@ final class PCodeTranscriptEventReducer {
     }
 
     private func appendNote(
-        _ text: String, tone: PCodeNoteTone, reveal: Bool, in doc: PCodeTranscriptDocumentView
+        _ text: String, tone: PCodeNoteTone, reveal: Bool, in doc: any PCodeTranscriptTarget
     ) {
         noteCounter += 1
         let id = "host-note-\(noteCounter)"
@@ -1607,7 +2136,7 @@ final class PCodeTranscriptEventReducer {
 
     /// A distant wait still updates the launch row's expandable output, like a watch,
     /// without resizing a row above settled content. Use raw rows during batched replay.
-    private func canStreamJobWait(into target: String, in doc: PCodeTranscriptDocumentView) -> Bool {
+    private func canStreamJobWait(into target: String, in doc: any PCodeTranscriptTarget) -> Bool {
         guard jobCallIDsLaunchedThisTurn.contains(target),
               let index = doc.indexOfRawItem(id: "call-\(target)") else { return false }
         return doc.rawItems[(index + 1)...].lazy.filter { $0.depth == 0 }
@@ -1616,7 +2145,7 @@ final class PCodeTranscriptEventReducer {
 
     /// With nobody waiting on it, a still-running job's row goes back to its single line,
     /// so it can't shrink later beneath content (or a final answer) laid out under it.
-    private func quietFoldedJobRow(_ target: String, in doc: PCodeTranscriptDocumentView) {
+    private func quietFoldedJobRow(_ target: String, in doc: any PCodeTranscriptTarget) {
         guard let job = toolCallsByID[target], job.isRunning, job.streamsOutput,
               !jobWaitTargetByCallID.values.contains(where: { $0.target == target && $0.streams })
         else { return }
@@ -1660,7 +2189,7 @@ final class PCodeTranscriptEventReducer {
         _ previewID: String,
         as callID: String,
         toolName: String,
-        in doc: PCodeTranscriptDocumentView
+        in doc: any PCodeTranscriptTarget
     ) -> Bool {
         let previewItemID = "call-\(previewID)"
         let itemID = "call-\(callID)"
@@ -1697,7 +2226,7 @@ final class PCodeTranscriptEventReducer {
         cancelled: Bool = false,
         includeBackgroundJobs: Bool = false,
         reveal: Bool = false,
-        in doc: PCodeTranscriptDocumentView
+        in doc: any PCodeTranscriptTarget
     ) {
         liveDelegates.removeAll()
         // A wait cannot outlive its turn, even one cancelled before the wait's own result.
@@ -1770,7 +2299,7 @@ final class PCodeTranscriptEventReducer {
     private func upsertThinking(
         id: String,
         _ thinking: PCodeThinkingPayload,
-        in doc: PCodeTranscriptDocumentView,
+        in doc: any PCodeTranscriptTarget,
         reveal: Bool
     ) {
         let item = PCodeTranscriptItem(
@@ -1782,7 +2311,7 @@ final class PCodeTranscriptEventReducer {
 
     /// Settle a streamed thinking block that ended without its `Thinking` marker
     /// (answer text started, or the turn ended or was cancelled mid-thought).
-    private func settleActiveThinking(in doc: PCodeTranscriptDocumentView, reveal: Bool) {
+    private func settleActiveThinking(in doc: any PCodeTranscriptTarget, reveal: Bool) {
         guard let id = activeThinkingID else { return }
         let text = activeThinkingText
         let elapsed = activeThinkingStartedAt.map { Date().timeIntervalSince($0) }
@@ -1802,17 +2331,17 @@ final class PCodeTranscriptEventReducer {
     /// a row already shown (a background worker re-announcing its `delegate_task` as its
     /// activity changes, a call settling) change rows in place, and often land mid-word:
     /// cutting the stream there split one thought into a stub and a full copy.
-    private func appendsTopLevelRow(callID: String, parentCallID: String, in doc: PCodeTranscriptDocumentView) -> Bool {
+    private func appendsTopLevelRow(callID: String, parentCallID: String, in doc: any PCodeTranscriptTarget) -> Bool {
         guard parentCallID.isEmpty else { return false }
         return callID.isEmpty || doc.indexOfRawItem(id: "call-\(callID)") == nil
     }
 
-    private func finishActiveStreamIfNeeded(in doc: PCodeTranscriptDocumentView, reveal: Bool) {
+    private func finishActiveStreamIfNeeded(in doc: any PCodeTranscriptTarget, reveal: Bool) {
         streamedTextInCurrentMessage = false
         doc.finishStreamingMessage(reveal: reveal)
     }
 
-    private func flushOrphans(forParentCallID parentCallID: String, reveal: Bool, in doc: PCodeTranscriptDocumentView) {
+    private func flushOrphans(forParentCallID parentCallID: String, reveal: Bool, in doc: any PCodeTranscriptTarget) {
         if let orphans = pendingChildrenByParent.removeValue(forKey: parentCallID) {
             for orphan in orphans {
                 insertWithParentNesting(item: orphan, parentCallID: parentCallID, reveal: reveal, in: doc)
@@ -1824,7 +2353,7 @@ final class PCodeTranscriptEventReducer {
         item: PCodeTranscriptItem,
         parentCallID: String,
         reveal: Bool,
-        in doc: PCodeTranscriptDocumentView
+        in doc: any PCodeTranscriptTarget
     ) {
         guard !parentCallID.isEmpty else {
             doc.upsertItem(item, reveal: reveal)
@@ -1880,6 +2409,8 @@ final class PCodeHostSocketClient {
         var queuedModes: [String] = []
         let history: [PCodeHostEvent]
         let catchUpCalls: [PCodeHostEvent]
+        /// Pre-reduced transcript built off the main thread on the socket reader thread.
+        var preparedHistory: PCodePreparedHistory? = nil
     }
 
     /// Scoped per-connection state so `close()` only calls `shutdown` while the reader thread
@@ -2084,13 +2615,20 @@ final class PCodeHostSocketClient {
             return PCodeHostEventDecoder.decodeRPCCall(method: method, args: args, kwargs: kwargs)
         }
 
+        let showThinking = obj["show_thinking"] as? String
+        let prepared = history.isEmpty
+            ? nil
+            : PCodeTranscriptEventReducer.prepareHistory(
+                history,
+                showThinking: PCodeThinkingVisibility.isShown(optionalMode: showThinking))
+
         return Welcome(
             hostID: (obj["id"] as? String) ?? "",
             sessionID: (obj["session_id"] as? String) ?? "",
             title: (obj["title"] as? String) ?? "",
             hostState: (obj["state"] as? String) ?? "",
             pacedScrollback: pace,
-            showThinking: obj["show_thinking"] as? String,
+            showThinking: showThinking,
             model: (obj["model"] as? String) ?? "",
             rateLimitFallbackFrom: (obj["rate_limit_fallback_from"] as? String) ?? "",
             team: PCodeModelTeamInfo.decode(obj["team"]),
@@ -2101,6 +2639,7 @@ final class PCodeHostSocketClient {
             queuedPrompts: (obj["queued_prompts"] as? [String]) ?? [],
             queuedModes: (obj["queued_modes"] as? [String]) ?? [],
             history: history,
-            catchUpCalls: catchUp)
+            catchUpCalls: catchUp,
+            preparedHistory: prepared)
     }
 }

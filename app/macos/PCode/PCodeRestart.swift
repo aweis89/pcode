@@ -283,30 +283,51 @@ enum PCodeProcess {
         (path as NSString).lastPathComponent.lowercased().hasPrefix("python")
     }
 
+    private static let cachedArgMax: Int = {
+        var argmax: Int32 = 0
+        var length = MemoryLayout<Int32>.size
+        var mib: [Int32] = [CTL_KERN, KERN_ARGMAX]
+        guard sysctl(&mib, 2, &argmax, &length, nil, 0) == 0, argmax > 0 else { return 0 }
+        return Int(argmax)
+    }()
+
     /// A process's argv, read as `ps` does (KERN_PROCARGS2: argc, the exec
     /// path, NUL padding, then the arguments).
     static func arguments(_ pid: pid_t) -> [String] {
-        var argmax: Int32 = 0
-        var length = MemoryLayout<Int32>.size
-        var argmaxMib: [Int32] = [CTL_KERN, KERN_ARGMAX]
-        guard sysctl(&argmaxMib, 2, &argmax, &length, nil, 0) == 0, argmax > 0 else { return [] }
-        var size = Int(argmax)
-        var buffer = [UInt8](repeating: 0, count: size)
+        let maxBytes = cachedArgMax
+        guard maxBytes > MemoryLayout<Int32>.size else { return [] }
+        // Try a small uninitialized buffer first instead of zero-allocating `KERN_ARGMAX` (1 MiB)
+        // on every probe; only fall back to `maxBytes` when a process's env+argv exceeds it.
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        guard sysctl(&mib, 3, &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
-        let argc = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
-        var index = MemoryLayout<Int32>.size
-        // The exec path, then the padding after it.
-        while index < size, buffer[index] != 0 { index += 1 }
-        while index < size, buffer[index] == 0 { index += 1 }
-        var argv: [String] = []
-        while argv.count < argc, index < size {
-            let start = index
-            while index < size, buffer[index] != 0 { index += 1 }
-            argv.append(String(decoding: buffer[start..<index], as: UTF8.self))
-            index += 1
+        let initialCap = min(maxBytes, 16 * 1024)
+        var cap = initialCap
+        while true {
+            let raw = UnsafeMutableRawBufferPointer.allocate(byteCount: cap, alignment: MemoryLayout<Int32>.alignment)
+            defer { raw.deallocate() }
+            var size = cap
+            if sysctl(&mib, 3, raw.baseAddress, &size, nil, 0) == 0 {
+                guard size > MemoryLayout<Int32>.size else { return [] }
+                let argc = raw.loadUnaligned(as: Int32.self)
+                let bytes = raw.bindMemory(to: UInt8.self)
+                var index = MemoryLayout<Int32>.size
+                // The exec path, then the padding after it.
+                while index < size, bytes[index] != 0 { index += 1 }
+                while index < size, bytes[index] == 0 { index += 1 }
+                var argv: [String] = []
+                while argv.count < argc, index < size {
+                    let start = index
+                    while index < size, bytes[index] != 0 { index += 1 }
+                    argv.append(String(decoding: bytes[start..<index], as: UTF8.self))
+                    index += 1
+                }
+                return argv
+            }
+            if errno == ENOMEM && cap < maxBytes {
+                cap = maxBytes
+                continue
+            }
+            return []
         }
-        return argv
     }
 }
 
