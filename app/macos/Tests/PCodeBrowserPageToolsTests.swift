@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import Network
 import PDFKit
+import SwiftUI
 import Testing
 import WebKit
 @testable import Ghostty
@@ -111,6 +113,91 @@ struct PCodeBrowserPageToolsTests {
         try await load(tab, "<p>Not a PDF</p>")
         try await Task.sleep(nanoseconds: 200_000_000)
         #expect(tab.pdfDocument == nil)
+    }
+
+    @Test @MainActor
+    func pdfViewerLoadsSelectsAsksAgentAndClearsOnNavigationAway() async throws {
+        let pdf = try #require(Self.samplePDF())
+        let server = try await LocalPDFServer()
+        defer { server.stop() }
+        server.set("/doc.pdf", contentType: "application/pdf", headers: "Cache-Control: no-store", body: pdf)
+        server.set("/after.html", contentType: "text/html; charset=utf-8", body: Data("<p>After PDF</p>".utf8))
+
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        var sent: [String] = []
+        tab.onAskAgent = { sent.append($0) }
+
+        let hosting = NSHostingView(rootView: PDFHostOverlay(tab: tab))
+        hosting.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        hosting.layoutSubtreeIfNeeded()
+
+        let pdfURL = try #require(URL(string: "http://127.0.0.1:\(server.port)/doc.pdf"))
+        try await loadURL(tab, pdfURL)
+        for _ in 0..<100 where tab.pdfDocument == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let document = try #require(tab.pdfDocument)
+        #expect(document.pageCount == 1)
+        #expect(document.string?.contains("Hello PDF") == true)
+        #expect(!tab.canUseReaderMode)
+        #expect(server.hitCount(for: "/doc.pdf") == 1)
+        #expect(tab.consoleEntries.isEmpty)
+
+        for _ in 0..<20 where tab.pdfView == nil {
+            hosting.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let pdfView = try #require(tab.pdfView)
+        #expect(pdfView.document === document)
+
+        let match = try #require(document.findString("Hello PDF", withOptions: [.caseInsensitive]).first)
+        pdfView.setCurrentSelection(match, animate: false)
+        #expect(await tab.selectedText() == "Hello PDF")
+        #expect(await tab.askAgentAboutSelection())
+        #expect(sent == ["Hello PDF"])
+
+        let nextURL = try #require(URL(string: "http://127.0.0.1:\(server.port)/after.html"))
+        try await loadURL(tab, nextURL)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        hosting.layoutSubtreeIfNeeded()
+
+        #expect(tab.pdfDocument == nil)
+        #expect(tab.pdfView == nil)
+        #expect(tab.canUseReaderMode)
+        #expect(await tab.selectedText() == nil)
+        #expect(!(await tab.askAgentAboutSelection()))
+        #expect(sent == ["Hello PDF"])
+        #expect(server.hitCount(for: "/doc.pdf") == 1)
+    }
+
+    @Test @MainActor
+    func pdfMemoryLimitsKeepOversizedFilesInWebKitWithoutRefetch() async throws {
+        let pdf = try #require(Self.samplePDF())
+        let encoded = pdf.base64EncodedString()
+        #expect(PCodeBrowserPDF.decodeBase64(encoded, maxBytes: pdf.count - 1) == nil)
+        #expect(PCodeBrowserPDF.decodeBase64(encoded, maxBytes: pdf.count) == pdf)
+        #expect(PCodeBrowserPDF.document(from: pdf, maxBytes: pdf.count - 1) == nil)
+        #expect(PCodeBrowserPDF.document(from: pdf, maxBytes: pdf.count)?.pageCount == 1)
+
+        let server = try await LocalPDFServer()
+        defer { server.stop() }
+        server.set("/sized.pdf", contentType: "application/pdf", headers: "Cache-Control: no-store", body: pdf)
+        server.set("/chunked.pdf", contentType: "application/pdf", headers: "Cache-Control: no-store", body: pdf, chunked: true)
+
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        tab.pdfMaxBytes = pdf.count - 1
+
+        try await loadURL(tab, try #require(URL(string: "http://127.0.0.1:\(server.port)/sized.pdf")))
+        try await Task.sleep(nanoseconds: 250_000_000)
+        #expect(tab.pdfDocument == nil)
+        #expect(server.hitCount(for: "/sized.pdf") == 1)
+
+        try await loadURL(tab, try #require(URL(string: "http://127.0.0.1:\(server.port)/chunked.pdf")))
+        try await Task.sleep(nanoseconds: 250_000_000)
+        #expect(tab.pdfDocument == nil)
+        #expect(server.hitCount(for: "/chunked.pdf") == 1)
     }
 
     /// A one-page PDF with real text, drawn by AppKit.
@@ -228,6 +315,138 @@ struct PCodeBrowserPageToolsTests {
         for _ in 0..<100 {
             try await Task.sleep(nanoseconds: 50_000_000)
             if !tab.webView.isLoading, tab.webView.url == target { break }
+        }
+    }
+
+    @MainActor
+    private func loadURL(_ tab: PCodeBrowserTab, _ url: URL) async throws {
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        tab.webView.load(URLRequest(url: url))
+        for _ in 0..<100 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if !tab.webView.isLoading, tab.webView.url == url, tab.currentURLString == url.absoluteString { break }
+        }
+    }
+}
+
+private struct PDFHostOverlay: View {
+    @ObservedObject var tab: PCodeBrowserTab
+
+    var body: some View {
+        if let document = tab.pdfDocument {
+            PCodeBrowserPDFView(document: document, tab: tab)
+                .id(ObjectIdentifier(document))
+        } else {
+            Color.clear
+        }
+    }
+}
+
+/// Ephemeral loopback HTTP/1.1 server for binary PDF tests, counting exact hits per path.
+private final class LocalPDFServer: @unchecked Sendable {
+    private struct Route {
+        let contentType: String
+        let headers: String
+        let body: Data
+        let chunked: Bool
+    }
+
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "pcode.tests.pdf-http")
+    private let lock = NSLock()
+    private var routes: [String: Route] = [:]
+    private var hits: [String: Int] = [:]
+    private(set) var port: UInt16 = 0
+
+    init() async throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: params)
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            connection.start(queue: self.queue)
+            self.receive(on: connection, buffer: Data())
+        }
+        let ready: UInt16 = try await withCheckedThrowingContinuation { cont in
+            final class Once: @unchecked Sendable { var done = false }
+            let once = Once()
+            listener.stateUpdateHandler = { [listener] state in
+                guard !once.done else { return }
+                switch state {
+                case .ready:
+                    once.done = true
+                    cont.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let error):
+                    once.done = true
+                    cont.resume(throwing: error)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        port = ready
+    }
+
+    func set(_ path: String, contentType: String, headers: String = "", body: Data, chunked: Bool = false) {
+        lock.lock()
+        routes[path] = Route(contentType: contentType, headers: headers, body: body, chunked: chunked)
+        lock.unlock()
+    }
+
+    func hitCount(for path: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return hits[path, default: 0]
+    }
+
+    func stop() {
+        listener.cancel()
+    }
+
+    private func receive(on connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var buffer = buffer
+            if let data { buffer.append(data) }
+            guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+                if isComplete || error != nil {
+                    connection.cancel()
+                } else {
+                    self.receive(on: connection, buffer: buffer)
+                }
+                return
+            }
+            let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
+            let target = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+            let path = String(target.split(separator: "?").first ?? "/")
+            self.lock.lock()
+            self.hits[path, default: 0] += 1
+            let route = self.routes[path]
+            self.lock.unlock()
+
+            let response: Data
+            if let route {
+                let extra = route.headers.isEmpty ? "" : route.headers + "\r\n"
+                if route.chunked {
+                    var bytes = Data(
+                        "HTTP/1.1 200 OK\r\nContent-Type: \(route.contentType)\r\n\(extra)Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n".utf8
+                    )
+                    bytes.append(Data("\(String(route.body.count, radix: 16))\r\n".utf8))
+                    bytes.append(route.body)
+                    bytes.append(Data("\r\n0\r\n\r\n".utf8))
+                    response = bytes
+                } else {
+                    var bytes = Data(
+                        "HTTP/1.1 200 OK\r\nContent-Type: \(route.contentType)\r\n\(extra)Content-Length: \(route.body.count)\r\nConnection: close\r\n\r\n".utf8
+                    )
+                    bytes.append(route.body)
+                    response = bytes
+                }
+            } else {
+                response = Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+            }
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
         }
     }
 }
