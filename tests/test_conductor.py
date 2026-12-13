@@ -1296,8 +1296,8 @@ def test_interactive_side_thread_self_catchup_and_capped_two_way_round_trips(tmp
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("wait", [False, True])
-def test_send_to_host_first_turn_announces_new_session(tmp_path, wait):
+@pytest.mark.parametrize("wait, late", [(False, False), (True, False), (True, True)])
+def test_send_to_host_first_turn_announces_new_session(tmp_path, wait, late):
     async def run():
         async with _short_host_dir() as directory:
             entry = HostEntry(
@@ -1314,12 +1314,18 @@ def test_send_to_host_first_turn_announces_new_session(tmp_path, wait):
 
             async def accept(target, text, *, on_queued=None, **kwargs):
                 assert not target.session_id
-                asyncio.get_running_loop().call_later(0.02, save_session)
+                if not late:
+                    asyncio.get_running_loop().call_later(0.02, save_session)
                 if on_queued is None:
                     return "sent"
                 on_queued()
-                # The cue must not wait for the turn to finish.
-                await asyncio.wait_for(announced.wait(), timeout=2)
+                if late:
+                    # Register only after the initial lookup has given up.
+                    await asyncio.sleep(0.7)
+                    save_session()
+                else:
+                    # The cue must not wait for the turn to finish.
+                    await asyncio.wait_for(announced.wait(), timeout=2)
                 return SimpleNamespace(outcome="completed", reply="ok", notes=())
 
             with (

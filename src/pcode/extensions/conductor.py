@@ -606,10 +606,11 @@ def setup(pcode) -> None:
         prompt_source = "side" if is_self else "conductor"
         target_id = entry.session_id
 
-        async def announce_send() -> None:
+        async def announce_send(*, wait_seconds: float = 0.5) -> None:
             nonlocal target_id
-            target_id = await wait_for_session_id(entry, wait_seconds=0.5)
-            publish_traffic(my_session, target_id, "send_to_host")
+            target_id = await wait_for_session_id(entry, wait_seconds=wait_seconds)
+            if target_id:
+                publish_traffic(my_session, target_id, "send_to_host")
 
         if not wait:
             try:
@@ -658,6 +659,9 @@ def setup(pcode) -> None:
             finally:
                 if announcement is not None:
                     await announcement
+                    # A slow first turn may have registered after the initial poll.
+                    if not target_id:
+                        await announce_send(wait_seconds=0)
         except TimeoutError:
             queued = announcement is not None
             status = "still_running" if queued else "timed_out_before_queue"
