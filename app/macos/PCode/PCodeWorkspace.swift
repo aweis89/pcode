@@ -2281,6 +2281,11 @@ final class PCodeWorkspace: ObservableObject {
     }
     @Published var showingBrowserSwitcher = false
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
+    /// The projectless browser assistant (`BrowserAssistantPanel`); its process starts on first use.
+    @MainActor lazy var browserAssistant = PCodeBrowserAssistant(source: .init(
+        stores: { [weak self] in self?.assistantBrowserStores ?? [] },
+        currentTabID: { [weak self] in self?.displayedBrowserStore.activeTab.id }
+    ))
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
     @Published private(set) var conductorPane: PCodeSessionPane? {
@@ -3294,6 +3299,19 @@ final class PCodeWorkspace: ObservableObject {
         let store = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false)
         _globalBrowserStore = store
         return store
+    }
+
+    /// Every store whose tabs the user can share with the browser assistant.
+    @MainActor
+    var assistantBrowserStores: [PCodeInspectorBrowserStore] {
+        panes.map(\.browserStore) + [_globalBrowserStore].compactMap { $0 }
+    }
+
+    /// Opens the browser assistant aimed at `tabIDs` (empty: the tab current at Send), with
+    /// an optional page selection and a prefilled prompt. Tabs are captured only at Send.
+    @MainActor
+    func askBrowserAgent(tabIDs: [UUID], selection: String? = nil, prompt: String = "") {
+        browserAssistant.ask(tabIDs: tabIDs, selection: selection, prompt: prompt)
     }
 
     @MainActor
@@ -14846,6 +14864,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                 pane.browserStore.teardown()
             }
             workspace.teardownGlobalBrowser()
+            workspace.browserAssistant.shutdown()
             workspace.teardownConductor()
         }
         workspace.sidebarWindowWillClose()
