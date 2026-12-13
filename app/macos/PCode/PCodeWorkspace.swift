@@ -5987,8 +5987,6 @@ final class PCodeWorkspace: ObservableObject {
             switch action {
             case .focusEditor:
                 DispatchQueue.main.async { composer.focus() }
-            case .openFilePicker:
-                composer.pendingPopover = .file
             case .openModelPicker:
                 composer.pendingPopover = .model
             case .openEffortPopover:

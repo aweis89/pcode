@@ -12,6 +12,10 @@ struct PCodeChromeTests {
                                           resetAt: now.timeIntervalSince1970 + 9000)
             return PCodeUsageMeter(window, now: now)
         }
+        #expect(meter(54).warningColor == .clear)
+        #expect(meter(55).warningColor == .orange)
+        #expect(meter(65).warningColor == .red)
+        #expect(meter(100).warningColor == .red)
         #expect(meter(35).tick == 0.5)
         #expect(meter(35).warningStart == 0.35)
         #expect(meter(54).warningStart == 0.54)
@@ -19,6 +23,22 @@ struct PCodeChromeTests {
         #expect(meter(82).used == 0.82)
         #expect(meter(82).warningStart == 0.5)
         #expect(meter(100).warningStart == 0)
+    }
+
+    @Test func usageWarningInkTracksPaceAndClearsAfterReset() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        for scheme in [ColorScheme.light, .dark] {
+            func ink(_ percent: Int, remaining: Double = 9000) -> Color? {
+                let window = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: percent,
+                                              resetAt: now.timeIntervalSince1970 + remaining)
+                return PCodeUsageStyle.warningInk(for: window, now: now, scheme: scheme)
+            }
+            #expect(ink(54) == nil)
+            #expect(ink(55) != nil)
+            #expect(ink(65) != ink(55))
+            #expect(ink(65) == ink(100))
+            #expect(ink(100, remaining: 0) == nil)
+        }
     }
 
     @Test func compactUsageSkipsExpiredWindow() {

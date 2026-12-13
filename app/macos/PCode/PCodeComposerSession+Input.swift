@@ -209,7 +209,7 @@ extension PCodeComposerSession {
 
     /// The workspace's files in a searchable list; the pick is named at the caret
     /// (replacing an `@fragment` being typed there).
-    /// Shown as a popover off the composer's File pill; already up, it closes instead.
+    /// Shown as a popover off the editor; already up, it closes instead.
     func openFilePicker() {
         if let open = filePicker {
             open.cancel()

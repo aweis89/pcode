@@ -6,9 +6,21 @@ import Testing
 
 /// The native composer's host protocol: RPC framing, mirrored state, spawn output and keys.
 struct PCodeComposerTests {
+    @Test @MainActor func emptyComposerHintDoesNotGrowNarrowEditors() {
+        let editor = PCodeComposerEditorView()
+        #expect(editor.textView.placeholder == "Message pcode… @ for files")
+        #expect(editor.textView.accessibilityPlaceholderValue() == editor.textView.placeholder)
+        let height = editor.contentHeight
+        for width in [CGFloat(140), 240, 400] {
+            editor.setFrameSize(NSSize(width: width, height: height))
+            editor.layoutSubtreeIfNeeded()
+            #expect(editor.contentHeight == height)
+            #expect(editor.textView.string.isEmpty)
+        }
+    }
+
     @Test @MainActor func composerLabelsKeepDetailsAvailableWithoutExtraChrome() {
         let editor = PCodeComposerEditorView()
-        #expect(editor.textView.placeholder == "Message pcode…")
         #expect(editor.textView.toolTip?.contains("⇧↩") == true)
         #expect(PCodeNativeSessionPaneContent.modelLabel("gpt-6.3-astra") == "GPT-6.3 Astra")
         #expect(PCodeNativeSessionPaneContent.modelLabel("custom-local") == "custom-local")
