@@ -4491,6 +4491,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 /// Visual severity for system and housekeeping notes emitted by the host
 /// (e.g. loaded repo instructions, skill commands, warnings, errors).
 enum PCodeNoteTone: String, Equatable {
+    case agentHeading
     case info
     case warning
     case error
@@ -4503,6 +4504,12 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
 
     let itemKind: PCodeTranscriptItem.Kind = .note
     let textView = PCodeTextKit2BlockView()
+    private lazy var branchIcon: NSImageView = {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
+        addSubview(icon)
+        return icon
+    }()
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -4538,6 +4545,22 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
     ) -> NSAttributedString {
         let color: NSColor
         switch tone {
+        case .agentHeading:
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            paragraph.minimumLineHeight = typography.lineHeight(scale: Self.fontScale)
+            let size = typography.proseNSFont(scale: Self.fontScale).pointSize
+            let heading = NSMutableAttributedString(string: text, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular),
+                .foregroundColor: theme.secondaryForeground,
+                .paragraphStyle: paragraph,
+            ])
+            guard let title = text.range(of: "Sub-agents") else { return heading }
+            heading.addAttributes([
+                .font: NSFont.systemFont(ofSize: size, weight: .semibold),
+                .foregroundColor: theme.foreground.withAlphaComponent(0.84),
+            ], range: NSRange(title, in: text))
+            return heading
         case .info, .resolvedError:
             color = theme.secondaryForeground
         case .warning:
@@ -4612,9 +4635,15 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
     func configure(
         attributedText: NSAttributedString,
         width: CGFloat,
-        selectedRange: NSRange?
+        selectedRange: NSRange?,
+        isAgentHeading: Bool = false
     ) -> CGFloat {
-        let insets = NSEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)
+        let insets = NSEdgeInsets(top: 1, left: isAgentHeading ? 22 : 4, bottom: 1, right: 4)
+        branchIcon.isHidden = !isAgentHeading
+        if isAgentHeading, attributedText.length > 0 {
+            branchIcon.contentTintColor = attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            branchIcon.frame = CGRect(x: 3, y: 1, width: 14, height: 16)
+        }
         let textW = max(1, width - insets.left - insets.right)
         let textH = textView.configure(attributedText: attributedText, width: textW)
         textView.selectedRange = selectedRange

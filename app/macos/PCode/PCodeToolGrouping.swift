@@ -856,8 +856,36 @@ enum PCodeToolGrouper {
             guard memberEnd(at: i) != nil else {
                 let end = blockEnd(i)
                 if case .tool(let call, _) = item.payload, call.isDelegate {
-                    appendDelegateBlock(i..<end)
-                    i = end
+                    // Count siblings, not their expanded children. Keep each original row
+                    // mounted and in sequence; only the heading changes as work settles.
+                    let start = out.count
+                    var running = 0, completed = 0, unsuccessful = 0
+                    repeat {
+                        let next = blockEnd(i)
+                        let row = out.count
+                        appendDelegateBlock(i..<next)
+                        if case .tool(let agent, _) = out[row].payload {
+                            if agent.isRunning || (agent.nestedSummary?.runningCount ?? 0) > 0 {
+                                running += 1
+                            } else if agent.failed {
+                                unsuccessful += 1
+                            } else {
+                                completed += 1
+                            }
+                        }
+                        i = next
+                        guard i < rawItems.count, rawItems[i].depth == item.depth,
+                              case .tool(let sibling, _) = rawItems[i].payload, sibling.isDelegate
+                        else { break }
+                    } while true
+                    if running + completed + unsuccessful > 1 {
+                        let counts = [(running, "running"), (completed, "completed"), (unsuccessful, "incomplete")]
+                            .compactMap { count, label in count > 0 ? "\(count) \(label)" : nil }
+                        let heading = (["Sub-agents"] + counts).joined(separator: "  ·  ")
+                        out.insert(PCodeTranscriptItem(
+                            id: "agents-\(item.id)", payload: .note(text: heading, tone: .agentHeading),
+                            spacingAfter: 4, depth: item.depth), at: start)
+                    }
                 } else if end > i + 1 {
                     // A non-delegate parent's nested calls (e.g. a workflow) stream into one
                     // indented group below it: 1 steady active line while working, collapsing

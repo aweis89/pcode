@@ -255,6 +255,13 @@ struct PCodeTranscriptItem: Identifiable {
         }
     }
 
+    var isProjectionOnly: Bool {
+        switch payload {
+        case .toolGroup, .narration, .note(_, .agentHeading): return true
+        default: return false
+        }
+    }
+
     /// Points the row is shifted right: sub-agent nesting plus, for a code card split out of a
     /// list item or quote, that container's content column.
     func leadingIndent(typography: PCodeTypographySnapshot) -> CGFloat {
@@ -2623,7 +2630,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Anything folded into a group (a window's nested delegate, say) re-projects, so the
         // group's summary sees the change even while its own row is shown expanded.
         // A new tool-like row can demote the message above it, so it always re-projects.
-        let needsProjection = demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item)
+        // Even before their first nested call, delegates contribute to a sibling heading.
+        let needsProjection: Bool
+        if groupTools, case .tool(let call, _) = item.payload, call.isDelegate {
+            needsProjection = true
+        } else {
+            needsProjection = demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item)
+        }
         if (!groupTools && !demoteNotes && (insertAt == nil || showThinking))
             || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
                 && groupIDByRawItemID[item.id] == nil
@@ -2936,6 +2949,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if case .toolGroup(let a) = lhs.payload, case .toolGroup(let b) = rhs.payload {
             return a == b
         }
+        if case .note(let a, .agentHeading) = lhs.payload, case .note(let b, .agentHeading) = rhs.payload {
+            return a == b
+        }
         if case .narration(let a) = lhs.payload, case .narration(let b) = rhs.payload {
             return a == b
         }
@@ -3197,11 +3213,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     continue
                 }
                 if oldItem.id == newItem.id && oldItem.kind == newItem.kind {
-                    // Only `.toolGroup` and `.narration` (compared by payload equality, not
+                    // Only synthetic rows (compared by payload equality, not
                     // revision) bump their revision locally; raw-backed items keep
                     // `newItem.revision` so `rawItems` and `items` never drift and break
                     // minimal prefix/suffix diffing.
-                    let nextRevision: UInt64 = (newItem.kind == .toolGroup || newItem.kind == .narration)
+                    let nextRevision: UInt64 = newItem.isProjectionOnly
                         ? max(newItem.revision, oldItem.revision &+ 1)
                         : newItem.revision
                     items[idx] = PCodeTranscriptItem(
@@ -3222,7 +3238,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             var oldProjectedByID: [String: PCodeTranscriptItem] = [:]
             for idx in oldMid {
                 let old = oldItems[idx]
-                if old.kind == .toolGroup || old.kind == .narration {
+                if old.isProjectionOnly {
                     oldProjectedByID[old.id] = old
                 }
             }
@@ -5968,7 +5984,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return view.configure(
                 attributedText: attr,
                 width: width,
-                selectedRange: localSel)
+                selectedRange: localSel,
+                isAgentHeading: tone == .agentHeading)
 
         case (let view as PCodeStatusRowView, .status(let status)):
             let attr = cachedStatusAttributedString(for: item.id, status: status)
