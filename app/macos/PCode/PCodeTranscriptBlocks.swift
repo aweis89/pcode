@@ -335,6 +335,16 @@ final class PCodeHorizontalBlockScrollView: NSScrollView {
         }
     }
 
+    override func smartMagnify(with event: NSEvent) {
+        guard let outer = transcriptDocumentView?.enclosingScrollView else { return super.smartMagnify(with: event) }
+        outer.smartMagnify(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard let outer = transcriptDocumentView?.enclosingScrollView else { return super.magnify(with: event) }
+        outer.magnify(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
         transcriptDocumentView?.mouseDown(with: event)
     }
@@ -4046,7 +4056,7 @@ final class PCodeDisclosureHeaderButton: NSButton {
         // Toggle only if the row is still mounted in the same document (not recycled
         // mid-press). A click on a link opens it (the document view's mouseUp does that)
         // instead of toggling.
-        let shouldToggle = !isDragging && !isMultiClick && transcriptDocumentView === doc && start.map {
+        let shouldToggle = !doc.previewedLink && !isDragging && !isMultiClick && transcriptDocumentView === doc && start.map {
             Self.isToggleClick(from: $0, to: event.locationInWindow, clickCount: event.clickCount)
         } == true && linkURL(at: convert(event.locationInWindow, from: nil)) == nil
         mouseDownLocation = nil

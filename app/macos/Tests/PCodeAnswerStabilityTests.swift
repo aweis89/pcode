@@ -38,6 +38,54 @@ extension PCodeTranscriptTests {
         return doc.layoutEngine.entries[idx].yOffset - scrollView.contentView.bounds.origin.y
     }
 
+    @Test @MainActor func pinchAccumulatesSmallDeltasAndUsesTypographyLimits() {
+        var pinch = PCodeTranscriptPinch()
+        let first = pinch.update(size: 16, delta: 0.02, phase: .began)
+        let next = pinch.update(size: first, delta: 0.02, phase: .changed)
+        #expect(first == 16)
+        #expect(next == 17)
+        let cancelled = pinch.update(size: next, delta: 0, phase: .cancelled)
+        #expect(cancelled == 16)
+        let maximum = pinch.update(size: cancelled, delta: 1, phase: .began)
+        #expect(maximum == PCodeTypography.maxSize)
+        let minimum = pinch.update(size: maximum, delta: -0.9, phase: .began)
+        #expect(minimum == PCodeTypography.minSize)
+    }
+
+    @Test @MainActor func smartMagnificationReadsWholeBlocksWithoutReflowingTheAnswer() throws {
+        let (scroll, doc) = Self.stabilityDoc()
+        let patch = (1...205).map { "+line \($0)" }.joined(separator: "\n")
+        let diff = PCodeDiffPayload(callID: "edit", path: "test.swift", operation: "edit", patch: patch,
+                                    added: 205, removed: 0, isPreview: false, truncated: false, depth: 0)
+        doc.setItems([
+            PCodeTranscriptItem(id: "chunk", payload: .codeBlock(
+                language: nil, code: "second", fullCopyCode: "first\nsecond", showHeader: false, groupID: "fence")),
+            PCodeTranscriptItem(id: "edit", payload: .diff(diff, isExpanded: false)),
+            Self.prose("answer", "Below the changes"),
+        ], pinToBottom: true)
+        func center(_ id: String) throws -> CGPoint {
+            let frame = try #require(doc.mountedRow(forItemID: id)?.frame)
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        let before = try #require(Self.screenY("answer", doc, scroll))
+        let codePoint = try center("chunk")
+        let diffPoint = try center("edit")
+        let prosePoint = try center("answer")
+        #expect(doc.magnifiedBlock(at: codePoint)?.string == "first\nsecond")
+        #expect(doc.magnifiedBlock(at: diffPoint)?.string == patch)
+        #expect(doc.magnifiedBlock(at: prosePoint) == nil)
+        #expect(Self.screenY("answer", doc, scroll) == before)
+    }
+
+    @Test @MainActor func quickLookStripsLineFragmentsAndRejectsRemoteOrMissingFiles() throws {
+        let file = URL(fileURLWithPath: #filePath)
+        let reference = try #require(URL(string: file.absoluteString + "#L12-L13"))
+        #expect(PCodeWorkspacePreview.localFile(reference)?.path == file.path)
+        let web = try #require(URL(string: "https://example.com/file.swift"))
+        #expect(PCodeWorkspacePreview.localFile(web) == nil)
+        #expect(PCodeWorkspacePreview.localFile(file.appendingPathComponent("missing")) == nil)
+    }
+
     @Test @MainActor func siblingAgentsSettleWithoutShiftingTheAnswer() throws {
         let (view, doc) = Self.stabilityDoc()
         doc.groupTools = true
