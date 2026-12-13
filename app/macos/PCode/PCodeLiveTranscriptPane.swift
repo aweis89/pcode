@@ -1547,6 +1547,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                pane.filesStore.willNavigate?(path, nil, nil, .diff)
                 if let workspace = PCodeWorkspaceController.existing?.workspace,
                    workspace.selectedPane === pane
                 {
@@ -1713,6 +1714,14 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         }
         if let pane = paneFor() {
             weak var docView = scrollView.transcriptDocumentView
+            pane.navigationPosition = { docView?.navigationPosition() }
+            pane.restoreNavigationPosition = { [weak pane] position in
+                switch position {
+                case .bottom: docView?.scrollToBottomAndPin()
+                case .turn(let id, let offset):
+                    if docView?.scrollToTurn(id, offset: offset) != true { pane?.revealTurn(id) }
+                }
+            }
             pane.onScrollToTurn = { turnID in
                 docView?.scrollToTurn(turnID) ?? false
             }
