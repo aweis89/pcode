@@ -66,7 +66,7 @@ def row(worker: Worker, width: int = 90) -> str:
     columns = [
         cell(worker.worker_id or worker.agent, 8),
         cell(worker.plan_step, 14),
-        cell(worker.model, 14),
+        cell(worker.model, 26),
         cell(worker.state(), 16),
         f"{worker.elapsed():.0f}s".rjust(5),
         tokens(worker.tokens).rjust(5),
@@ -115,7 +115,7 @@ def details(worker: Worker | None, *, code_theme: str, show_thinking: bool) -> l
     blocks: list = [
         TaskPrompt(literal(worker.task)),
         Text(
-            f"  {' · '.join(filter(None, [worker.worker_id, worker.agent]))}"
+            f"  {' · '.join(filter(None, [worker.worker_id, worker.agent, worker.model]))}"
             f" · {worker.elapsed():.0f}s · {worker.state()}",
             style="dim",
         ),

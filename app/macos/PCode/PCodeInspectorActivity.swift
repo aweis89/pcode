@@ -711,7 +711,7 @@ struct PCodeActivityCard<Header: View, Detail: View>: View {
 
 /// The row shape agents and commands share: status, kind, title, what's notable about it,
 /// how long it took, and a disclosure chevron.
-struct PCodeActivityRowHeader<Status: View, Trailing: View>: View {
+struct PCodeActivityRowHeader<Status: View, Trailing: View, Subtitle: View>: View {
     let title: String
     let subtitle: String?
     /// A command line is set in the code font; an agent's role in the text font.
@@ -726,9 +726,72 @@ struct PCodeActivityRowHeader<Status: View, Trailing: View>: View {
     var accessory: AnyView?
     @ViewBuilder let status: () -> Status
     @ViewBuilder let trailing: () -> Trailing
+    let hasCustomSubtitle: Bool
+    @ViewBuilder let subtitleContent: () -> Subtitle
     let action: () -> Void
 
     @State private var hovered = false
+
+    init(
+        title: String,
+        subtitle: String?,
+        titleIsCode: Bool,
+        kindSystemImage: String,
+        kindLabel: String,
+        statusLabel: String,
+        isExpanded: Bool,
+        prominence: PCodeActivityRowProminence = .normal,
+        accessory: AnyView? = nil,
+        @ViewBuilder status: @escaping () -> Status,
+        @ViewBuilder trailing: @escaping () -> Trailing,
+        @ViewBuilder subtitleContent: @escaping () -> Subtitle,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.titleIsCode = titleIsCode
+        self.kindSystemImage = kindSystemImage
+        self.kindLabel = kindLabel
+        self.statusLabel = statusLabel
+        self.isExpanded = isExpanded
+        self.prominence = prominence
+        self.accessory = accessory
+        self.status = status
+        self.trailing = trailing
+        self.hasCustomSubtitle = true
+        self.subtitleContent = subtitleContent
+        self.action = action
+    }
+
+    init(
+        title: String,
+        subtitle: String?,
+        titleIsCode: Bool,
+        kindSystemImage: String,
+        kindLabel: String,
+        statusLabel: String,
+        isExpanded: Bool,
+        prominence: PCodeActivityRowProminence = .normal,
+        accessory: AnyView? = nil,
+        @ViewBuilder status: @escaping () -> Status,
+        @ViewBuilder trailing: @escaping () -> Trailing,
+        action: @escaping () -> Void
+    ) where Subtitle == EmptyView {
+        self.title = title
+        self.subtitle = subtitle
+        self.titleIsCode = titleIsCode
+        self.kindSystemImage = kindSystemImage
+        self.kindLabel = kindLabel
+        self.statusLabel = statusLabel
+        self.isExpanded = isExpanded
+        self.prominence = prominence
+        self.accessory = accessory
+        self.status = status
+        self.trailing = trailing
+        self.hasCustomSubtitle = false
+        self.subtitleContent = { EmptyView() }
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
@@ -742,7 +805,7 @@ struct PCodeActivityRowHeader<Status: View, Trailing: View>: View {
                     .frame(width: 16)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 2.5) {
                     Text(title)
                         .font(titleIsCode
                             ? .system(size: 11.5, design: .monospaced)
@@ -750,7 +813,9 @@ struct PCodeActivityRowHeader<Status: View, Trailing: View>: View {
                         .foregroundStyle(prominence.isQuiet && !isExpanded ? .secondary : .primary)
                         .lineLimit(isExpanded && !titleIsCode ? 3 : 1)
                         .truncationMode(.tail)
-                    if let subtitle {
+                    if hasCustomSubtitle {
+                        subtitleContent()
+                    } else if let subtitle {
                         Text(subtitle)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
