@@ -9182,6 +9182,7 @@ struct PCodeWorkspaceView: View {
                         // reflow and terminal resize happen once instead of jumping through
                         // intermediate widths while the sidebar animates.
                         detailPane
+                            .modifier(PCodeNavigationTransition(workspace: workspace))
                             .padding(.leading, detailLeadingInset)
                             .padding(.trailing, PCodeChromeStyle.panelOuterInset)
                             .padding(.bottom, PCodeChromeStyle.panelOuterInset)
@@ -13415,7 +13416,7 @@ private struct PCodeWindowTitleBar: View {
                 .allowsHitTesting(false)
 
             Group {
-                let leading = leadingClearance + Self.toggleWidth
+                let leading = leadingClearance + 3 * Self.toggleWidth
                 let trailing = trailingClearance
                 if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
@@ -13451,6 +13452,10 @@ private struct PCodeWindowTitleBar: View {
                     help: workspace.sidebarAutoHide ? "Keep sidebar visible (⌥⌘S)" : "Auto-hide sidebar (⌥⌘S)"
                 ) { workspace.toggleSidebarAutoHide() }
                     .padding(.leading, leadingClearance - 4)
+                titleBarToggle("chevron.left", help: "Back (⌘[)", action: { workspace.navigateBack() })
+                    .disabled(!workspace.canNavigateBack)
+                titleBarToggle("chevron.right", help: "Forward (⌘])", action: { workspace.navigateForward() })
+                    .disabled(!workspace.canNavigateForward)
                 Spacer(minLength: 0)
                 PCodeNotificationBell(watcher: workspace.notificationWatcher)
                     .frame(width: Self.toggleWidth)
