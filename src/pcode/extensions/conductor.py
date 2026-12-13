@@ -58,7 +58,16 @@ WORKER_INSTRUCTIONS = (
 )
 
 PARENT_ONLY_TOOLS = frozenset(
-    {"ask_host", "send_to_host", "wait_for_hosts", "stop_host", "start_session"}
+    {
+        "ask_host",
+        "send_to_host",
+        "wait_for_hosts",
+        "stop_host",
+        "start_session",
+        "request_conductor",
+        "my_requests",
+        "cancel_request",
+    }
 )
 
 StateFilter = Literal["all", "working", "idle", "stopped"]
@@ -957,7 +966,14 @@ def setup(pcode) -> None:
         start_session_tool,
     ]
 
+    guidance = PARENT_INSTRUCTIONS
+    if default_workspace is not None:
+        from pcode.coordination_tools import REQUEST_GUIDANCE, requester_tools
+
+        tools.extend(requester_tools(default_workspace))
+        guidance += REQUEST_GUIDANCE
+
     def _instructions(ctx: RunContext) -> str:
-        return WORKER_INSTRUCTIONS if _in_worker(ctx) else PARENT_INSTRUCTIONS
+        return WORKER_INSTRUCTIONS if _in_worker(ctx) else guidance
 
     pcode.add_capability(_ConductorCapability(id=pcode.id, tools=tools, instructions=_instructions))

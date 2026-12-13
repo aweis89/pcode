@@ -21,6 +21,23 @@ Regular sessions can also inspect live hosts (`list_hosts`, `inspect_host`), ste
 
 What only Conductor adds is the view and controls of the app itself: the sidebar's unread and attention state, opening and closing panes, marking sessions read or done, managing every project's [Task Board](board.md), cloning and adding projects to the sidebar, and running **Summarize Inbox**.
 
+## Coordinate work across sessions
+
+Project agents can ask Conductor for an **outcome** with `request_conductor`. The bundled instructions tell them to look for overlap before competing for a shared build directory, repeating an install or deployment, or waiting on another session. No script changes or `AGENTS.md` setup are required. This is a coordination convention, not automatic interception of shell commands. Keep existing locks and deployment gates.
+
+For example, ask a project session:
+
+> Coordinate with Conductor to get my merged change live in staging. Keep the usual approval gate and verify the rollout.
+
+If a deployment is already running, Conductor leaves it alone. Three more sessions can submit requests for the same service and environment. Conductor can reserve one follow-up batch if a single approved revision covers all three changes. Requests with different constraints must stay separate. Independent worktree tests get their own runs even when they share a build directory.
+
+In Conductor, use `/coordination` to see pending and active requests across the current profile, or `/coordination all` to include closed requests. Ask “What's holding up staging?” or “Reconcile active work and handle the pending requests.”
+
+- `list_coordination` shows the originating session and worktree, target, revision and evidence. `claim_requests` reserves one batch per nonempty target and project, shared across Git worktrees. Use consistent target names. Conductor chooses the order and delegates execution to a project session.
+- Revision work requires a pinned revision, an approval reference and coverage evidence for each request. `finish_requests` requires evidence and rejects a successful result if the reported live revision differs from the pin. **Conductor must check the actual approval, coverage and rollout with existing tools.** Pcode records these attestations; it doesn't validate provider-specific approvals or run deployments itself.
+- Results are saved before notifying live requesters. A project agent can check `my_requests(include_closed=True)` or withdraw its own pending request with `cancel_request`. Active work stays reserved until Conductor reconciles it and records success or failure. Don't retry an interrupted operation without checking the executor first.
+- Notices queue behind ongoing turns, not in the middle of your conversation. If the matching Conductor isn't running, the request stays saved. Open Conductor under the same profile and ask it to check pending requests, or cancel before taking over. Stopped sessions aren't restarted by notifications.
+
 ## Summarize Inbox
 
 Your Inbox is every session that is unread, waiting for input, or failed. **Summarize Inbox** tells Conductor to triage those sessions so you do not have to click through them one by one.

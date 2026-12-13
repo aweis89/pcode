@@ -271,6 +271,9 @@ def test_conductor_worker_scoping_and_aside_guard(tmp_path):
         "wait_for_hosts",
         "stop_host",
         "start_session",
+        "request_conductor",
+        "my_requests",
+        "cancel_request",
     }
 
     # Isolated worker (is_worker=True) gets only read-only tools.
@@ -278,7 +281,7 @@ def test_conductor_worker_scoping_and_aside_guard(tmp_path):
     assert set(worker_tools) == {"list_hosts", "inspect_host"}
 
     # Shared worker built by create_agent inherits parent capabilities, so
-    # _ConductorCapability.prepare_tools must strip the 5 parent-only tools.
+    # _ConductorCapability.prepare_tools must strip parent-only tools.
     agent = create_agent("test", tmp_path, extensions=loaded.capabilities)
     cap = loaded.capabilities[0]
     all_defs = [ToolDefinition(name=name) for name in parent_tools]
@@ -302,6 +305,9 @@ def test_conductor_worker_scoping_and_aside_guard(tmp_path):
             ("wait_for_hosts", (["h1"],)),
             ("stop_host", ("h1",)),
             ("start_session", (str(tmp_path),)),
+            ("request_conductor", ("install",)),
+            ("my_requests", ()),
+            ("cancel_request", ("r1",)),
         ):
             with pytest.raises(ToolFailed, match="not workers"):
                 await parent_tools[name](worker_ctx, *args)

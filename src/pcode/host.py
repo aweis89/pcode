@@ -2375,10 +2375,10 @@ async def _serve(args: argparse.Namespace) -> dict | None:
             workspace, session_id = _enter_worktree(workspace, worktree_req)
             workspace = workspace.resolve()
         entry.workspace = str(workspace)
-        write_entry(entry, touch=saved is None)
         move_into(workspace)
         if not conductor_mode:
-            apply_profile_env(workspace)
+            entry.profile_id = apply_profile_env(workspace).profile.id
+        write_entry(entry, touch=saved is None)
 
         host = SessionHost(entry)
         host.carried = read_carry(args.carry)

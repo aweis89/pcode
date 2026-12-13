@@ -241,7 +241,7 @@ class HostEntry:
     show_thinking: str = ""
     # True for Pcode.app's global Conductor host (hidden from project folders & list_hosts).
     conductor: bool = False
-    # Account profile ID active on a Conductor host (so profile switches never reuse the old host).
+    # Effective account profile for host reuse and profile-local coordination notices.
     profile_id: str = ""
 
     @property

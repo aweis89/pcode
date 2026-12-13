@@ -1,18 +1,20 @@
 # The built-in browser
 
-Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
+Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new tab.
 
-## Browsing by project
+## Tabs, folders, and projects
 
-Open Browser from a session to return to that project's most recent tab. If the project has no tabs, you get a new one with its default profile. Opening Browser without a session resumes your previous page.
+Opening Browser takes you back to the page you were on, whichever session you came from. Switching sessions doesn't change the page either.
 
-The **Projects** view follows the session sidebar's project order but keeps its own collapsed folders. It hides empty projects except the current one. Use **Show All Projects** to see them all. Press `⌘T` in Browser to keep the current tab's project and profile, use a folder's **+** for that project's default profile, or use **Unsorted** for an unrelated tab.
+The **Tabs** view is a plain list. Pinned tabs come first, then your tabs, newest first. Using a tab doesn't move it. To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. Press `⌘T` for a new tab with the current tab's profile, project, and folder.
 
-A detached Browser stays on the page you're reading when you switch sessions. Turn on **Follow active project** in its toolbar to switch to each project's most recent tab instead. If a project has no tabs, Browser reveals the folder without opening a blank page or taking focus.
+Switch to **Projects** to group tabs by project instead. This view follows the session sidebar's project order but keeps its own collapsed folders. It hides empty projects except the current one. Use **Show All Projects** to see them all. Use a project's **+** to open a tab with its default profile, or **Unsorted** for an unrelated tab. Browser remembers which view you last used.
+
+A detached Browser stays on the page you're reading when you switch sessions. Turn on **Follow active project** in its toolbar to switch to each project's most recent tab instead. If a project has no tabs, Browser stays on the current page.
 
 ## Projects, profiles, and sessions
 
-- **Project** is where a tab appears. Drag a tab to a project or use its context menu. Pin frequently used tabs to keep them above the project groups, or switch to **Recent**. Use the plus beside a project to start a tab with its profile.
+- **Project** sets a tab's default profile and where it appears in the **Projects** view. Drag a tab to a project there, or use **Move to Project** in its context menu. Pin frequently used tabs to keep them above everything else.
 - **Profile** determines which logins, site storage, and history a tab uses. Moving a tab between projects never switches accounts. If the destination uses a different profile, you can open a separate copy there. The original stays signed in. Unrelated tabs use the last explicitly chosen browsing profile or Default.
 - **Session** is an optional connection. Use the connection menu to connect or disconnect a tab. Viewing a page beside a session doesn't transfer control to it. Human tabs require permission for that tab as well as session browser control. A profile that blocks agent control still takes precedence.
 
