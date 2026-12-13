@@ -78,6 +78,89 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
     }
 }
 
+struct PCodeImplementationRoutingSettings: View {
+    @ObservedObject private var routing = PCodeImplementationRouting.shared
+    @State private var candidate = ""
+    @State private var choices: [String] = []
+
+    private var model: String { candidate.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canAdd: Bool { PCodeImplementationRouting.validModel(model) && !routing.models.contains(model) }
+
+    var body: some View {
+        Form {
+            Section("Implementation routing") {
+                Picker("Mode", selection: $routing.mode) {
+                    Text("Off").tag("off")
+                    Text("Manual").tag("manual")
+                    Text("Auto").tag("auto")
+                }
+                .pickerStyle(.segmented)
+                .disabled(!routing.canEnable)
+                Text(routing.canEnable ? routing.summary : "Add a worker model below to enable routing.")
+                    .foregroundStyle(.secondary)
+                if let error = routing.saveError { Text(error).foregroundStyle(.red) }
+                if routing.mode == "manual" {
+                    Toggle("Turn off automatically", isOn: Binding(
+                        get: { routing.expiry != nil },
+                        set: { routing.expiry = $0 ? Date().addingTimeInterval(3600) : nil }
+                    ))
+                    if let expiry = routing.expiry {
+                        DatePicker("Until", selection: Binding(
+                            get: { routing.expiry ?? expiry }, set: { routing.expiry = $0 }
+                        ), in: Date()...)
+                    }
+                }
+                Stepper("Auto reserve: \(routing.reserve)%", value: $routing.reserve, in: 0...100)
+                Text("Manual uses the first worker. Auto delegates implementation when the lead is over pace or reaches its reserve. It picks the other provider with the most quota ahead of pace. List order breaks ties and sets priority when usage is unknown.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Worker models in priority order") {
+                ForEach(routing.models, id: \.self) { item in
+                    if let index = routing.models.firstIndex(of: item) {
+                        HStack {
+                            Text(item).lineLimit(1).truncationMode(.middle).help(item)
+                            Spacer()
+                            Button { routing.models.swapAt(index, index - 1) } label: {
+                                Image(systemName: "arrow.up")
+                            }.disabled(index == 0).help("Move up")
+                            Button { routing.models.swapAt(index, index + 1) } label: {
+                                Image(systemName: "arrow.down")
+                            }.disabled(index + 1 == routing.models.count).help("Move down")
+                            Button { routing.models.remove(at: index) } label: {
+                                Image(systemName: "minus.circle")
+                            }.help("Remove worker")
+                        }.buttonStyle(.borderless)
+                    }
+                }
+                HStack {
+                    TextField("provider:model", text: $candidate).labelsHidden().onSubmit { addModel() }
+                    if !choices.isEmpty {
+                        Menu("Choose") {
+                            ForEach(choices, id: \.self) { choice in
+                                Button(choice) { candidate = choice; addModel() }
+                                    .disabled(routing.models.contains(choice))
+                            }
+                        }.fixedSize()
+                    }
+                    Button("Add") { addModel() }.disabled(!canAdd)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520, height: 480)
+        .onAppear {
+            choices = PCodeCatalogStore().catalog(workspace: NSHomeDirectory()).snapshot.models
+                .filter(PCodeImplementationRouting.validModel)
+        }
+    }
+
+    private func addModel() {
+        guard canAdd else { return }
+        routing.models.append(model)
+        candidate = ""
+    }
+}
+
 struct PCodeSettingsView: View {
     @ObservedObject var typography: PCodeTypography = .shared
     @ObservedObject var transcriptPrefs: PCodeTranscriptPreferences = .shared
@@ -115,6 +198,9 @@ struct PCodeSettingsView: View {
             PCodeProfilesSettingsPane()
                 .tabItem { Label("Profiles", systemImage: "person.crop.circle") }
                 .tag("profiles")
+            PCodeImplementationRoutingSettings()
+                .tabItem { Label("Routing", systemImage: "arrow.triangle.branch") }
+                .tag("routing")
             PCodeBrowserSettingsPane(onManageProfiles: { selectedTab = "profiles" })
                 .tabItem { Label("Browser", systemImage: "globe") }
                 .tag("browser")
