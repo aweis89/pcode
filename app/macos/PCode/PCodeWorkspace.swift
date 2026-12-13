@@ -7324,7 +7324,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     private func markSeen(_ pane: PCodeSessionPane) {
-        if let id = pane.sessionID {
+        if let id = pane.sessionID, notificationWatcher.isViewingSession?(id) == true {
             MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
         }
         if pane.unseen {
@@ -7443,17 +7443,24 @@ final class PCodeWorkspace: ObservableObject {
     /// next-session shortcuts never reads it.
     private func restartDwell() {
         cancelDwell()
-        guard let pane = selectedPane, isViewed(pane),
-              pane.unseen || notificationWatcher.history.contains(where: {
-                  $0.sessionID == pane.sessionID && !notificationWatcher.readIDs.contains($0.id)
-              }) else { return }
+        guard let pane = selectedPane, isViewed(pane) else { return }
+        if !pane.unseen {
+            guard let id = pane.sessionID, notificationWatcher.isViewingSession?(id) == true,
+                  notificationWatcher.history.contains(where: {
+                      $0.sessionID == id && !notificationWatcher.readIDs.contains($0.id)
+                  }) else { return }
+        }
         viewedSince = Date()
         let id = pane.id
         let work = DispatchWorkItem { [weak self] in
             guard let self, let pane = self.selectedPane, pane.id == id, self.isViewed(pane),
                   PCodeUnread.dwellElapsed(viewedSince: self.viewedSince, now: Date()) else { return }
             self.viewedSince = nil
-            self.markSeen(pane)
+            if pane.unseen {
+                self.markSeen(pane)
+            } else if let id = pane.sessionID, self.notificationWatcher.isViewingSession?(id) == true {
+                MainActor.assumeIsolated { self.notificationWatcher.acknowledge(sessionID: id) }
+            }
         }
         dwellWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + PCodeUnread.dwell, execute: work)
@@ -7478,6 +7485,9 @@ final class PCodeWorkspace: ObservableObject {
     func setUnread(_ unread: Bool, row: PCodeSidebarRow) {
         if let sid = row.sessionID {
             peek.clearHover(sessionID: sid)
+        }
+        if !unread, let id = row.sessionID {
+            MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
         }
         // Explicit Mark as Read clears a sticky pin on this row so the user sees immediate
         // feedback and ⌥⌘U toggles symmetrically; automatic dwell reading leaves sticky intact.
