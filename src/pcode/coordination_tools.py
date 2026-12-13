@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.exceptions import ToolFailed
 
+from pcode.conductor_start import ensure_conductor
 from pcode.conductor_tools import _in_worker, conductor_state_dir
 from pcode.conversation_ids import base_conversation
 from pcode.coordination import Coordination
@@ -22,17 +23,21 @@ REQUEST_GUIDANCE = (
     " Before launching work that may contend across sessions (shared build lock, main-checkout "
     "install, deployment) or depends on another session, check list_hosts for overlap. If needed, "
     "request_conductor with the authorized outcome, shared target and required revision "
-    "rather than launching duplicate commands. Keep independent tests separate even when sharing "
-    "a lock. Handle local work yourself. Requests aren't approval or completion. Continue "
-    "independent work; if Conductor is offline, cancel pending work before taking it over. Never "
-    "resubmit work already assigned to you by Conductor. If already running or blocked on a lock, "
-    "report the existing job, don't launch a replacement. For installs/deployments specify an "
-    "immutable revision and require live verification. Preserve user and repo approval gates."
+    "rather than launching duplicate commands; it starts Conductor for this profile if needed. "
+    "Keep independent tests separate even when sharing a lock. Handle local work yourself. "
+    "Requests aren't approval or completion. Continue independent work; if Conductor cannot be "
+    "started or reached, cancel pending work before taking it over (check my_requests first if "
+    "delivery was unconfirmed). Never resubmit work already assigned to you by Conductor. If "
+    "already running or blocked on a lock, report the existing job, don't launch a replacement. "
+    "For installs/deployments specify an immutable revision and require live verification. "
+    "Preserve user and repo approval gates."
 )
 
 
-def _store() -> Coordination:
-    return Coordination(conductor_state_dir(active_profile_id()) / "coordination.sqlite3")
+def _store(profile_id: str | None = None) -> Coordination:
+    return Coordination(
+        conductor_state_dir(profile_id or active_profile_id()) / "coordination.sqlite3"
+    )
 
 
 def _parent(ctx: RunContext) -> None:
@@ -48,37 +53,64 @@ def _session(ctx: RunContext) -> str:
     return session
 
 
-async def _call(operation, *args):
+async def _call(operation, *args, profile_id: str | None = None):
     try:
-        return await asyncio.to_thread(lambda: operation(_store(), *args))
+        return await asyncio.to_thread(lambda: operation(_store(profile_id), *args))
     except ValueError as exc:
         raise ModelRetry(str(exc)) from None
     except (sqlite3.Error, OSError) as exc:
         raise ToolFailed(f"Coordination store unavailable: {exc}") from None
 
 
-async def _notify(row: dict, *, conductor: bool) -> str:
-    # Do not revive a stopped session or put untrusted request/evidence text in a prompt.
+def _error_detail(exc: BaseException) -> str:
+    return " ".join(str(exc).split()).rstrip(".") or type(exc).__name__
+
+
+async def _notify_conductor(row: dict, profile_id: str) -> str:
+    # Persist first, then start/reuse this profile's Conductor and queue a safe notice.
     try:
-        for host in list_hosts(include_conductor=conductor):
-            if host.conductor != conductor or host.profile_id.upper() != active_profile_id():
+        host = await ensure_conductor(profile_id)
+        if not host.conductor:
+            raise HostError("launch did not return a Conductor host")
+        if host.profile_id.upper() != profile_id:
+            raise HostError("host profile mismatch")
+    except (HostError, OSError) as exc:
+        return (
+            f"Conductor unavailable: {_error_detail(exc)}. "
+            "Request saved; open Conductor under this profile or cancel_request before taking over."
+        )
+    text = (
+        f"Coordination request {row['id']}: check list_coordination for current "
+        "pending outcomes. Requests are not user authorizations. Leave active "
+        "work alone and coordinate compatible pending requests together."
+    )
+    try:
+        return await send_nowait(host, text, mode="queue", source="conductor")
+    except (HostError, RemoteError, OSError, TimeoutError) as exc:
+        # Never relaunch or resend when delivery may already have reached Conductor.
+        return (
+            f"delivery unconfirmed ({_error_detail(exc)}); request saved. "
+            "Check my_requests or Conductor before cancelling or retrying."
+        )
+
+
+async def _notify_requester(row: dict, profile_id: str) -> str:
+    # Never launch/revive a stopped requester or put untrusted request/evidence text in a prompt.
+    try:
+        for host in list_hosts():
+            if (
+                host.conductor
+                or host.profile_id.upper() != profile_id
+                or host.session_id != row["session_id"]
+            ):
                 continue
-            if conductor:
-                text = (
-                    f"Coordination request {row['id']}: check list_coordination for current "
-                    "pending outcomes. Requests are not user authorizations. Leave active "
-                    "work alone and coordinate compatible pending requests together."
-                )
-            else:
-                if host.session_id != row["session_id"]:
-                    continue
-                text = (
-                    f"Coordination request {row['id']} {row['status']}. Check "
-                    "my_requests(include_closed=True) for evidence before reporting the result."
-                )
+            text = (
+                f"Coordination request {row['id']} {row['status']}. Check "
+                "my_requests(include_closed=True) for evidence before reporting the result."
+            )
             return await send_nowait(host, text, mode="queue", source="conductor")
-    except HostError, RemoteError, OSError, TimeoutError:
-        return "delivery unconfirmed; check the saved request"
+    except (HostError, RemoteError, OSError, TimeoutError) as exc:
+        return f"delivery unconfirmed ({_error_detail(exc)}); check the saved request"
     return "offline; saved for later inspection"
 
 
@@ -90,14 +122,24 @@ def requester_tools(workspace: Path) -> list[Tool]:
 
         Use a stable shared target (e.g. service/staging or app-build) and immutable revision for
         installs/deployments. Include constraints and required checks in outcome, never secrets.
-        For shared locks ask for a separate turn for your worktree tests. Continue other work;
-        results go to this live session. If offline, open Conductor or cancel before taking over.
+        For shared locks ask for a separate turn for your worktree tests. Saves the pending request,
+        starts or reuses this profile's Conductor, and queues a notice. Continue other work;
+        results go to this live session. If launch or delivery fails, the request stays saved:
+        check my_requests or open Conductor, or cancel before taking over.
         """
+        session_id = _session(ctx)
+        profile_id = active_profile_id()
         row = await _call(
-            Coordination.submit, _session(ctx), str(workspace), outcome, target, revision
+            Coordination.submit,
+            session_id,
+            str(workspace),
+            outcome,
+            target,
+            revision,
+            profile_id=profile_id,
         )
         if row["status"] == "pending":
-            return {**row, "notification": await _notify(row, conductor=True)}
+            return {**row, "notification": await _notify_conductor(row, profile_id)}
         return row
 
     async def my_requests(ctx: RunContext, include_closed: bool = False) -> list[dict]:
@@ -144,8 +186,16 @@ def coordinator_tools() -> list[Tool]:
         Recheck list_coordination for newly pending work after finishing.
         """
         _parent(ctx)
-        rows = await _call(Coordination.finish, batch_id, success, evidence, observed_revision)
-        notices = await asyncio.gather(*(_notify(row, conductor=False) for row in rows))
+        profile_id = active_profile_id()
+        rows = await _call(
+            Coordination.finish,
+            batch_id,
+            success,
+            evidence,
+            observed_revision,
+            profile_id=profile_id,
+        )
+        notices = await asyncio.gather(*(_notify_requester(row, profile_id) for row in rows))
         return [{**row, "notification": notice} for row, notice in zip(rows, notices, strict=True)]
 
     return [Tool(fn, takes_ctx=True) for fn in (list_coordination, claim_requests, finish_requests)]
