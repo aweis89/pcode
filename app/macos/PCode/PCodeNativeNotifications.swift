@@ -65,7 +65,10 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
         guard let center else { return }
         if center.delegate !== self { start() }
         if authorization == nil {
-            authorization = Task { (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false }
+            authorization = Task { [weak self] in
+                defer { self?.authorization = nil } // Recheck after permission changes in System Settings.
+                return (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+            }
         }
         let id = Self.identifier(event)
         guard pending[id] == nil else { return }
@@ -77,7 +80,7 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
             let content = UNMutableNotificationContent()
             content.title = settings.previews ? "\(event.displayTitle) · \(event.label)" : "Pcode"
             content.body = settings.previews ? event.summaryLine : event.label
-            content.categoryIdentifier = event.isActionable ? Self.attention : Self.notice
+            content.categoryIdentifier = event.isPersistentAttention ? Self.attention : Self.notice
             if settings.groupBySession { content.threadIdentifier = event.sessionID }
             if silent { content.interruptionLevel = .passive }
             if !silent && settings.sounds && event.isActionable { content.sound = .default }
@@ -164,7 +167,7 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
             case UNNotificationDefaultActionIdentifier, Self.open:
                 NSApp.activate(ignoringOtherApps: true)
                 self?.onOpen?(event)
-            case Self.reply where event.isActionable:
+            case Self.reply where event.isPersistentAttention:
                 if let reply, !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self?.onReply?(event, reply)
                 }

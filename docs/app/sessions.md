@@ -36,7 +36,7 @@ Clicking into the Peek composer pins the card open so you can steer a running ag
 
 ## Notifications and one-click replies
 
-Agents stay quiet for routine completed turns (that is what unread markers are for) and raise a notification only when they hit a wall or need a decision:
+Pcode.app tracks approvals, failures and completions. Agents can also raise four kinds of notifications:
 
 | Kind | When it fires | Moves to Inbox |
 | --- | --- | --- |
@@ -45,9 +45,17 @@ Agents stay quiet for routine completed turns (that is what unread markers are f
 | **Incomplete** | Only part of the request finished, a rule could not be met, or a scheduled run failed | Yes |
 | **Notice** | Heads-up that requires no action | No |
 
-When Pcode.app is in the background, notifications deliver through macOS with sound. In the foreground, a card slides in at the top right (unless you are already viewing that session, where an inline banner sits in the transcript).
+In **Settings → Notifications**, choose how alerts reach you:
 
-When the agent offers choices, they appear as suggested-answer buttons right on the notification card and banner. One click opens the session and sends that choice as your next prompt. Sending any reply (or dismissing the banner) clears the flag.
+- **Smart** (default): while you're in Pcode, cards appear in the app and requests that need you also go quietly to Notification Center. If you're already looking at the session, answer in the transcript instead. When you're away, macOS delivers alerts, with sound only for items that need attention.
+- **Always mirror**: also send routine updates to Notification Center while you're in Pcode, without a second banner.
+- **In-app only**: keep alerts inside Pcode.
+
+Informational alerts are off by default. You can filter alerts by kind, hide macOS previews, adjust the Dock badge, change the corner and duration of cards, or send a test alert to check macOS permissions. Filtering an alert doesn't clear the session's Inbox flag.
+
+Use the bell to review recent notifications since launch, including cards you closed. **Needs you** shows unresolved requests, even after **Mark all read**. **Activity** shows routine updates. Hover to expand a stack, peek at a session, snooze a reminder for 5, 15 or 60 minutes, or mute routine updates from that session. Snoozes and mutes last only while the app is running.
+
+Select a suggested answer or type a reply right on the card. macOS alerts for agent requests also offer **Reply**. For approvals, open the session to review the request. Closing a card only hides it; answering the agent or dismissing the inline banner clears the flag.
 
 !!! tip "Keep the Mac awake for long runs"
     **Keep Awake** in Settings prevents idle macOS sleep either **While Working** (any turn running) or **Always**, optionally **Only while plugged in**. The display can still dim and lock.

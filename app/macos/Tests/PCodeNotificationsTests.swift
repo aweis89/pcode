@@ -188,7 +188,9 @@ struct PCodeNotificationsTests {
     }
 
     @Test @MainActor func watcherDeliversForegroundToastAndSuppressesWhenViewing() {
-        let watcher = PCodeNotificationWatcher(directory: FileManager.default.temporaryDirectory)
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.set(true, forKey: PCodeNotificationSettings.infoKey)
+        let watcher = PCodeNotificationWatcher(directory: FileManager.default.temporaryDirectory, defaults: defaults)
         var opened: PCodeSessionAttention?
         watcher.onEvent = { opened = $0 }
         watcher.isViewingSession = { $0 == "viewed-sess" }
@@ -239,6 +241,74 @@ struct PCodeNotificationsTests {
         watcher.dismissToast(id: "t4")
         watcher.dismissToast(id: "t3")
         #expect(watcher.activeToasts.isEmpty)
+    }
+
+    @Test @MainActor func deliveryModesAndFilters() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let watcher = PCodeNotificationWatcher(defaults: defaults)
+        let question = PCodeSessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
+        let done = PCodeSessionAttention(id: "d", sessionID: "s", kind: "completed", message: "Done")
+        let info = PCodeSessionAttention(id: "i", sessionID: "s", kind: "info", message: "FYI")
+        #expect(watcher.nativeDelivery(for: question, active: true) == .silent)
+        #expect(watcher.nativeDelivery(for: done, active: true) == .none)
+        #expect(watcher.nativeDelivery(for: done, active: false) == .alert)
+        defaults.set("always", forKey: PCodeNotificationSettings.modeKey)
+        #expect(watcher.nativeDelivery(for: done, active: true) == .silent)
+        defaults.set("inAppOnly", forKey: PCodeNotificationSettings.modeKey)
+        #expect(watcher.nativeDelivery(for: question, active: false) == .none)
+        watcher.deliver(info, isAppActive: true)
+        #expect(watcher.activeToasts.isEmpty)
+        #expect(watcher.readIDs.contains(info.id))
+        defaults.set(false, forKey: PCodeNotificationSettings.questionsKey)
+        var received: PCodeSessionAttention?
+        watcher.onEvent = { received = $0 }
+        watcher.deliver(question, isAppActive: true)
+        #expect(received == question) // settings never suppress Inbox state
+        #expect(watcher.activeToasts.isEmpty)
+        #expect(watcher.history == [question, info])
+    }
+
+    @Test @MainActor func historyAndRepliesAreIndependentOfDismissal() {
+        let watcher = PCodeNotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let q = PCodeSessionAttention(id: "q", sessionID: "s", kind: "question", message: "Which?")
+        let next = PCodeSessionAttention(id: "next", sessionID: "s", kind: "blocked", message: "Need access")
+        watcher.deliver(q, isAppActive: true)
+        watcher.dismissToast(id: q.id)
+        #expect(watcher.readIDs.isEmpty)
+        watcher.markAllRead()
+        #expect(watcher.resolvedIDs.isEmpty)
+        watcher.snooze(q, minutes: 5)
+        watcher.deliver(next, isAppActive: true)
+        watcher.deliver(next, isAppActive: true)
+        #expect(watcher.history == [next, q])
+        #expect(watcher.resolvedIDs == [q.id])
+        #expect(!watcher.reply(next, answer: "no handler"))
+        var answers: [String] = []
+        watcher.onSendReply = { _, text in answers.append(text); return true }
+        #expect(!watcher.reply(q, answer: "stale"))
+        #expect(!watcher.reply(next, answer: "  "))
+        #expect(watcher.reply(next, answer: " retry "))
+        #expect(!watcher.reply(next, answer: "again"))
+        #expect(answers == ["retry"])
+        #expect(watcher.resolvedIDs == [q.id, next.id])
+    }
+
+    @Test @MainActor func mutedSessionStillReceivesApprovalsAndFailures() {
+        let watcher = PCodeNotificationWatcher(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let done = PCodeSessionAttention(id: "d", sessionID: "s", kind: "completed", message: "Done")
+        watcher.toggleMute(done)
+        watcher.deliver(done, isAppActive: true)
+        #expect(watcher.activeToasts.isEmpty)
+        for kind in ["approval", "failed"] {
+            let event = PCodeSessionAttention(id: kind, sessionID: "s", kind: kind, message: kind)
+            watcher.deliver(event, isAppActive: true)
+            #expect(watcher.activeToasts == [event])
+            #expect(event.isActionable && !event.isPersistentAttention)
+            watcher.resolve(sessionID: "s", id: kind)
+            #expect(watcher.activeToasts.isEmpty)
+        }
     }
 
     @Test @MainActor func watcherDeallocatesCleanlyWithoutTrapping() {

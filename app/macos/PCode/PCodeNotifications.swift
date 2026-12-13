@@ -10,7 +10,7 @@ import SwiftUI
 /// drop-box notification event written to `<notification_dir>/<ms>-<id>.json`
 /// by `src/pcode/notifications.py` (`notify_user` tool).
 struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendable {
-    let id: String
+    private(set) var id: String
     let sessionID: String
     /// Agent attention kind or an app-generated approval, failed or completed event.
     let kind: String
@@ -66,6 +66,12 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         workspace = try c.decodeIfPresent(String.self, forKey: .workspace) ?? ""
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+
+    func identified(by fallback: String) -> Self {
+        var event = self
+        if event.id.isEmpty { event.id = fallback }
+        return event
     }
 
     /// True for kinds that pin the session in Inbox until answered or dismissed.
@@ -324,6 +330,7 @@ final class PCodeNotificationWatcher: ObservableObject {
         source?.cancel()
         timer?.cancel()
         for work in timers.values { work.cancel() }
+        for work in reminders.values { work.cancel() }
     }
 
     @MainActor
@@ -404,7 +411,9 @@ final class PCodeNotificationWatcher: ObservableObject {
         onEvent?(event)
         history.insert(event, at: 0)
         // Keep notification text in memory only. Never evict an outstanding reminder.
-        if history.count > 100, let index = history.lastIndex(where: { reminders[$0.id] == nil }) {
+        if history.count > 100, let index = history.lastIndex(where: {
+            $0.id != event.id && reminders[$0.id] == nil && (!($0.isActionable) || resolvedIDs.contains($0.id))
+        }) {
             let old = history.remove(at: index)
             readIDs.remove(old.id)
             resolvedIDs.remove(old.id)
@@ -620,8 +629,7 @@ final class PCodeNotificationWatcher: ObservableObject {
             else { continue }
             let key = parsed.id.isEmpty ? url.lastPathComponent : parsed.id
             guard seenIDs.insert(key).inserted else { continue }
-            guard !parsed.id.isEmpty else { continue }
-            fresh.append(parsed)
+            fresh.append(parsed.identified(by: key))
         }
         guard !fresh.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
@@ -688,13 +696,13 @@ struct PCodeSessionAttentionBanner: View {
                         Text(attention.label)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(attention.tintColor)
-                        Text(attention.message)
-                            .font(.system(size: 12, weight: .medium))
+                        Text(attention.question.isEmpty ? attention.message : attention.question)
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if !attention.question.isEmpty && attention.question != attention.message {
-                        Text(attention.question)
+                        Text(attention.message)
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
