@@ -1232,7 +1232,7 @@ struct PCodeSidebarTests {
             .init(kind: .drafts, ids: ["draft"]),
             // Pinned rows sit above Inbox whatever their status, oldest created first.
             .init(kind: .pinned, ids: ["star-run", "star-old", "star-new"]),
-            .init(kind: .needsYou, ids: ["wait-early", "wait-late", "unread-old", "failed-mid", "unread-new", "unread-nodate"]),
+            .init(kind: .needsYou, ids: ["wait-early", "wait-late", "failed-mid", "unread-new", "unread-old", "unread-nodate"]),
             .init(kind: .running, ids: ["run-early", "run-late"]),
             .init(kind: .inactive, ids: ["new-idle", "old-idle"]),
         ])
@@ -1262,7 +1262,7 @@ struct PCodeSidebarTests {
             makeGroupCandidate("idle", recencyDate: t1),
         ], sticky: sticky)
         #expect(whileReading == [
-            .init(kind: .needsYou, ids: ["early", "mid", "late"]),
+            .init(kind: .needsYou, ids: ["late", "mid", "early"]),
             .init(kind: .inactive, ids: ["idle"]),
         ])
 
@@ -1274,7 +1274,7 @@ struct PCodeSidebarTests {
             makeGroupCandidate("idle", recencyDate: t1),
         ], sticky: nil)
         #expect(afterDeselect == [
-            .init(kind: .needsYou, ids: ["early", "late"]),
+            .init(kind: .needsYou, ids: ["late", "early"]),
             .init(kind: .inactive, ids: ["mid", "idle"]),
         ])
 
@@ -1285,7 +1285,7 @@ struct PCodeSidebarTests {
             makeGroupCandidate("late", isUnread: true, finishedAt: t3),
         ], sticky: sticky)
         #expect(afterPrompt == [
-            .init(kind: .needsYou, ids: ["early", "late"]),
+            .init(kind: .needsYou, ids: ["late", "early"]),
             .init(kind: .running, ids: ["mid"]),
         ])
     }
@@ -1591,7 +1591,7 @@ struct PCodeSidebarTests {
             waitingSince: nil,
             finishedAt: t1
         )
-        #expect(failedSticky == PCodeSidebarStickyRow(key: "s:err", wasWaiting: false, arrivedAt: t1))
+        #expect(failedSticky == PCodeSidebarStickyRow(key: "s:err", wasWaiting: false, arrivedAt: t1, wasFailed: true))
 
         let afterClear = PCodeSidebarGrouping.sections([
             makeGroupCandidate("err", activity: .idle, isUnread: false, finishedAt: t1, recencyDate: t1),
@@ -2156,71 +2156,47 @@ extension PCodeSidebarTests {
 
     // MARK: - Flat sidebar mode
 
-    @Test func flatSectionsBucketIntoRunningUnreadAndIdle() {
-        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        let candidates: [PCodeSidebarGrouping.Candidate<String>] = [
-            .init(
-                id: "idle-old", key: "s:idle-old", isDraft: false, isStarred: false,
-                activity: .idle, isUnread: false,
-                waitingSince: nil, finishedAt: nil, runningSince: nil,
-                recencyDate: t0.addingTimeInterval(10)
-            ),
-            .init(
-                id: "running-later", key: "s:running-later", isDraft: false, isStarred: false,
-                activity: .running, isUnread: false,
-                waitingSince: nil, finishedAt: nil, runningSince: t0.addingTimeInterval(200),
-                recencyDate: t0.addingTimeInterval(200)
-            ),
-            .init(
-                id: "unread-older", key: "s:unread-older", isDraft: false, isStarred: false,
-                activity: .idle, isUnread: true,
-                waitingSince: nil, finishedAt: t0.addingTimeInterval(50), runningSince: nil,
-                recencyDate: t0.addingTimeInterval(50)
-            ),
-            .init(
-                id: "waiting", key: "s:waiting", isDraft: false, isStarred: false,
-                activity: .waiting, isUnread: false,
-                waitingSince: t0.addingTimeInterval(300), finishedAt: nil, runningSince: nil,
-                recencyDate: t0.addingTimeInterval(300)
-            ),
-            .init(
-                id: "running-earlier", key: "s:running-earlier", isDraft: false, isStarred: false,
-                activity: .running, isUnread: false,
-                waitingSince: nil, finishedAt: nil, runningSince: t0.addingTimeInterval(100),
-                recencyDate: t0.addingTimeInterval(100)
-            ),
-            .init(
-                id: "failed", key: "s:failed", isDraft: false, isStarred: false,
-                activity: .failed, isUnread: false,
-                waitingSince: nil, finishedAt: t0.addingTimeInterval(150), runningSince: nil,
-                recencyDate: t0.addingTimeInterval(150)
-            ),
-            .init(
-                id: "idle-pinned", key: "s:idle-pinned", isDraft: false, isStarred: true,
-                activity: .idle, isUnread: false,
-                waitingSince: nil, finishedAt: nil, runningSince: nil,
-                recencyDate: t0.addingTimeInterval(5)
-            ),
-            .init(
-                id: "idle-new", key: "s:idle-new", isDraft: false, isStarred: false,
-                activity: .idle, isUnread: false,
-                waitingSince: nil, finishedAt: nil, runningSince: nil,
-                recencyDate: t0.addingTimeInterval(500)
-            ),
-            .init(
-                id: "draft", key: "p:draft", isDraft: true, isStarred: false,
-                activity: .idle, isUnread: false,
-                waitingSince: nil, finishedAt: nil, runningSince: nil,
-                recencyDate: nil
-            ),
+    @Test func flatSectionsPrioritizeAttentionAndSortEachQueue() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let t3 = Date(timeIntervalSince1970: 300)
+        let candidates = [
+            makeGroupCandidate("idle-old", recencyDate: t1),
+            makeGroupCandidate("running-later", activity: .running, isUnread: true, runningSince: t2),
+            makeGroupCandidate("unread-older", isUnread: true, finishedAt: t1),
+            makeGroupCandidate("waiting-later", activity: .waiting, waitingSince: t3),
+            makeGroupCandidate("running-earlier", activity: .running, runningSince: t1),
+            makeGroupCandidate("failed-later", activity: .failed, isUnread: true, finishedAt: t2),
+            makeGroupCandidate("idle-pinned", isStarred: true, recencyDate: t1),
+            makeGroupCandidate("unread-newer", isUnread: true, finishedAt: t3),
+            makeGroupCandidate("waiting-earlier", isStarred: true, activity: .waiting, waitingSince: t2),
+            makeGroupCandidate("failed-earlier", activity: .failed, finishedAt: t1),
+            makeGroupCandidate("idle-new", recencyDate: t3),
+            makeGroupCandidate("draft", isDraft: true),
         ]
-
-        let sections = PCodeSidebarGrouping.flatSections(candidates)
-        #expect(sections == [
-            .init(kind: .running, ids: ["waiting", "running-earlier", "running-later"]),
-            .init(kind: .unread, ids: ["failed", "unread-older"]),
+        #expect(PCodeSidebarGrouping.flatSections(candidates) == [
+            .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
+            .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
+            .init(kind: .running, ids: ["running-earlier", "running-later"]),
             .init(kind: .idle, ids: ["draft", "idle-pinned", "idle-new", "idle-old"]),
         ])
+    }
+
+    @Test func flatSectionsKeepResolvedAttentionStickyUntilRunningOrDeselected() {
+        let date = Date(timeIntervalSince1970: 100)
+        for activity in [PCodeSessionPane.Activity.waiting, .failed] {
+            let sticky = PCodeSidebarGrouping.sticky(
+                forSelectedKey: "s:selected", isDraft: false, activity: activity, isUnread: true,
+                waitingSince: date, finishedAt: date
+            )
+            let resolved = [makeGroupCandidate("selected")]
+            #expect(PCodeSidebarGrouping.flatSections(resolved, sticky: sticky) == [
+                .init(kind: .needsYou, ids: ["selected"]),
+            ])
+            #expect(PCodeSidebarGrouping.flatSections(resolved).first?.kind == .idle)
+            let resumed = [makeGroupCandidate("selected", activity: .running)]
+            #expect(PCodeSidebarGrouping.flatSections(resumed, sticky: sticky).first?.kind == .running)
+        }
     }
 
     @Test func flatSectionsKeepStickyRowInUnreadUntilCleared() {
@@ -2267,14 +2243,14 @@ extension PCodeSidebarTests {
         #expect(PCodeSidebarGroupMode(rawValue: "flat") == .status)
         #expect(PCodeSidebarGroupMode(rawValue: "folders") == .project)
         #expect(PCodeSidebarGroupMode(rawValue: "none") == PCodeSidebarGroupMode.none)
-        #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Project", "Status", "None"])
+        #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Status", "Projects", "Recent"])
         #expect(PCodeSidebarSortMode.allCases.map(\.title) == ["Status", "Recent"])
-        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Running", "Unread", "Idle"])
+        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Unread", "Running", "Idle"])
     }
 
     @Test func sortControlHelpNamesSortOnlyForProjects() {
         #expect(PCodeSidebarSortControl.help(groupMode: .project, sortMode: .classic)
-            == "Group by Project, sort by Recent")
-        #expect(PCodeSidebarSortControl.help(groupMode: .status, sortMode: .classic) == "Group by Status")
+            == "Sidebar View: Projects, Sort Within Projects: Recent")
+        #expect(PCodeSidebarSortControl.help(groupMode: .status, sortMode: .classic) == "Sidebar View: Status")
     }
 }
