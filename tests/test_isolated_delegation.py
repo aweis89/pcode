@@ -936,6 +936,27 @@ def test_finalization_waits_for_parent_lock_without_blocking_event_loop(repo, mo
     assert record.status == ("cancelled" if cancel else "completed")
 
 
+def test_shared_worker_cannot_overtake_queued_snapshot(repo):
+    from pcode.isolated_delegation import _worker_slot
+
+    async def run():
+        slots = asyncio.Semaphore(1)
+        order = []
+
+        async def worker(parent):
+            async with _worker_slot(slots, parent) as base:
+                order.append(base is not None)
+
+        async with slots:
+            isolated = asyncio.create_task(worker(repo))
+            shared = asyncio.create_task(worker(None))
+            await asyncio.sleep(0)  # Both workers enter the queue before release.
+        await asyncio.gather(isolated, shared)
+        assert order == [True, False]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("mode", ["isolated", "shared"])
 @pytest.mark.parametrize(
     "configured_limit",

@@ -11,6 +11,7 @@ import logging
 import os
 import signal
 from collections.abc import Callable, Sequence
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import asdict, dataclass, field, replace
@@ -187,6 +188,28 @@ async def _setup(tree):
                 process = launch.result()
             await _joined(asyncio.create_task(_stop_setup(process)))
             raise
+
+
+@asynccontextmanager
+async def _worker_slot(slots: asyncio.Semaphore, parent: Path | None):
+    # Join the semaphore queue before yielding to Git, or a later shared worker
+    # can jump the queue and edit the parent before we capture its clean HEAD.
+    snapshot = None
+    if parent is not None and slots.locked():
+        snapshot = asyncio.create_task(
+            asyncio.to_thread(lambda: TaskWorktrees(parent).queued_base())
+        )
+    try:
+        async with slots:
+            try:
+                base = await snapshot if snapshot is not None else None
+            except WorktreeError as error:
+                raise ModelRetry(str(error)) from error
+            yield base
+    finally:
+        if snapshot is not None:
+            # Observe errors even if stopped before acquiring a slot.
+            await asyncio.gather(snapshot, return_exceptions=True)
 
 
 def _worker_slots() -> asyncio.Semaphore | None:
@@ -523,16 +546,8 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
             isolated = handle.resume_from is None and self._isolated(agent_name, workspace_mode)
             handle.workspace_mode = "isolated" if isolated else "shared"
             if slots is not None:
-                queued_base = None
-                if isolated and slots.locked() and isolation_enabled():
-                    # The parent can start editing while earlier workers run.
-                    try:
-                        queued_base = await asyncio.to_thread(
-                            lambda: TaskWorktrees(self.workspace).queued_base()
-                        )
-                    except WorktreeError as error:
-                        raise ModelRetry(str(error)) from error
-                async with slots:
+                parent = self.workspace if isolated and isolation_enabled() else None
+                async with _worker_slot(slots, parent) as queued_base:
                     handle.mark_started()  # Elapsed counts from when it got a slot.
                     result = await self._delegate(
                         ctx, agent_name, brief, isolated, model, queued_base
