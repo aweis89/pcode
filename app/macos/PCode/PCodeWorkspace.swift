@@ -3311,6 +3311,13 @@ final class PCodeWorkspace: ObservableObject {
     /// an optional page selection and a prefilled prompt. Tabs are captured only at Send.
     @MainActor
     func askBrowserAgent(tabIDs: [UUID], selection: String? = nil, prompt: String = "") {
+        // The panel lives beside the Browser: bring it (and the tab asked about) forward,
+        // also when asked from a session's inspector browser.
+        if let first = tabIDs.first, browserRegistry.entries.contains(where: { $0.id == first }) {
+            showBrowserTab(first)
+        } else if !showingGlobalBrowser || isGlobalBrowserPoppedOut {
+            openGlobalBrowser()
+        }
         browserAssistant.ask(tabIDs: tabIDs, selection: selection, prompt: prompt)
     }
 

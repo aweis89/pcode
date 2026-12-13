@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -78,11 +79,80 @@ struct PCodeBrowserAssistantTests {
     // MARK: Store grant
 
     @MainActor
-    private func makeStore(requiresTabConsent: Bool = true, supportsAgent: Bool = true) -> PCodeInspectorBrowserStore {
+    private func makeStore(
+        requiresTabConsent: Bool = true, supportsAgent: Bool = true,
+        settings: PCodeBrowserSettingsStore = PCodeBrowserProfileTrustTests.makeSettings()
+    ) -> PCodeInspectorBrowserStore {
         PCodeInspectorBrowserStore(
             projectPath: "/proj", supportsAgent: supportsAgent, requiresTabConsent: requiresTabConsent,
-            settings: PCodeBrowserProfileTrustTests.makeSettings(), history: PCodeBrowserProfileTrustTests.makeHistory(),
+            settings: settings, history: PCodeBrowserProfileTrustTests.makeHistory(),
             trustPrompt: { _, _ in .allowOnce })
+    }
+
+    /// WebKit's navigation gate runs outside the action's task; it must judge by the grant,
+    /// or every page load in the agent-less Global Browser is cancelled.
+    @Test @MainActor
+    func grantCoversNavigationsInAgentlessBrowser() async throws {
+        let server = try await LocalHTTPServer(pages: ["/next": "<title>Next</title><h1>Next</h1>"])
+        defer { server.stop() }
+        let store = makeStore(requiresTabConsent: false, supportsAgent: false)
+        let tab = store.activeTab
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let grant = PCodeBrowserAssistantGrant(tabIDs: [tab.id])
+        let url = "http://127.0.0.1:\(server.port)/next"
+        let result = await store.performAssistantAction("navigate", params: ["tab_id": tab.id.uuidString, "url": url], grant: grant)
+        #expect(result["ok"] as? Bool == true, "\(result)")
+        #expect(tab.currentURLString == url)
+        #expect(!store.hasActiveAgentScope(for: tab.id))
+    }
+
+    @Test @MainActor
+    func blockedProfileTabsAndSelectionsStayPrivate() throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let work = try #require(settings.addProfile(name: "Work"))
+        settings.setAllowAgent(false, forProfile: work.id)
+        let store = makeStore(settings: settings)
+        let open = store.activeTab
+        let locked = store.newTab(profileID: work.id, activate: false)
+        let (assistant, transport) = makeAssistant([store])
+        assistant.warmUp()
+        assistant.receive(.ready(protocol: 1, model: nil, error: nil))
+
+        assistant.ask(tabIDs: [locked.id], selection: "secret", prompt: "Explain")
+        #expect(assistant.selection == nil)
+        #expect(assistant.nextScope.isEmpty)
+        #expect(assistant.blockedScope.map(\.id) == [locked.id])
+        #expect(!assistant.submit())
+        #expect(!assistant.shareableTabs.filter(\.agentAllowed).contains { $0.id == locked.id })
+
+        // A selection from an allowed tab travels with it, even after re-picking the tab.
+        assistant.ask(tabIDs: [open.id], selection: "public", prompt: "Explain")
+        #expect(assistant.selection == "public")
+        assistant.removeFromScope(open.id)
+        assistant.addToScope(open.id)
+        #expect(assistant.submit())
+        let text = try #require(transport.sent.last?["text"] as? String)
+        #expect(text.contains("public"))
+    }
+
+    @Test @MainActor
+    func explicitScopeNeverFallsBackToCurrentTab() {
+        let store = makeStore()
+        let current = store.activeTab
+        let picked = store.newTab(activate: false)
+        let (assistant, _) = makeAssistant([store], current: current.id)
+        assistant.ask(tabIDs: [picked.id], prompt: "Go")
+        store.closeTab(picked.id)
+        #expect(!assistant.isFollowingCurrentTab)
+        #expect(assistant.nextScope.isEmpty)
+        #expect(!assistant.canSend)
+
+        assistant.followCurrentTab()
+        #expect(assistant.nextScope.map(\.id) == [current.id])
+        let other = store.newTab(activate: false)
+        assistant.ask(tabIDs: [other.id])
+        assistant.removeFromScope(other.id)
+        #expect(assistant.nextScope.isEmpty)
     }
 
     @Test @MainActor
@@ -215,6 +285,12 @@ struct PCodeBrowserAssistantTests {
         #expect(assistant.pendingApproval == nil)
         assistant.resume()
         #expect(assistant.pendingApproval?.id == "c1")
+        // Approving while paused runs nothing.
+        assistant.pause()
+        assistant.respond(.once)
+        #expect(assistant.pendingApproval?.id == "c1")
+        #expect(transport.results("c1").isEmpty)
+        assistant.resume()
 
         assistant.cancel()
         #expect(assistant.pendingApproval == nil)

@@ -26,7 +26,7 @@ struct BrowserAssistantPanel: View {
             } else {
                 BrowserAssistantTranscript(assistant: assistant)
             }
-            if let approval = assistant.pendingApproval {
+            if let approval = assistant.pendingApproval, !assistant.isPaused {
                 BrowserAssistantApprovalCard(approval: approval) { assistant.respond($0) }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 8)
@@ -435,8 +435,14 @@ private struct BrowserAssistantComposer: View {
     private var scopeRow: some View {
         HStack(spacing: 4) {
             let scope = assistant.nextScope
-            if scope.isEmpty {
-                Text("No tab to share. Open a page first.")
+            let blocked = assistant.blockedScope
+            if scope.isEmpty && !blocked.isEmpty {
+                Label("This tab's profile doesn't allow agents", systemImage: "lock.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .help("Turn on agent control for the profile in Settings › Browser, or share another tab.")
+            } else if scope.isEmpty {
+                Text(assistant.isFollowingCurrentTab ? "No tab to share. Open a page first." : "No tabs shared. Add one.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             } else if assistant.isFollowingCurrentTab {
@@ -446,12 +452,12 @@ private struct BrowserAssistantComposer: View {
             }
             Menu {
                 let shared = Set(scope.map(\.id))
-                ForEach(assistant.shareableTabs.filter { !shared.contains($0.id) }) { tab in
+                ForEach(assistant.shareableTabs.filter { !shared.contains($0.id) && $0.agentAllowed }) { tab in
                     Button(tab.title) { assistant.addToScope(tab.id) }
                 }
                 if !assistant.isFollowingCurrentTab {
                     Divider()
-                    Button("Use Current Tab Only") { assistant.scopedTabIDs = [] }
+                    Button("Use Current Tab Only") { assistant.followCurrentTab() }
                 }
             } label: {
                 Image(systemName: "plus.circle")

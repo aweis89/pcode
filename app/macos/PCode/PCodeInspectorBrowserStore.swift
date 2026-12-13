@@ -127,6 +127,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         var blockedHost: String?
         /// Hosts blocked during this action: a page retrying one doesn't ask again.
         var blocked: Set<String> = []
+        /// The browser-assistant grant the action runs under. WebKit's navigation callbacks
+        /// run outside its task, so the gate rebinds this to judge them by the same grant.
+        var assistantGrant: PCodeBrowserAssistantGrant?
     }
 
     private var agentScopes: [UUID: AgentScope] = [:]
@@ -1076,6 +1079,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private func beginAgentScope(_ tabID: UUID) {
+        // Actions on a tab are serialized by its agent action lock, so one scope has one principal.
+        if (agentScopes[tabID]?.depth ?? 0) == 0 {
+            agentScopes[tabID, default: AgentScope()].assistantGrant = Self.assistantGrant
+        }
         agentScopes[tabID, default: AgentScope()].depth += 1
         objectWillChange.send()
     }
@@ -1101,6 +1108,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// to whether the user allowed it. `initiatorOrigin` is the origin of the frame that
     /// started the navigation, which an `about:blank` document inherits.
     func agentNavigationCheck(for url: URL, initiatorOrigin: URL? = nil, tabID: UUID) -> Task<Bool, Never>? {
+        // Called from WebKit, outside the action's task: rebind its assistant grant (if any) so
+        // the check and the prompt task it starts judge access by the grant, not pane consent.
+        if Self.assistantGrant == nil, let grant = agentScopes[tabID]?.assistantGrant {
+            return Self.$assistantGrant.withValue(grant) {
+                checkAgentNavigation(for: url, initiatorOrigin: initiatorOrigin, tabID: tabID)
+            }
+        }
+        return checkAgentNavigation(for: url, initiatorOrigin: initiatorOrigin, tabID: tabID)
+    }
+
+    private func checkAgentNavigation(for url: URL, initiatorOrigin: URL?, tabID: UUID) -> Task<Bool, Never>? {
         guard let scope = agentScopes[tabID], scope.depth > 0 else { return nil }
         guard let tab = tab(withID: tabID), agentBlockedError(for: tab) == nil else { return Task { false } }
         let version = tab.agentAccessVersion

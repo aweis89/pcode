@@ -185,6 +185,7 @@ final class PCodeBrowserAssistantProcess: PCodeBrowserAssistantTransport {
             let data = handle.availableData
             guard !data.isEmpty else {
                 handle.readabilityHandler = nil
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.outputEnded() } }
                 return
             }
             guard let objects = lines.read(data) else {
@@ -218,11 +219,7 @@ final class PCodeBrowserAssistantProcess: PCodeBrowserAssistantTransport {
         process.terminationHandler = { [weak self] proc in
             let status = proc.terminationStatus
             DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self, !self.stopped else { return }
-                    let last = self.stderrTail.split(separator: "\n").last.map(String.init)
-                    self.fail(last ?? "The browser assistant exited (status \(status)).")
-                }
+                MainActor.assumeIsolated { self?.processExited(status: status) }
             }
         }
         do {
@@ -278,6 +275,30 @@ final class PCodeBrowserAssistantProcess: PCodeBrowserAssistantTransport {
         }
     }
 
+    private var exitStatus: Int32?
+    private var outputClosed = false
+
+    /// Reports the exit only after stdout is drained, so the backend's last `error` or `done`
+    /// arrives first. A grandchild can hold stdout open, so don't wait on it for long.
+    private func processExited(status: Int32) {
+        exitStatus = status
+        if outputClosed { reportExit() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated { self?.reportExit() }
+        }
+    }
+
+    private func outputEnded() {
+        outputClosed = true
+        if exitStatus != nil { reportExit() }
+    }
+
+    private func reportExit() {
+        guard !stopped, let status = exitStatus else { return }
+        let last = stderrTail.split(separator: "\n").last.map(String.init)
+        fail(last ?? "The browser assistant exited (status \(status)).")
+    }
+
     private func fail(_ message: String) {
         guard !stopped else { return }
         stopped = true
@@ -299,6 +320,9 @@ final class PCodeBrowserAssistant: ObservableObject {
         let id: UUID
         var title: String
         var host: String
+        /// The tab's profile lets agents act (Settings › Browser › Profiles). Tabs that don't
+        /// are never shared: not their id, and not text selected in them.
+        var agentAllowed = true
     }
 
     struct Step: Identifiable, Equatable {
@@ -353,10 +377,15 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// Whether the panel is shown. The split view observes and toggles it.
     @Published var isPresented = false
     @Published var draft = ""
-    /// Tabs the user explicitly picked for the next request; empty means "the current tab".
+    /// Tabs the user explicitly picked for the next request (when not following the current tab).
     @Published var scopedTabIDs: [UUID] = []
+    /// Whether the next request shares whatever tab is current at Send. Explicit tabs that
+    /// close never fall back to this: the user picks again.
+    @Published var followsCurrentTab = true
     /// Page text the user asked about, sent with the next request.
     @Published var selection: String?
+    /// The tabs `selection` came from: it is sent only if they are all still shared.
+    private var selectionSource: Set<UUID> = []
     @Published private(set) var turns: [Turn] = []
     /// Earlier conversations, newest first, read-only: the backend forgets them on New Chat.
     @Published private(set) var archive: [[Turn]] = []
@@ -417,9 +446,15 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// is read from the tabs until the user sends.
     func ask(tabIDs: [UUID], selection: String? = nil, prompt: String = "") {
         var seen = Set<UUID>()
-        scopedTabIDs = tabIDs.filter { seen.insert($0).inserted && locate($0) != nil }
+        let unique = tabIDs.filter { seen.insert($0).inserted }
+        followsCurrentTab = unique.isEmpty
+        scopedTabIDs = unique.filter { locate($0) != nil }
+        let origin = Set(unique.isEmpty ? source.currentTabID().map { [$0] } ?? [] : unique)
         let trimmed = selection?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.selection = trimmed?.isEmpty == false ? trimmed : nil
+        // Text from a tab the assistant may not use stays private.
+        let allowed = !origin.isEmpty && origin.allSatisfy { tabRef($0)?.agentAllowed == true }
+        self.selection = trimmed?.isEmpty == false && allowed ? trimmed : nil
+        selectionSource = self.selection == nil ? [] : origin
         if !prompt.isEmpty { draft = prompt }
         isPresented = true
         focusToken &+= 1
@@ -443,12 +478,22 @@ final class PCodeBrowserAssistant: ObservableObject {
     // MARK: Scope
 
     /// The tabs the next Send would share, as shown in the panel.
-    var nextScope: [TabRef] {
-        let ids = scopedTabIDs.isEmpty ? source.currentTabID().map { [$0] } ?? [] : scopedTabIDs
+    var nextScope: [TabRef] { candidateScope.filter(\.agentAllowed) }
+
+    /// Tabs in scope whose profile keeps agents out; the panel says why they aren't shared.
+    var blockedScope: [TabRef] { candidateScope.filter { !$0.agentAllowed } }
+
+    private var candidateScope: [TabRef] {
+        let ids = followsCurrentTab ? source.currentTabID().map { [$0] } ?? [] : scopedTabIDs
         return ids.compactMap(tabRef)
     }
 
-    var isFollowingCurrentTab: Bool { scopedTabIDs.isEmpty }
+    var isFollowingCurrentTab: Bool { followsCurrentTab }
+
+    func followCurrentTab() {
+        followsCurrentTab = true
+        scopedTabIDs = []
+    }
 
     /// Every open tab the user could add, in store order.
     var shareableTabs: [TabRef] {
@@ -457,8 +502,9 @@ final class PCodeBrowserAssistant: ObservableObject {
     }
 
     func addToScope(_ id: UUID) {
-        if scopedTabIDs.isEmpty, let current = source.currentTabID(), current != id, locate(current) != nil {
-            scopedTabIDs = [current]
+        if followsCurrentTab {
+            followsCurrentTab = false
+            scopedTabIDs = source.currentTabID().flatMap { tabRef($0)?.agentAllowed == true ? [$0] : nil } ?? []
         }
         guard !scopedTabIDs.contains(id), locate(id) != nil else { return }
         scopedTabIDs.append(id)
@@ -468,7 +514,10 @@ final class PCodeBrowserAssistant: ObservableObject {
         scopedTabIDs.removeAll { $0 == id }
     }
 
-    func clearSelection() { selection = nil }
+    func clearSelection() {
+        selection = nil
+        selectionSource = []
+    }
 
     // MARK: Conversation
 
@@ -488,6 +537,8 @@ final class PCodeBrowserAssistant: ObservableObject {
         grant = PCodeBrowserAssistantGrant(tabIDs: Set(tabs.map(\.id)))
         approvedForRequest = false
         isPaused = false
+        let shared = Set(tabs.map(\.id))
+        let selection = selectionSource.isSubset(of: shared) ? self.selection : nil
         var turn = Turn(id: turnID, prompt: prompt, selection: selection, tabs: tabs, startedAt: Date())
         if historyLost {
             turn.steps.append(Step(id: "restart", name: "Assistant restarted; earlier messages were forgotten", summary: nil, ok: nil))
@@ -497,7 +548,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         if turns.count > Self.maxTurns { turns.removeFirst(turns.count - Self.maxTurns) }
         let text = PCodeBrowserAssistantWire.promptText(prompt, selection: selection)
         draft = ""
-        selection = nil
+        clearSelection()
         write(PCodeBrowserAssistantWire.send(turnID: turnID, text: text, tabIDs: tabs.map(\.id)))
         return true
     }
@@ -539,7 +590,8 @@ final class PCodeBrowserAssistant: ObservableObject {
     func clearArchive() { archive = [] }
 
     func respond(_ choice: ApprovalChoice) {
-        guard let approval = pendingApproval else { return }
+        // Paused means nothing runs on the page, approved or not; Deny is still fine.
+        guard let approval = pendingApproval, !isPaused || choice == .deny else { return }
         let params = pendingParams
         pendingApproval = nil
         pendingParams = [:]
@@ -672,6 +724,7 @@ final class PCodeBrowserAssistant: ObservableObject {
         guard turnID == activeTurnID, let grant, !grant.isRevoked else { return }
         if action == "tabs" {
             let tabs = turns.last?.tabs.map(\.id).filter(grant.allows).compactMap(describe) ?? []
+            // `describe` returns nothing for a tab whose profile now keeps agents out.
             reply(callID: callID, ["ok": true, "tabs": tabs])
             return
         }
@@ -745,12 +798,14 @@ final class PCodeBrowserAssistant: ObservableObject {
         let url = URL(string: tab.currentURLString)
         let title = tab.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = url?.host ?? ""
-        return TabRef(id: id, title: title.isEmpty ? (host.isEmpty ? "New Tab" : host) : title, host: host)
+        return TabRef(
+            id: id, title: title.isEmpty ? (host.isEmpty ? "New Tab" : host) : title, host: host,
+            agentAllowed: locate(id)?.profile(for: tab).allowAgent ?? false)
     }
 
     /// What the backend's `tabs` sees: only shared tabs, with credential-free URLs.
     private func describe(_ id: UUID) -> [String: Any]? {
-        guard let store = locate(id), let tab = store.tab(withID: id) else { return nil }
+        guard let store = locate(id), let tab = store.tab(withID: id), store.profile(for: tab).allowAgent else { return nil }
         return [
             "id": id.uuidString,
             "title": tab.pageTitle,
