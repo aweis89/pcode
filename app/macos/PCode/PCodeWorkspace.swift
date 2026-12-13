@@ -3152,7 +3152,7 @@ final class PCodeWorkspace: ObservableObject {
         return .init(paneID: pane?.id, sessionID: pane?.sessionID, board: board,
                      boardSearch: showingBoard ? boardSearch : "", conductor: conductor,
                      inspector: inspector, position: pane?.navigationPosition?(), title: title,
-                     responder: window?.firstResponder as? NSView)
+                     responder: window?.firstResponder as? NSView, alongsideID: alongsidePane?.id)
     }
 
     /// Called by explicit navigation commands, not by observers of selected or activeFilePath.
@@ -3209,6 +3209,8 @@ final class PCodeWorkspace: ObservableObject {
             if pane !== selectedPane || showingBoard || showingGlobalBrowser {
                 select(pane)
             }
+            pendingSplit = nil
+            alongsideID = panes.first { $0.id == location.alongsideID && $0 !== pane }?.id
             location.inspector?.restore(in: pane)
         }
         if let board = location.board {

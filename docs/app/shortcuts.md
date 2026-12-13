@@ -4,6 +4,28 @@ Pcode.app-specific shortcuts, grouped by area. Standard macOS keys (`⌘Q`, `⌘
 `⌘C`/`⌘V`, `⌘F`, `⌘+`/`⌘-`) and standard list/picker navigation work as usual.
 For terminal prompt bindings and `/bind`, see [keybindings](../keybindings.md).
 
+## Navigation and gestures
+
+Open the Task Board from a session, then open a different session from a card.
+Go Back once to return to the board and again to return to the first session.
+Forward retraces those steps until you pick a new destination.
+
+Use the toolbar arrows, `⌘[` and `⌘]`, or the Back and Forward buttons on a
+mouse. On a trackpad, swipe right with two fingers to go back or left to go
+forward. Reverse the swipe before lifting your fingers to cancel. The built-in
+browser handles its own history, and horizontally scrollable content gets
+first use of the gesture.
+
+| Gesture | Action |
+| --- | --- |
+| `⌘`-click a sidebar session | Open it alongside the current session |
+| Swipe left on a sidebar session | Reveal session actions, including Archive |
+| Swipe right on a sidebar session | Toggle read/unread |
+| Swipe left on an Inbox card | Reveal task actions |
+| Pinch in the transcript | Adjust text size |
+| Double-tap with two fingers on code or a diff | Expand it for reading |
+| Force-click a file reference | Preview the file with Quick Look |
+
 ## Window, panels, and app-wide views
 
 | Keys | Action |
