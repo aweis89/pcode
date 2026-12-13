@@ -111,10 +111,12 @@ struct PCodeImplementationRoutingSettings: View {
                     }
                 }
                 Stepper("Auto reserve: \(routing.reserve)%", value: $routing.reserve, in: 0...100)
-                Text("Manual uses the first worker. Auto delegates when the lead is over pace or reaches its reserve. It picks the other provider with the most quota to spare.")
+                Text("Auto delegates when the lead is over pace or reaches its reserve.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Section("Worker models in priority order") {
+            Section("Worker models") {
+                Text("Manual uses the first model. Auto picks the model with the most quota to spare; list order only breaks ties and ranks models without usage data.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Menu("Set worker pair") {
                     Button("Neon 4 and Opus 5.5 (Default)") {
                         routing.models = PCodeImplementationRouting.preferredWorkers
