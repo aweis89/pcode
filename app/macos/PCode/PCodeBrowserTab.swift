@@ -109,6 +109,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var onAskAgent: ((String) -> Void)?
     /// Bumped on every main-frame commit, so page reads that finish late are dropped.
     private var documentSerial = 0
+    /// Byte cap for native PDF viewing (overridable in tests).
+    var pdfMaxBytes = PCodeBrowserPDF.maxBytes
+    /// Main-frame response facts from `decidePolicyFor navigationResponse`, moved on commit.
+    private var pendingMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
+    private var committedMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
     private var activity = PCodeBrowserDiagnostics()
     @Published var pageHasLoginForm = false
 
@@ -531,6 +536,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         pendingUserLoad = nil
         recordedURL = nil
         onAskAgent = nil
+        pendingMainFrameResponse = nil
+        committedMainFrameResponse = nil
         resetPageTools()
     }
 
@@ -549,6 +556,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private func resetPageTools() {
         documentSerial += 1
         if pdfDocument != nil { pdfDocument = nil }
+        if pdfView != nil { pdfView = nil }
         if readerArticle != nil { readerArticle = nil }
     }
 
@@ -600,21 +608,26 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         readerArticle = nil
     }
 
-    /// After a main-frame load: when it is a PDF, re-read its bytes and show them in PDFKit.
-    /// Anything that can't be shown natively (too large, locked, unreadable) stays in WebKit.
+    /// After a main-frame load: when it is a PDF, read its cached bytes and show them in PDFKit.
+    /// Anything that can't be shown natively (too large, uncached, locked, unreadable) stays in WebKit.
     private func loadNativePDFIfNeeded(_ view: WKWebView) async {
         guard !isClosed, pdfDocument == nil, view === _webView, let url = view.url else { return }
+        let maxBytes = pdfMaxBytes
+        if let response = committedMainFrameResponse {
+            guard response.isPDF else { return }
+            if response.expectedContentLength > Int64(maxBytes) { return }
+        }
         let serial = documentSerial
         let data: Data?
         if url.isFileURL {
-            data = await PCodeBrowserPDF.localData(at: url)
+            data = await PCodeBrowserPDF.localData(at: url, maxBytes: maxBytes)
         } else {
             let raw = await PCodeBrowserSelection.run(
-                PCodeBrowserPDF.loadJS, in: view, arguments: ["maxBytes": PCodeBrowserPDF.maxBytes])
-            data = (raw as? String).flatMap { Data(base64Encoded: $0) }
+                PCodeBrowserPDF.loadJS, in: view, arguments: ["maxBytes": maxBytes])
+            data = (raw as? String).flatMap { PCodeBrowserPDF.decodeBase64($0, maxBytes: maxBytes) }
         }
         guard serial == documentSerial, !isClosed, view.url == url, let data,
-              let document = PCodeBrowserPDF.document(from: data)
+              let document = PCodeBrowserPDF.document(from: data, maxBytes: maxBytes)
         else { return }
         readerArticle = nil
         pdfDocument = document
@@ -1848,7 +1861,15 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
     ) {
-        MainActor.assumeIsolated { decisionHandler(PCodeBrowserDownloads.policy(for: navigationResponse)) }
+        MainActor.assumeIsolated {
+            let policy = PCodeBrowserDownloads.policy(for: navigationResponse)
+            if webView === self._webView, navigationResponse.isForMainFrame {
+                self.pendingMainFrameResponse = policy == .allow
+                    ? PCodeBrowserPDF.ResponseInfo(response: navigationResponse.response)
+                    : nil
+            }
+            decisionHandler(policy)
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -2035,7 +2056,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        MainActor.assumeIsolated { self.markUsed() }
+        MainActor.assumeIsolated {
+            if webView === self._webView { self.pendingMainFrameResponse = nil }
+            self.markUsed()
+        }
         Task { @MainActor in
             self.syncNavigationState()
         }
@@ -2058,6 +2082,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.suppressedDialogViews.remove(ObjectIdentifier(webView))
             self.userLoadInFlight = false
             self.committedURL = webView.url
+            if webView === self._webView {
+                self.committedMainFrameResponse = self.pendingMainFrameResponse
+                self.pendingMainFrameResponse = nil
+            }
             self.resetPageTools()
             if self.resumeOnNavigation {
                 if let url = webView.url, url == self.handoff?.destination {
@@ -2122,7 +2150,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        MainActor.assumeIsolated { self.userLoadInFlight = false }
+        MainActor.assumeIsolated {
+            if webView === self._webView { self.pendingMainFrameResponse = nil }
+            self.userLoadInFlight = false
+        }
         Task { @MainActor in
             self.syncNavigationState()
             let nsError = error as NSError

@@ -4,31 +4,89 @@ import SwiftUI
 import WebKit
 
 /// Native PDF viewing for browser tabs. WebKit still loads the PDF (so history, back/forward,
-/// downloads and the agent see a normal page), and once it finishes the tab re-reads the bytes
-/// through the page's own network session and shows them in PDFKit on top: real text
-/// selection, find, zoom, page controls and "Ask Agent About Selection".
+/// downloads and the agent see a normal page), and once it finishes the tab reads the bytes
+/// strictly from WebKit's cache (never issuing a repeat network request) and shows them in
+/// PDFKit on top: real text selection, find, zoom, page controls and "Ask Agent About Selection".
 enum PCodeBrowserPDF {
     /// Larger PDFs stay in WebKit's built-in viewer.
     static let maxBytes = 64 * 1024 * 1024
 
+    /// Main-frame response facts captured in `decidePolicyFor navigationResponse`, so non-PDF
+    /// pages and declared-oversized PDFs skip the JS read completely.
+    struct ResponseInfo: Sendable {
+        let isPDF: Bool
+        let expectedContentLength: Int64
+
+        init(response: URLResponse) {
+            self.isPDF = PCodeBrowserPDF.isPDFMIMEType(response.mimeType)
+            self.expectedContentLength = response.expectedContentLength
+        }
+    }
+
+    static func isPDFMIMEType(_ mimeType: String?) -> Bool {
+        mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "application/pdf"
+    }
+
     /// Function body for `PCodeBrowserSelection.run`: the document's bytes as base64 when the
-    /// main frame shows a PDF, else null. Same-origin fetch with the page's cookies, normally
-    /// served from WebKit's cache.
+    /// main frame shows a PDF, else null. Uses `mode: 'same-origin'` and `cache: 'only-if-cached'`
+    /// so it never triggers a second network request, and streams `r.body` to abort immediately if
+    /// an unlabelled or chunked response exceeds `maxBytes`.
     static let loadJS = """
-        if (document.contentType !== 'application/pdf') return null;
-        const r = await fetch(location.href, { credentials: 'include', cache: 'force-cache' });
+        if (String(document.contentType || '').toLowerCase() !== 'application/pdf') return null;
+        const r = await fetch(location.href, {
+          credentials: 'include',
+          mode: 'same-origin',
+          cache: 'only-if-cached',
+        });
         if (!r.ok) return null;
         const declared = Number(r.headers.get('content-length') || 0);
-        if (declared > maxBytes) return null;
-        const blob = await r.blob();
-        if (blob.size > maxBytes) return null;
+        if (Number.isFinite(declared) && declared > maxBytes) return null;
+        let blob;
+        if (r.body && typeof r.body.getReader === 'function') {
+          const reader = r.body.getReader();
+          const chunks = [];
+          let total = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || !value.byteLength) continue;
+            total += value.byteLength;
+            if (total > maxBytes) {
+              try { await reader.cancel(); } catch (_) {}
+              return null;
+            }
+            chunks.push(value);
+          }
+          if (total === 0) return null;
+          blob = new Blob(chunks, { type: 'application/pdf' });
+        } else {
+          blob = await r.blob();
+          if (blob.size === 0 || blob.size > maxBytes) return null;
+        }
         return await new Promise((resolve, reject) => {
           const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result).split(',')[1] || null);
+          reader.onload = () => {
+            const result = String(reader.result || '');
+            const comma = result.indexOf(',');
+            resolve(comma >= 0 ? result.slice(comma + 1) : null);
+          };
           reader.onerror = () => reject(reader.error);
           reader.readAsDataURL(blob);
         });
         """
+
+    /// Decodes a base64 payload returned by `loadJS`, rejecting oversized strings before
+    /// allocating the decoded byte buffer.
+    static func decodeBase64(_ raw: String, maxBytes: Int = maxBytes) -> Data? {
+        guard maxBytes > 0, !raw.isEmpty else { return nil }
+        let maxEncodedBytes = (Int64(maxBytes) + 2) / 3 * 4
+        guard Int64(raw.utf8.count) <= maxEncodedBytes,
+              let data = Data(base64Encoded: raw),
+              !data.isEmpty,
+              data.count <= maxBytes
+        else { return nil }
+        return data
+    }
 
     /// PDF files start with `%PDF-`, though some generators put junk before it (the spec
     /// tolerates up to 1 KB).
@@ -37,23 +95,27 @@ enum PCodeBrowserPDF {
         return head.range(of: Data("%PDF-".utf8)) != nil
     }
 
-    /// A document PDFKit can show unaided. Nil for non-PDF data and for password-locked
-    /// files, which WebKit's viewer can prompt for.
-    static func document(from data: Data) -> PDFDocument? {
-        guard isPDFData(data), let document = PDFDocument(data: data), !document.isLocked,
+    /// A document PDFKit can show unaided. Nil for non-PDF data, oversized files, and
+    /// password-locked files (which WebKit's viewer can prompt for).
+    static func document(from data: Data, maxBytes: Int = maxBytes) -> PDFDocument? {
+        guard !data.isEmpty, data.count <= maxBytes, isPDFData(data),
+              let document = PDFDocument(data: data), !document.isLocked,
               document.pageCount > 0
         else { return nil }
         return document
     }
 
     /// Reads a local PDF the tab loaded from a `file:` URL.
-    static func localData(at url: URL) async -> Data? {
-        guard url.isFileURL, url.pathExtension.lowercased() == "pdf" else { return nil }
+    static func localData(at url: URL, maxBytes: Int = maxBytes) async -> Data? {
+        guard maxBytes > 0, url.isFileURL, url.pathExtension.lowercased() == "pdf" else { return nil }
         return await Task.detached(priority: .userInitiated) {
-            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= maxBytes else {
-                return nil
-            }
-            return try? Data(contentsOf: url, options: .mappedIfSafe)
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let size = values.fileSize, size > 0, size <= maxBytes,
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  data.count <= maxBytes
+            else { return nil }
+            return data
         }.value
     }
 }
@@ -89,6 +151,10 @@ final class PCodeBrowserPDFControlsModel: ObservableObject {
     private weak var view: PDFView?
     private var lastMatch: PDFSelection?
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     func attach(_ view: PDFView) {
         guard self.view !== view else { return }
         if let old = self.view { NotificationCenter.default.removeObserver(self, name: nil, object: old) }
@@ -97,6 +163,13 @@ final class PCodeBrowserPDFControlsModel: ObservableObject {
             NotificationCenter.default.addObserver(self, selector: #selector(sync), name: name, object: view)
         }
         sync()
+    }
+
+    func detach(_ view: PDFView) {
+        guard self.view === view else { return }
+        NotificationCenter.default.removeObserver(self, name: nil, object: view)
+        self.view = nil
+        lastMatch = nil
     }
 
     @objc private func sync() {
@@ -211,8 +284,19 @@ private struct PCodeBrowserPDFContainer: NSViewRepresentable {
         update(view, context: context)
     }
 
+    static func dismantleNSView(_ view: PCodeBrowserPDFKitView, coordinator: Coordinator) {
+        coordinator.controls?.detach(view)
+        coordinator.controls = nil
+        if coordinator.tab?.pdfView === view { coordinator.tab?.pdfView = nil }
+        coordinator.tab = nil
+        view.delegate = nil
+        view.browserTab = nil
+        view.document = nil
+    }
+
     private func update(_ view: PCodeBrowserPDFKitView, context: Context) {
         context.coordinator.tab = tab
+        context.coordinator.controls = controls
         view.browserTab = tab
         if view.document !== document { view.document = document }
         tab.pdfView = view
@@ -223,6 +307,7 @@ private struct PCodeBrowserPDFContainer: NSViewRepresentable {
     /// in-document links are PDFKit's own.
     final class Coordinator: NSObject, PDFViewDelegate {
         weak var tab: PCodeBrowserTab?
+        weak var controls: PCodeBrowserPDFControlsModel?
 
         func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
             MainActor.assumeIsolated {
