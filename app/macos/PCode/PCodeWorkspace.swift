@@ -2572,12 +2572,13 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
     }
-    /// Pins the selected row inside `Inbox` so dwell-read or clearing an error does not
-    /// move it out from under the cursor until the user selects another session or sends a prompt.
+    /// Preserve selected requests and failures, but not ordinary unread replies.
     @Published private(set) var statusGroupSticky: PCodeSidebarStickyRow?
+    /// Keep Idle recency across pane hibernation without bumping ordinary revisits.
+    private var unreadOpenedAt: [String: Date] = [:]
     /// Tracks when each row entered `.running` or `.waiting` for stable start-order sorting.
     private var activityTracker = PCodeSidebarActivityTracker()
-    /// Bumped when Next/Previous Unread finds nothing, so the toggle can nudge.
+    /// Bumped when Next/Previous Unread finds nothing, so the sidebar menu can nudge.
     @Published private(set) var nothingUnreadSignal = 0
     /// Since when the selected pane has been continuously viewed, for the read dwell.
     private var viewedSince: Date?
@@ -4600,6 +4601,7 @@ final class PCodeWorkspace: ObservableObject {
                 if lockedRunning != self.lockedRunningIDs { self.lockedRunningIDs = lockedRunning }
                 if !gone.isEmpty {
                     self.unseenIDs.subtract(gone)
+                    self.unreadOpenedAt = self.unreadOpenedAt.filter { !gone.contains($0.key) }
                     self.lastSeenPositions = self.lastSeenPositions.filter { !gone.contains($0.key) }
                     self.lastSeenTurns = self.lastSeenTurns.filter { !gone.contains($0.key) }
                     self.stoppedUnseenAbsorbed = self.stoppedUnseenAbsorbed.filter { !gone.contains($0.key) }
@@ -7568,7 +7570,6 @@ final class PCodeWorkspace: ObservableObject {
                 self.markUnseen(pane)
                 // Watching it with something older unread: reading starts counting now.
                 if pane.id == self.selected {
-                    self.pinSelectedIfInNeedsYou()
                     self.restartDwell()
                 }
             }
@@ -7711,9 +7712,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Pin the currently selected pane inside `Inbox` when it enters that section while
-    /// already selected (e.g. finished while unfocused, failed, or paused for approval), so
-    /// dwell-reading or clearing the error does not jump it out from under the cursor.
+    /// Preserve a request or failure that arrives while the pane is already selected.
     private func pinSelectedIfInNeedsYou() {
         guard showsStatusSections, let pane = selectedPane else { return }
         let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
@@ -7722,13 +7721,12 @@ final class PCodeWorkspace: ObservableObject {
             forSelectedKey: key,
             isDraft: pane.isBlank,
             activity: activity(for: row),
-            isUnread: isUnread(row),
             waitingSince: activityTracker.waitingSince[key],
             finishedAt: responseDate(for: row)
         ) else { return }
         if let current = statusGroupSticky, current.key == key {
             // Upgrade urgency without resetting the arrival time on every refresh.
-            guard !current.wasWaiting, pin.wasWaiting || (pin.wasFailed && !current.wasFailed) else { return }
+            guard !current.wasWaiting, pin.wasWaiting else { return }
         }
         statusGroupSticky = pin
     }
@@ -7816,8 +7814,7 @@ final class PCodeWorkspace: ObservableObject {
         if !unread, let id = row.sessionID {
             MainActor.assumeIsolated { notificationWatcher.acknowledge(sessionID: id) }
         }
-        // Explicit Mark as Read clears a sticky pin on this row so the user sees immediate
-        // feedback and ⌥⌘U toggles symmetrically; automatic dwell reading leaves sticky intact.
+        // Explicit Mark as Read also releases a resolved request or failure.
         if !unread, statusGroupSticky?.key == row.key {
             statusGroupSticky = nil
         }
@@ -8045,7 +8042,8 @@ final class PCodeWorkspace: ObservableObject {
                     finishedAt: responseDate(for: row),
                     runningSince: activityTracker.runningSince[row.key],
                     recencyDate: recencyDate(for: row),
-                    createdDate: createdDate(for: row)
+                    createdDate: createdDate(for: row),
+                    unreadOpenedAt: row.sessionID.flatMap { unreadOpenedAt[$0] }
                 ))
             }
         }
@@ -8532,10 +8530,6 @@ final class PCodeWorkspace: ObservableObject {
         activate(row)
     }
 
-    func toggleUnreadFilter() {
-        unreadFilterOn.toggle()
-    }
-
     // MARK: Session search
 
     /// Turn the sidebar into session search (`/resume`, ⌘⇧O, the sidebar's magnifier),
@@ -8613,6 +8607,7 @@ final class PCodeWorkspace: ObservableObject {
             leaving.newDividerPosition = nil
         }
         if changing {
+            if pane.unseen, let id = pane.sessionID { unreadOpenedAt[id] = Date() }
             // Unread as it is opened: the transcript marks where the new part starts.
             pane.newDividerPosition = pane.unseen
                 ? pane.sessionID.flatMap { lastSeenPositions[$0] }.flatMap(PCodeNewDivider.Position.init(encoded:))
@@ -8628,7 +8623,6 @@ final class PCodeWorkspace: ObservableObject {
                     forSelectedKey: selectedKey,
                     isDraft: pane.isBlank,
                     activity: activity(for: row),
-                    isUnread: isUnread(row),
                     waitingSince: activityTracker.waitingSince[selectedKey],
                     finishedAt: responseDate(for: row)
                 )
@@ -10088,9 +10082,7 @@ private struct PCodeSidebarView: View {
 
     /// Keep workspace destinations separate from controls that change the session list.
     private var sidebarHeader: some View {
-        // Compute once so ViewThatFits doesn't recount unread sessions twice.
-        let unreadCount = workspace.unreadCount
-        return VStack(spacing: 8) {
+        VStack(spacing: 8) {
             PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
                 workspace.newSession()
             }
@@ -10098,20 +10090,14 @@ private struct PCodeSidebarView: View {
                 PCodeSidebarDestinations(workspace: workspace, registry: workspace.browserRegistry, boardEnabled: taskBoard.enabled)
                 Divider()
             }
-            ViewThatFits(in: .horizontal) {
-                sidebarHeaderRow(unreadCount: unreadCount, unread: .full)
-                sidebarHeaderRow(unreadCount: unreadCount, unread: .compact)
-            }
+            sidebarHeaderRow
         }
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 6)
     }
 
-    private func sidebarHeaderRow(
-        unreadCount: Int,
-        unread: PCodeUnreadFilterToggle.Style
-    ) -> some View {
+    private var sidebarHeaderRow: some View {
         HStack(spacing: 4) {
             sidebarIconButton(
                 "magnifyingglass",
@@ -10120,28 +10106,37 @@ private struct PCodeSidebarView: View {
             ) {
                 if workspace.sessionSearchActive { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
             }
-            if !workspace.sessionSearchActive {
-                PCodeUnreadFilterToggle(
-                    count: unreadCount,
-                    isOn: workspace.unreadFilterOn,
-                    style: unread,
-                    action: { workspace.toggleUnreadFilter() }
-                )
-                // Next/Previous Unread with nothing unread: a short nudge, no sound.
-                .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
-                .padding(.horizontal, 1)
+            if !workspace.sessionSearchActive && workspace.unreadFilterOn {
+                Button { workspace.unreadFilterOn = false } label: {
+                    Label("Unread", systemImage: "xmark.circle.fill")
+                        .labelStyle(.titleAndIcon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help("Show all sessions")
+                .accessibilityLabel("Clear unread filter")
             }
             Spacer(minLength: 4)
             sidebarIconButton("folder.badge.plus", help: "Open or add project… (⌘⇧N)") {
                 workspace.openDirectoryPicker()
             }
-            if !workspace.sessionSearchActive && !workspace.unreadFilterOn {
+            if !workspace.sessionSearchActive {
                 PCodeSidebarSortControl(
                     groupMode: workspace.sidebarGroupMode,
                     sortMode: workspace.sidebarSortMode,
-                    onSelectGroup: { workspace.setSidebarGroupMode($0) },
-                    onSelectSort: { workspace.setSidebarSortMode($0) }
+                    unreadOnly: $workspace.unreadFilterOn,
+                    unreadCount: workspace.unreadCount,
+                    onSelectGroup: {
+                        workspace.unreadFilterOn = false
+                        workspace.setSidebarGroupMode($0)
+                    },
+                    onSelectSort: {
+                        workspace.unreadFilterOn = false
+                        workspace.setSidebarSortMode($0)
+                    }
                 )
+                .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
             }
         }
     }
@@ -10754,6 +10749,13 @@ private struct PCodeFlatSidebarSectionsView<RowMenu: View>: View {
             }
         }
         .padding(.top, 2)
+        .onChange(of: workspace.starredSessionIDs) { [previous = workspace.starredSessionIDs] current in
+            let added = current.subtracting(previous)
+            guard let pins = sections.first(where: { $0.kind == .pinned }) else { return }
+            if pins.entries.contains(where: { $0.row.sessionID.map(added.contains) == true }) {
+                pinnedCollapsed = false
+            }
+        }
         .onChange(of: requests) { [requests] current in
             if !current.isSubset(of: requests) { attentionCollapsed = false }
         }

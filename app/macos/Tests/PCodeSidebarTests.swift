@@ -1235,7 +1235,8 @@ struct PCodeSidebarTests {
         finishedAt: Date? = nil,
         runningSince: Date? = nil,
         recencyDate: Date? = nil,
-        createdDate: Date? = nil
+        createdDate: Date? = nil,
+        unreadOpenedAt: Date? = nil
     ) -> PCodeSidebarGrouping.Candidate<String> {
         PCodeSidebarGrouping.Candidate(
             id: id,
@@ -1250,7 +1251,8 @@ struct PCodeSidebarTests {
             finishedAt: finishedAt,
             runningSince: runningSince,
             recencyDate: recencyDate,
-            createdDate: createdDate
+            createdDate: createdDate,
+            unreadOpenedAt: unreadOpenedAt
         )
     }
 
@@ -1288,47 +1290,30 @@ struct PCodeSidebarTests {
         ])
     }
 
-    @Test func statusGroupingKeepsSelectedStickyRowUntilDeselectedOrRunning() {
+    @Test func statusGroupingReleasesReadRowWithoutDeselecting() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
         let t3 = Date(timeIntervalSince1970: 300)
 
-        // Selecting an unread row pins it in `Inbox` with its arrival time.
         let sticky = PCodeSidebarGrouping.sticky(
             forSelectedKey: "s:mid",
             isDraft: false,
             activity: .idle,
-            isUnread: true,
             waitingSince: nil,
             finishedAt: t2
         )
-        #expect(sticky == PCodeSidebarStickyRow(key: "s:mid", wasWaiting: false, arrivedAt: t2))
-
-        // After dwell marks "mid" read, it stays in the exact same slot inside Inbox.
-        let whileReading = PCodeSidebarGrouping.sections([
+        #expect(sticky == nil)
+        let afterRead = PCodeSidebarGrouping.sections([
             makeGroupCandidate("early", isUnread: true, finishedAt: t1),
             makeGroupCandidate("mid", isUnread: false, finishedAt: t2, recencyDate: t2),
             makeGroupCandidate("late", isUnread: true, finishedAt: t3),
             makeGroupCandidate("idle", recencyDate: t1),
         ], sticky: sticky)
-        #expect(whileReading == [
-            .init(kind: .needsYou, ids: ["late", "mid", "early"]),
-            .init(kind: .inactive, ids: ["idle"]),
-        ])
-
-        // Once the user selects another row (sticky clears), "mid" drops to top of Inactive.
-        let afterDeselect = PCodeSidebarGrouping.sections([
-            makeGroupCandidate("early", isUnread: true, finishedAt: t1),
-            makeGroupCandidate("mid", isUnread: false, finishedAt: t2, recencyDate: t2),
-            makeGroupCandidate("late", isUnread: true, finishedAt: t3),
-            makeGroupCandidate("idle", recencyDate: t1),
-        ], sticky: nil)
-        #expect(afterDeselect == [
+        #expect(afterRead == [
             .init(kind: .needsYou, ids: ["late", "early"]),
             .init(kind: .inactive, ids: ["mid", "idle"]),
         ])
 
-        // Sending a follow-up prompt transitions "mid" straight to Running even before sticky clears.
         let afterPrompt = PCodeSidebarGrouping.sections([
             makeGroupCandidate("early", isUnread: true, finishedAt: t1),
             makeGroupCandidate("mid", activity: .running, isUnread: false, runningSince: t3),
@@ -1347,7 +1332,6 @@ struct PCodeSidebarTests {
             forSelectedKey: "s:wait",
             isDraft: false,
             activity: .waiting,
-            isUnread: false,
             waitingSince: t2,
             finishedAt: t1
         )
@@ -1364,13 +1348,13 @@ struct PCodeSidebarTests {
 
         // Running, draft, and idle-read rows never produce a sticky pin.
         #expect(PCodeSidebarGrouping.sticky(
-            forSelectedKey: "s:r", isDraft: false, activity: .running, isUnread: true, waitingSince: nil, finishedAt: t1
+            forSelectedKey: "s:r", isDraft: false, activity: .running, waitingSince: nil, finishedAt: t1
         ) == nil)
         #expect(PCodeSidebarGrouping.sticky(
-            forSelectedKey: "s:d", isDraft: true, activity: .waiting, isUnread: true, waitingSince: t1, finishedAt: t1
+            forSelectedKey: "s:d", isDraft: true, activity: .waiting, waitingSince: t1, finishedAt: t1
         ) == nil)
         #expect(PCodeSidebarGrouping.sticky(
-            forSelectedKey: "s:i", isDraft: false, activity: .idle, isUnread: false, waitingSince: nil, finishedAt: t1
+            forSelectedKey: "s:i", isDraft: false, activity: .idle, waitingSince: nil, finishedAt: t1
         ) == nil)
     }
 
@@ -1637,11 +1621,10 @@ struct PCodeSidebarTests {
             forSelectedKey: "s:err",
             isDraft: false,
             activity: .failed,
-            isUnread: false,
             waitingSince: nil,
             finishedAt: t1
         )
-        #expect(failedSticky == PCodeSidebarStickyRow(key: "s:err", wasWaiting: false, arrivedAt: t1, wasFailed: true))
+        #expect(failedSticky == PCodeSidebarStickyRow(key: "s:err", wasWaiting: false, arrivedAt: t1))
 
         let afterClear = PCodeSidebarGrouping.sections([
             makeGroupCandidate("err", activity: .idle, isUnread: false, finishedAt: t1, recencyDate: t1),
@@ -1760,14 +1743,13 @@ struct PCodeSidebarTests {
         #expect(idleRows[1].depth == 1)
     }
 
-    @Test func familyStickyPinKeepsChildAndParentPinnedTogetherUntilDeselected() {
+    @Test func familyMovesTogetherAsSoonAsChildIsRead() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
         let sticky = PCodeSidebarGrouping.sticky(
             forSelectedKey: "s:child",
             isDraft: false,
             activity: .idle,
-            isUnread: true,
             waitingSince: nil,
             finishedAt: t2
         )
@@ -1777,13 +1759,7 @@ struct PCodeSidebarTests {
             makeGroupCandidate("other-unread", isUnread: true, finishedAt: t1),
         ]
 
-        // While reading `child` after dwell clears unread, the whole family stays pinned in Inbox.
-        let pinned = PCodeSidebarGrouping.familySections(candidates, sticky: sticky)
-        #expect(pinned.map(\.kind) == [.needsYou])
-        #expect(Set(pinned[0].ids) == ["other-unread", "parent", "child"])
-
-        // Clearing sticky moves both `parent` and `child` down to Idle together.
-        let released = PCodeSidebarGrouping.familySections(candidates, sticky: nil)
+        let released = PCodeSidebarGrouping.familySections(candidates, sticky: sticky)
         #expect(released.map(\.kind) == [.needsYou, .inactive])
         #expect(released[0].ids == ["other-unread"])
         #expect(Set(released[1].ids) == ["parent", "child"])
@@ -2219,7 +2195,7 @@ extension PCodeSidebarTests {
             makeGroupCandidate("failed-later", activity: .failed, isUnread: true, finishedAt: t2),
             makeGroupCandidate("idle-pinned", isStarred: true, recencyDate: t1),
             makeGroupCandidate("pinned-new", isStarred: true, recencyDate: t3),
-            makeGroupCandidate("unread-newer", isStarred: true, isUnread: true, finishedAt: t3),
+            makeGroupCandidate("unread-newer", isUnread: true, finishedAt: t3),
             makeGroupCandidate("waiting-earlier", isStarred: true, activity: .waiting, waitingSince: t2),
             makeGroupCandidate("failed-earlier", activity: .failed, finishedAt: t1),
             makeGroupCandidate("idle-new", recencyDate: t3),
@@ -2227,9 +2203,9 @@ extension PCodeSidebarTests {
         ]
         #expect(PCodeSidebarGrouping.flatSections(candidates) == [
             .init(kind: .needsYou, ids: ["waiting-earlier", "waiting-later", "failed-earlier", "failed-later"]),
-            .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
             .init(kind: .running, ids: ["running-earlier", "running-later"]),
             .init(kind: .pinned, ids: ["pinned-new", "idle-pinned"]),
+            .init(kind: .unread, ids: ["unread-newer", "unread-older"]),
             .init(kind: .idle, ids: ["draft", "idle-new", "idle-old"]),
         ])
     }
@@ -2238,7 +2214,7 @@ extension PCodeSidebarTests {
         let date = Date(timeIntervalSince1970: 100)
         for activity in [PCodeSessionPane.Activity.waiting, .failed] {
             let sticky = PCodeSidebarGrouping.sticky(
-                forSelectedKey: "s:selected", isDraft: false, activity: activity, isUnread: true,
+                forSelectedKey: "s:selected", isDraft: false, activity: activity,
                 waitingSince: date, finishedAt: date
             )
             let resolved = [makeGroupCandidate("selected")]
@@ -2251,27 +2227,33 @@ extension PCodeSidebarTests {
         }
     }
 
-    @Test func flatSectionsKeepStickyRowInUnreadUntilCleared() {
-        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        let candidates: [PCodeSidebarGrouping.Candidate<String>] = [
-            .init(
-                id: "just-read", key: "s:just-read", isDraft: false, isStarred: false,
-                activity: .idle, isUnread: false,
-                waitingSince: nil, finishedAt: t0.addingTimeInterval(100), runningSince: nil,
-                recencyDate: t0.addingTimeInterval(100)
-            ),
-            .init(
-                id: "idle", key: "s:idle", isDraft: false, isStarred: false,
-                activity: .idle, isUnread: false,
-                waitingSince: nil, finishedAt: nil, runningSince: nil,
-                recencyDate: t0.addingTimeInterval(200)
-            ),
+    @Test func readingOrPinningMovesSelectedUnreadImmediately() {
+        let sticky = PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:reply", isDraft: false, activity: .idle, waitingSince: nil, finishedAt: nil
+        )
+        func section(pinned: Bool, unread: Bool) -> PCodeSidebarFlatSectionKind? {
+            let row = makeGroupCandidate("reply", isStarred: pinned, isUnread: unread)
+            return PCodeSidebarGrouping.flatSections([row], sticky: sticky).first?.kind
+        }
+        #expect(section(pinned: false, unread: true) == .unread)
+        #expect(section(pinned: true, unread: true) == .pinned)
+        #expect(section(pinned: true, unread: false) == .pinned)
+        #expect(section(pinned: false, unread: false) == .idle)
+    }
+
+    @Test func openingOldUnreadBumpsIdleButNotPinnedOrder() {
+        let old = Date(timeIntervalSince1970: 100)
+        let recent = old.addingTimeInterval(100)
+        let opened = recent.addingTimeInterval(100)
+        let rows = [
+            makeGroupCandidate("recent", recencyDate: recent),
+            makeGroupCandidate("read", recencyDate: old, unreadOpenedAt: opened),
+            makeGroupCandidate("pin", isStarred: true, recencyDate: recent),
+            makeGroupCandidate("read-pin", isStarred: true, recencyDate: old, unreadOpenedAt: opened),
         ]
-        let sticky = PCodeSidebarStickyRow(key: "s:just-read", wasWaiting: false, arrivedAt: t0.addingTimeInterval(100))
-        let sections = PCodeSidebarGrouping.flatSections(candidates, sticky: sticky)
-        #expect(sections == [
-            .init(kind: .unread, ids: ["just-read"]),
-            .init(kind: .idle, ids: ["idle"]),
+        #expect(PCodeSidebarGrouping.flatSections(rows) == [
+            .init(kind: .pinned, ids: ["pin", "read-pin"]),
+            .init(kind: .idle, ids: ["read", "recent"]),
         ])
     }
 
@@ -2305,7 +2287,7 @@ extension PCodeSidebarTests {
         #expect(PCodeSidebarGroupMode(rawValue: "none") == PCodeSidebarGroupMode.none)
         #expect(PCodeSidebarGroupMode.allCases.map(\.title) == ["Status", "Projects", "Recent"])
         #expect(PCodeSidebarSortMode.allCases.map(\.title) == ["Status", "Recent"])
-        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Unread", "Running", "Pinned", "Idle"])
+        #expect(PCodeSidebarFlatSectionKind.allCases.map(\.title) == ["Needs You", "Running", "Pinned", "Unread", "Idle"])
     }
 
     @Test func sortControlHelpNamesSortOnlyForProjects() {
