@@ -56,6 +56,37 @@ def clean_title(text: str) -> str:
     return plain(" ".join(plain(line, None).split()), TITLE_CHARS)
 
 
+FALLBACK_TITLE_CHARS = 45
+
+
+def prompt_title(prompt: str) -> str:
+    """A session's stand-in title from its prompt, until it has a real one.
+
+    Quoted lines (`> `, as a copied selection arrives) give way to the user's
+    own question when there is one, along with a label line that introduces
+    them. Don't name sessions after the warning on a browser handoff.
+    """
+    limit = FALLBACK_TITLE_CHARS
+    # BrowserBriefButton wraps untrusted material in both native and terminal drafts.
+    before, start, rest = prompt.partition("[Untrusted browser text:")
+    if start:
+        _, end, after = rest.partition("[End of untrusted browser text]")
+        if end:
+            prompt = f"{before} {after}".strip() or "Browser selection"
+    lines = prompt.strip().splitlines()
+    own = [line for line in lines if not line.lstrip().startswith(">")]
+    if len(own) < len(lines):
+        labels = {"Selected text on the page:", "Selected text:", "Copied text:"}
+        own = [line for line in own if line.strip() not in labels]
+    text = " ".join(" ".join(own).split()) or " ".join(prompt.split())
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    if text[limit - 1] != " " and " " in cut:
+        cut = cut[: cut.rindex(" ")]
+    return cut.rstrip(" .,;:!?-") + "…"
+
+
 def request_text(prompt: str) -> str:
     return f"First message from the user:\n{prompt.strip()[:PROMPT_CHARS]}"
 

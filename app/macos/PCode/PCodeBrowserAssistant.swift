@@ -143,6 +143,28 @@ enum PCodeBrowserAssistantWire {
     }
 
     static let maxSelectionCharacters = 4000
+
+    /// A short name for a conversation from its first ask: the user's own question, else a
+    /// few words of the selection they asked about. The full prompt stays in the turn.
+    static func title(prompt: String, selection: String?) -> String {
+        func oneLine(_ text: String?) -> String {
+            (text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        func capped(_ text: String, _ limit: Int) -> String {
+            guard text.count > limit else { return text }
+            let cut = text.prefix(limit - 1)
+            let word = text[cut.endIndex] == " " ? cut : cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
+            return String(word) + "…"
+        }
+        let question = oneLine(prompt)
+        if !question.isEmpty { return capped(question, maxTitleCharacters) }
+        let quoted = oneLine(selection)
+        if !quoted.isEmpty { return "About “\(capped(quoted, maxQuotedTitleCharacters))”" }
+        return "Conversation"
+    }
+
+    static let maxTitleCharacters = 45
+    static let maxQuotedTitleCharacters = 32
 }
 
 // MARK: - Transport

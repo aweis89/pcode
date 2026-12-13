@@ -68,6 +68,7 @@ from pcode.runtime import (
     TextDelta,
     ThinkingDelta,
 )
+from pcode.session_naming import prompt_title
 from pcode.ui import NOTICE_SECONDS, Activity
 
 # Consecutive events of these kinds merge in the catch-up buffer: deltas join,
@@ -1816,7 +1817,7 @@ class SessionHost:
         changes: dict[str, str] = {"state": "working"}
         if prompt:
             changes["last_prompt"] = prompt
-            changes["title"] = self.entry.title or prompt
+            changes["title"] = self.entry.title or prompt_title(prompt)
         self.update(**changes)
         profile = remote_profile.active()
         if profile is not None:
@@ -2167,6 +2168,17 @@ def _activity_time(stamp: str) -> float:
         return time.time()
 
 
+def _saved_title(info, root: Path) -> str:
+    """A resumed session's host title: its name or title, else its first prompt, shortened."""
+    from pcode.sessions import first_prompt
+
+    if info.name or info.title:
+        return info.name or info.title
+    prompt = first_prompt(info, root)
+    # "(No prompt yet)" and "(Prompt unavailable)" are placeholders, not titles.
+    return "" if prompt.startswith("(") else prompt_title(prompt)
+
+
 def read_carry(path: Path | None) -> dict | None:
     """The hand-over `--carry` names, removing the file; None without one (or unreadable)."""
     if path is None:
@@ -2277,7 +2289,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         thinking_mode_preference,
     )
     from pcode.project_trust import prompt_trust
-    from pcode.sessions import SavedSession, first_prompt
+    from pcode.sessions import SavedSession
     from pcode.worktree import leave_worktree
 
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
@@ -2384,9 +2396,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
             if saved is not None:
                 entry.session_id = saved.info.id
                 entry.forked_from = saved.info.forked_from or ""
-                prompt = first_prompt(saved.info, saved.directory.parent)
-                first = "" if prompt.startswith("(") else prompt
-                entry.title = saved.info.name or saved.info.title or first
+                entry.title = _saved_title(saved.info, saved.directory.parent)
                 entry.updated = _activity_time(saved.info.updated)
                 if conductor_mode:
                     from pcode.conductor_start import record_conductor_session

@@ -111,6 +111,18 @@ struct PCodeBrowserAssistantTests {
     }
 
     @Test
+    func titlesConversationFromQuestionOverSelection() {
+        let title = PCodeBrowserAssistantWire.title
+        #expect(title("  Why does\nthis fail? ", "long copied text") == "Why does this fail?")
+        let pasted = String(repeating: "lorem ipsum dolor ", count: 40)
+        #expect(title("", pasted) == "About “lorem ipsum dolor lorem ipsum…”")
+        #expect(title("", "  short\nbit ") == "About “short bit”")
+        #expect(title("", nil) == "Conversation")
+        let long = title(String(repeating: "word ", count: 30), nil)
+        #expect(long.hasSuffix("…") && long.count <= PCodeBrowserAssistantWire.maxTitleCharacters)
+    }
+
+    @Test
     func classifiesActions() {
         #expect(!PCodeBrowserAssistant.needsApproval("snapshot"))
         #expect(!PCodeBrowserAssistant.needsApproval("screenshot"))

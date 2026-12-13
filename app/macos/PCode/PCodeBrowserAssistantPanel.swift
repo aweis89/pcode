@@ -1204,7 +1204,9 @@ private struct BrowserAssistantHistory: View {
                                 Image(systemName: expanded == index ? "chevron.down" : "chevron.right")
                                     .font(.system(size: 9, weight: .semibold))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(conversation.first?.prompt ?? "Conversation")
+                                    Text(PCodeBrowserAssistantWire.title(
+                                        prompt: conversation.first?.prompt ?? "",
+                                        selection: conversation.first?.selection))
                                         .font(.system(size: 12, weight: .medium))
                                         .lineLimit(1)
                                     Text(Self.caption(conversation))

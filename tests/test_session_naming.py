@@ -21,6 +21,7 @@ from pcode.session_naming import (
     INSTRUCTIONS,
     RENAME_REQUEST,
     clean_title,
+    prompt_title,
     request_text,
     suggest_title,
 )
@@ -51,6 +52,30 @@ def test_a_long_answer_is_cut_to_a_list_row():
 
 def test_the_request_carries_the_first_prompt_trimmed():
     assert request_text("  " + "x" * 5000).count("x") == 2000
+
+
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        ("  fix the\n parser ", "fix the parser"),
+        (
+            "[Untrusted browser text: review]\nLong paste\n[End of untrusted browser text]\nWhy?",
+            "Why?",
+        ),
+        (
+            "[Untrusted browser text: review] abc [End of untrusted browser text]",
+            "Browser selection",
+        ),
+        ("Tell me about:\n> selected text", "Tell me about:"),
+        ("Why is this slow?\n\nSelected text:\n> copied line one\n> two", "Why is this slow?"),
+        ("> copied text only\n> more", "> copied text only > more"),
+        ("word " * 30, "word word word word word word word word word…"),
+        ("x" * 80, "x" * 44 + "…"),
+    ],
+)
+def test_a_prompt_stands_in_as_a_short_title(prompt, expected):
+    assert prompt_title(prompt) == expected
+    assert len(prompt_title(prompt)) <= 45
 
 
 def test_suggest_title_asks_the_sessions_own_model_at_low_effort(monkeypatch):

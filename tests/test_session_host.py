@@ -478,6 +478,40 @@ def test_a_session_is_titled_beside_its_first_turn(tmp_path, host_dir, monkeypat
     asyncio.run(run())
 
 
+def test_a_long_prompt_titles_the_host_briefly_and_keeps_the_prompt(tmp_path):
+    from pcode.host import HostEntry
+
+    host = SessionHost(
+        HostEntry(id="h1", pid=1, model="m", workspace=str(tmp_path)), tmp_path / "hosts"
+    )
+    prompt = "Why does this fail?\n\nCopied text:\n" + "\n".join(f"> line {n}" for n in range(50))
+    host.turn_began(prompt)
+    assert (host.entry.title, host.entry.last_prompt) == ("Why does this fail?", prompt)
+    # A title the host already has is kept; the next prompt is still recorded whole.
+    host.turn_began("x" * 300)
+    assert (host.entry.title, host.entry.last_prompt) == ("Why does this fail?", "x" * 300)
+
+
+def test_a_resumed_untitled_session_is_titled_briefly_from_its_first_prompt(tmp_path):
+    from pcode.host import _saved_title
+    from pcode.sessions import SessionInfo
+
+    info = SessionInfo(
+        id="s1", workspace=str(tmp_path), model="m", created="", updated="", packages={}
+    )
+    long_prompt = "please " * 40
+    with patch("pcode.sessions.first_prompt", return_value=long_prompt) as first:
+        title = _saved_title(info, tmp_path)
+        assert title.endswith("…") and len(title) <= 45
+        info.title = "Generated title"
+        assert _saved_title(info, tmp_path) == "Generated title"
+        info.name = "My name"
+        assert _saved_title(info, tmp_path) == "My name"
+        first.return_value = "(No prompt yet)"
+        info.name = info.title = None
+        assert _saved_title(info, tmp_path) == ""
+
+
 def test_a_later_turn_titles_an_untitled_session_from_its_first_prompt(
     tmp_path, host_dir, monkeypatch
 ):
