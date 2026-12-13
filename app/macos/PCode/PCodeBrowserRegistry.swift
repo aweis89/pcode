@@ -99,6 +99,10 @@ final class PCodeBrowserRegistry: ObservableObject {
         self.sessions = sessions
         subscriptions.removeAll()
         for store in [global] + sessions.map(\.store) {
+            store.openedChildTab.sink { [weak self] pair in
+                guard let self, let opener = self.metadata[pair.opener] else { return }
+                self.assign(pair.child, projectPath: opener.projectPath)
+            }.store(in: &subscriptions)
             store.$tabs.dropFirst().sink { [weak self] _ in self?.scheduleRefresh() }.store(in: &subscriptions)
             store.$activeTabID.dropFirst().sink { [weak self] id in
                 self?.markRecent(id)

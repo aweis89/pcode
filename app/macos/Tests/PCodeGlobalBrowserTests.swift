@@ -1,9 +1,26 @@
 import Foundation
 import Testing
+import WebKit
 @testable import Ghostty
 
 @MainActor
 struct PCodeGlobalBrowserTests {
+    @Test func webKitChildKeepsBackgroundOpenersProject() throws {
+        let store = PCodeInspectorBrowserStore(settings: PCodeBrowserProfileTrustTests.makeSettings())
+        let registry = PCodeBrowserRegistry(file: nil)
+        defer { registry.stop(); store.teardown() }
+        registry.sync(global: store, sessions: [])
+        let opener = store.newTab()
+        registry.assign(opener.id, projectPath: "/a")
+        let selected = store.newTab()
+        registry.assign(selected.id, projectPath: "/b")
+        _ = try #require(opener.openInNewTab?(WKWebViewConfiguration()))
+        let child = try #require(store.tabs.last)
+        #expect(child.id != selected.id)
+        #expect(store.activeTabID == selected.id)
+        #expect(registry.entries.first { $0.id == child.id }?.projectPath == "/a")
+    }
+
     @Test func projectRestoreUsesCurrentAssignmentAndLatestSelectionAcrossStores() {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
@@ -32,6 +49,7 @@ struct PCodeGlobalBrowserTests {
         tab.currentURLString = "https://example.org/"
         store.beginFill()
         #expect(store.isFetchingCredentials)
+        #expect(!store.canAutomaticallySwitchTabs)
         store.setAgentAllowed(true, for: tab)
         #expect(tab.isPausedByUser)
     }

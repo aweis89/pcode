@@ -24,6 +24,8 @@ struct PCodeBrowserConsoleEntry: Identifiable, Equatable, Sendable {
 final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     static let agentWorld = WKContentWorld.world(name: "pcode.agent.browser")
 
+    let openedChildTab = PassthroughSubject<(opener: UUID, child: UUID), Never>()
+
     /// Stable per-store identity used to scope agent handoffs/waiters on shared pinned tabs.
     let storeID = UUID()
 
@@ -586,6 +588,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 self.closeTab(newTab.id)
                 return nil
             }
+            self.openedChildTab.send((tab.id, newTab.id))
             return view
         }
         tab.onDocumentCommitted = { [weak self] url in
