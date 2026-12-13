@@ -133,22 +133,35 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private var agentScopes: [UUID: AgentScope] = [:]
-    /// Per tab, the untrusted site the user allowed once and the tab still shows: the agent
-    /// may keep using it there until the page leaves for another host. A page that wanders
-    /// off (a timer redirect, say) prompts again. Cleared whenever trust settings change.
+    /// Per tab, the untrusted site the user allowed once for the pane agent and the tab still
+    /// shows: the pane agent may keep using it there until the page leaves for another host.
+    /// Assistant allow-once lives on `PCodeBrowserAssistantGrant` so principals never share it.
     private var agentPageApproved: [UUID: String] = [:]
+    /// Bumped whenever trust settings change (or on teardown), invalidating grant allow-once.
+    private var trustSettingsVersion = 0
+    /// Last non-`about:` trust key committed per tab, and a counter bumped whenever it changes,
+    /// so leaving a host and returning invalidates any grant's allow-once for that tab.
+    private var lastCommittedTrustKey: [UUID: String] = [:]
+    private var tabHostRevision: [UUID: Int] = [:]
     private var trustSettingsSubscription: AnyCancellable?
-    /// Prompts run one at a time; a prompt for a host already being asked about shares the answer.
+    /// Prompts run one at a time; a prompt for a host already being asked about by the same
+    /// principal (`storeID` for the pane agent, or a grant's `ownerID`) shares the answer.
     private var lastTrustPrompt: Task<TrustChoice, Never>?
+    private struct TrustPromptKey: Hashable {
+        let ownerID: UUID
+        let host: String
+    }
+
     /// A prompt queued or showing, and the tabs waiting on its answer. When every one of them
-    /// closes, it is withdrawn (ends as Block), so later prompts aren't stuck behind it.
+    /// closes (or the owning grant is revoked), it is withdrawn (ends as Block), so later
+    /// prompts aren't stuck behind it.
     private struct PendingTrustPrompt {
         let token: UUID
         let task: Task<TrustChoice, Never>
         var waiters: Set<UUID>
     }
 
-    private var trustPromptsByHost: [String: PendingTrustPrompt] = [:]
+    private var trustPromptsByHost: [TrustPromptKey: PendingTrustPrompt] = [:]
 
     /// - Parameters:
     ///   - projectPath: The pane's project, for its default browser profile (`nil` for Global Browser).
@@ -208,7 +221,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             .removeDuplicates()
             .dropFirst()
             .sink { [weak self] _ in
-                MainActor.assumeIsolated { self?.agentPageApproved.removeAll() }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.agentPageApproved.removeAll()
+                    self.trustSettingsVersion &+= 1
+                }
             }
     }
 
@@ -248,17 +265,19 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             tabConsent[tab.id] = true
         } else {
             tabConsent[tab.id] = false
-            revokeAccess(to: tab)
+            revokeAccess(to: tab, paneOnly: true)
         }
         objectWillChange.send()
     }
 
-    private func revokeAccess(to tab: PCodeBrowserTab) {
+    private func revokeAccess(to tab: PCodeBrowserTab, paneOnly: Bool = false) {
         if requiresTabConsent { tabConsent[tab.id] = nil }
-        tab.revokeAgentAccess()
+        if !paneOnly || agentScopes[tab.id]?.assistantGrant == nil {
+            tab.revokeAgentAccess()
+        }
         tab.cancelOwnedHandoffs(ownerID: storeID)
         agentPageApproved[tab.id] = nil
-        withdrawTrustPrompts(for: tab.id)
+        withdrawTrustPrompts(for: tab.id, ownerID: paneOnly ? storeID : nil)
     }
 
     /// Session close revokes access synchronously. Keep the old store and its trust gate
@@ -294,6 +313,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
         agentScopes.removeAll()
         agentPageApproved.removeAll()
+        trustSettingsVersion &+= 1
+        lastCommittedTrustKey.removeAll()
+        tabHostRevision.removeAll()
         withdrawTrustPrompts(for: nil)
         // Keep the "never empty" invariant with a blank tab (its WebView is created lazily).
         let blank = makeTab(profileID: nil)
@@ -454,6 +476,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 shouldInvalidateFill = true
             }
             agentScopes[tab.id] = nil
+            lastCommittedTrustKey[tab.id] = nil
+            tabHostRevision[tab.id] = nil
             closedTabIDs.insert(tab.id)
         }
 
@@ -481,6 +505,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             tabs.removeAll()
             agentScopes[placeholder.id] = nil
             agentPageApproved[placeholder.id] = nil
+            lastCommittedTrustKey[placeholder.id] = nil
+            tabHostRevision[placeholder.id] = nil
             closedTabIDs.insert(placeholder.id)
             withdrawTrustPrompts(for: placeholder.id)
             placeholder.teardown()
@@ -489,6 +515,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             closedTabIDs.remove(tab.id)
             // Fail closed on trust: never inherit allow-once page approvals from another store.
             agentPageApproved[tab.id] = nil
+            lastCommittedTrustKey[tab.id] = tab.committedURL.flatMap {
+                $0.scheme?.lowercased() == "about" ? nil : Self.trustKey(for: $0)
+            }
+            tabHostRevision[tab.id] = nil
             adopt(tab)
             tabs.append(tab)
         }
@@ -534,6 +564,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tabConsent[id] = nil
         agentScopes[id] = nil
         agentPageApproved[id] = nil
+        lastCommittedTrustKey[id] = nil
+        tabHostRevision[id] = nil
         closedTabIDs.insert(id)
         withdrawTrustPrompts(for: id)
         closing.teardown()
@@ -556,9 +588,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     func handleDocumentCommitted(tabID: UUID, url: URL?) {
         // Allow Once covers the page until it moves to another host. `about:` documents
         // (blank, or inheriting the page's origin) don't move it anywhere.
-        if let approved = agentPageApproved[tabID], let url, url.scheme?.lowercased() != "about",
-           Self.trustKey(for: url) != approved {
-            agentPageApproved[tabID] = nil
+        if let url, url.scheme?.lowercased() != "about" {
+            let key = Self.trustKey(for: url)
+            if lastCommittedTrustKey[tabID] != key {
+                lastCommittedTrustKey[tabID] = key
+                tabHostRevision[tabID, default: 0] += 1
+            }
+            if let approved = agentPageApproved[tabID], key != approved {
+                agentPageApproved[tabID] = nil
+            }
         }
         // A new document: bump fillGeneration and clear all fill state so an in-flight
         // beginFill() cannot auto-fill the newly committed origin.
@@ -768,7 +806,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             let version = tab.agentAccessVersion
             // Never let an agent close a tab while the user has paused it or is in a handoff.
             if tab.isPausedOrWaiting {
-                let resumed = await tab.waitForResume(ownerID: storeID)
+                let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
                 if !resumed || tab.isClosed || self.tab(withID: tab.id) == nil {
                     return ["ok": false, "error": "Cancelled by user while browser was paused."]
                 }
@@ -805,7 +843,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         // the banner during user credential entry.
         let blockedByPause = (action == "request_human") ? tab.isPausedByUser : tab.isPausedOrWaiting
         if blockedByPause {
-            let resumed = await tab.waitForResume(ownerID: storeID)
+            let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
             if !resumed || tab.isClosed || self.tab(withID: tab.id) == nil {
                 return ["ok": false, "error": "Cancelled by user while browser was paused."]
             }
@@ -849,6 +887,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// `performAssistantAction`, so a pane agent's actions never see it.
     @TaskLocal static var assistantGrant: PCodeBrowserAssistantGrant?
 
+    /// The principal owning the current agent call: the browser-assistant grant when inside
+    /// `performAssistantAction`, else this store's identity for the pane's own agent.
+    private var currentAgentOwnerID: UUID { Self.assistantGrant?.ownerID ?? storeID }
+
     /// Page actions the browser assistant may run. No tab management, uploads or downloads:
     /// it works only in the tabs the user shared, and leaves files alone.
     nonisolated static let assistantActions: Set<String> = [
@@ -875,9 +917,30 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard profile(for: tab).allowAgent else {
             return ["ok": false, "error": "This tab's profile (\(profile(for: tab).name)) doesn't allow agent control."]
         }
+        grant.registerCleanup(for: storeID) { [weak self] revoked in
+            self?.revokeAssistantGrant(revoked)
+        }
         return await Self.$assistantGrant.withValue(grant) {
             await performRPCAction(action, params: params)
         }
+    }
+
+    /// Ends any live work started under `grant`: its handoffs and pause waiters, its pending
+    /// trust prompts, and any in-flight navigation or page action whose scope belongs to it.
+    /// Leaves pane-agent trust, handoffs, prompts, and active pane actions untouched.
+    func revokeAssistantGrant(_ grant: PCodeBrowserAssistantGrant) {
+        var revokedAny = false
+        for tab in tabs where grant.tabIDs.contains(tab.id) {
+            let wasWaiting = tab.isWaitingForHuman
+            tab.cancelOwnedHandoffs(ownerID: grant.ownerID)
+            if wasWaiting != tab.isWaitingForHuman { revokedAny = true }
+            if agentScopes[tab.id]?.assistantGrant === grant {
+                tab.revokeAgentAccess()
+                revokedAny = true
+            }
+        }
+        withdrawTrustPrompts(for: nil, ownerID: grant.ownerID)
+        if revokedAny { objectWillChange.send() }
     }
 
     private static var accessDenied: [String: Any] {
@@ -972,14 +1035,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 result = await tab.performAgentAction(action, params: params)
             }
             let checksAuthWall = Self.triggersAuthWallCheck(action: action, params: params, result: result)
-            if checksAuthWall || action == "navigate" {
+            if (checksAuthWall || action == "navigate"), agentBlockedError(for: tab) == nil {
                 // Keep the gate armed until the navigation the action caused (a click's link, or a
                 // redirect a loaded page fires at once) and any prompt it raised settle, so a
                 // block lands in this action's result.
                 await tab.waitForPageToSettle()
             }
             if (observing || action == "wait_for"), result["ok"] as? Bool == true,
-               agentScopes[tab.id]?.blockedHost == nil {
+               agentScopes[tab.id]?.blockedHost == nil, agentBlockedError(for: tab) == nil {
                 result = await observe(tab, conditions: conditions, before: before, completed: completed,
                                        includeSnapshot: params["return_snapshot"] as? Bool == true, result: result)
                 if observing, let status = tab.downloads.status()["message"] as? String,
@@ -1001,7 +1064,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             if !scope.allowedOnce.isEmpty, let url = await tab.currentTrustURL(), agentBlockedError(for: tab) == nil {
                 let key = Self.trustKey(for: url)
                 if scope.allowedOnce.contains(key) {
-                    agentPageApproved[tab.id] = key
+                    setApprovedPageHost(key, for: tab.id)
                 }
             }
             // A failed wait doesn't undo the click: the page may be asking for sign-in
@@ -1026,7 +1089,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                   self.tab(withID: tab.id) != nil
             else { return nil }
             let key = Self.trustKey(for: url)
-            if agentPageApproved[tab.id] == key { return nil }
+            if approvedPageHost(for: tab.id) == key { return nil }
             guard let check = agentNavigationCheck(for: url, tabID: tab.id) else { return nil }
             guard await check.value else { return key }
             // Re-verify after awaiting: the tab may have closed or navigated to another host
@@ -1034,7 +1097,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             guard !tab.isClosed, self.tab(withID: tab.id) != nil else { return key }
             guard let current = await tab.currentTrustURL(), agentBlockedError(for: tab) == nil else { return nil }
             if Self.trustKey(for: current) == key {
-                agentPageApproved[tab.id] = key
+                setApprovedPageHost(key, for: tab.id)
                 return nil
             }
         }
@@ -1118,6 +1181,26 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return checkAgentNavigation(for: url, initiatorOrigin: initiatorOrigin, tabID: tabID)
     }
 
+    private func pageApprovalToken(for tabID: UUID) -> PCodeBrowserAssistantGrant.PageApprovalToken {
+        .init(storeID: storeID, trustRevision: trustSettingsVersion, hostRevision: tabHostRevision[tabID] ?? 0)
+    }
+
+    private func approvedPageHost(for tabID: UUID) -> String? {
+        if let grant = Self.assistantGrant {
+            return grant.approvedPageHost(for: tabID, matching: pageApprovalToken(for: tabID))
+        }
+        return agentPageApproved[tabID]
+    }
+
+    private func setApprovedPageHost(_ key: String, for tabID: UUID) {
+        if let grant = Self.assistantGrant {
+            if lastCommittedTrustKey[tabID] == nil { lastCommittedTrustKey[tabID] = key }
+            grant.approvePage(key, for: tabID, token: pageApprovalToken(for: tabID))
+        } else {
+            agentPageApproved[tabID] = key
+        }
+    }
+
     private func checkAgentNavigation(for url: URL, initiatorOrigin: URL?, tabID: UUID) -> Task<Bool, Never>? {
         guard let scope = agentScopes[tabID], scope.depth > 0 else { return nil }
         guard let tab = tab(withID: tabID), agentBlockedError(for: tab) == nil else { return Task { false } }
@@ -1125,16 +1208,18 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let url = PCodeBrowserTrust.trustURL(for: url, origin: initiatorOrigin)
         guard settings.trust.decision(for: url, isMainFrame: true) == .prompt else { return nil }
         let key = Self.trustKey(for: url)
-        if scope.allowedOnce.contains(key) || agentPageApproved[tabID] == key { return nil }
+        if scope.allowedOnce.contains(key) || approvedPageHost(for: tabID) == key { return nil }
         if scope.blocked.contains(key) { return Task { false } }
         let window = tab.webView.window ?? activeTab.webView.window
         return Task { @MainActor [weak self] in
             guard let self, version == tab.agentAccessVersion, self.isAgentAllowed(tab) else { return false }
             // A prior prompt can finish between the navigation callback and this task.
-            guard let current = self.agentScopes[tabID], !current.blocked.contains(key) else { return false }
+            guard let current = self.agentScopes[tabID], current.assistantGrant === Self.assistantGrant,
+                  !current.blocked.contains(key) else { return false }
             if current.allowedOnce.contains(key) { return true }
             let choice = await self.askTrust(key: key, url: url, window: window, tabID: tabID)
-            guard version == tab.agentAccessVersion, self.isAgentAllowed(tab) else { return false }
+            guard version == tab.agentAccessVersion, self.isAgentAllowed(tab),
+                  self.agentScopes[tabID]?.assistantGrant === Self.assistantGrant else { return false }
             switch choice {
             case .allowOnce:
                 self.agentScopes[tabID]?.allowedOnce.insert(key)
@@ -1150,10 +1235,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     /// Shows one prompt at a time; asking about a host that is already being asked about
-    /// shares that answer.
+    /// by the same principal shares that answer.
     private func askTrust(key: String, url: URL, window: NSWindow?, tabID: UUID) async -> TrustChoice {
-        if let existing = trustPromptsByHost[key] {
-            trustPromptsByHost[key]?.waiters.insert(tabID)
+        let promptKey = TrustPromptKey(ownerID: currentAgentOwnerID, host: key)
+        if let existing = trustPromptsByHost[promptKey] {
+            trustPromptsByHost[promptKey]?.waiters.insert(tabID)
             return await existing.task.value
         }
         let previous = lastTrustPrompt
@@ -1161,14 +1247,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let task = Task { @MainActor [weak self] () -> TrustChoice in
             _ = await previous?.value
             guard let self else { return .block }
-            // Withdrawn while queued: every tab that asked has closed.
-            if Task.isCancelled { return .block }
+            // Withdrawn while queued: every tab that asked has closed, or the grant was revoked.
+            if Task.isCancelled || Self.assistantGrant?.isRevoked == true { return .block }
             // An earlier prompt may have trusted this host (Always Allow) while this one waited.
             if self.settings.trust.decision(for: url, isMainFrame: true) == .allowed { return .alwaysAllow }
             let choice = await self.trustPrompt(key, window)
-            // Withdrawn while showing: the sheet ended as Block, and a closed tab's answer
-            // never trusts a site.
-            if Task.isCancelled { return .block }
+            // Withdrawn while showing: the sheet ended as Block, and a closed tab's or
+            // cancelled request's answer never trusts a site.
+            if Task.isCancelled || Self.assistantGrant?.isRevoked == true { return .block }
             if choice == .alwaysAllow {
                 if key.hasSuffix(":") || !self.settings.alwaysTrust(host: key) {
                     // No storable host (a `file:`, `data:`, or app-scheme URL): it only counts for this action.
@@ -1178,28 +1264,29 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             return choice
         }
         lastTrustPrompt = task
-        trustPromptsByHost[key] = PendingTrustPrompt(token: token, task: task, waiters: [tabID])
+        trustPromptsByHost[promptKey] = PendingTrustPrompt(token: token, task: task, waiters: [tabID])
         let choice = await task.value
         // Dropped here, not when the prompt task ends: the caller records the answer (a
         // block in its scope) without suspending after this, so a navigation WebKit asks about
         // in between shares this answer instead of prompting again. Never kept longer, so a
         // later ask never reuses a stale answer.
-        if trustPromptsByHost[key]?.token == token { trustPromptsByHost[key] = nil }
+        if trustPromptsByHost[promptKey]?.token == token { trustPromptsByHost[promptKey] = nil }
         return choice
     }
 
-    /// Withdraws the prompts only `tabID` was waiting on (its tab closed); a prompt another
-    /// tab also waits on stays. Pass nil to withdraw every prompt (the pane is going away).
-    private func withdrawTrustPrompts(for tabID: UUID?) {
-        for (key, var pending) in trustPromptsByHost {
+    /// Withdraws pending prompts matching `tabID` (or any tab when nil) and `ownerID` (or any
+    /// owner when nil). A prompt another waiter still needs stays.
+    private func withdrawTrustPrompts(for tabID: UUID?, ownerID: UUID? = nil) {
+        for (promptKey, var pending) in trustPromptsByHost {
+            if let ownerID, promptKey.ownerID != ownerID { continue }
             if let tabID {
                 guard pending.waiters.remove(tabID) != nil else { continue }
                 guard pending.waiters.isEmpty else {
-                    trustPromptsByHost[key] = pending
+                    trustPromptsByHost[promptKey] = pending
                     continue
                 }
             }
-            trustPromptsByHost[key] = nil
+            trustPromptsByHost[promptKey] = nil
             pending.task.cancel()
         }
     }
@@ -1267,7 +1354,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
               let url = tab.committedURL, ["http", "https"].contains(url.scheme ?? ""),
               !tab.webView.isLoading, tab.webView.url == url else { return false }
         return settings.trust.decision(for: url, isMainFrame: true) == .allowed
-            || agentPageApproved[tab.id] == Self.trustKey(for: url)
+            || approvedPageHost(for: tab.id) == Self.trustKey(for: url)
     }
 
     private func requestHumanHandoff(
@@ -1302,12 +1389,20 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             kind: kind, nextStep: params["next_step"] as? String, highlighted: highlighted,
             resumeOnNavigation: params["resume_on_navigation"] as? Bool == true && !tab.pageHasLoginForm && handoffPageAllowed(tab)
         )
-        details.stillAllowed = { [weak self, weak tab] in
+        let grant = Self.assistantGrant
+        let isAssistant = grant != nil
+        details.stillAllowed = { [weak self, weak tab, weak grant] in
             guard let self, let tab else { return false }
+            if isAssistant {
+                guard let grant else { return false }
+                return Self.$assistantGrant.withValue(grant) {
+                    self.activeTabID == tab.id && self.handoffPageAllowed(tab)
+                }
+            }
             return self.activeTabID == tab.id && self.handoffPageAllowed(tab)
         }
         objectWillChange.send()
-        let status = await tab.requestHumanHandoff(reason: reason, ownerID: storeID, details: details)
+        let status = await tab.requestHumanHandoff(reason: reason, ownerID: currentAgentOwnerID, details: details)
         objectWillChange.send()
         guard self.tab(withID: tab.id) != nil, !tab.isClosed else {
             return ["ok": false, "status": "cancelled", "error": "The browser tab was closed or detached."]
@@ -1365,7 +1460,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         if tab.isPausedOrWaiting {
             // The user already has this tab (Take Control, Fill, or another handoff): wait for
             // that pause to end instead of replacing its banner.
-            let resumed = await tab.waitForResume(ownerID: storeID)
+            let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
             status = resumed ? "resumed" : "cancelled"
         } else {
             let fillHint = credentialProviders.isEmpty ? "" : " (or click Fill)"
