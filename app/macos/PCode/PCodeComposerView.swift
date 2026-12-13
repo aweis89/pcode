@@ -63,7 +63,12 @@ final class PCodeComposerTextView: NSTextView {
     var onPasteImage: ((NSPasteboard) -> Bool)?
     /// Every edit, with the caret: where `@` and `/` completion (phase 3) will listen.
     var onTextChange: ((_ text: String, _ caret: NSRange) -> Void)?
-    var placeholder = "" { didSet { needsDisplay = true } }
+    var placeholder = "" {
+        didSet {
+            setAccessibilityPlaceholderValue(placeholder)
+            needsDisplay = true
+        }
+    }
     var placeholderColor = NSColor.placeholderTextColor { didSet { needsDisplay = true } }
     /// Moved into a window: the session may have asked for focus before it was mounted.
     var onWindowChange: (() -> Void)?
@@ -1111,9 +1116,11 @@ struct PCodeNativeSessionPaneContent: View {
                 }
             }
             .frame(height: editorHeight)
-            .background {
+            .background(alignment: .topLeading) {
                 if interactive, !session.isConductor {
+                    // Floating cards consume clicks on their anchor. Keep it out of the text.
                     Color.clear
+                        .frame(width: 1, height: 1)
                         .onAppear { session.filePickerAnchors += 1 }
                         .onDisappear {
                             session.filePickerAnchors -= 1
