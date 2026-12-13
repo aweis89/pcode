@@ -1836,10 +1836,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         revealNewDivider()
     }
 
-    /// Replace the transcript with a whole conversation that `replay` builds through the usual
-    /// upserts, then land on its bottom. While it runs, rows change only in `rawItems`;
-    /// projection, layout and mounting happen once at the end, where per-event they made a
-    /// long session's replay quadratic (each tool call re-projected every row before it).
     /// Apply a burst of live changes (a host's catch-up on connect) with at most one
     /// projection per run of upserts instead of one per upsert. Each projection re-groups
     /// every row, so per-upsert it made catching up on a long busy turn quadratic and held
@@ -1862,6 +1858,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         syncProjectedItems(revealNewIDs: [], foldSnapshot: nil)
     }
 
+    /// Replace the transcript with a whole conversation that `replay` builds through the usual
+    /// upserts, then land on its bottom. While it runs, rows change only in `rawItems`;
+    /// projection, layout and mounting happen once at the end, where per-event they made a
+    /// long session's replay quadratic (each tool call re-projected every row before it).
     func reloadHistory(_ replay: () -> Void) {
         setItems([], pinToBottom: true)
         isReloadingHistory = true
@@ -2365,6 +2365,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         insertAt: Int? = nil,
         reveal: Bool = false
     ) -> Int {
+        // A revealed change may be held back against the rows on screen: make them current.
+        if reveal { flushPendingProjection() }
         if let shownAt = deferSettleIfTooSoon(item, reveal: reveal) {
             return shownAt
         }
@@ -3100,6 +3102,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
+        // Any projection (a presentation toggle too) covers batched upserts.
+        projectionPending = false
         defer {
             // A peek whose row changed shape (expanded, regrouped, gone) is stale.
             validateRowPeek()

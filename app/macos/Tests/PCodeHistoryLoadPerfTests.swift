@@ -226,6 +226,10 @@ extension PCodeTranscriptTests {
             callID: "live-c", parentCallID: "live-d", name: "shell", detail: "make test",
             command: "make test", purpose: ""))
         events.append(.textDelta("Working on it"))
+        // Ends on an upsert, so the batch's own closing flush is what projects it.
+        events.append(.toolStarted(
+            callID: "live-c2", parentCallID: "live-d", name: "read_file", detail: "a.swift",
+            command: "", purpose: ""))
 
         let perEvent = Self.makeDoc()
         let perEventReducer = PCodeTranscriptEventReducer(documentView: perEvent)
