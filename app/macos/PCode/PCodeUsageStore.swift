@@ -452,6 +452,10 @@ struct PCodeProviderUsage: Equatable, Codable {
 
     /// The quota windows that apply to `model` (selecting the matching group for Antigravity).
     func windows(forModel model: String) -> [PCodeUsageWindow] {
+        group(forModel: model)?.windows ?? windows
+    }
+
+    func group(forModel model: String) -> PCodeUsageGroup? {
         if provider == "antigravity", let groups, !groups.isEmpty {
             let modelName = PCodeSessionMetadataDisplay.splitModel(model).name.lowercased()
             if modelName.contains("claude") || modelName.contains("gpt") {
@@ -459,19 +463,17 @@ struct PCodeProviderUsage: Equatable, Codable {
                     let name = $0.name.lowercased()
                     return name.contains("claude") || name.contains("gpt")
                 }), !match.windows.isEmpty {
-                    return match.windows
+                    return match
                 }
             } else if modelName.contains("gemini") {
                 if let match = groups.first(where: { $0.name.lowercased().contains("gemini") }),
                    !match.windows.isEmpty {
-                    return match.windows
+                    return match
                 }
             }
-            if let first = groups.first(where: { !$0.windows.isEmpty }) {
-                return first.windows
-            }
+            return groups.first(where: { !$0.windows.isEmpty })
         }
-        return windows
+        return nil
     }
 
     /// Windows to render in the compact titlebar pill: omits `extra_usage` overage rows
@@ -925,10 +927,12 @@ final class PCodeUsageStore: ObservableObject {
 
     func titleBarWindows(forProvider provider: String, activeModel: String? = nil) -> [PCodeUsageWindow] {
         guard let usage = displayUsage(forProvider: provider) else { return [] }
-        if let activeModel, Self.provider(forModel: activeModel) == provider {
-            return usage.titleBarWindows(forModel: activeModel)
-        }
-        return usage.titleBarWindows(forModel: lastModelByProvider[provider] ?? "")
+        return usage.titleBarWindows(forModel: usageModel(forProvider: provider, activeModel: activeModel))
+    }
+
+    func usageModel(forProvider provider: String, activeModel: String?) -> String {
+        if let activeModel, Self.provider(forModel: activeModel) == provider { return activeModel }
+        return lastModelByProvider[provider] ?? ""
     }
 
     func email(forProvider provider: String) -> String? {

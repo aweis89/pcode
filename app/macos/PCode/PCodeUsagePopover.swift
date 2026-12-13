@@ -95,13 +95,13 @@ struct PCodeTitleBarCompactSummary: Equatable {
 
     static func make(entries: [PCodeTitleBarUsageEntry], now: Date) -> PCodeTitleBarCompactSummary? {
         guard let primary = entries.first(where: \.isActive) ?? entries.first,
-              let firstWindow = primary.windows.first
+              let firstWindow = primary.windows.first(where: { !$0.hasReset(now: now) }) ?? primary.windows.first
         else { return nil }
 
         // Surface the most urgent window on the active provider (falling back to the first).
         var chosen = firstWindow
         var chosenPace = PCodeUsageStyle.pace(for: firstWindow, now: now)
-        for window in primary.windows.dropFirst() {
+        for window in primary.windows where !window.hasReset(now: now) {
             let pace = PCodeUsageStyle.pace(for: window, now: now)
             let exhausted = window.isAtLimit && !window.hasReset(now: now)
             let chosenExhausted = chosen.isAtLimit && !chosen.hasReset(now: now)
@@ -785,6 +785,8 @@ struct PCodeUsagePopoverView: View {
 
             if let usage {
                 if provider == "antigravity", let groups = usage.groups, !groups.isEmpty {
+                    let model = usageStore.usageModel(forProvider: provider, activeModel: activeModel)
+                    let selectedGroup = usage.group(forModel: model)?.id
                     VStack(alignment: .leading, spacing: 9) {
                         ForEach(groups) { group in
                             VStack(alignment: .leading, spacing: 6) {
@@ -792,7 +794,7 @@ struct PCodeUsagePopoverView: View {
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(.secondary.opacity(0.85))
                                 ForEach(group.windows) { window in
-                                    windowRow(window, selected: selected == window, stale: stale)
+                                    windowRow(window, selected: group.id == selectedGroup && selected == window, stale: stale)
                                 }
                             }
                         }

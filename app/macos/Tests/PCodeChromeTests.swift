@@ -21,6 +21,15 @@ struct PCodeChromeTests {
         #expect(meter(100).warningStart == 0)
     }
 
+    @Test func compactUsageSkipsExpiredWindow() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expired = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 100, resetAt: now.timeIntervalSince1970)
+        let live = makeWindow(key: "weekly", label: "wk", usedPercent: 20)
+        let entry = PCodeTitleBarUsageEntry(provider: "test", shortName: "Test", windows: [expired, live],
+                                           isActive: true, isStale: false)
+        #expect(PCodeTitleBarCompactSummary.make(entries: [entry], now: now)?.window == live)
+    }
+
     private func makeWindow(key: String, label: String, usedPercent: Int) -> PCodeUsageWindow {
         PCodeUsageWindow(
             key: key,
