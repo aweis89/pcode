@@ -202,6 +202,13 @@ struct PCodeTitleBarUsageButton: View {
     }
 
     var body: some View {
+        HStack(spacing: 4) {
+            PCodeUsageRoutingControl(inTitleBar: true)
+            usageButton
+        }
+    }
+
+    private var usageButton: some View {
         Button {
             isPopoverPresented.toggle()
         } label: {
@@ -494,6 +501,96 @@ private struct PCodeUsageIconButton: View {
     }
 }
 
+/// Both entry points change the same global policy, independent of the focused pane.
+private struct PCodeUsageRoutingControl: View {
+    let inTitleBar: Bool
+    @ObservedObject private var routing = PCodeImplementationRouting.shared
+    @State private var configuring = false
+
+    var body: some View {
+        Group {
+            if inTitleBar {
+                quickMenu
+            } else {
+                panelSection
+            }
+        }
+        .sheet(isPresented: $configuring) {
+            VStack(alignment: .trailing, spacing: 16) {
+                ScrollView {
+                    PCodeImplementationRoutingSettings()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button("Done") { configuring = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(20)
+            .frame(width: 560, height: 460)
+        }
+    }
+
+    private var modePicker: some View {
+        // Segmented pickers don't always honor disabled individual options on macOS.
+        let selection = Binding(
+            get: { routing.mode },
+            set: { mode in
+                if mode == "off" || routing.canEnable { routing.mode = mode }
+            })
+        return Picker("Implementation Routing", selection: selection) {
+            Text("Off").tag("off")
+            Text("Manual").tag("manual").disabled(!routing.canEnable)
+            Text("Auto").tag("auto").disabled(!routing.canEnable)
+        }
+        .labelsHidden()
+        .disabled(!routing.canEnable && routing.mode == "off")
+    }
+
+    private var quickMenu: some View {
+        let active = routing.mode != "off"
+        return Menu {
+            Text("Implementation Routing · All Sessions")
+            modePicker.pickerStyle(.inline)
+            Divider()
+            Button("Configure…") { configuring = true }
+        } label: {
+            HStack(spacing: 2) {
+                Image(systemName: "arrow.triangle.branch")
+                if active {
+                    Text(routing.mode == "auto" ? "A" : "M")
+                }
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+            .frame(width: 26, height: 20)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Implementation Routing: \(routing.mode.capitalized) · All sessions\n\(routing.summary)")
+        .accessibilityLabel("Implementation Routing for all sessions")
+        .accessibilityValue(routing.mode.capitalized)
+    }
+
+    private var panelSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text("Implementation Routing").fontWeight(.semibold)
+                Spacer(minLength: 0)
+                Button("Configure…") { configuring = true }
+                    .buttonStyle(.link)
+            }
+            Text("Applies to all existing and new sessions.")
+                .foregroundStyle(.secondary)
+            modePicker.pickerStyle(.segmented).controlSize(.small)
+            Text(routing.summary)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 10.5))
+    }
+}
+
 /// Native view displaying plan usage across all subscription providers.
 struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
@@ -545,6 +642,8 @@ struct PCodeUsagePopoverView: View {
                 .frame(height: 1)
 
             let list = VStack(alignment: .leading, spacing: 8) {
+                PCodeUsageRoutingControl(inTitleBar: false)
+                Divider()
                 ForEach(providers, id: \.self) { provider in
                     providerSection(provider)
                 }
