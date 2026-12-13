@@ -490,6 +490,7 @@ def test_live_global_routing(tmp_path, monkeypatch):
         await cap.before_model_request(_ctx(messages=request.messages), request)
         assert len(request.messages[0].parts) == 2
         assert first in request.messages[0].parts[-1].content
+        # A reset during the turn affects the next delegation, not running workers.
         save("manual", expires_at=10000)
         assert await route() == team.worker
         snapshot = {"routes": {"openai-codex": second}, "updated_at": 9999}
@@ -507,6 +508,42 @@ def test_live_global_routing(tmp_path, monkeypatch):
             assert await route() == team.worker
 
     asyncio.run(run())
+
+
+def test_routing_changes_on_an_existing_plain_session(tmp_path, monkeypatch):
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    path = tmp_path / "implementation-routing.json"
+    workers = []
+    reminders = []
+
+    def delegate_task(model: str = "") -> str:
+        workers.append(model)
+        return "done"
+
+    async def respond(messages, info):
+        parts = messages[-1].parts
+        if any(isinstance(part, ToolReturnPart) for part in parts):
+            yield "done"
+        else:
+            reminders.append(any(str(p.content).startswith(REMINDER_TAG) for p in parts))
+            yield {0: DeltaToolCall(name="delegate_task", json_args="{}")}
+
+    async def run():
+        lead = FunctionModel(stream_function=respond)
+        runtime = AgentRuntime(Agent(lead, tools=[delegate_task]))
+        try:
+            for mode in ("off", "manual", "off"):
+                path.write_text(json.dumps({"mode": mode, "models": ["claude:claude-sonnet-5"]}))
+                _ = [event async for event in runtime.stream("implement")]
+                assert runtime.agent.model is lead and runtime.team is None
+        finally:
+            runtime.close()
+
+    asyncio.run(run())
+    assert reminders == [False, True, False]
+    assert workers == ["", "claude:claude-sonnet-5", ""]
 
 
 def test_team_capability_worker_injection_rules(monkeypatch):

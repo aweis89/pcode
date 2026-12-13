@@ -325,8 +325,9 @@ class TeamCapability(AbstractCapability):
         ):
             if worker := _implementation_worker(ctx):
                 role = (
-                    "Global implementation routing is active for this turn. Workers default to "
-                    f"{worker}; omit `model` unless the user requests a specific model."
+                    f"Global implementation routing currently defaults to {worker}. "
+                    "The policy is checked at each delegation; omit `model` unless the user "
+                    "requests a specific model."
                 )
                 parts.append(UserPromptPart(REMINDER.format(role=role)))
             elif team := _current_team(self.team):
