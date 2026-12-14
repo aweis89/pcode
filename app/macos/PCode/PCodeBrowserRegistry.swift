@@ -506,13 +506,12 @@ final class PCodeBrowserRegistry: ObservableObject {
                 customTitle: customTitle, favoriteID: record.favoriteID.flatMap { favoriteIDs.contains($0) ? $0 : nil },
                 // A file from before auto-archive must not archive everything at once.
                 lastActive: record.lastActive ?? time, lastURL: url, profileID: record.profileID)
-            if let url, let parsed = URL(string: url) {
-                tab.currentURLString = url
-                tab.open(parsed)
-            }
+            // Built on first look (or agent use), so many saved tabs don't start a WebKit process each.
+            if let url, let parsed = URL(string: url) { tab.openDeferred(parsed) }
         }
         dormant = closedPins.reversed()
         if let placeholder, global.tabs.count > 1 { global.closeTab(placeholder.id) }
+        global.activeTab.hydrate()
         refresh()
     }
 
