@@ -344,6 +344,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var frameMessageProxy: ScriptMessageProxy?
     private var passkeyMessageProxy: ScriptMessageProxy?
     var contentBlockingSubscription: AnyCancellable?
+    /// Swaps in a recompiled rule list (filter-list update, custom rules edit).
+    var contentRuleListSubscription: AnyCancellable?
     var attachedContentRuleList: WKContentRuleList?
     var popupAttachedRuleLists: [ObjectIdentifier: WKContentRuleList] = [:]
     var popupPendingContentBlockingReload: Set<ObjectIdentifier> = []
@@ -953,6 +955,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         stopAudioTracking()
         contentBlockingSubscription?.cancel()
         contentBlockingSubscription = nil
+        contentRuleListSubscription?.cancel()
+        contentRuleListSubscription = nil
         contentBlocker.unregister(owner: self)
         pendingContentBlockingReload = false
         if let view = _webView {
