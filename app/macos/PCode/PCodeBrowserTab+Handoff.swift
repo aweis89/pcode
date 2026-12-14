@@ -210,6 +210,7 @@ extension PCodeBrowserTab {
         }
         let wasAuth = isAuthBlocked || needsPostAuthCleanup
         let hadBlocks = isAgentBlocked
+        extensionPageBlock = nil
         agentBlocks.removeAll()
         userPauseBlockToken = nil
         handoffBlockToken = nil
@@ -222,6 +223,10 @@ extension PCodeBrowserTab {
         if hadBlocks { agentBlockEpoch &+= 1 }
         if wasAuth {
             performPostAuthCleanup()
+        }
+        // Keep the agent gated if this tab is still showing an extension's own page.
+        if !isClosed, isExtensionPageWebView || PCodeBrowserExtensions.isExtensionPage(_webView?.url ?? committedURL) {
+            extensionPageBlock = beginAgentBlock(.extensionPopover)
         }
         if let cont = humanContinuation {
             humanContinuation = nil

@@ -705,10 +705,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 "active": tab.id == activeTabID,
             ]
         }
+        let isExtensionPage = tab.isExtensionPageWebView
+            || PCodeBrowserExtensions.isExtensionPage(URL(string: tab.currentURLString))
         var info: [String: Any] = [
             "id": tab.id.uuidString,
-            "title": Self.sanitizeAgentText(tab.pageTitle),
-            "url": Self.agentFacingURL(tab.currentURLString),
+            "title": isExtensionPage ? "" : Self.sanitizeAgentText(tab.pageTitle),
+            "url": isExtensionPage ? "" : Self.agentFacingURL(tab.currentURLString),
             "profile": profile.name,
             "profile_id": profile.id.uuidString,
             "agent_allowed": profile.allowAgent,

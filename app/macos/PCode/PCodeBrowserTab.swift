@@ -208,6 +208,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         activeAgentBlockReasons.contains(reason)
     }
 
+    func hasAgentBlock(_ token: AgentBlockToken) -> Bool {
+        agentBlocks[token.id] != nil
+    }
+
     var isAuthBlocked: Bool { isAgentBlocked(for: .authentication) }
 
     var isPausedOrWaiting: Bool { isAgentBlocked }
@@ -332,6 +336,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// The `WKWebExtensionContext` whose configuration built this tab's web view, if any.
     /// Only such a web view gives an extension's pages their extension APIs.
     weak var extensionPageContext: AnyObject?
+    /// Explicit flag tracking whether `_webView` was built from an extension context's
+    /// `webViewConfiguration`. Survives `extensionPageContext` deallocating on unload/removal
+    /// so leaving the page still swaps back to an ordinary web view.
+    private(set) var isExtensionPageWebView = false
     /// Whether this tab has built its web view (tests check a closed tab never rebuilds one).
     var hasWebView: Bool { _webView != nil }
     private var messageProxy: ScriptMessageProxy?
@@ -746,7 +754,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// an extension's own pages (WebKit requires swapping web views across that boundary).
     func needsWebViewSwap(for url: URL) -> Bool {
         guard _webView != nil else { return false }
-        return extensionPageContext !== requiredExtensionContext(for: url)
+        let required = requiredExtensionContext(for: url)
+        return required != nil
+            ? (!isExtensionPageWebView || extensionPageContext !== required)
+            : isExtensionPageWebView
     }
 
     /// Ensures `_webView` is configured for `url`, swapping between an ordinary web view and
@@ -754,24 +765,36 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     func prepareWebView(for url: URL) {
         guard !isClosed, !Self.isExternalAppURL(url), #available(macOS 15.4, *) else { return }
         let required = requiredExtensionContext(for: url)
+        let extConfig = (required as? WKWebExtensionContext)?.webViewConfiguration
+        let targetContext: AnyObject? = extConfig != nil ? required : nil
+        let wantsExtensionView = extConfig != nil
         if _webView != nil {
-            guard extensionPageContext !== required else { return }
+            let needsSwap = wantsExtensionView
+                ? (!isExtensionPageWebView || extensionPageContext !== targetContext)
+                : isExtensionPageWebView
+            guard needsSwap else {
+                if isExtensionPageWebView { syncExtensionPageBlock(for: url) }
+                return
+            }
             detachWebView()
-            extensionPageContext = required
-            let config = (required as? WKWebExtensionContext)?.webViewConfiguration ?? WKWebViewConfiguration()
+            extensionPageContext = targetContext
+            isExtensionPageWebView = wantsExtensionView
+            let config = extConfig ?? WKWebViewConfiguration()
             _ = makeWebView(config)
+            if isExtensionPageWebView { syncExtensionPageBlock(for: url) }
             objectWillChange.send()
             (extensionWindow as? PCodeBrowserExtensionWindow)?.reobserve(self)
-        } else if let required {
-            extensionPageContext = required
-            let config = (required as? WKWebExtensionContext)?.webViewConfiguration ?? WKWebViewConfiguration()
-            _ = makeWebView(config)
+        } else if let extConfig, let targetContext {
+            extensionPageContext = targetContext
+            isExtensionPageWebView = true
+            _ = makeWebView(extConfig)
+            syncExtensionPageBlock(for: url)
         }
     }
 
     private func makeWebView(_ config: WKWebViewConfiguration) -> WKWebView {
         config.websiteDataStore = dataStore
-        let isExtensionPageView = extensionPageContext != nil
+        let isExtensionPageView = isExtensionPageWebView
         // Keep the controller's extension runtime UA on extension-page tabs (so pop-outs and
         // onboarding pages match their background/popup), while ordinary web tabs stay Safari.
         if !isExtensionPageView {
@@ -886,10 +909,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.titleDidChange() }
         }
         self._webView = view
+        if find.isVisible { find.webView = view }
         if !isExtensionPageView {
             setupContentBlocking()
         }
-        if #available(macOS 15.4, *), config.webExtensionController != nil {
+        if #available(macOS 15.4, *), config.webExtensionController != nil || extensionWindow != nil {
             extensionPane?.syncExtensionWindows()
         }
         return view
@@ -952,8 +976,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         agentControl = .none
         agentMark = nil
         screenshotMaskDepth = 0
-        extensionPageBlock = nil
         extensionPageContext = nil
+        isExtensionPageWebView = false
         isClosed = true
         downloads.cancelAll()
         onDocumentCommitted = nil
@@ -973,6 +997,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Detaches and cleans up `_webView` without closing the tab (used by teardown and
     /// when swapping web views across extension/ordinary page boundaries).
     private func detachWebView() {
+        resolveNavigation(.failure(BrowserError.superseded))
+        cancelUpload()
+        if #available(macOS 15.4, *) {
+            (extensionWindow as? PCodeBrowserExtensionWindow)?.dismissPopup(for: self)
+        }
         titleObservation?.invalidate()
         titleObservation = nil
         contentBlockingSubscription?.cancel()
@@ -980,6 +1009,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         contentBlocker.unregister(owner: self)
         pendingContentBlockingReload = false
         if let view = _webView {
+            dismissDialogs(from: view)
+            suppressedDialogViews.remove(ObjectIdentifier(view))
             humanInputTracker.clear(for: view)
             view.stopLoading()
             view.navigationDelegate = nil
@@ -1004,6 +1035,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             view.removeFromSuperview()
             _webView = nil
         }
+        find.webView = nil
+        committedURL = nil
+        pendingMainFrameResponse = nil
+        committedMainFrameResponse = nil
+        userLoadInFlight = false
+        canGoBack = false
+        canGoForward = false
+        isLoading = false
+        resetPageTools()
+        extensionPageContext = nil
+        isExtensionPageWebView = false
         attachedContentRuleList = nil
         isContentBlockingActive = false
         lastDesiredContentBlocking = false
@@ -1030,6 +1072,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         markUsed()
         deferredURL = nil
         cancelExtensionWait()
+        if PCodeBrowserExtensions.isExtensionPage(url) {
+            syncExtensionPageBlock(for: url)
+        }
         prepareWebView(for: url)
         addressBarText = url.absoluteString
         pendingUserLoad = .load(url)

@@ -14,6 +14,12 @@ extension PCodeBrowserTab: WKUIDelegate {
         MainActor.assumeIsolated {
             guard !self.isClosed else { return nil }
 
+            if let url = navigationAction.request.url,
+               PCodeBrowserExtensions.isExtensionPage(url),
+               self.requiredExtensionContext(for: url) == nil {
+                return nil
+            }
+
             // External app links (`window.open("slack://...")`, `<a target="_blank" href="com.okta.authenticator://...">`)
             // hand off directly instead of opening a dead blank popup window. Pass `popup: nil`
             // because `webView` is the opener, never a redirect-only popup to auto-close.
@@ -50,8 +56,13 @@ extension PCodeBrowserTab: WKUIDelegate {
             }
 
             // Give popups their own WKUserContentController so content-blocking state on the
-            // opener tab and popup stay independent.
-            configuration.userContentController = WKUserContentController()
+            // opener tab and popup stay independent, except for extension-page popups whose
+            // WebKit-provided controller must stay intact.
+            let isExtensionTarget = self.isExtensionPageWebView
+                || PCodeBrowserExtensions.isExtensionPage(navigationAction.request.url)
+            if !isExtensionTarget {
+                configuration.userContentController = WKUserContentController()
+            }
             let openerPopup = webView === self._webView ? nil : self.popups.first { $0.webView === webView }
             let openerByAgent = self.hasRecentAgentActivity()
                 || (openerPopup?.isAgentAssociated ?? self.committedPageByAgent)

@@ -20,97 +20,106 @@ enum PCodeBrowserExtensionCompat {
     static let pageMarker = "<!-- pcode-compat -->"
     static let shimmedPermissions: Set<String> = ["notifications", "webNavigation", "scripting", "storage"]
 
-    static let shimSource = #"""
-    /* pcode-compat */
-    (() => {
-      const spaces = [globalThis.browser, globalThis.chrome]
-        .filter((space, index, all) => space && typeof space === 'object' && all.indexOf(space) === index);
-      if (!spaces.length) return;
-      const pins = [];
-      const event = () => {
-        const listeners = new Set();
-        return {
-          addListener: listener => { listeners.add(listener); },
-          removeListener: listener => { listeners.delete(listener); },
-          hasListener: listener => listeners.has(listener),
-          hasListeners: () => listeners.size > 0,
-        };
-      };
-      const answer = (value, callback) => {
-        if (typeof callback !== 'function') return Promise.resolve(value);
-        setTimeout(() => callback(value), 0);
-      };
-      const defineMissing = (target, name, value) => {
-        if (!target || target[name] !== undefined) return false;
-        try {
-          Object.defineProperty(target, name, { value, configurable: true, enumerable: true });
-          return true;
-        } catch (_) {
-          return false;
-        }
-      };
-      let counter = 0;
-      const notifications = {
-        TemplateType: { BASIC: 'basic', IMAGE: 'image', LIST: 'list', PROGRESS: 'progress' },
-        PermissionLevel: { GRANTED: 'granted', DENIED: 'denied' },
-        create(id, options, callback) {
-          if (typeof id !== 'string') { callback = options; id = ''; }
-          return answer(id || 'pcode-notification-' + (++counter), callback);
-        },
-        update(id, options, callback) { return answer(false, callback); },
-        clear(id, callback) { return answer(false, callback); },
-        getAll(callback) { return answer({}, callback); },
-        getPermissionLevel(callback) { return answer('denied', callback); },
-        onClicked: event(), onClosed: event(), onButtonClicked: event(),
-        onPermissionLevelChanged: event(), onShowSettings: event(),
-      };
-      const managedStorage = {
-        get(keys, callback) {
-          if (typeof keys === 'function') { callback = keys; keys = null; }
-          const defaults = keys && typeof keys === 'object' && !Array.isArray(keys) ? Object.assign({}, keys) : {};
-          return answer(defaults, callback);
-        },
-        getBytesInUse(keys, callback) {
-          if (typeof keys === 'function') { callback = keys; }
-          return answer(0, callback);
-        },
-        getKeys(callback) { return answer([], callback); },
-        onChanged: event(),
-      };
-      const executionWorld = { ISOLATED: 'ISOLATED', MAIN: 'MAIN' };
-      const missingWebNavEvents = [
-        'onCreatedNavigationTarget',
-        'onHistoryStateUpdated',
-        'onReferenceFragmentUpdated',
-        'onTabReplaced',
-      ];
-      for (const space of spaces) {
-        pins.push(space);
-        defineMissing(space, 'notifications', notifications);
-        if (space.webNavigation && typeof space.webNavigation === 'object') {
-          pins.push(space.webNavigation);
-          for (const name of missingWebNavEvents) {
-            defineMissing(space.webNavigation, name, event());
-          }
-        }
-        if (space.scripting && typeof space.scripting === 'object') {
-          pins.push(space.scripting);
-          defineMissing(space.scripting, 'ExecutionWorld', executionWorld);
-        }
-        if (space.storage && typeof space.storage === 'object') {
-          pins.push(space.storage);
-          defineMissing(space.storage, 'managed', managedStorage);
-        }
-      }
-      // Keep strong references to patched WebKit namespace wrappers so GC does not drop
-      // them and recreate fresh wrappers without our added properties.
-      try {
-        Object.defineProperty(globalThis, Symbol.for('pcode.compat.pins'), { value: pins, configurable: true });
-      } catch (_) {}
-    })();
-    /* /pcode-compat */
+    static var shimSource: String { shimSource(includeNotifications: true) }
 
-    """#
+    static func shimSource(includeNotifications: Bool) -> String {
+        let notificationsLine = includeNotifications
+            ? "        defineMissing(space, 'notifications', notifications);\n"
+            : ""
+        return """
+        /* pcode-compat */
+        (() => {
+          const spaces = [globalThis.browser, globalThis.chrome]
+            .filter((space, index, all) => space && typeof space === 'object' && all.indexOf(space) === index);
+          if (!spaces.length) return;
+          const pins = [];
+          const event = () => {
+            const listeners = new Set();
+            return {
+              addListener: listener => { listeners.add(listener); },
+              removeListener: listener => { listeners.delete(listener); },
+              hasListener: listener => listeners.has(listener),
+              hasListeners: () => listeners.size > 0,
+            };
+          };
+          const answer = (value, callback) => {
+            if (typeof callback !== 'function') return Promise.resolve(value);
+            setTimeout(() => callback(value), 0);
+          };
+          const defineMissing = (target, name, value) => {
+            if (!target || target[name] !== undefined) return false;
+            try {
+              Object.defineProperty(target, name, { value, configurable: true, enumerable: true });
+              return true;
+            } catch (_) {
+              return false;
+            }
+          };
+          let counter = 0;
+          const notifications = {
+            TemplateType: { BASIC: 'basic', IMAGE: 'image', LIST: 'list', PROGRESS: 'progress' },
+            PermissionLevel: { GRANTED: 'granted', DENIED: 'denied' },
+            create(id, options, callback) {
+              if (typeof id !== 'string') { callback = options; id = ''; }
+              return answer(id || 'pcode-notification-' + (++counter), callback);
+            },
+            update(id, options, callback) { return answer(false, callback); },
+            clear(id, options, callback) {
+              if (typeof options === 'function') { callback = options; }
+              return answer(false, callback);
+            },
+            getAll(callback) { return answer({}, callback); },
+            getPermissionLevel(callback) { return answer('denied', callback); },
+            onClicked: event(), onClosed: event(), onButtonClicked: event(),
+            onPermissionLevelChanged: event(), onShowSettings: event(),
+          };
+          const managedStorage = {
+            get(keys, callback) {
+              if (typeof keys === 'function') { callback = keys; keys = null; }
+              const defaults = keys && typeof keys === 'object' && !Array.isArray(keys) ? Object.assign({}, keys) : {};
+              return answer(defaults, callback);
+            },
+            getBytesInUse(keys, callback) {
+              if (typeof keys === 'function') { callback = keys; }
+              return answer(0, callback);
+            },
+            getKeys(callback) { return answer([], callback); },
+            onChanged: event(),
+          };
+          const executionWorld = { ISOLATED: 'ISOLATED', MAIN: 'MAIN' };
+          const webNavEvents = {
+            onCreatedNavigationTarget: event(),
+            onHistoryStateUpdated: event(),
+            onReferenceFragmentUpdated: event(),
+            onTabReplaced: event(),
+          };
+          for (const space of spaces) {
+            pins.push(space);
+        \(notificationsLine)    if (space.webNavigation && typeof space.webNavigation === 'object') {
+              pins.push(space.webNavigation);
+              for (const [name, ev] of Object.entries(webNavEvents)) {
+                defineMissing(space.webNavigation, name, ev);
+              }
+            }
+            if (space.scripting && typeof space.scripting === 'object') {
+              pins.push(space.scripting);
+              defineMissing(space.scripting, 'ExecutionWorld', executionWorld);
+            }
+            if (space.storage && typeof space.storage === 'object') {
+              pins.push(space.storage);
+              defineMissing(space.storage, 'managed', managedStorage);
+            }
+          }
+          // Keep strong references to patched WebKit namespace wrappers so GC does not drop
+          // them and recreate fresh wrappers without our added properties.
+          try {
+            Object.defineProperty(globalThis, Symbol.for('pcode.compat.pins'), { value: pins, configurable: true });
+          } catch (_) {}
+        })();
+        /* /pcode-compat */
+
+        """
+    }
 
     /// Patches `folder` in place if it needs it. Failures are logged and leave the extension
     /// as it was; WebKit then reports whatever the extension does without the shim.
@@ -126,19 +135,21 @@ enum PCodeBrowserExtensionCompat {
         var isDirectory: ObjCBool = false
         let manifestURL = folder.appendingPathComponent("manifest.json")
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
-              let data = FileManager.default.contents(atPath: manifestURL.path),
-              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let permissions = manifest["permissions"] as? [Any],
-              permissions.contains(where: { ($0 as? String).map(shimmedPermissions.contains) == true })
+              let rawData = FileManager.default.contents(atPath: manifestURL.path),
+              let manifest = try? JSONSerialization.jsonObject(with: stripUTF8BOM(rawData)) as? [String: Any],
+              let permissions = manifest["permissions"] as? [Any]
         else { return }
-        try shimSource.write(to: folder.appendingPathComponent(shimFile), atomically: true, encoding: .utf8)
+        let requested = Set(permissions.compactMap { $0 as? String })
+        guard !requested.isDisjoint(with: shimmedPermissions) else { return }
+        let source = shimSource(includeNotifications: requested.contains("notifications"))
+        try source.write(to: folder.appendingPathComponent(shimFile), atomically: true, encoding: .utf8)
         if let background = manifest["background"] as? [String: Any] {
             if let worker = background["service_worker"] as? String {
                 let isModule = (background["type"] as? String) == "module"
                 let line = isModule ? "import \"/\(shimFile)\";" : "importScripts(\"/\(shimFile)\");"
-                try prepend(scriptMarker + " " + line + "\n", to: try resolve(worker, in: folder), marker: scriptMarker)
+                try prependStatement(line, to: try resolve(worker, in: folder), isModule: isModule)
             } else if let scripts = background["scripts"] as? [String], let first = scripts.first {
-                try prependBlock(shimSource, to: try resolve(first, in: folder))
+                try prependBlock(source, to: try resolve(first, in: folder))
             } else if let page = background["page"] as? String {
                 try insertScriptTag(into: try resolve(page, in: folder))
             }
@@ -147,14 +158,25 @@ enum PCodeBrowserExtensionCompat {
         // 1Password's onboarding tab) can touch the same missing APIs during bootstrap.
         let sandboxed = sandboxPagePaths(in: manifest, folder: folder)
         for htmlURL in extensionHTMLFiles(in: folder) where !sandboxed.contains(htmlURL.path) {
-            try insertScriptTagIfScripted(into: htmlURL)
+            do {
+                try insertScriptTagIfScripted(into: htmlURL)
+            } catch {
+                NSLog("PCodeBrowserExtensionCompat: skipped %@: %@", htmlURL.lastPathComponent, "\(error)")
+            }
         }
+    }
+
+    private static func stripUTF8BOM(_ data: Data) -> Data {
+        if data.count >= 3, data[0] == 0xEF, data[1] == 0xBB, data[2] == 0xBF {
+            return data.dropFirst(3)
+        }
+        return data
     }
 
     private static func sandboxPagePaths(in manifest: [String: Any], folder: URL) -> Set<String> {
         guard let sandbox = manifest["sandbox"] as? [String: Any],
-              let pages = sandbox["pages"] as? [String] else { return [] }
-        return Set(pages.compactMap { try? resolve($0, in: folder).path })
+              let pages = sandbox["pages"] as? [Any] else { return [] }
+        return Set(pages.compactMap { ($0 as? String).flatMap { try? resolve($0, in: folder).path } })
     }
 
     private static func extensionHTMLFiles(in folder: URL) -> [URL] {
@@ -184,25 +206,46 @@ enum PCodeBrowserExtensionCompat {
         return url
     }
 
-    private static func prepend(_ text: String, to url: URL, marker: String) throws {
-        let original = try String(contentsOf: url, encoding: .utf8)
-        guard !original.hasPrefix(marker) else { return }
-        try (text + original).write(to: url, atomically: true, encoding: .utf8)
+    /// True if `js` begins with a `"use strict"` / `'use strict'` directive prologue
+    /// (allowing leading whitespace and JS comments).
+    private static func startsWithUseStrict(_ js: String) -> Bool {
+        let pattern = #"^(?:\s|//[^\n]*\n|/\*[\s\S]*?\*/)*["']use strict["']\s*(?:;|\r?\n|$)"#
+        return js.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func stripLeadingBOM(_ text: String) -> String {
+        text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+    }
+
+    private static func prependStatement(_ statement: String, to url: URL, isModule: Bool) throws {
+        let original = stripLeadingBOM(try String(contentsOf: url, encoding: .utf8))
+        guard !original.hasPrefix(scriptMarker) else { return }
+        let strictPrefix = (!isModule && startsWithUseStrict(original)) ? "\"use strict\"; " : ""
+        let line = "\(scriptMarker) \(strictPrefix)\(statement)\n"
+        try (line + original).write(to: url, atomically: true, encoding: .utf8)
     }
 
     /// Prepends an inline shim block, replacing an earlier version if one is already present.
     private static func prependBlock(_ block: String, to url: URL) throws {
-        let original = try String(contentsOf: url, encoding: .utf8)
+        let original = stripLeadingBOM(try String(contentsOf: url, encoding: .utf8))
+        let body: Substring
         if original.hasPrefix(scriptMarker) {
             guard let end = original.range(of: scriptEndMarker) else { return }
-            var body = original[end.upperBound...]
-            while body.first == "\n" { body = body.dropFirst() }
-            let updated = block + body
-            guard updated != original else { return }
-            try updated.write(to: url, atomically: true, encoding: .utf8)
-            return
+            var rest = original[end.upperBound...]
+            while rest.first == "\n" { rest = rest.dropFirst() }
+            body = rest
+        } else {
+            body = original[...]
         }
-        try (block + original).write(to: url, atomically: true, encoding: .utf8)
+        let bodyStr = String(body)
+        var effectiveBlock = block
+        if startsWithUseStrict(bodyStr), effectiveBlock.hasPrefix(scriptMarker) {
+            let afterMarker = effectiveBlock.dropFirst(scriptMarker.count)
+            effectiveBlock = "\(scriptMarker) \"use strict\";\(afterMarker)"
+        }
+        let updated = effectiveBlock + bodyStr
+        guard updated != original else { return }
+        try updated.write(to: url, atomically: true, encoding: .utf8)
     }
 
     private static func insertScriptTagIfScripted(into url: URL) throws {
@@ -222,15 +265,36 @@ enum PCodeBrowserExtensionCompat {
     private static func writeWithScriptTag(_ original: String, to url: URL) throws {
         let tag = "\(pageMarker)<script src=\"/\(shimFile)\"></script>"
         var patched = original
-        if let head = original.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+        let comments = commentRanges(in: original)
+        if let head = firstUncommentedMatch(#"<head(?:\s[^>]*)?>"#, in: original, comments: comments) {
             patched.insert(contentsOf: tag, at: head.upperBound)
-        } else if let html = original.range(of: "<html[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+        } else if let html = firstUncommentedMatch(#"<html(?:\s[^>]*)?>"#, in: original, comments: comments) {
             patched.insert(contentsOf: tag, at: html.upperBound)
-        } else if let doctype = original.range(of: "<!doctype[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+        } else if let doctype = firstUncommentedMatch(#"<!doctype\b[^>]*>"#, in: original, comments: comments) {
             patched.insert(contentsOf: tag, at: doctype.upperBound)
         } else {
             patched = tag + original
         }
         try patched.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private static func commentRanges(in html: String) -> [Range<String.Index>] {
+        guard let regex = try? NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#) else { return [] }
+        let nsRange = NSRange(html.startIndex..<html.endIndex, in: html)
+        return regex.matches(in: html, range: nsRange).compactMap { Range($0.range, in: html) }
+    }
+
+    private static func firstUncommentedMatch(
+        _ pattern: String, in html: String, comments: [Range<String.Index>]
+    ) -> Range<String.Index>? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let nsRange = NSRange(html.startIndex..<html.endIndex, in: html)
+        for match in regex.matches(in: html, range: nsRange) {
+            guard let range = Range(match.range, in: html) else { continue }
+            if !comments.contains(where: { $0.lowerBound <= range.lowerBound && range.lowerBound < $0.upperBound }) {
+                return range
+            }
+        }
+        return nil
     }
 }

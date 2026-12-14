@@ -363,13 +363,33 @@ struct PCodeBrowserExtensionTests {
         #expect(refusedCreate == "refused")
         #expect(store.tabs.count == 3)
 
-        // Tab metadata & zoom hooks, window close refusal.
+        // Tab metadata & zoom hooks, window close refusal, file:// rejection, busy-tab refusal.
         #expect(first.indexInWindow(for: context) == 0)
         #expect(options.indexInWindow(for: context) == 1)
         #expect(window.windowType(for: context) == .normal)
         try await first.setZoomFactor(1.25, for: context)
         #expect(abs(first.zoomFactor(for: context) - 1.25) < 0.01)
+        try await first.setZoomFactor(.infinity, for: context)
+        #expect(abs(first.zoomFactor(for: context) - 1.25) < 0.01)
+        try await first.setZoomFactor(0, for: context)
+        #expect(abs(first.zoomFactor(for: context) - 1.0) < 0.01)
         await #expect(throws: (any Error).self) { try await window.close(for: context) }
+        let refusedFile = try await run("""
+            try { await browser.tabs.create({url: 'file:///etc/hosts'}); return 'opened'; }
+            catch (error) { return 'refused'; }
+            """) as? String
+        #expect(refusedFile == "refused")
+        #expect(store.tabs.count == 3)
+        // Extension-page tab metadata is redacted from agent-facing tab descriptions.
+        let described = store.describe(options)
+        #expect((described["url"] as? String) == "")
+        #expect((described["title"] as? String) == "")
+        #expect((described["status"] as? String) == "paused")
+        // Busy tabs (agent action lock held) refuse extension mutations.
+        first.agentActionLockHeld = true
+        await #expect(throws: (any Error).self) { try await first.close(for: context) }
+        await #expect(throws: (any Error).self) { try await first.loadURL(try #require(URL(string: "about:blank")), for: context) }
+        first.agentActionLockHeld = false
 
         // Selecting and closing.
         try await first.activate(for: context)
@@ -409,6 +429,39 @@ struct PCodeBrowserExtensionTests {
         _ = try await run("await browser.tabs.create({url: 'about:blank', active: true}); return 1;")
         #expect(store.tabs.count == 5)
         #expect(store.activeTabID == first.id, "auth handoff keeps focus")
+    }
+
+    @Test func extensionPageKeepsBlockAcrossClearPauseAndSwapsBackAfterUnload() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionTests.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let context = try await host.load(Self.makeTabDriver(), into: controller)
+        let pageURL = context.baseURL.appendingPathComponent("page.html")
+
+        // Direct open() gates before commit and keeps the gate even if pause state clears.
+        tab.open(pageURL)
+        #expect(tab.isExtensionPageWebView)
+        #expect(tab.isAgentBlocked(for: .extensionPopover))
+        try await waitUntil { tab.webView.url?.lastPathComponent == "page.html" && !tab.webView.isLoading }
+        tab.clearPauseState()
+        #expect(tab.isAgentBlocked(for: .extensionPopover), "transferring/clearing pause state must keep extension-page gate")
+
+        // Unload/deactivate the extension so weak extensionPageContext goes nil, then navigate
+        // to an ordinary page: the tab must still swap back to an ordinary web view with bridge.
+        host.deactivate()
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Back to web</p>")
+        try await waitUntil { !tab.isAgentBlocked(for: .extensionPopover) }
+        #expect(!tab.isExtensionPageWebView)
+        #expect(tab.webView.configuration.userContentController.userScripts.contains {
+            $0.source == PCodeInspectorBrowserStore.agentBridgeJS
+        })
+        let webUA = try await tab.webView.callAsyncJavaScript("return navigator.userAgent;", contentWorld: .page) as? String
+        #expect(webUA?.contains("Chrome/") == false, "\(webUA ?? "nil")")
     }
 
     @Test func extensionTabsNeverOpenWhereTheProfileIsGone() async throws {
@@ -464,33 +517,52 @@ struct PCodeBrowserExtensionTests {
         let html = try String(contentsOf: page.appendingPathComponent("bg/background.html"), encoding: .utf8)
         #expect(html == "<html><head>\(PCodeBrowserExtensionCompat.pageMarker)<script src=\"/__pcode_compat.js\"></script><script src=\"a.js\"></script></head></html>")
 
-        // MV2 background scripts array: inline block, idempotent and upgradeable.
+        // MV2 background scripts array: inline block, idempotent and upgradeable;
+        // webNavigation-only permission must not inject chrome.notifications.
         let scriptsExt = try Self.makeTabDriver()
         try """
         {"manifest_version": 2, "name": "Scripts", "version": "1", "permissions": ["webNavigation"],
          "background": {"scripts": ["bg.js"]}}
         """.write(to: scriptsExt.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
-        try "\(PCodeBrowserExtensionCompat.scriptMarker)\nold();\n\(PCodeBrowserExtensionCompat.scriptEndMarker)\nconsole.log(1);\n"
+        try "\(PCodeBrowserExtensionCompat.scriptMarker)\nold();\n\(PCodeBrowserExtensionCompat.scriptEndMarker)\n\"use strict\";\nconsole.log(1);\n"
             .write(to: scriptsExt.appendingPathComponent("bg.js"), atomically: true, encoding: .utf8)
         try PCodeBrowserExtensionCompat.patch(scriptsExt)
         try PCodeBrowserExtensionCompat.patch(scriptsExt)
         let bg = try String(contentsOf: scriptsExt.appendingPathComponent("bg.js"), encoding: .utf8)
-        #expect(bg.hasPrefix(PCodeBrowserExtensionCompat.shimSource))
-        #expect(bg.hasSuffix("console.log(1);\n"))
+        #expect(bg.hasPrefix("\(PCodeBrowserExtensionCompat.scriptMarker) \"use strict\";"))
+        #expect(bg.hasSuffix("\"use strict\";\nconsole.log(1);\n"))
         #expect(!bg.contains("old();"))
+        #expect(!bg.contains("defineMissing(space, 'notifications'"))
         #expect(bg.components(separatedBy: PCodeBrowserExtensionCompat.scriptMarker).count == 2)
 
         // Scripted extension HTML pages (popups, options) also receive the compat tag;
-        // static pages without <script> and sandboxed pages are left alone.
+        // static pages without <script>, sandboxed pages, HTML comments, <header>,
+        // non-UTF-8 auxiliary files, and UTF-8 BOM manifests are handled safely.
+        let bomManifest = Data([0xEF, 0xBB, 0xBF]) + Data("""
+        {"manifest_version": 3, "name": "HTML Edge", "version": "1.0",
+         "permissions": ["notifications"],
+         "background": {"service_worker": "worker.js"},
+         "sandbox": {"pages": ["sandbox.html"]}}
+        """.utf8)
+        try bomManifest.write(to: classic.appendingPathComponent("manifest.json"))
         try "<html><head><script src=\"popup.js\"></script></head></html>"
             .write(to: classic.appendingPathComponent("page.html"), atomically: true, encoding: .utf8)
         try "<html><head><title>Credits</title></head><body>Plain</body></html>"
             .write(to: classic.appendingPathComponent("credits.html"), atomically: true, encoding: .utf8)
+        try "<html><head><script src=\"sandbox.js\"></script></head></html>"
+            .write(to: classic.appendingPathComponent("sandbox.html"), atomically: true, encoding: .utf8)
+        try "<!-- <head> --><header><script src=\"a.js\"></script></header>"
+            .write(to: classic.appendingPathComponent("header-only.html"), atomically: true, encoding: .utf8)
+        try Data([0xFF, 0xFE, 0x00, 0x3C]).write(to: classic.appendingPathComponent("bad-utf8.html"))
         try PCodeBrowserExtensionCompat.patch(classic)
         let patchedPopup = try String(contentsOf: classic.appendingPathComponent("page.html"), encoding: .utf8)
         #expect(patchedPopup.contains("\(PCodeBrowserExtensionCompat.pageMarker)<script src=\"/__pcode_compat.js\"></script>"))
         let untouchedCredits = try String(contentsOf: classic.appendingPathComponent("credits.html"), encoding: .utf8)
         #expect(!untouchedCredits.contains(PCodeBrowserExtensionCompat.pageMarker))
+        let untouchedSandbox = try String(contentsOf: classic.appendingPathComponent("sandbox.html"), encoding: .utf8)
+        #expect(!untouchedSandbox.contains(PCodeBrowserExtensionCompat.pageMarker))
+        let headerOnly = try String(contentsOf: classic.appendingPathComponent("header-only.html"), encoding: .utf8)
+        #expect(headerOnly.hasPrefix("\(PCodeBrowserExtensionCompat.pageMarker)<script src=\"/__pcode_compat.js\"></script><!-- <head> --><header>"))
 
         // No shimmed permission: untouched. A path outside the folder: refused.
         let fake = try Self.makeFakeVault()
