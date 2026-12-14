@@ -976,6 +976,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             view.configuration.userContentController.removeScriptMessageHandler(
                 forName: PCodeBrowserPasskey.messageHandlerName
             )
+            view.configuration.userContentController.removeScriptMessageHandler(
+                forName: Self.notificationHandlerName,
+                contentWorld: .page
+            )
             view.removeFromSuperview()
             _webView = nil
         }
