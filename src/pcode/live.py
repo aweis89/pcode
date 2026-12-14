@@ -1855,7 +1855,10 @@ class AgentRuntime:
                         resolved_workers[event.call_id] = event.model
                         # Only the resolved identity belongs in replay. Never journal a
                         # worker's questions, fallback text or other transient updates.
-                        lead, reason = context.worker_sources.get(event.call_id, (None, None))
+                        lead, default_reason = context.worker_sources.get(
+                            event.call_id, (None, None)
+                        )
+                        reason = event.reason or default_reason
                         event = replace(event, lead=lead, reason=reason)
                         if saved:
                             saved.event(

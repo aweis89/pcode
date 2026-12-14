@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from io import StringIO
 
 import pytest
@@ -1423,6 +1424,312 @@ def test_subagent_rate_limit_backup_immediate_on_429_and_dedups_failover_model(
     assert result.output == "immediate backup ok"
     # Excluded both already-exhausted candidates from chain:work and went straight to codex.
     assert resolved_specs == ["openai-codex:gpt-5.4"]
+
+
+def test_subagent_profile_backup_failover_updates_live_status_journal_and_frontmatter(
+    tmp_path, monkeypatch
+):
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall
+
+    from pcode.agent import create_coder
+    from pcode.live import AgentRuntime
+    from pcode.runtime import ToolSummary, WorkerStatus
+    from pcode.sessions import SavedSession
+    from pcode.worker_channel import parse_frontmatter
+    from pcode.workers import Workers
+
+    _save_neon_backup(tmp_path, monkeypatch)
+    monkeypatch.setenv("PCODE_HOME", str(tmp_path))
+
+    async def parent_stream(messages, _info):
+        if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "All done."
+            return
+        if any(
+            getattr(p, "tool_name", "") == "delegate_task"
+            for m in messages
+            for p in getattr(m, "parts", ())
+        ):
+            yield "All done."
+            return
+        yield {
+            0: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {
+                        "agent_name": "worker",
+                        "task": "Check the repo",
+                        "purpose": "checking the repo",
+                        "workspace_mode": "shared",
+                    }
+                ),
+                tool_call_id="call-failover",
+            )
+        }
+
+    async def neon_stream(_messages, _info):
+        yield "completed on neon"
+
+    child_calls = 0
+
+    async def claude_stream(messages, info):
+        nonlocal child_calls
+        if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "All done."
+            return
+        if "Check the repo" not in str(messages):
+            async for chunk in parent_stream(messages, info):
+                yield chunk
+            return
+        child_calls += 1
+        raise _five_hour_limit()
+
+    primary = FunctionModel(stream_function=claude_stream, model_name="claude-opus-5-5")
+    primary._system = "claude"
+    primary._pcode_model_spec = "claude:claude-opus-5-5"  # type: ignore[attr-defined]
+    backup = FunctionModel(stream_function=neon_stream, model_name="gemini-4-neon")
+    backup._system = "antigravity"
+
+    monkeypatch.setattr(
+        "pcode.delegation._resolve_worker_backup",
+        lambda spec: (backup, None) if spec == "antigravity:gemini-4-neon" else (None, None),
+    )
+
+    saved = SavedSession.create("claude:claude-opus-5-5", tmp_path, tmp_path / "sessions")
+    runtime = AgentRuntime(Agent(primary, capabilities=[create_coder(tmp_path)]), saved)
+    try:
+
+        async def run():
+            return [event async for event in runtime.stream("Run the worker")]
+
+        events = asyncio.run(run())
+    finally:
+        runtime.close()
+
+    assert child_calls == 1
+    statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == "call-failover"]
+    failover_idx = next(
+        i
+        for i, s in enumerate(statuses)
+        if s.model == "antigravity:gemini-4-neon" and s.status is None
+    )
+    done_idx = next(i for i, s in enumerate(statuses) if s.status == "done")
+    assert failover_idx < done_idx
+    assert statuses[failover_idx].lead == "claude:claude-opus-5-5"
+    assert statuses[failover_idx].reason == "Rate-limit fallback from claude:claude-opus-5-5"
+    assert statuses[done_idx].model == "antigravity:gemini-4-neon"
+
+    workers = Workers()
+    for event in events:
+        workers.record(event)
+    worker = workers.get("call-failover")
+    assert worker is not None
+    assert worker.model == "antigravity:gemini-4-neon"
+
+    summary = next(e for e in events if isinstance(e, ToolSummary) and e.call_id == "call-failover")
+    parsed = parse_frontmatter(summary.result or "")
+    assert parsed is not None
+    assert parsed[0]["model"] == "antigravity:gemini-4-neon"
+
+    records = [
+        r
+        for r in saved.active_records()
+        if r["kind"] == "WorkerStatus" and r["call_id"] == "call-failover"
+    ]
+    assert [r["model"] for r in records] == [
+        "claude:claude-opus-5-5",
+        "antigravity:gemini-4-neon",
+    ]
+    assert records[0]["reason"] == "Default worker model"
+    assert records[1]["reason"] == "Rate-limit fallback from claude:claude-opus-5-5"
+    assert records[1]["lead"] == "claude:claude-opus-5-5"
+
+
+def test_subagent_failover_model_chain_updates_worker_status_live(tmp_path, monkeypatch):
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall
+
+    from pcode.agent import SideModel, create_coder
+    from pcode.live import AgentRuntime
+    from pcode.runtime import ToolSummary, WorkerStatus
+    from pcode.sessions import SavedSession
+    from pcode.worker_channel import parse_frontmatter
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+
+    async def parent_stream(messages, _info):
+        if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "Done."
+            return
+        yield {
+            0: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {
+                        "agent_name": "worker",
+                        "task": "Work via chain",
+                        "model": "chain:work",
+                        "workspace_mode": "shared",
+                    }
+                ),
+                tool_call_id="call-chain",
+            )
+        }
+
+    async def fail_429(_messages, _info):
+        raise ModelHTTPError(status_code=429, model_name="claude-opus-5-5")
+        yield ""
+
+    async def ok_neon(_messages, _info):
+        yield "chain backup succeeded"
+
+    m1 = FunctionModel(stream_function=fail_429, model_name="claude-opus-5-5")
+    m1._system = "claude"
+    m2 = FunctionModel(stream_function=ok_neon, model_name="gemini-4-neon")
+    m2._system = "antigravity"
+    chain = FailoverModel.from_models(
+        "chain:work", [("claude:claude-opus-5-5", m1), ("antigravity:gemini-4-neon", m2)]
+    )
+
+    monkeypatch.setattr(
+        "pcode.agent.worker_model",
+        lambda name, _session=None: SideModel(name, chain, None),
+    )
+
+    parent = FunctionModel(stream_function=parent_stream, model_name="claude-opus-5-5")
+    parent._system = "claude"
+    saved = SavedSession.create("claude:claude-opus-5-5", tmp_path, tmp_path / "sessions")
+    runtime = AgentRuntime(Agent(parent, capabilities=[create_coder(tmp_path)]), saved)
+    try:
+
+        async def run():
+            return [event async for event in runtime.stream("Delegate via chain")]
+
+        events = asyncio.run(run())
+    finally:
+        runtime.close()
+
+    statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == "call-chain"]
+    failover = next(
+        s for s in statuses if s.model == "antigravity:gemini-4-neon" and s.status is None
+    )
+    assert failover.reason == "Fallback from claude:claude-opus-5-5"
+
+    summary = next(e for e in events if isinstance(e, ToolSummary) and e.call_id == "call-chain")
+    parsed = parse_frontmatter(summary.result or "")
+    assert parsed is not None
+    assert parsed[0]["model"] == "antigravity:gemini-4-neon"
+
+    records = [
+        r
+        for r in saved.active_records()
+        if r["kind"] == "WorkerStatus" and r["call_id"] == "call-chain"
+    ]
+    assert [r["model"] for r in records] == [
+        "claude:claude-opus-5-5",
+        "antigravity:gemini-4-neon",
+    ]
+
+
+def test_subagent_exhausted_failover_model_keeps_profile_backup_label(tmp_path, monkeypatch):
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall
+
+    from pcode import profiles
+    from pcode.agent import SideModel, create_coder
+    from pcode.live import AgentRuntime
+    from pcode.runtime import ToolSummary, WorkerStatus
+    from pcode.sessions import SavedSession
+    from pcode.worker_channel import parse_frontmatter
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=[
+                        "claude:claude-opus-4-6",
+                        "antigravity:gemini-4-neon",
+                        "openai-codex:gpt-5.4",
+                    ],
+                )
+            ]
+        )
+    )
+
+    async def parent_stream(messages, _info):
+        if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "Done."
+            return
+        yield {
+            0: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {
+                        "agent_name": "worker",
+                        "task": "Work via exhausted chain",
+                        "model": "chain:work",
+                        "workspace_mode": "shared",
+                    }
+                ),
+                tool_call_id="call-exhausted",
+            )
+        }
+
+    async def fail_429(_messages, _info):
+        raise ModelHTTPError(status_code=429, model_name="primary")
+        yield ""
+
+    async def ok_codex(_messages, _info):
+        yield "codex backup ok"
+
+    m1 = FunctionModel(stream_function=fail_429, model_name="claude-opus-4-6")
+    m1._system = "claude"
+    m2 = FunctionModel(stream_function=fail_429, model_name="gemini-4-neon")
+    m2._system = "antigravity"
+    codex = FunctionModel(stream_function=ok_codex, model_name="gpt-5.4")
+    codex._system = "openai"
+    chain = FailoverModel.from_models(
+        "chain:work", [("claude:claude-opus-4-6", m1), ("antigravity:gemini-4-neon", m2)]
+    )
+
+    monkeypatch.setattr(
+        "pcode.agent.worker_model",
+        lambda name, _session=None: SideModel(name, chain, None),
+    )
+    monkeypatch.setattr(
+        "pcode.delegation._resolve_worker_backup",
+        lambda spec: (codex, None) if spec == "openai-codex:gpt-5.4" else (None, None),
+    )
+
+    parent = FunctionModel(stream_function=parent_stream, model_name="claude-opus-4-6")
+    parent._system = "claude"
+    saved = SavedSession.create("claude:claude-opus-4-6", tmp_path, tmp_path / "sessions")
+    runtime = AgentRuntime(Agent(parent, capabilities=[create_coder(tmp_path)]), saved)
+    try:
+
+        async def run():
+            return [event async for event in runtime.stream("Delegate via exhausted chain")]
+
+        events = asyncio.run(run())
+    finally:
+        runtime.close()
+
+    statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == "call-exhausted"]
+    assert any(s.model == "openai-codex:gpt-5.4" and s.status is None for s in statuses)
+    done = next(s for s in statuses if s.status == "done")
+    assert done.model == "openai-codex:gpt-5.4"
+
+    summary = next(
+        e for e in events if isinstance(e, ToolSummary) and e.call_id == "call-exhausted"
+    )
+    parsed = parse_frontmatter(summary.result or "")
+    assert parsed is not None
+    assert parsed[0]["model"] == "openai-codex:gpt-5.4"
 
 
 def test_chain_backup_slash_command_and_completions(tmp_path, monkeypatch):

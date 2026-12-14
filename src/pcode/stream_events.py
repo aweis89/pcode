@@ -458,6 +458,7 @@ class EventTranslator:
             status=event.status,
             workspace=event.workspace,
             model=event.model,
+            reason=event.reason,
         )
 
     def on_shell(

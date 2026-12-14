@@ -21,7 +21,9 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -614,6 +616,35 @@ def failover_notice(
     return f"{failed_spec} failed ({reason}). Falling back to {next_spec}…"
 
 
+_failover_observer: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar(
+    "pcode_failover_observer", default=None
+)
+
+
+@contextmanager
+def observe_failover(callback: Callable[[str], Awaitable[None]]):
+    """Observe which candidate spec a `FailoverModel` selects in this task."""
+    token = _failover_observer.set(callback)
+    try:
+        yield
+    finally:
+        _failover_observer.reset(token)
+
+
+def _unwrap_inner_model(model: Model | None) -> Model | None:
+    seen: set[int] = set()
+    for _ in range(8):
+        if model is None or id(model) in seen:
+            break
+        seen.add(id(model))
+        wrapped = getattr(model, "wrapped", None)
+        if isinstance(wrapped, Model) and wrapped is not model:
+            model = wrapped
+            continue
+        break
+    return model
+
+
 class FailoverModel(FallbackModel):
     """A `FallbackModel` carrying pcode's structured failover candidates.
 
@@ -650,6 +681,73 @@ class FailoverModel(FallbackModel):
         if 0 <= self.active_index < len(self.models):
             return self.models[self.active_index]
         return self.models[0]
+
+    def _match_candidate(
+        self, provider_name: str | None, model_name: str | None
+    ) -> tuple[int, str] | None:
+        if not provider_name and not model_name:
+            return None
+        entries: list[tuple[int, str, set[str], set[str]]] = []
+        for idx, cand in enumerate(self.candidates):
+            if self.prebound_models and idx not in self.prebound_models:
+                continue
+            inner = _unwrap_inner_model(self.prebound_models.get(idx))
+            parsed = parse_model_spec(cand.spec)
+            providers = {
+                p
+                for p in (getattr(inner, "system", None), parsed.provider)
+                if isinstance(p, str) and p
+            }
+            models = {
+                m
+                for m in (getattr(inner, "model_name", None), parsed.model_id)
+                if isinstance(m, str) and m
+            }
+            entries.append((idx, cand.spec, providers, models))
+
+        if model_name:
+            for idx, spec, providers, models in entries:
+                if model_name in models and (not provider_name or provider_name in providers):
+                    return idx, spec
+            for idx, spec, providers, models in entries:
+                if (not provider_name or provider_name in providers) and any(
+                    model_name.startswith(f"{m}-") for m in models
+                ):
+                    return idx, spec
+
+        if provider_name:
+            provider_matches = [
+                (idx, spec) for idx, spec, providers, _ in entries if provider_name in providers
+            ]
+            if len(provider_matches) == 1:
+                return provider_matches[0]
+        return None
+
+    async def _notify_selected(self, result) -> None:
+        matched = self._match_candidate(
+            getattr(result, "provider_name", None), getattr(result, "model_name", None)
+        )
+        if matched is None:
+            return
+        idx, spec = matched
+        self.active_index = idx
+        if (observer := _failover_observer.get()) is not None:
+            await observer(spec)
+
+    async def request(self, messages, model_settings, model_request_parameters):
+        response = await super().request(messages, model_settings, model_request_parameters)
+        await self._notify_selected(response)
+        return response
+
+    @asynccontextmanager
+    async def request_stream(
+        self, messages, model_settings, model_request_parameters, run_context=None
+    ):
+        async with super().request_stream(
+            messages, model_settings, model_request_parameters, run_context=run_context
+        ) as streamed_response:
+            await self._notify_selected(streamed_response)
+            yield streamed_response
 
     def _unique_inner_models(self) -> list[Model]:
         seen: set[int] = set()

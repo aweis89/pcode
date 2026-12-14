@@ -137,6 +137,7 @@ class WorkerUpdate(CapabilityEvent, namespace="pcode_workers", name="update"):
     workspace: str | None = None
     # Resolved `provider:model` spec once delegation has picked or qualified it.
     model: str | None = None
+    reason: str | None = None
 
 
 @dataclass(eq=False)
