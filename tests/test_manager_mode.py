@@ -50,6 +50,8 @@ def test_shared_workers_do_not_see_manager_tools_or_instructions(tmp_path):
 
     instructions = manager._instructions(main)
     assert instructions == manager.INSTRUCTIONS
+    assert "delegate_task" in instructions and "include_reports" in instructions
+    assert "tightly coupled tasks directly" in instructions
     assert "enter_manager_mode" not in instructions
     assert "exit_manager_mode" not in instructions
     assert "review_worker" in instructions

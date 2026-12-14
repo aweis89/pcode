@@ -52,6 +52,11 @@ DELEGATE = "delegate_task"
 MANAGER_TOOLS = frozenset({"review_worker"})
 
 INSTRUCTIONS = (
+    "Unless sub-agents are off, use `delegate_task` for independent investigations or changes "
+    "when parallel work or a fresh context helps. Handle small, tightly coupled tasks directly. "
+    "Give each worker a self-contained brief and link it to its plan step when applicable. "
+    "Run independent work in parallel, use `include_reports` for dependencies, and verify the "
+    "combined result. "
     "Verify delegated work proportionally before calling "
     "`review_worker(worker_id, verdict, note)`. "
     "For code or file changes, inspect the diff or changed files and run focused checks rather "
