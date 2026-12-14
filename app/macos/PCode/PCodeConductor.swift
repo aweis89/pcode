@@ -2474,6 +2474,12 @@ private struct PCodeConductorCardBody: View {
                 )
             }
 
+            if workspace.conductorScope == .currentProject, let path = workspace.conductorFocusedProjectPath {
+                let profileID = workspace.effectiveConductorProfileID()
+                PCodeCoordinationView(workspace: workspace, path: path, profileID: profileID, detail: true)
+                    .id("\(profileID):\(path)")
+            }
+
             PCodeSessionPaneView(
                 pane: pane,
                 showInspector: false,

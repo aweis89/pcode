@@ -2362,6 +2362,8 @@ final class PCodeWorkspace: ObservableObject {
     @Published var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
     /// Explicitly chosen project path in Conductor's project dropdown (scoped to `conductorProfileID`).
     @Published var conductorSelectedProjectPath: String?
+    /// Project whose activity disclosure is open in the docked or popped-out Conductor.
+    @Published var expandedCoordinationPath: String?
     /// Account profile ID used by Conductor (defaults to Default profile).
     @Published var conductorProfileID: UUID = PCodeConductor.loadProfileID()
     private var conductorWindowController: PCodeConductorWindowController?
@@ -11108,6 +11110,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
 private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
     let displayItems: [PCodeSidebarFolderItem]
     let orderKeys: [String]
@@ -11172,6 +11175,10 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 )
             }
             .contextMenu { folderMenu() }
+
+            let profileID = profileStore.profile(forProject: group.path).id
+            PCodeCoordinationView(workspace: workspace, path: group.path, profileID: profileID, detail: false)
+                .id("\(profileID):\(group.path)")
 
             if !collapsed {
                 if let effectiveHeight {
