@@ -119,13 +119,12 @@ enum PCodeBrowserExtensionArchive {
     static func unpack(_ archive: URL, in work: URL) throws -> URL {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: work, withIntermediateDirectories: true)
-        var zip = archive
-        var data = try Data(contentsOf: archive, options: .mappedIfSafe)
-        if archive.pathExtension.lowercased() == "crx" {
-            data = try zipPayload(ofCRX: data)
-            zip = work.appendingPathComponent("payload.zip")
-            try data.write(to: zip)
-        }
+        // Read once, unmapped, and extract that same copy: the bytes checked below are the
+        // bytes `ditto` sees, even if the original changes meanwhile.
+        var data = try Data(contentsOf: archive)
+        if archive.pathExtension.lowercased() == "crx" { data = try zipPayload(ofCRX: data) }
+        let zip = work.appendingPathComponent("payload.zip")
+        try data.write(to: zip)
         for entry in try entries(inZIP: data) {
             guard isSafe(entry.name), !entry.isSymlink else { throw Failure.unsafeEntry(entry.name) }
         }
@@ -175,24 +174,34 @@ enum PCodeBrowserExtensionArchive {
     }
 
     /// Belt and braces after the central-directory check, in case `ditto` reads the local
-    /// headers differently from the central directory: every extracted item must resolve
-    /// inside `contents` and none may be a symlink (an extension never needs one), and the
-    /// scratch `work` folder must hold nothing beyond the `expected` names.
+    /// headers differently from the central directory: no extracted item may be a symlink
+    /// (an extension never needs one) or resolve outside `contents`, every folder must be
+    /// readable so nothing hides, and the scratch `work` folder must hold nothing beyond the
+    /// `expected` names (catching a one-level `../` escape). It detects after the fact; the
+    /// central-directory check is what keeps entries from being written anywhere else.
     static func verifyExtraction(contents: URL, work: URL, expected: Set<String>) throws {
         let fileManager = FileManager.default
         let stray = try fileManager.contentsOfDirectory(atPath: work.path).filter { !expected.contains($0) }
         if let first = stray.sorted().first { throw Failure.unsafeEntry(first) }
         let root = contents.resolvingSymlinksInPath().standardizedFileURL.path
         let prefix = root.hasSuffix("/") ? root : root + "/"
-        let enumerator = fileManager.enumerator(at: contents, includingPropertiesForKeys: [.isSymbolicLinkKey])
-        while let url = enumerator?.nextObject() as? URL {
+        // Fail closed: a folder the enumerator can't open (say, mode 000) would hide its contents.
+        var unreadable: URL?
+        let enumerator = fileManager.enumerator(at: contents, includingPropertiesForKeys: [.isSymbolicLinkKey]) { url, _ in
+            unreadable = url
+            return false
+        }
+        guard let enumerator else { throw Failure.extractFailed("Couldn't read the unpacked files.") }
+        while let url = enumerator.nextObject() as? URL {
             if (try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
                 throw Failure.unsafeEntry(url.lastPathComponent)
             }
-            // No symlinks below, so resolving only canonicalises the root's own path (/private/var).
+            // Root and child get the same symlink resolution (e.g. /private stripped), so the
+            // prefix test compares like with like.
             let path = url.resolvingSymlinksInPath().standardizedFileURL.path
             guard path.hasPrefix(prefix) else { throw Failure.unsafeEntry(url.lastPathComponent) }
         }
+        if let unreadable { throw Failure.unsafeEntry(unreadable.lastPathComponent) }
     }
 
     private static func uint16(_ bytes: [UInt8], _ offset: Int) -> UInt16? {

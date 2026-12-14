@@ -218,6 +218,17 @@ struct PCodeBrowserExtensionArchiveTests {
         #expect(throws: Archive.Failure.unsafeEntry("etc")) {
             try Archive.verifyExtraction(contents: contents, work: work, expected: ["contents"])
         }
+        try FileManager.default.removeItem(at: contents.appendingPathComponent("Probe/etc"))
+
+        // A folder the check can't look into could hide a symlink: refused.
+        let locked = contents.appendingPathComponent("Probe/locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(atPath: locked.appendingPathComponent("etc").path, withDestinationPath: "/etc")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        #expect(throws: Archive.Failure.unsafeEntry("locked")) {
+            try Archive.verifyExtraction(contents: contents, work: work, expected: ["contents"])
+        }
     }
 
     @Test func localHeaderThatDisagreesWithTheCentralDirectoryCannotEscape() throws {
@@ -225,12 +236,16 @@ struct PCodeBrowserExtensionArchiveTests {
         defer { try? FileManager.default.removeItem(at: parent) }
         let work = parent.appendingPathComponent("work")
         let archive = parent.appendingPathComponent("mismatch.zip")
-        try Self.handmadeZip(["manifest.json", "a.txt"], localNames: ["manifest.json", "../escaped.txt"]).write(to: archive)
+        try Self.handmadeZip(
+            ["manifest.json", "a.txt", "b.txt"], localNames: ["manifest.json", "../escaped.txt", "../../escaped2.txt"]
+        ).write(to: archive)
         // Whichever header `ditto` trusts, nothing may end up outside `contents`: either it
         // extracts the central names, or the post-extraction check refuses and cleans up.
         _ = try? Archive.unpack(archive, in: work)
         #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("escaped.txt").path))
         #expect(!FileManager.default.fileExists(atPath: work.appendingPathComponent("escaped.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("escaped2.txt").path))
+        #expect(!FileManager.default.fileExists(atPath: parent.deletingLastPathComponent().appendingPathComponent("escaped2.txt").path))
     }
 
     @Test func archiveWithoutAManifestIsRefused() throws {
