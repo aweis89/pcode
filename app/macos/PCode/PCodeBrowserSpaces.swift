@@ -227,13 +227,26 @@ enum PCodeBrowserAutoArchive: String, Codable, CaseIterable, Identifiable, Senda
 
 /// Site icons for the Favourites grid. Fetched without cookies (an ephemeral session, not
 /// any profile's website data), cached for the process, and replaced by a letter on failure.
+///
+/// Many sites (gemini.google.com, chatgpt.com) 404 on `/favicon.ico` and only declare their
+/// icon in `<link rel="icon">`, so the home page's link tags are tried first and
+/// `/favicon.ico` is the last resort.
 @MainActor
 final class PCodeBrowserFavicons: ObservableObject {
     static let shared = PCodeBrowserFavicons()
 
     @Published private(set) var images: [String: NSImage] = [:]
     private var requested = Set<String>()
-    private let session = URLSession(configuration: .ephemeral)
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        // Some sites serve bot pages without icon links to unknown user agents.
+        config.httpAdditionalHeaders = ["User-Agent": PCodeBrowserFavicons.userAgent]
+        return URLSession(configuration: config)
+    }()
+
+    nonisolated static let userAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
     func image(for host: String) -> NSImage? {
         if !requested.contains(host) { load(host) }
@@ -242,15 +255,81 @@ final class PCodeBrowserFavicons: ObservableObject {
 
     private func load(_ host: String) {
         requested.insert(host)
-        guard !host.isEmpty, let url = URL(string: "https://\(host)/favicon.ico") else { return }
-        session.dataTask(with: url) { data, response, _ in
-            guard let data, (response as? HTTPURLResponse)?.statusCode == 200 else { return }
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let image = NSImage(data: data), image.isValid else { return }
-                    PCodeBrowserFavicons.shared.images[host] = image
-                }
-            }
-        }.resume()
+        guard !host.isEmpty, let page = URL(string: "https://\(host)/") else { return }
+        let session = session
+        Task {
+            let image = await Self.fetchIcon(page: page, session: session)
+            if let image { images[host] = image }
+        }
+    }
+
+    private nonisolated static func fetchIcon(page: URL, session: URLSession) async -> NSImage? {
+        var candidates: [URL] = []
+        if let (data, response) = try? await session.data(from: page),
+           (response as? HTTPURLResponse)?.statusCode == 200,
+           let html = String(data: data.prefix(512 * 1024), encoding: .utf8)
+            ?? String(data: data.prefix(512 * 1024), encoding: .isoLatin1) {
+            candidates = iconURLs(in: html, base: response.url ?? page)
+        }
+        if let fallback = URL(string: "/favicon.ico", relativeTo: page)?.absoluteURL,
+           !candidates.contains(fallback) {
+            candidates.append(fallback)
+        }
+        for url in candidates {
+            guard let (data, response) = try? await session.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let image = NSImage(data: data), image.isValid,
+                  image.size.width > 0 else { continue }
+            return image
+        }
+        return nil
+    }
+
+    /// Icon URLs declared by `<link rel="…icon…">` tags, best first: sized raster icons
+    /// nearest 32px (but not below 16px), then unsized ones, apple-touch icons, and SVG last.
+    /// `mask-icon` and `fluid-icon` are skipped; they are monochrome or not favicons.
+    nonisolated static func iconURLs(in html: String, base: URL) -> [URL] {
+        struct Candidate { let url: URL; let rank: Int; let order: Int }
+        let range = NSRange(html.startIndex..., in: html)
+        guard let linkTag = try? NSRegularExpression(pattern: "<link\\b[^>]*>", options: .caseInsensitive)
+        else { return [] }
+        var found: [Candidate] = []
+        for (order, match) in linkTag.matches(in: html, range: range).enumerated() {
+            guard let tagRange = Range(match.range, in: html) else { continue }
+            let tag = String(html[tagRange])
+            guard let rel = attribute("rel", in: tag)?.lowercased(),
+                  let href = attribute("href", in: tag), !href.isEmpty,
+                  let url = URL(string: href.replacingOccurrences(of: "&amp;", with: "&"), relativeTo: base)?
+                    .absoluteURL,
+                  url.scheme == "https" || url.scheme == "http" else { continue }
+            let rels = Set(rel.split(separator: " ").map(String.init))
+            let isTouch = rels.contains("apple-touch-icon") || rels.contains("apple-touch-icon-precomposed")
+            guard rels.contains("icon") || isTouch else { continue }
+            let type = attribute("type", in: tag)?.lowercased() ?? ""
+            let isSVG = type.contains("svg") || url.path.lowercased().hasSuffix(".svg")
+            let size = attribute("sizes", in: tag)
+                .flatMap { $0.lowercased().split(separator: "x").first.flatMap { Int($0) } }
+            let rank: Int
+            if isSVG { rank = 3000 }
+            else if isTouch { rank = 2000 }
+            else if let size { rank = size < 16 ? 1500 : abs(size - 32) }
+            else { rank = 1000 }
+            found.append(Candidate(url: url, rank: rank, order: order))
+        }
+        var seen = Set<URL>()
+        return found.sorted { ($0.rank, $0.order) < ($1.rank, $1.order) }
+            .map(\.url)
+            .filter { seen.insert($0).inserted }
+    }
+
+    private nonisolated static func attribute(_ name: String, in tag: String) -> String? {
+        let pattern = "\\b\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag))
+        else { return nil }
+        for group in 1...3 {
+            if let range = Range(match.range(at: group), in: tag) { return String(tag[range]) }
+        }
+        return nil
     }
 }
