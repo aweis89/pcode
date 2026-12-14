@@ -48,6 +48,7 @@ from pcode.controller import (
     MODEL_COMMANDS,
     SessionController,
     background_prompt,
+    bare_agents,
     delivered_job,
     mcp_enable,
     runs_in_terminal,
@@ -497,12 +498,7 @@ class PreviewApp:
                 group="Inspect",
             ),
             self.controller.registry.find("/btw"),
-            Command(
-                "/agents",
-                "Follow delegated sub-agents' own output, live and read-only",
-                self.agents,
-                group="Inspect",
-            ),
+            self.controller.registry.find("/agents"),
             self.controller.registry.find("/model"),
             self.controller.registry.find("/chain"),
             self.controller.registry.find("/effort"),
@@ -3672,6 +3668,9 @@ class PreviewApp:
         if self.model and not text.startswith("/"):
             return True
         if text.startswith("/"):
+            if bare_agents(text):
+                self.agents("")
+                return False
             try:
                 if not self.registry.dispatch(text):
                     self.transcript.warning(
@@ -3713,6 +3712,8 @@ class PreviewApp:
                     self.new_in_background(prompt)
                 except ValueError as error:
                     self.transcript.error(str(error))
+            elif bare_agents(text):
+                self.agents("")
             else:
                 self.handle(text)
             if self.config_requested:

@@ -202,6 +202,7 @@ _serving: set[asyncio.Task] = set()
 COMPLETERS = frozenset(
     {
         "aside_completions",
+        "agents_completions",
         "model_list_completions",
         "model_command_completions",
         "chain_completions",
@@ -245,6 +246,7 @@ class RemoteController:
     """A session host's controller, as seen from an attached terminal."""
 
     aside_completions = SessionController.aside_completions
+    agents_completions = SessionController.agents_completions
     model_list_completions = SessionController.model_list_completions
     model_command_completions = SessionController.model_command_completions
     chain_completions = SessionController.chain_completions
