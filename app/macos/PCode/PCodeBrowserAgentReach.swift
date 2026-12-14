@@ -189,6 +189,9 @@ enum PCodeBrowserAgentReach {
           return 'its control opens a native picker';
         if (kind === 'type' && /[\r\n]/.test(text) && el.tagName === 'INPUT')
           return 'a single-line field would submit on a newline';
+        // Tab (and other control keys) would move focus out of the field mid-text.
+        if (kind === 'type' && /[\t\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text))
+          return 'the text has control characters';
         return '';
       }
 
@@ -204,23 +207,36 @@ enum PCodeBrowserAgentReach {
         done.waiters.forEach(function(w) { w(); });
         return done;
       }
+      // Is `node` (an event's target as a window listener sees it) the armed element, inside
+      // it, its label's control, or a shadow host whose (retargeted) tree holds it?
+      function hitsArmed(node) {
+        var el = armed.el, control = el.tagName === 'LABEL' ? el.control : null;
+        if (!node) return false;
+        if (node.nodeType === 3) node = node.parentNode;
+        if (composedContains(el, node) || (control && composedContains(control, node))) return true;
+        for (var root = el.getRootNode(), depth = 0; root && root.host && depth < 64; depth++) {
+          if (root.host === node) return true;
+          root = root.host.getRootNode();
+        }
+        return false;
+      }
+      // One capture listener on the window, registered at document start before any page
+      // script's, sees every trusted event first (a page's stopPropagation can't hide it) and
+      // tells input that reached the target from input that landed somewhere else.
+      watched.forEach(function(type) {
+        window.addEventListener(type, function(e) {
+          if (!e.isTrusted || !armed) return;
+          var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+          (hitsArmed(path[0] || e.target) ? armed.seen : armed.stray)[e.type] = true;
+          armed.waiters.slice().forEach(function(w) { w(); });
+        }, true);
+      });
       function arm(el) {
         disarm();
-        var seen = {}, waiters = [], targets = [el];
-        if (el.tagName === 'LABEL' && el.control) targets.push(el.control);
-        function note(e) {
-          if (!e.isTrusted) return;
-          seen[e.type] = true;
-          waiters.slice().forEach(function(w) { w(); });
-        }
-        targets.forEach(function(t) { watched.forEach(function(type) { t.addEventListener(type, note, true); }); });
         // Ownership lapses on its own, so a call Swift never finished (a page dialog blocked it)
         // can't leave a person's later edits counted as the agent's.
         var expiry = setTimeout(function() { if (armed && armed.el === el) disarm(); }, 15000);
-        armed = { el: el, seen: seen, waiters: waiters, detach: function() {
-          clearTimeout(expiry);
-          targets.forEach(function(t) { watched.forEach(function(type) { t.removeEventListener(type, note, true); }); });
-        } };
+        armed = { el: el, seen: {}, stray: {}, waiters: [], detach: function() { clearTimeout(expiry); } };
         kit.setNativeAgentEdit(el);
       }
       function waitFor(test, ms) {
@@ -281,10 +297,29 @@ enum PCodeBrowserAgentReach {
       };
 
       // Resolves once a trusted event of one of `types` reached the armed target, or after `ms`.
+      // `stray`: one of them landed on another element instead.
       api.nativeWait = function(types, ms) {
+        var current = armed;
         return waitFor(function(a) {
           return types.some(function(t) { return a.seen[t]; });
-        }, ms).then(function(seen) { return { ok: true, seen: seen }; });
+        }, ms).then(function(seen) {
+          var stray = !!current && types.some(function(t) { return current.stray[t]; });
+          return { ok: true, seen: seen, stray: stray && !seen };
+        });
+      };
+
+      // Submits the way the synthetic `type` does, for fields where Return is a newline.
+      api.submitField = function(ref) {
+        var el = kit.resolveRef(ref);
+        if (!el) return kit.failure(kit.staleRef);
+        var view = el.ownerDocument.defaultView;
+        el.dispatchEvent(new view.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+        el.dispatchEvent(new view.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+        var form = el.form || el.closest('form');
+        if (form) {
+          if (typeof form.requestSubmit === 'function') form.requestSubmit(); else form.submit();
+        }
+        return { ok: true };
       };
 
       // Selects the field's whole content so typing replaces it, as the synthetic path does.
@@ -482,17 +517,51 @@ extension PCodeBrowserTab {
     /// Runs an agent action, then gives keyboard focus back if the page took it. WebKit makes
     /// the web view first responder whenever page script focuses an element, which would
     /// pull the user's typing out of their terminal mid-sentence.
+    ///
+    /// While the action runs, the user's own key events in this window go to the responder
+    /// they were typing in, never to the page (a password typed into the terminal must not land
+    /// in a field the agent is driving). A click of the user's in the window ends both the
+    /// redirect and the restore: they chose where focus goes.
     func keepingUserFocus(_ body: () async -> [String: Any]) async -> [String: Any] {
-        let window = webView.window
-        var saved = window?.firstResponder
+        let view = webView
+        guard let window = view.window, let keyTarget = window.firstResponder else { return await body() }
+        var saved: NSResponder = keyTarget
         // A text field's editor stands in for the field; give focus back to the field.
-        if let editor = saved as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder {
+        if let editor = keyTarget as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder {
             saved = field
         }
+        if let savedView = saved as? NSView, savedView === view || savedView.isDescendant(of: view) {
+            return await body() // The user was in the page already.
+        }
+        final class State { var userClicked = false }
+        let state = State()
+        let monitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak window, weak view] event in
+            guard let window, event.window === window, !state.userClicked else { return event }
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                state.userClicked = true
+                return event
+            default:
+                guard let view, let current = window.firstResponder as? NSView,
+                      current === view || current.isDescendant(of: view) else { return event }
+                if event.type == .keyDown, event.modifierFlags.contains(.command),
+                   NSApp.mainMenu?.performKeyEquivalent(with: event) == true {
+                    return nil
+                }
+                switch event.type {
+                case .keyDown: keyTarget.keyDown(with: event)
+                case .keyUp: keyTarget.keyUp(with: event)
+                default: keyTarget.flagsChanged(with: event)
+                }
+                return nil
+            }
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         let result = await body()
-        if let window, let saved, let current = window.firstResponder as? NSView, current !== saved,
-           case let view = webView, current === view || current.isDescendant(of: view),
-           (saved as? NSView).map({ $0 !== view && !$0.isDescendant(of: view) }) ?? true {
+        if !state.userClicked, let current = window.firstResponder as? NSView, current !== saved,
+           current === view || current.isDescendant(of: view) {
             window.makeFirstResponder(saved)
         }
         return result
@@ -544,6 +613,18 @@ extension PCodeBrowserTab {
         await keepingUserFocus { await type(ref: ref, text: text, submit: submit) }
     }
 
+    /// How a native attempt went: it ran, nothing reached the page (so synthetic events can
+    /// safely run instead), or input landed somewhere else (so they must not).
+    enum NativeOutcome {
+        case done(matches: Bool)
+        case fallback(String)
+        case failed(String)
+    }
+
+    private func stillAllowed(_ version: UUID) -> Bool {
+        !isClosed && !isAgentBlocked && !agentActionRevoked && agentAccessVersion == version
+    }
+
     private func click(ref: String) async -> [String: Any] {
         guard let target = resolveAgentTarget(ref) else {
             return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
@@ -553,12 +634,15 @@ extension PCodeBrowserTab {
         var reason = prepared["reason"] as? String ?? "the page couldn't place the element"
         if prepared["native"] as? Bool == true {
             let outcome = await nativeClick(target, prepared: prepared)
-            if outcome.clicked {
-                _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
-                return ["ok": true, "input": "native", "message": "Clicked element with native input."]
-            }
             _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
-            reason = outcome.reason
+            switch outcome {
+            case .done:
+                return ["ok": true, "input": "native", "message": "Clicked element with native input."]
+            case .failed(let error):
+                return ["ok": false, "input": "native", "error": error]
+            case .fallback(let why):
+                reason = why
+            }
         }
         var result = await evalAgent(target, "api.click(ref)", arguments: ["ref": target.local])
         if result["ok"] as? Bool == true {
@@ -579,12 +663,17 @@ extension PCodeBrowserTab {
         var reason = prepared["reason"] as? String ?? "the page couldn't place the element"
         if prepared["native"] as? Bool == true {
             let outcome = await nativeType(target, prepared: prepared, text: text, submit: submit)
-            if outcome.typed {
-                let note = outcome.matches ? "" : " The field shows different text now (the page may reformat input)."
+            switch outcome {
+            case .done(let matches):
+                let note = matches ? "" : " The field shows different text now (the page may reformat input)."
                 return ["ok": true, "input": "native", "message": done + " with native input." + note]
+            case .failed(let error):
+                _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
+                return ["ok": false, "input": "native", "error": error]
+            case .fallback(let why):
+                _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
+                reason = why
             }
-            _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
-            reason = outcome.reason
         }
         var result = await evalAgent(
             target, "api.type(ref, text, submit)", arguments: ["ref": target.local, "text": text, "submit": submit])
@@ -595,29 +684,30 @@ extension PCodeBrowserTab {
         return result
     }
 
-    /// Hovers, then clicks at the armed target with AppKit events. `clicked` is false only when
-    /// nothing was pressed (so a synthetic fallback can't double-click).
-    private func nativeClick(_ target: AgentTarget, prepared: [String: Any]) async -> (clicked: Bool, reason: String) {
+    /// Hovers, then clicks at the armed target with AppKit events.
+    private func nativeClick(_ target: AgentTarget, prepared: [String: Any]) async -> NativeOutcome {
         let view = webView
-        if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return (false, reason) }
+        let version = agentAccessVersion
+        if let reason = PCodeBrowserNativeInput.unavailableReason(view) { return .fallback(reason) }
         guard let point = await topViewportPoint(target, prepared: prepared) else {
-            return (false, "the frame is hidden or covered")
+            return .fallback("the frame is hidden or covered")
         }
         guard let viewPoint = PCodeBrowserNativeInput.viewPoint(css: point.css, viewport: point.viewport, in: view) else {
-            return (false, "the element is outside the visible view")
+            return .fallback("the element is outside the visible view")
         }
-        guard !isClosed, !isAgentBlocked else { return (false, "the tab is no longer available") }
+        guard stillAllowed(version) else { return .failed("The tab is no longer available for agent control.") }
         // Best effort: WebKit drops mouse moves while its window isn't key, but takes presses.
         PCodeBrowserNativeInput.moveMouse(view, to: viewPoint)
         PCodeBrowserNativeInput.click(view, at: viewPoint)
         let pressed = await evalAgent(
             target, "api.nativeWait(['pointerdown', 'mousedown', 'click'], 800)", timeoutSeconds: 3)
-        // Only a bridge that answered and saw nothing proves the press missed. A timeout (a
-        // dialog the click opened) or a gone document (it navigated) means it landed.
-        if pressed["ok"] as? Bool == true, pressed["seen"] as? Bool == false {
-            return (false, "the native press didn't reach the element")
+        // Only a bridge that answered proves anything. A timeout (a dialog the click opened) or
+        // a gone document (it navigated) means the press landed.
+        guard pressed["ok"] as? Bool == true, pressed["seen"] as? Bool == false else { return .done(matches: true) }
+        if pressed["stray"] as? Bool == true {
+            return .failed("The click landed on another element (something moved over the target). Run browser_snapshot again.")
         }
-        return (true, "")
+        return .fallback("the native press didn't reach the page")
     }
 
     private func nativeType(
@@ -625,17 +715,20 @@ extension PCodeBrowserTab {
         prepared: [String: Any],
         text: String,
         submit: Bool
-    ) async -> (typed: Bool, matches: Bool, reason: String) {
+    ) async -> NativeOutcome {
         let view = webView
+        let version = agentAccessVersion
         // A real click puts focus (and the page's focused frame) where a person's would.
         let clicked = await nativeClick(target, prepared: prepared)
-        guard clicked.clicked else { return (false, false, clicked.reason) }
+        guard case .done = clicked else { return clicked }
         let selected = await evalAgent(target, "api.nativeSelectAll()", timeoutSeconds: 3)
-        guard selected["focused"] as? Bool == true, !isClosed, !isAgentBlocked else {
-            return (false, false, "the field didn't take focus")
+        guard stillAllowed(version) else { return .failed("The tab is no longer available for agent control.") }
+        guard selected["focused"] as? Bool == true else {
+            return .failed("The field didn't keep focus after the click. Run browser_snapshot again.")
         }
         // WebKit inserts typed text only while the web view is first responder (it usually is
-        // already: focusing the field made it so). `keepingUserFocus` gives focus back after.
+        // already: focusing the field made it so). `keepingUserFocus` gives focus back after
+        // and, meanwhile, sends the user's own keystrokes to where they were typing.
         if let window = view.window, window.firstResponder !== view {
             window.makeFirstResponder(view)
         }
@@ -648,20 +741,27 @@ extension PCodeBrowserTab {
             target, "api.nativeValueWait(text, ms)",
             arguments: ["text": text, "ms": min(4000, 800 + text.count * 15)], timeoutSeconds: 8)
         var matches = echoed["matches"] as? Bool == true
-        if !matches {
-            // No trusted key or input event at all: the keys never reached the field, so the
-            // synthetic path can still type without doubling anything.
-            let heard = await evalAgent(target, "api.nativeWait(['keydown', 'beforeinput', 'input'], 0)", timeoutSeconds: 2)
-            if heard["seen"] as? Bool != true {
-                return (false, false, "WebKit didn't deliver native key events to the field")
-            }
+        let heard = await evalAgent(target, "api.nativeWait(['keydown', 'beforeinput', 'input'], 0)", timeoutSeconds: 2)
+        if heard["ok"] as? Bool == true, heard["stray"] as? Bool == true {
+            return .failed("Some keystrokes went to another element (the page moved focus). Run browser_snapshot again.")
+        }
+        // Only a bridge that answered and heard no key at all proves the keys never reached the
+        // field; then the synthetic path can type without doubling anything.
+        if !matches, heard["ok"] as? Bool == true, heard["seen"] as? Bool == false {
+            return .fallback("WebKit didn't deliver native key events to the field")
+        }
+        let multiline = prepared["multiline"] as? Bool == true
+        // Return while still armed, so its trusted key events count as the agent's.
+        if submit, !multiline, stillAllowed(version) {
+            PCodeBrowserNativeInput.pressReturn(view)
         }
         let finished = await evalAgent(target, "api.nativeFinish(text)", arguments: ["text": text], timeoutSeconds: 2)
         matches = finished["matches"] as? Bool ?? matches
-        if submit, !isClosed, !isAgentBlocked {
-            PCodeBrowserNativeInput.pressReturn(view)
+        // In a textarea or editor, Return is a newline; submit the way the synthetic path does.
+        if submit, multiline, stillAllowed(version) {
+            _ = await evalAgent(target, "api.submitField(ref)", arguments: ["ref": target.local], timeoutSeconds: 3)
         }
-        return (true, matches, "")
+        return .done(matches: matches)
     }
 
     /// The armed target's center in top-level viewport CSS pixels, mapped up through each
@@ -717,15 +817,15 @@ extension PCodeBrowserTab {
             var local = params
             local["ref"] = target.local
             local.removeValue(forKey: "workflow")
-            var shot = await evalAgent(target, "api.frameSnapshot(params)", arguments: ["params": local])
+            let shot = await evalAgent(target, "api.frameSnapshot(params)", arguments: ["params": local])
             guard shot["ok"] as? Bool == true, let frame = target.frame else { return shot }
             let rows = PCodeBrowserAgentReach.qualifyRows(shot["elements"] as? String ?? "", frameID: frame.order)
-            shot = [
-                "ok": true,
-                "elements": (["[frame f\(frame.order) \(frame.origin)]"] + rows).joined(separator: "\n"),
-                "text": shot["text"] as? String ?? "",
-            ]
-            return shot
+            let pieces = [(["[frame f\(frame.order) \(frame.origin)]"] + rows).joined(separator: "\n"),
+                          shot["text"] as? String ?? ""]
+            guard let scrubbed = await redactedByMainFrame(pieces) else {
+                return ["ok": false, "error": "Could not read the frame. Run browser_snapshot again."]
+            }
+            return ["ok": true, "elements": scrubbed[0], "text": scrubbed[1]]
         }
         if let raw = params["ref"] as? String, resolveAgentTarget(raw) == nil {
             return ["ok": false, "error": PCodeBrowserAgentReach.staleFrameRef]
@@ -751,8 +851,8 @@ extension PCodeBrowserTab {
             else { return nil }
             return (frame, path, shot)
         }.sorted { $0.path.count != $1.path.count ? $0.path.count < $1.path.count : $0.frame.order < $1.frame.order }
-        var elements = [result["elements"] as? String ?? ""]
-        var text = [result["text"] as? String ?? ""]
+        var elements: [String] = []
+        var text: [String] = []
         var merged = 0
         for candidate in candidates where merged < PCodeBrowserAgentReach.maxSnapshotFrames {
             guard visible.contains(candidate.path) else { continue }
@@ -775,8 +875,24 @@ extension PCodeBrowserTab {
             if !rows.isEmpty { elements.append(([header] + rows).joined(separator: "\n")) }
             if !frameText.isEmpty { text.append(header + "\n" + frameText) }
         }
-        result["elements"] = elements.filter { !$0.isEmpty }.joined(separator: "\n")
-        result["text"] = text.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        // A secret filled in the main frame and echoed inside a frame is scrubbed too.
+        guard !elements.isEmpty || !text.isEmpty, let scrubbed = await redactedByMainFrame(elements + text) else {
+            return result
+        }
+        let main = [result["elements"] as? String ?? "", result["text"] as? String ?? ""]
+        result["elements"] = ([main[0]] + scrubbed.prefix(elements.count)).filter { !$0.isEmpty }.joined(separator: "\n")
+        result["text"] = ([main[1]] + scrubbed.dropFirst(elements.count)).filter { !$0.isEmpty }.joined(separator: "\n\n")
         return result
+    }
+
+    /// `pieces` with the main frame's filled and private values redacted, the values never
+    /// leaving its bridge. Nil when it doesn't answer, and then frame content is left out.
+    private func redactedByMainFrame(_ pieces: [String]) async -> [String]? {
+        let answer = await evalAgent(
+            AgentTarget(frame: nil, token: nil, local: ""),
+            "({ok: true, pieces: pieces.map(p => api.kit.redact(p))})",
+            arguments: ["pieces": pieces], timeoutSeconds: 3)
+        guard let scrubbed = answer["pieces"] as? [String], scrubbed.count == pieces.count else { return nil }
+        return scrubbed
     }
 }

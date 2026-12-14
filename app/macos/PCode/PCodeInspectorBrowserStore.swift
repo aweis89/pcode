@@ -2649,7 +2649,9 @@ extension PCodeInspectorBrowserStore {
       function shadowOf(el) {
         var root = el && el.shadowRoot;
         if (!root || root.mode !== 'closed') return root || null;
-        if (isExtensionElement(el)) return null;
+        // A tab running web extensions keeps every closed root opaque: extension UI there can't
+        // be told from page content reliably (adopted stylesheets, blob: assets, CSS-in-JS).
+        if (privateValues || isExtensionElement(el)) return null;
         try {
           if (root.querySelector('[src*="-extension:" i],[href*="-extension:" i],[data*="-extension:" i]')) return null;
           var styles = root.querySelectorAll('style');
@@ -3417,9 +3419,8 @@ extension PCodeInspectorBrowserStore {
       function filledValues() {
         if (filledCache) return filledCache;
         var out = ownFilledValues();
-        // Frame elements, including inside open shadow roots and <object>. (`window.length` and
-        // `window[i]` are always empty in this content world.) Cross-origin children throw and
-        // are skipped. Frames inside closed shadow roots can't be reached from here.
+        // Frame elements, including inside shadow roots and <object>. Cross-origin children
+        // throw and are skipped.
         var frameEls = [];
         (function collect(root) {
           var els = root.querySelectorAll('*');
@@ -4232,7 +4233,7 @@ extension PCodeInspectorBrowserStore {
         resolveRef: resolveRef, isVisible: isVisible, isSensitive: isSensitive, disabled: disabled,
         protectedTarget: protectedTarget, center: center, viewportBox: viewportBox, frameBox: frameBox,
         shadowOf: shadowOf, editableValue: editableValue, agentValues: agentValues,
-        relativeFramePath: relativeFramePath, failure: failure, success: success,
+        relativeFramePath: relativeFramePath, failure: failure, success: success, redact: redact,
         staleRef: staleRef, privateField: privateField,
         setNativeAgentEdit: function(el) { nativeAgentEdit = el || null; }
       } });

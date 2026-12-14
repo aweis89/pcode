@@ -106,6 +106,34 @@ struct PCodeBrowserAgentReachTests {
         #expect((clicked["message"] as? String)?.contains("native popup") == true, "\(clicked)")
     }
 
+    @Test func controlCharactersAndTextareaSubmitStaySafe() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        let tab = store.activeTab
+        let (window, terminal) = host(tab)
+        defer { window.close() }
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <form onsubmit="event.preventDefault(); document.body.dataset.sent = '1'">
+        <textarea id="t" aria-label="Note"></textarea><input aria-label="Other"></form>
+        """)
+        let elements = await store.performRPCAction("snapshot", params: [:])["elements"] as? String ?? ""
+        let note = try ref(elements, labeled: "\"Note\"")
+        // A Tab would move focus to the next field mid-text, so it goes through the bridge.
+        let tabbed = await store.performRPCAction("type", params: ["ref": note, "text": "a\tb"])
+        #expect(tabbed["input"] as? String == "js", "\(tabbed)")
+        #expect((tabbed["message"] as? String)?.contains("control characters") == true)
+        // In a textarea, submit submits the form instead of typing a newline.
+        let sent = await store.performRPCAction("type", params: ["ref": note, "text": "hi", "submit": true])
+        #expect(sent["input"] as? String == "native", "\(sent)")
+        #expect(try await page(tab, "return document.getElementById('t').value") == "hi")
+        #expect(try await page(tab, "return document.body.dataset.sent ?? ''") == "1")
+        #expect(window.firstResponder === terminal)
+    }
+
+    @Test func waitConditionsRefuseFrameRefs() {
+        #expect(PCodeInspectorBrowserStore.waitError(["ref": "@f2:e5", "state": "hidden"]) != nil)
+        #expect(PCodeInspectorBrowserStore.waitError(["ref": "@e5", "state": "hidden"]) == nil)
+    }
+
     // MARK: - Cross-origin frames
 
     @Test func crossOriginFrameIsInTheSnapshotAndActionable() async throws {
