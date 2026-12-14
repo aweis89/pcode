@@ -366,6 +366,7 @@ struct PCodeBrowserSpacesTests {
         let decoded = try JSONDecoder().decode(PCodeBrowserSettings.self, from: JSONEncoder().encode(settings))
         #expect(decoded.autoArchive == .never)
         #expect(PCodeBrowserAutoArchive.never.interval == nil)
-        #expect(PCodeBrowserAutoArchive.twelveHours.interval == 12 * 3600)
+        let twelveHours: TimeInterval = 12 * 3600
+        #expect(PCodeBrowserAutoArchive.twelveHours.interval == twelveHours)
     }
 }
