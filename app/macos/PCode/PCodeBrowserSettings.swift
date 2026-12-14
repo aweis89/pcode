@@ -472,6 +472,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var openLinksIn: PCodeBrowserLinkTarget = .system
     /// When idle Browser tabs close into the Archive.
     var autoArchive: PCodeBrowserAutoArchive = .twelveHours
+    /// Built-in ad/tracker blocking toggle and per-site allowlist.
+    var contentBlocking = PCodeBrowserContentBlocking()
 
     init(
         profiles: [PCodeBrowserProfile] = [.defaultProfile],
@@ -479,7 +481,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         trust: PCodeBrowserTrust = PCodeBrowserTrust(),
         searchEngine: PCodeBrowserSearchEngine = PCodeBrowserSearchEngine(),
         openLinksIn: PCodeBrowserLinkTarget = .system,
-        autoArchive: PCodeBrowserAutoArchive = .twelveHours
+        autoArchive: PCodeBrowserAutoArchive = .twelveHours,
+        contentBlocking: PCodeBrowserContentBlocking = PCodeBrowserContentBlocking()
     ) {
         self.profiles = profiles
         self.projectDefaults = projectDefaults
@@ -487,6 +490,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         self.searchEngine = searchEngine
         self.openLinksIn = openLinksIn
         self.autoArchive = autoArchive
+        self.contentBlocking = contentBlocking
         normalize()
     }
 
@@ -508,6 +512,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
         autoArchive = ((try? container.decodeIfPresent(PCodeBrowserAutoArchive.self, forKey: .autoArchive)) ?? nil)
             ?? .twelveHours
+        contentBlocking = (try? container.decodeIfPresent(PCodeBrowserContentBlocking.self, forKey: .contentBlocking))
+            ?? PCodeBrowserContentBlocking()
         normalize()
     }
 
@@ -542,6 +548,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         projectDefaults = projectDefaults.filter { seen.contains($0.value) || $0.value == PCodeBrowserProfile.defaultID }
         trust.trusted = Self.unique(trust.trusted)
         trust.blocked = Self.unique(trust.blocked)
+        contentBlocking.normalize()
     }
 
     private static func unique(_ entries: [String]) -> [String] {
@@ -582,6 +589,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
     var openLinksIn: PCodeBrowserLinkTarget { settings.openLinksIn }
     var autoArchive: PCodeBrowserAutoArchive { settings.autoArchive }
+    var contentBlocking: PCodeBrowserContentBlocking { settings.contentBlocking }
 
     private let defaults: UserDefaults
     private let profileStore: PCodeProfileStore?
@@ -843,6 +851,46 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setAutoArchive(_ value: PCodeBrowserAutoArchive) {
         update { $0.autoArchive = value }
+    }
+
+    // MARK: Content Blocking
+
+    func setContentBlockingEnabled(_ enabled: Bool) {
+        update { $0.contentBlocking.enabled = enabled }
+    }
+
+    /// Adds `entry` (normalized) to the content-blocking allowlist. Returns false if unusable or loopback.
+    @discardableResult
+    func addContentBlockingAllowlist(_ entry: String) -> Bool {
+        guard let host = PCodeBrowserContentBlocking.normalizedSiteHost(entry) else { return false }
+        update { settings in
+            if !settings.contentBlocking.allowlistedHosts.contains(host) {
+                settings.contentBlocking.allowlistedHosts.append(host)
+            }
+        }
+        return true
+    }
+
+    func removeContentBlockingAllowlist(_ entry: String) {
+        update { $0.contentBlocking.allowlistedHosts.removeAll { $0 == entry } }
+    }
+
+    /// Disables or re-enables content blocking for the site at `url`. Disabling adds its normalized
+    /// host to the allowlist; re-enabling removes every allowlist entry covering that host.
+    @discardableResult
+    func setContentBlockingDisabled(_ disabled: Bool, forSite url: URL?) -> Bool {
+        guard let host = PCodeBrowserContentBlocking.siteHost(for: url) else { return false }
+        if disabled {
+            return addContentBlockingAllowlist(host)
+        }
+        let rawHost = url.map { PCodeBrowserTrust.trustURL(for: $0).host } ?? nil
+        update { settings in
+            settings.contentBlocking.allowlistedHosts.removeAll { entry in
+                PCodeBrowserContentBlocking.host(host, matches: entry)
+                    || (rawHost.map { PCodeBrowserContentBlocking.host($0, matches: entry) } ?? false)
+            }
+        }
+        return true
     }
 
     // MARK: Search
