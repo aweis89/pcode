@@ -14,6 +14,9 @@ struct PCodeBrowserDiagnostics {
         let hint: String?
         /// Indented extra lines shown only by `read("network")`; dropped first under the budget.
         var details: String?
+        /// Structured form of a local dev request for the drawer's Network tab (details live
+        /// in `details` so the budget governs both views).
+        var entry: PCodeBrowserNetworkEntry? = nil
     }
 
     private static let limit = 100
@@ -85,7 +88,15 @@ struct PCodeBrowserDiagnostics {
                 text += " (redirected)"
             }
             let hint = Self.failureHint(status: status, opaque: opaque, aborted: aborted)
-            record(text, failed: hint != nil, hint: hint, elapsed: elapsed, request: true, details: local?.lines)
+            let entry = local.map {
+                PCodeBrowserNetworkEntry(
+                    id: sequence + 1, date: Date(), kind: kind, method: method, outcome: outcome,
+                    elapsedMs: elapsed, path: $0.path, redirected: data["redirected"] as? Bool == true,
+                    failed: hint != nil, hint: hint, details: nil
+                )
+            }
+            record(text, date: entry?.date ?? Date(), failed: hint != nil, hint: hint, elapsed: elapsed,
+                   request: true, details: local?.lines, entry: entry)
             if hint != nil { return summary }
         default: break
         }
@@ -94,7 +105,8 @@ struct PCodeBrowserDiagnostics {
 
     private mutating func record(
         _ text: String, date: Date = Date(), failed: Bool = false, hint: String? = nil,
-        elapsed: Int? = nil, request: Bool = false, details: String? = nil
+        elapsed: Int? = nil, request: Bool = false, details: String? = nil,
+        entry: PCodeBrowserNetworkEntry? = nil
     ) {
         sequence += 1
         var line = "#\(sequence) \(Int(date.timeIntervalSince1970 * 1000)) \(text)"
@@ -110,7 +122,7 @@ struct PCodeBrowserDiagnostics {
         timeline.append(event)
         if timeline.count > Self.limit { timeline.removeFirst() }
         if request {
-            network.append(Event(text: line, failed: failed, hint: hint, details: details))
+            network.append(Event(text: line, failed: failed, hint: hint, details: details, entry: entry))
             if network.count > Self.limit { network.removeFirst() }
             if details != nil { enforceDetailsBudget() }
         }
@@ -130,6 +142,21 @@ struct PCodeBrowserDiagnostics {
         network.removeAll()
         timeline.removeAll()
         actions.removeAll()
+    }
+
+    /// Empties the request log (the agent's `network` view and the drawer's Network tab).
+    mutating func clearNetwork() {
+        network.removeAll()
+    }
+
+    /// Local dev requests in the network buffer, oldest first, with whatever redacted details
+    /// the budget has kept. Same data the agent reads; nothing beyond it.
+    var localRequests: [PCodeBrowserNetworkEntry] {
+        network.compactMap { event in
+            guard var entry = event.entry else { return nil }
+            entry.details = event.details
+            return entry
+        }
     }
 
     mutating func read(_ action: String, params: [String: Any]) -> [String: Any] {
@@ -370,5 +397,56 @@ struct PCodeBrowserDiagnostics {
         comps.fragment = nil
         guard let clean = comps.string, !clean.isEmpty else { return nil }
         return clean
+    }
+}
+
+/// One local dev fetch/XHR request as the browser drawer's Network tab shows it. Built only
+/// from what `PCodeBrowserDiagnostics` already recorded (redacted path/query, scrubbed details).
+struct PCodeBrowserNetworkEntry: Identifiable, Equatable {
+    /// The diagnostics event number (`#N` in the agent's view), unique per tab.
+    let id: Int
+    let date: Date
+    /// `fetch` or `xhr`.
+    let kind: String
+    let method: String
+    /// HTTP status, `opaque`, `aborted`, or `0` for a network failure.
+    let outcome: String
+    let elapsedMs: Int
+    /// Path plus redacted query, e.g. `/api/items?id=3&token=[redacted]`.
+    let path: String
+    let redirected: Bool
+    let failed: Bool
+    let hint: String?
+    /// Indented header/body lines from `LocalDetails`, nil when absent or dropped by the budget.
+    var details: String?
+
+    var statusLabel: String { outcome == "0" ? "failed" : outcome }
+
+    var pathWithoutQuery: String {
+        path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? path
+    }
+
+    /// Redacted `name=value` query pairs, in order.
+    var queryItems: [String] {
+        guard let index = path.firstIndex(of: "?") else { return [] }
+        return path[path.index(after: index)...].split(separator: "&").map(String.init)
+    }
+
+    /// `details` with the two-space event indent removed, for the expanded row.
+    var detailText: String? {
+        details.map { text in
+            text.split(separator: "\n", omittingEmptySubsequences: false)
+                .map { $0.hasPrefix("  ") ? String($0.dropFirst(2)) : String($0) }
+                .joined(separator: "\n")
+        }
+    }
+
+    /// One plain-text line (plus indented details) for Copy.
+    var copyText: String {
+        var line = "\(method) \(statusLabel) \(elapsedMs)ms \(kind) \(path)"
+        if redirected { line += " (redirected)" }
+        if let hint { line += " — " + hint }
+        if let details { line += "\n" + details }
+        return line
     }
 }

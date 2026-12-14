@@ -197,7 +197,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Main-frame response facts from `decidePolicyFor navigationResponse`, moved on commit.
     var pendingMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
     var committedMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
-    var activity = PCodeBrowserDiagnostics()
+    var activity = PCodeBrowserDiagnostics() {
+        didSet {
+            let requests = activity.localRequests
+            if requests != networkEntries { networkEntries = requests }
+        }
+    }
+    /// Local dev requests from `activity`, published so the drawer's Network tab updates live.
+    @Published private(set) var networkEntries: [PCodeBrowserNetworkEntry] = []
     @Published var pageHasLoginForm = false
     /// Active WebAuthn passkey Safari-handoff banner for the current page.
     @Published var passkeyFallbackPrompt: PCodeBrowserPasskey.Prompt?
@@ -334,6 +341,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var isConsoleOpen = false
     /// Whether the open console drawer is filtered to errors only.
     @Published var consoleErrorsOnly = false
+    /// Which pane the open drawer shows: Console or Network.
+    @Published var drawerShowsNetwork = false
 
     /// Sidebar title: the page title, else the host, else "New Tab".
     var displayTitle: String {

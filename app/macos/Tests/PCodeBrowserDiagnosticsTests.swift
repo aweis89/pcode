@@ -128,7 +128,7 @@ struct PCodeBrowserDiagnosticsTests {
         }
     }
 
-    private static func richRequest(_ full: String, status: Int = 500, contentType: String = "application/json",
+    fileprivate static func richRequest(_ full: String, status: Int = 500, contentType: String = "application/json",
                                     body: String = #"{"error":"boom","access_token":"tok-123"}"#) -> [String: Any] {
         [
             "kind": "fetch", "method": "POST", "ms": 12, "status": status, "route": "api/*/*",
@@ -310,6 +310,70 @@ struct PCodeBrowserDiagnosticsTests {
         let problems = PCodeBrowserFixBrief.recentProblems([entry])
         #expect(problems.requests == ["fetch GET 401 10ms /*"])
         #expect(!problems.requests.joined().contains("private-endpoint"))
+    }
+
+    @Test
+    func networkEntriesComeFromRedactedLocalDevRecordsOnly() {
+        var log = PCodeBrowserDiagnostics()
+        let full = "http://localhost:3000/api/items/42?id=3&token=abc#frag"
+        _ = log.receive(Self.richRequest(full), localDev: true)
+        // Remote pages and non-local targets keep strict summaries and never reach the drawer.
+        _ = log.receive(Self.richRequest("http://localhost:3000/api/x"), localDev: false)
+        _ = log.receive(Self.richRequest("https://example.com/api/x"), localDev: true)
+        var ok = Self.richRequest("http://127.0.0.1:8000/ok", status: 200, body: #"{"fine":true}"#)
+        ok["method"] = "GET"
+        ok["kind"] = "xhr"
+        ok["redirected"] = true
+        _ = log.receive(ok, localDev: true)
+        _ = log.receive(["kind": "fetch", "method": "GET", "status": 0, "ms": 3, "full": "http://localhost/down"],
+                        localDev: true)
+
+        let entries = log.localRequests
+        #expect(entries.map(\.path) == ["/api/items/42?id=3&token=[redacted]", "/ok", "/down"])
+        #expect(entries.map(\.id) == entries.map(\.id).sorted())
+        #expect(Set(entries.map(\.id)).count == 3)
+
+        let failed = entries[0]
+        #expect(failed.kind == "fetch" && failed.method == "POST" && failed.statusLabel == "500")
+        #expect(failed.elapsedMs == 12 && failed.failed && failed.hint == "server error")
+        #expect(failed.pathWithoutQuery == "/api/items/42")
+        #expect(failed.queryItems == ["id=3", "token=[redacted]"])
+        let detail = failed.detailText ?? ""
+        #expect(detail.contains("request headers:\n  content-type: application/json"))
+        #expect(detail.contains("  authorization: [redacted]"))
+        #expect(detail.contains("response body (application/json):\n  {\"error\":\"boom\""))
+        for secret in ["abc", "frag", "tok-123", "abc.def"] {
+            #expect(!detail.contains(secret) && !failed.copyText.contains(secret), "\(secret)")
+        }
+
+        #expect(entries[1].kind == "xhr" && entries[1].statusLabel == "200" && entries[1].redirected)
+        #expect(!entries[1].failed && entries[1].hint == nil && entries[1].queryItems.isEmpty)
+        #expect(entries[2].statusLabel == "failed" && entries[2].hint == "request failed")
+        #expect(entries[2].details == nil && entries[2].detailText == nil)
+        #expect(entries[2].copyText == "GET failed 3ms fetch /down — request failed")
+
+        log.clearNetwork()
+        #expect(log.localRequests.isEmpty)
+        #expect((log.read("network", params: [:])["message"] as? String ?? "").contains("0 events"))
+    }
+
+    @Test
+    func networkEntriesFollowTheBufferLimitAndDetailsBudget() {
+        var log = PCodeBrowserDiagnostics()
+        let body = "{\"error\":\"" + String(repeating: "x", count: 1_900) + "\"}"
+        for index in 0..<120 {
+            _ = log.receive(Self.richRequest("http://localhost:3000/r\(index)", body: body), localDev: true)
+        }
+        let entries = log.localRequests
+        #expect(entries.count == 100)
+        #expect(entries.first?.path == "/r20" && entries.last?.path == "/r119")
+        let kept = entries.reduce(0) { $0 + ($1.details?.utf8.count ?? 0) }
+        #expect(kept <= PCodeBrowserDiagnostics.detailsBudget)
+        #expect(entries.first?.details == nil && entries.last?.details != nil)
+
+        // Clearing through the agent's `network` read empties the drawer too.
+        _ = log.read("network", params: ["clear": true])
+        #expect(log.localRequests.isEmpty)
     }
 }
 
@@ -525,5 +589,18 @@ extension PCodeBrowserTabTests {
         for secret in ["k9", "t0k", "hunter2", "topsecret", "csrf1"] {
             #expect(!network.contains(secret), "\(secret)")
         }
+    }
+
+    @Test @MainActor
+    func tabPublishesNetworkEntriesLive() {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        #expect(tab.networkEntries.isEmpty)
+        _ = tab.activity.receive(PCodeBrowserDiagnosticsTests.richRequest("http://localhost:3000/api/a"), localDev: true)
+        #expect(tab.networkEntries.map(\.path) == ["/api/a"])
+        tab.activity.action("click")
+        #expect(tab.networkEntries.count == 1)
+        tab.activity.clearNetwork()
+        #expect(tab.networkEntries.isEmpty)
     }
 }
