@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -80,9 +81,28 @@ struct PCodeBrowserUnloadTests {
         #expect(!held.unload())
         #expect(held.hasWebView)
 
+        let linked = liveTab(store, "https://example.org/opener")
+        linked.hasWindowOpenerLink = true
+        #expect(!linked.canUnload)
+
         let closed = liveTab(store, "https://example.org/closed")
         store.closeTab(closed.id)
         #expect(!closed.canUnload)
+    }
+
+    @Test func aPageOnScreenIsNeverUnloaded() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let store = makeStore(settings)
+        defer { store.teardown() }
+        let tab = liveTab(store, "https://example.org/shown")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(tab.webView)
+        #expect(!tab.canUnload)
+        #expect(!tab.unload())
+        tab.webView.removeFromSuperview()
+        #expect(tab.canUnload)
     }
 
     @Test func autoUnloadTakesIdleBackgroundTabsButNotSessionsOrTheVisibleTab() async {
@@ -155,7 +175,6 @@ struct PCodeBrowserUnloadTests {
         #expect(!idle.isUnloaded)
         // Manual unload doesn't depend on the setting.
         #expect(registry.unload([idle.id]) == 1)
-        settings.setAutoUnload(.hour)
     }
 
     @Test func autoUnloadSettingRoundTripsAndDefaultsToAnHour() throws {
@@ -178,11 +197,19 @@ struct PCodeBrowserUnloadTests {
         #expect(!PCodeBrowserSiteData.record("other.com", belongsTo: "example.com"))
         #expect(!PCodeBrowserSiteData.record("app.example.com", belongsTo: "example.com"))
         #expect(!PCodeBrowserSiteData.record("myapp.vercel.app", belongsTo: "theirs.vercel.app"))
+        #expect(PCodeBrowserSiteData.record("myapp.vercel.app", belongsTo: "myapp.vercel.app"))
+        #expect(!PCodeBrowserSiteData.record("vercel.app", belongsTo: "myapp.vercel.app"))
+        // IP addresses only match themselves, never by suffix.
+        #expect(!PCodeBrowserSiteData.record("2.3.4", belongsTo: "1.2.3.4"))
         // A bare public suffix is never one site's data.
         #expect(!PCodeBrowserSiteData.record("co.uk", belongsTo: "example.co.uk"))
         #expect(!PCodeBrowserSiteData.record("com", belongsTo: "example.com"))
         #expect(!PCodeBrowserSiteData.record("", belongsTo: "example.com"))
         #expect(PCodeBrowserSiteData.displayHost(for: "www.Example.com") == "example.com")
+        // The prompt names the records that go, which can be wider than the page's host.
+        #expect(PCodeBrowserSiteData.describe(["google.com"], host: "mail.google.com") == "google.com")
+        #expect(PCodeBrowserSiteData.describe([], host: "www.example.com") == "example.com")
+        #expect(PCodeBrowserSiteData.describe(["b.com", "a.com", "a.com"], host: "x.a.com") == "a.com and b.com")
     }
 
     @Test func onlyWebPagesOfferSiteDataClearing() {

@@ -574,7 +574,6 @@ private struct RowDrop: ViewModifier {
     }
 }
 
-@MainActor
 /// Fades a tab whose page isn't in memory (unloaded, or restored and not yet opened).
 struct PCodeBrowserUnloadedDim: ViewModifier {
     @ObservedObject var tab: PCodeBrowserTab
@@ -584,6 +583,7 @@ struct PCodeBrowserUnloadedDim: ViewModifier {
     }
 }
 
+@MainActor
 private struct PCodeBrowserListRow: View {
     let entry: PCodeBrowserEntry
     let selected: Bool
