@@ -3421,6 +3421,7 @@ private struct PCodeBrowserSettingsPane: View {
 
     @State private var newTrusted = ""
     @State private var newBlocked = ""
+    @State private var newAllowlistedSite = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -3442,6 +3443,8 @@ private struct PCodeBrowserSettingsPane: View {
             PCodeSettingRow(label: "Archive Tabs") { autoArchive }
             Divider()
             PCodeSettingRow(label: "Downloads") { downloads }
+            Divider()
+            PCodeSettingRow(label: "Content Blocking") { contentBlocking }
             Divider()
             PCodeSettingRow(label: "Agent Sites") { trust }
             Divider()
@@ -3508,6 +3511,38 @@ private struct PCodeBrowserSettingsPane: View {
         }
     }
 
+    // MARK: Content Blocking
+
+    private var contentBlocking: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(
+                "Block ads and trackers",
+                isOn: Binding(
+                    get: { store.contentBlocking.enabled },
+                    set: { store.setContentBlockingEnabled($0) }
+                )
+            )
+            .toggleStyle(.checkbox)
+
+            Text("Blocks common third-party ad networks and trackers using WebKit content rules. Localhost and loopback pages are never blocked.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if store.contentBlocking.enabled {
+                hostList(
+                    "Disabled on Sites",
+                    entries: store.contentBlocking.allowlistedHosts,
+                    text: $newAllowlistedSite,
+                    showSharedHostNote: false,
+                    validate: { PCodeBrowserContentBlocking.normalizedSiteHost($0) != nil },
+                    add: { store.addContentBlockingAllowlist($0) },
+                    remove: { store.removeContentBlockingAllowlist($0) }
+                )
+            }
+        }
+    }
+
     // MARK: Trusted sites
 
     private var trust: some View {
@@ -3552,10 +3587,11 @@ private struct PCodeBrowserSettingsPane: View {
         entries: [String],
         text: Binding<String>,
         showSharedHostNote: Bool,
+        validate: (String) -> Bool = { PCodeBrowserTrust.normalizedEntry($0) != nil },
         add: @escaping (String) -> Bool,
         remove: @escaping (String) -> Void
     ) -> some View {
-        let canAdd = PCodeBrowserTrust.normalizedEntry(text.wrappedValue) != nil
+        let canAdd = validate(text.wrappedValue)
         let submit = {
             if add(text.wrappedValue) { text.wrappedValue = "" }
         }

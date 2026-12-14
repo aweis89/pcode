@@ -592,6 +592,7 @@ struct PCodeBrowserPageMenuItems: View {
         .disabled(tab.defaultBrowserURL == nil)
 
         PCodeBrowserSitePermissionItems(tab: tab)
+        PCodeBrowserContentBlockingMenuItem(tab: tab, settings: tab.settings)
 
         Button {
             if !tab.isConsoleOpen { tab.consoleErrorsOnly = false }
@@ -624,6 +625,34 @@ struct PCodeBrowserPageMenuItems: View {
                 Label(PCodeBrowserFill.label(store), systemImage: "key.fill")
             }
             .disabled(!store.canFill)
+        }
+    }
+}
+
+/// Per-site ad/tracker blocking toggle inside the page ⋯ menu.
+private struct PCodeBrowserContentBlockingMenuItem: View {
+    @ObservedObject var tab: PCodeBrowserTab
+    @ObservedObject var settings: PCodeBrowserSettingsStore
+
+    var body: some View {
+        if settings.contentBlocking.enabled {
+            let siteHost = tab.contentBlockingSiteHost
+            let disabledOnSite = siteHost != nil && tab.isContentBlockingDisabledForCurrentSite
+            Button {
+                tab.toggleContentBlockingForCurrentSite()
+            } label: {
+                Label(
+                    disabledOnSite ? "Enable Blocking on This Site" : "Disable Blocking on This Site",
+                    systemImage: disabledOnSite ? "shield" : "shield.slash"
+                )
+            }
+            .disabled(siteHost == nil)
+        } else {
+            Button {
+                settings.setContentBlockingEnabled(true)
+            } label: {
+                Label("Enable Content Blocking", systemImage: "shield")
+            }
         }
     }
 }
