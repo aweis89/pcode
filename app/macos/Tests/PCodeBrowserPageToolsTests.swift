@@ -106,6 +106,18 @@ struct PCodeBrowserPageToolsTests {
         #expect(PCodeAppHooksImpl.enablesAutoFillHeuristicController(
             for: OperatingSystemVersion(majorVersion: 15, minorVersion: 5, patchVersion: 0)
         ))
+
+        let registration = UserDefaults.ghostty.volatileDomain(forName: UserDefaults.registrationDomain)
+        let registered = registration["NSAutoFillHeuristicControllerEnabled"] as? Bool
+        if PCodeHooks.shared.enablesAutoFillHeuristicController {
+            #expect(registered == nil)
+        } else {
+            #expect(registered == false)
+        }
+        #expect(
+            (Bundle.main.object(forInfoDictionaryKey: "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac") as? Bool)
+                == true
+        )
     }
 
     @Test @MainActor
