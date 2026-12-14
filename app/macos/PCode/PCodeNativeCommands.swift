@@ -115,6 +115,8 @@ enum PCodeNativeCommands {
         var perform: (Action) -> Void
         /// Current transcript thinking visibility, when a native transcript is mounted.
         var showThinking: () -> Bool? = { nil }
+        /// Open an `http(s)://` link in the session's browser when Settings > Browser > Open Links In is Pcode Browser.
+        var openWebLink: (URL) -> Bool = { _ in false }
         /// Persist a pcode preference (`preferences.json`); overridable in tests.
         var savePreference: (_ key: String, _ value: String) -> Void = {
             PCodeNativeCommands.savePreference($0, $1)
@@ -421,7 +423,9 @@ enum PCodeNativeCommands {
                 return context.perform(
                     .inspectFile(path: target.path, startLine: target.startLine, endLine: target.endLine))
             }
-            let opened = url.isFileURL ? PCodeExternalEditor.open(fileURL: url) : NSWorkspace.shared.open(url)
+            let opened = url.isFileURL
+                ? PCodeExternalEditor.open(fileURL: url)
+                : (context.openWebLink(url) || NSWorkspace.shared.open(url))
             if !opened { context.toast("Could not open \(id).") }
         }
         context.present(.picker(title: "Links", picker))

@@ -601,6 +601,8 @@ class Policy:
             services.extend(remote_profile.KEYCHAIN_SERVICES)
         # A remote host's additions apply whatever sandbox.json says.
         if profile is not None:
+            from pcode.open_url import socket_paths as open_url_sockets
+
             deny.extend(
                 [
                     *profile.deny_read,
@@ -609,7 +611,7 @@ class Policy:
                     *private_read,
                 ]
             )
-            sockets.extend(real(path) for path in profile.deny_read)
+            sockets.extend(real(path) for path in (*profile.deny_read, *open_url_sockets()))
             protected += profile_protected(base_list)
         return cls(
             write=_unique(

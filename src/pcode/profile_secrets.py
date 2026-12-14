@@ -209,7 +209,13 @@ def apply(profile_id: str, env: MutableMapping[str, str] | None = None) -> list[
         except ValueError:
             continue
         if name in target:
-            continue  # The environment is more specific; see the module docstring.
+            # Let an explicit shell-visible profile BROWSER override Pcode's own default helper.
+            helper = target.get("PCODE_BROWSER_HELPER", "")
+            is_default_helper = (
+                name == "BROWSER" and variable.shell and helper and target.get("BROWSER") == helper
+            )
+            if not is_default_helper:
+                continue  # The environment is more specific; see the module docstring.
         target[name] = variable.value
         applied.append(f"{name}:{_fingerprint(variable.value)}")
         if not variable.shell:

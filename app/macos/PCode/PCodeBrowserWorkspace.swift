@@ -139,6 +139,18 @@ extension PCodeWorkspace {
         openGlobalBrowser()
     }
 
+    /// Opens an external web link (e.g. from `pcode open-url`) in Global Browser using
+    /// `profileID`, switching to and filing the tab under its matching space.
+    @discardableResult
+    func openExternalWebLink(_ url: URL, profileID: UUID) -> PCodeBrowserTab? {
+        guard let tab = browserRegistry.openExternalLink(url, profileID: profileID) else {
+            return nil
+        }
+        browserFocusStore = nil
+        openGlobalBrowser()
+        return tab
+    }
+
     // MARK: ⌘T command palette
 
     /// Opens the palette in whichever window has the Browser in front: the popped-out
