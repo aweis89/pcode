@@ -434,7 +434,13 @@ class AgentRuntime:
             shared.append(TokenAccounting(record=self.totals.add))
             # Enforce hard sub-agent policy limits (`usage=off`, `token_budget`,
             # `allowed_models`) on nested workers too.
-            shared.append(NestedPolicyGuard(session_dir=self._policy_dir, top_hub=top_hub))
+            shared.append(
+                NestedPolicyGuard(
+                    session_dir=self._policy_dir,
+                    top_hub=top_hub,
+                    token_spent=self.worker_tokens,
+                )
+            )
             capability.shared_capabilities = shared
             if hasattr(capability, "worker_slots") and not getattr(capability, "nested", False):
                 capability.worker_slots = self._worker_slots
@@ -2103,7 +2109,7 @@ class AgentRuntime:
             )
             # The team's worker default and the lead's reminder; no tools or
             # instructions, so the cached prompt prefix is the same either way.
-            + self._team_capabilities(context)
+            + self._team_capabilities(context, remind=not provider_continuation)
             + [
                 context.checkpoint,
                 TokenAccounting(record=self.totals.add),
@@ -2130,7 +2136,9 @@ class AgentRuntime:
             )
         )
 
-    def _team_capabilities(self, context: TurnContext | None = None) -> list:
+    def _team_capabilities(
+        self, context: TurnContext | None = None, *, remind: bool = True
+    ) -> list:
         from pcode.teams import TeamCapability
 
         return [
@@ -2140,6 +2148,8 @@ class AgentRuntime:
                 session_dir=self._policy_dir,
                 worker_slots=self._worker_slots,
                 warning_notice=lambda text: self.warning_notice(text),
+                token_spent=self.worker_tokens,
+                remind=remind,
             )
         ]
 
