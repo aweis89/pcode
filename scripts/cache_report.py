@@ -65,6 +65,7 @@ class Request:
     context_used: int | None = None
     session_id: str = ""
     unbilled: bool = False
+    run_id: str = ""
 
 
 @dataclass
@@ -103,15 +104,38 @@ def _responses(database: Path, *, delegated: bool | None = None) -> Iterator[dic
     them; `provider_response_id` deduplicates without reading any content.
     """
     seen: dict[object, dict] = {}
-    for messages in _snapshots(database, delegated=delegated):
+    for snapshot_run_id, messages in _snapshot_rows(database, delegated=delegated):
         for message in messages:
             if message.get("kind") == "response" and message.get("model_name"):
+                effective_run_id = message.get("run_id") or snapshot_run_id
                 key = message.get("provider_response_id") or (
-                    message.get("run_id"),
+                    effective_run_id,
                     message.get("timestamp"),
                 )
-                seen.setdefault(key, message)
+                if key not in seen:
+                    seen[key] = (
+                        message
+                        if message.get("run_id")
+                        else {**message, "run_id": effective_run_id}
+                    )
     yield from sorted(seen.values(), key=lambda m: m.get("timestamp") or "")
+
+
+def _snapshot_rows(
+    database: Path, *, delegated: bool | None = None
+) -> Iterator[tuple[str, list[dict]]]:
+    """Yield `(run_id, messages)` for snapshots, optionally parent or delegated only."""
+    query = "SELECT seq, run_id, messages FROM snapshots"
+    if delegated is not None:
+        query += f" WHERE parent_run_id IS {'NOT NULL' if delegated else 'NULL'}"
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        for seq, run_id, raw in connection.execute(f"{query} ORDER BY seq"):
+            yield run_id or "", json.loads(snapshot_messages_json(connection, seq, raw))
+    except sqlite3.DatabaseError as error:
+        raise SessionError(f"Unreadable step store: {error}") from None
+    finally:
+        connection.close()
 
 
 def _snapshots(database: Path, *, delegated: bool | None = None) -> Iterator[list[dict]]:
@@ -121,17 +145,8 @@ def _snapshots(database: Path, *, delegated: bool | None = None) -> Iterator[lis
     Their history is a different conversation, so mixing the two would report a
     prefix rewrite on every hand-off.
     """
-    query = "SELECT seq, messages FROM snapshots"
-    if delegated is not None:
-        query += f" WHERE parent_run_id IS {'NOT NULL' if delegated else 'NULL'}"
-    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
-    try:
-        for seq, raw in connection.execute(f"{query} ORDER BY seq"):
-            yield json.loads(snapshot_messages_json(connection, seq, raw))
-    except sqlite3.DatabaseError as error:
-        raise SessionError(f"Unreadable step store: {error}") from None
-    finally:
-        connection.close()
+    for _, messages in _snapshot_rows(database, delegated=delegated):
+        yield messages
 
 
 def _digest(value: object) -> str:
@@ -261,6 +276,7 @@ def _requests(
             provider=provider,
             context_used=context_used,
             session_id=session_id,
+            run_id=message.get("run_id") or "",
         )
         if _is_unbilled_turn(req):
             req.unbilled = True
@@ -392,6 +408,119 @@ def _turn_aggregated_reuse_finding(timeline: Sequence[Request]) -> Finding | Non
     )
 
 
+def _group_by_run(requests: Sequence[Request]) -> list[tuple[str, list[Request]]]:
+    """Group requests by `run_id` in first-seen order so concurrent workers never interleave."""
+    grouped: dict[str, list[Request]] = {}
+    for req in requests:
+        grouped.setdefault(req.run_id, []).append(req)
+    return list(grouped.items())
+
+
+def _delegated_findings(
+    delegated: Sequence[Request], *, timeline: Sequence[Request] | None = None
+) -> list[Finding]:
+    """Score delegated runs individually so concurrent workers cannot mask pinned reads.
+
+    Direct-request providers are grouped by `run_id` so concurrent workers never
+    interleave. Turn-aggregated providers (e.g. Antigravity) are scored across
+    the full timeline because `_turn_aggregated_reuse_finding` already isolates
+    concurrent workers by `(session_id, model)` while linking resumed runs that
+    share one provider session across distinct `run_id`s.
+    """
+    full = delegated if timeline is None else timeline
+    direct_billed = [r for r in delegated if r.provider not in TURN_AGGREGATED_PROVIDERS]
+    aggregated_timeline = [r for r in full if r.provider in TURN_AGGREGATED_PROVIDERS]
+    billed_by_run = _group_by_run(direct_billed)
+
+    findings: list[Finding] = []
+    per_run_alerts: list[Finding] = []
+    if len(billed_by_run) == 1:
+        _, run_requests = billed_by_run[0]
+        findings.extend(
+            Finding(finding.level, f"delegated: {finding.message}")
+            for finding in _reuse_findings(run_requests, timeline=run_requests)
+            if finding.level != "info" or not aggregated_timeline
+        )
+        streak, value = _pinned_streak(run_requests)
+        if streak > MAX_PINNED_READS:
+            findings.append(
+                Finding(
+                    "fail",
+                    f"delegated: Reads pinned at {value:,} tokens for {streak} consecutive "
+                    "requests while the conversation grew: the tail was rewritten instead "
+                    "of reused.",
+                )
+            )
+    elif len(billed_by_run) > 1:
+        total_direct_eligible = 0
+        total_direct_reused = 0
+        for index, (run_id, run_requests) in enumerate(billed_by_run, start=1):
+            label = run_id[:13] if run_id else f"#{index}"
+            pairs = [
+                (prev, curr)
+                for prev, curr in zip(run_requests, run_requests[1:])
+                if prev.total_input >= MIN_CACHEABLE_INPUT and curr.model == prev.model
+            ]
+            total_direct_eligible += len(pairs)
+            total_direct_reused += sum(
+                1 for prev, curr in pairs if curr.read >= prev.total_input * REUSE_RATIO
+            )
+            for finding in _reuse_findings(run_requests, timeline=run_requests):
+                if finding.level in ("warn", "fail"):
+                    per_run_alerts.append(
+                        Finding(finding.level, f"delegated run {label}: {finding.message}")
+                    )
+            streak, value = _pinned_streak(run_requests)
+            if streak > MAX_PINNED_READS:
+                per_run_alerts.append(
+                    Finding(
+                        "fail",
+                        f"delegated run {label}: Reads pinned at {value:,} tokens for {streak} "
+                        "consecutive requests while the conversation grew: the tail was rewritten "
+                        "instead of reused.",
+                    )
+                )
+        if total_direct_eligible:
+            share = total_direct_reused / total_direct_eligible
+            level = "ok" if share >= 0.9 else "warn" if share >= 0.5 else "fail"
+            findings.append(
+                Finding(
+                    level,
+                    f"delegated: {total_direct_reused}/{total_direct_eligible} eligible requests "
+                    f"reused at least {REUSE_RATIO:.0%} of the previous request's input "
+                    f"across {len(billed_by_run)} runs.",
+                )
+            )
+
+    if aggregated_timeline:
+        turn_finding = _turn_aggregated_reuse_finding(aggregated_timeline)
+        if turn_finding is not None:
+            findings.append(Finding(turn_finding.level, f"delegated: {turn_finding.message}"))
+
+    findings.extend(per_run_alerts)
+    if not findings:
+        all_aggregated = bool(delegated) and all(
+            r.provider in TURN_AGGREGATED_PROVIDERS for r in delegated
+        )
+        if all_aggregated:
+            findings.append(
+                Finding(
+                    "info",
+                    f"delegated: No turn had at least {MIN_CACHEABLE_INPUT} cacheable tokens, "
+                    "so the provider had nothing it was obliged to cache.",
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    "info",
+                    f"delegated: No request followed a same-model prefix of at least "
+                    f"{MIN_CACHEABLE_INPUT} tokens across {max(1, len(billed_by_run))} runs.",
+                )
+            )
+    return findings
+
+
 def analyze(directory: Path) -> Report:
     try:
         info = json.loads((directory / "session.json").read_text())
@@ -455,12 +584,9 @@ def analyze(directory: Path) -> Report:
             )
         )
     if delegated:
-        # A sub-agent inherits the parent's model but not its settings, so this
-        # is the check that a delegated run is asking for caching at all.
-        report.findings.extend(
-            Finding(finding.level, f"delegated: {finding.message}")
-            for finding in _reuse_findings(delegated, timeline=delegated_timeline)
-        )
+        # A sub-agent inherits the parent's model but not its settings, and
+        # concurrent workers have independent histories, so score per run_id.
+        report.findings.extend(_delegated_findings(delegated, timeline=delegated_timeline))
     return report
 
 

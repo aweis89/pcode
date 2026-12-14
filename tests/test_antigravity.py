@@ -5985,3 +5985,32 @@ def test_cancelled_partial_turn_is_not_retried_in_place_with_continue(fake_agy, 
     run(go())
     assert len(fake_agy("session/new")) == 2
     assert prompts(fake_agy)[-1][-1] == {"type": "text", "text": "SLOW"}
+
+
+def test_antigravity_executes_deferred_bundled_extensions_without_load_capability(
+    fake_agy, tmp_path, monkeypatch
+):
+    """Deferred bundled extensions bridged to agy must execute without load_capability."""
+    from pcode.ext import load_extensions
+
+    monkeypatch.delenv("PCODE_SCHEDULED_RUN", raising=False)
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(tmp_path / "sessions"))
+    exts = load_extensions(tmp_path)
+
+    async def go():
+        agent = Agent(
+            AntigravityModel("fake-neon"),
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=exts.capabilities,
+        )
+        first = await streamed(agent, mcp_prompt("task_list", {}))
+        second = await streamed(agent, mcp_prompt("schedule_list", {}), first.all_messages())
+        third = await streamed(agent, mcp_prompt("list_hosts", {}), second.all_messages())
+        return first.output, second.output, third.output
+
+    first, second, third = run(go())
+    for output in (first, second, third):
+        assert "not available yet" not in output
+        assert "load_capability" not in output
+        assert "tool said:" in output

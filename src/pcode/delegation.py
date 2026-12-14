@@ -203,6 +203,7 @@ class ResumableAgent(WrapperAgent):
     def __init__(self, wrapped, *, model=None):
         super().__init__(wrapped)
         self.override_model = model
+        self.active_model = None
 
     async def run(self, user_prompt=None, *, message_history=None, capabilities=None, **kwargs):
         from contextlib import nullcontext
@@ -212,6 +213,7 @@ class ResumableAgent(WrapperAgent):
             expand_profile_fallbacks,
             is_rate_limit_error,
             next_failover_index,
+            observe_failover,
         )
 
         if self.override_model is not None:
@@ -240,6 +242,24 @@ class ResumableAgent(WrapperAgent):
         backups_loaded = False
         active_backup: tuple[object, dict | None] | None = None
         ephemeral_models: list = []
+        initial_model = handle.model if handle is not None else ""
+
+        async def _on_failover_selected(spec: str, inner_model) -> None:
+            if inner_model is not None:
+                self.active_model = inner_model
+            if handle is None or not spec or handle.model == spec:
+                return
+            previous = handle.model
+            handle.model = spec
+            if initial_model and spec == initial_model:
+                reason = f"Returned to {spec}"
+            elif previous:
+                reason = f"Fallback from {previous}"
+            else:
+                reason = "Model fallback"
+            if (parent := _parent.get()) is not None:
+                await notify(handle, parent, model=spec, reason=reason)
+
         try:
             while True:
                 checkpoint = RequestCheckpoint()
@@ -253,9 +273,17 @@ class ResumableAgent(WrapperAgent):
                     override_ctx = self.wrapped.override(
                         model=backup_model, model_settings=backup_settings
                     )
+                    observed_target = backup_model
                 else:
                     override_ctx = nullcontext()
-                with override_ctx, capture_run_messages() as captured:
+                    observed_target = run_kwargs.get("model") or getattr(
+                        self.wrapped, "model", None
+                    )
+                with (
+                    override_ctx,
+                    observe_failover(observed_target, _on_failover_selected),
+                    capture_run_messages() as captured,
+                ):
                     try:
                         result = await self.wrapped.run(
                             user_prompt,
@@ -292,6 +320,7 @@ class ResumableAgent(WrapperAgent):
                     attempt = waits = 0
                 error = failure
                 delay = None
+                switched_to: tuple[str, str] | None = None
                 if isinstance(error, Exception) and checkpoint.messages is not None:
                     if attempt < attempts and transient(error):
                         attempt += 1
@@ -311,7 +340,13 @@ class ResumableAgent(WrapperAgent):
                                 tried = _tried_model_specs(active)
                                 expanded = expand_profile_fallbacks(entries, exclude_specs=tried)
                                 if expanded:
-                                    primary = tried[0] if tried else "current model"
+                                    primary = (
+                                        handle.model
+                                        if handle is not None and handle.model
+                                        else tried[0]
+                                        if tried
+                                        else "current model"
+                                    )
                                     backup_candidates = [
                                         FailoverCandidate(primary, group=0),
                                         *expanded,
@@ -337,16 +372,34 @@ class ResumableAgent(WrapperAgent):
                                     cur_error = resolve_error
                                     resolving = True
                                     continue
+                                from_spec = backup_candidates[backup_index].spec
                                 backup_index = next_idx
                                 ephemeral_models.append(backup_model)
                                 active_backup = (backup_model, backup_settings)
+                                self.active_model = backup_model
                                 attempt = waits = 0
                                 delay = 0.0
+                                rate_limited = is_rate_limit_error(error)
                                 activity = (
                                     f"Rate limited; falling back to {cand.spec}"
-                                    if is_rate_limit_error(error)
+                                    if rate_limited
                                     else f"Falling back to {cand.spec}"
                                 )
+                                origin = (
+                                    from_spec
+                                    if from_spec and from_spec != "current model"
+                                    else (handle.model if handle is not None else "")
+                                )
+                                failover_reason = (
+                                    f"Rate-limit fallback from {origin}"
+                                    if rate_limited and origin
+                                    else "Rate-limit fallback"
+                                    if rate_limited
+                                    else f"Fallback from {origin}"
+                                    if origin
+                                    else "Model fallback"
+                                )
+                                switched_to = (cand.spec, failover_reason)
                                 break
                         if delay is None and (wait := rate_limit_wait(error, waits)) is not None:
                             waits += 1
@@ -368,10 +421,14 @@ class ResumableAgent(WrapperAgent):
                 # The panel shows the retry; a warning would print over it.
                 logger.debug("Sub-agent %r: %s %s", self.name, error_message(error), activity)
                 if handle is not None:
+                    if switched_to is not None:
+                        handle.model = switched_to[0]
                     handle.activity = activity
                     handle.running_tools = []  # The resent request starts over.
                     handle.mark_progress()
                 if (parent := _parent.get()) is not None:
+                    if handle is not None and switched_to is not None:
+                        await notify(handle, parent, model=switched_to[0], reason=switched_to[1])
                     await parent.emit(ChildActivity(activity=activity))
                 if delay > 0:
                     await asyncio.sleep(delay)

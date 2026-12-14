@@ -892,12 +892,16 @@ def reminder(
     else:
         lines.append("Sub-agent policy: auto.")
         lines.append(
-            "- Delegate proportional to scope: handle small or tightly coupled work directly, "
-            "and use `delegate_task` for substantial, separable, or exploration-heavy tasks."
+            "- Default to working directly: handle focused, moderate, or tightly coupled work "
+            "yourself since each worker starts a fresh context and multiplies token usage. "
+            "Delegate proportionally with `delegate_task` only for genuinely large separable "
+            "workstreams, broad read-only exploration that would crowd this context, or when "
+            "asked for a sub-agent (e.g. a review)."
         )
         lines.append(
-            "- Run independent subtasks in parallel (`run_in_background=True`), and pass "
-            "dependency handoffs via `include_reports`."
+            "- When delegating multiple truly independent workstreams, use "
+            "`run_in_background=True` sparingly and pass dependency handoffs via "
+            "`include_reports`."
         )
         lines.append(
             "- Verify each worker's result (read the diff, run focused checks) before reporting "

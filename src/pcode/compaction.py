@@ -91,10 +91,12 @@ def effective_window(model) -> int | None:
 
 
 def schema_tokens(parameters) -> int:
+    revealed = getattr(parameters, "revealed_tool_names", frozenset()) or frozenset()
     return (
         sum(
             len(json.dumps(tool.parameters_json_schema)) + len(tool.description or "")
             for tool in [*parameters.function_tools, *parameters.output_tools]
+            if not getattr(tool, "defer_loading", False) or tool.name in revealed
         )
         // 4
     )

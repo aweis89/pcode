@@ -19,6 +19,11 @@ from pydantic_ai.exceptions import ToolFailed
 from pcode import notifications as notif
 from pcode.conversation_ids import base_conversation
 
+DESCRIPTION = (
+    "Notify the user (desktop/in-app toast and Inbox attention flag) when blocked, "
+    "incomplete, or needing a user decision or question."
+)
+
 INSTRUCTIONS = """\
 Know when to file a Backlog task vs notify the user:
 - Unrelated bugs, follow-up cleanups, or side discoveries that do not block the \
@@ -133,5 +138,7 @@ def setup(pcode) -> None:
             id=pcode.id,
             tools=[Tool(notify_user, takes_ctx=True)],
             instructions=INSTRUCTIONS,
+            description=DESCRIPTION,
+            defer_loading=not pcode.is_conductor,
         )
     )
