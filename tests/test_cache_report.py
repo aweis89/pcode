@@ -165,9 +165,7 @@ def test_concurrent_delegated_workers_do_not_mask_pinned_reads(tmp_path):
             # Alternate timestamps between the two concurrent runs.
             h_read = h_total if index else 0
             h_total += 300
-            healthy_history.append(
-                response(200 + index * 2, read=h_read, write=300, total=h_total)
-            )
+            healthy_history.append(response(200 + index * 2, read=h_read, write=300, total=h_total))
             healthy_history.append(ModelRequest(parts=[UserPromptPart(content="next")]))
             await store.save_snapshot(
                 ContinuableSnapshot(

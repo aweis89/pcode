@@ -95,12 +95,7 @@ def _render_block(
         return block.get("text", "")
     if kind == "tool_use":
         name = str(block.get("name") or "")
-        if (
-            tool_prefix
-            and name
-            and not name.startswith(tool_prefix)
-            and name not in excluded_tools
-        ):
+        if tool_prefix and name and not name.startswith(tool_prefix) and name not in excluded_tools:
             name = f"{tool_prefix}{name}"
         arguments = json.dumps(block.get("input"), ensure_ascii=False, default=str)
         return f"[Called tool {name} (id {block.get('id')}) with {arguments}]"

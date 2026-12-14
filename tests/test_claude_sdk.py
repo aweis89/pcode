@@ -829,7 +829,7 @@ def test_a_stray_call_poisons_no_fork_point_even_after_restart(world):
     assert replayed_text.startswith(claude.REPLAY_INTRO)
     # Replayed tool calls use the CLI's prefixed name so a stray call never
     # reinforces bare names into a repeat-replay loop.
-    assert '[Called tool mcp__pcode__lookup (id ' in replayed_text
+    assert "[Called tool mcp__pcode__lookup (id " in replayed_text
     assert "[Called tool lookup (id " not in replayed_text
 
     restart()  # the drop is persisted: no process forks the stray history
