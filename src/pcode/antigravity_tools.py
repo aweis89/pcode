@@ -100,6 +100,7 @@ WORKER_EXCLUDED_TOOLS = (
             "start_session",
             "task_update",
             "task_delete",
+            "run_operation",
         }
     )
     | WORKSPACE_MUTATING_TOOLS
@@ -110,6 +111,7 @@ BRIDGED_CAPABILITIES = frozenset(
     {
         "browser",
         "conductor_workspace",
+        "conductor_operation",
         "ext.browser",
         "ext.session_history",
         "ext.conductor",
@@ -197,6 +199,22 @@ CONDUCTOR_WORKER_ANTIGRAVITY_NOTE = (
     "you may also use the built-in file, search, and shell tools to read code, git/PR "
     "state, and logs. Never edit or write files, commit, or run builds or tests. Return "
     "a concise summary."
+)
+CONDUCTOR_OPERATION_DELEGATION_NOTE = (
+    "For simple claimed coordination operations, call `mcp_pcode_delegate_operation` directly "
+    "(no sub-agent overhead). Opt into `mcp_pcode_delegate_task(agent_name='operation', "
+    "operation={'batch_id': ..., 'command': ..., 'workspace': 'main'|'origin', 'purpose': ...}, "
+    "task=...)` only when you want a single-purpose sub-agent to execute the pinned command "
+    "once and diagnose or verify its output without cluttering this conversation."
+)
+CONDUCTOR_OPERATION_ANTIGRAVITY_NOTE = (
+    "You are Conductor's single-purpose `operation` sub-agent running inside Antigravity. "
+    "Call ONLY `mcp_pcode_run_operation` once to execute the exact parent-authorized claimed "
+    "operation, then diagnose and verify its bounded output in a concise report. "
+    "Do NOT use Antigravity's built-in file, search, edit, shell, or subagent tools "
+    "(`read_file`, `edit_file`, `write_file`, `run_command`, `invoke_subagent`, etc.): "
+    "never edit files, run generic commands, or start follow-up conversations. "
+    "Exit status alone does not verify or finish the batch."
 )
 
 
@@ -477,6 +495,12 @@ def _exposed_names(
     manager = ctx.tool_manager
     if manager is None:
         return []
+    if _is_operation_worker_ctx(ctx):
+        # Single-purpose operation worker exposes only its dedicated operation tool,
+        # never generic CORE_TOOLS, Conductor workspace/host tools, or MCP servers.
+        cap = (ctx.capabilities or {}).get("conductor_operation")
+        names = _capability_tool_names(cap) if cap is not None else ["run_operation"]
+        return [name for name in dict.fromkeys(names) if manager.get_tool_def(name) is not None]
     effective_worker = worker or _in_worker_ctx(ctx)
     excluded = _excluded_tools(
         side=side,
@@ -521,6 +545,15 @@ def _is_conductor_ctx(ctx: RunContext[Any] | None) -> bool:
     return "conductor_workspace" in (ctx.capabilities or {})
 
 
+def _is_operation_worker_ctx(ctx: RunContext[Any] | None) -> bool:
+    """Whether `ctx` belongs to Conductor's single-purpose `operation` sub-agent."""
+    if ctx is None:
+        return False
+    return getattr(
+        getattr(ctx, "agent", None), "name", None
+    ) == "operation" or "conductor_operation" in (ctx.capabilities or {})
+
+
 def _in_worker_ctx(
     ctx: RunContext[Any] | None,
     context: contextvars.Context | None = None,
@@ -528,7 +561,7 @@ def _in_worker_ctx(
     """Whether `ctx` is running inside a delegated worker (even behind a failover chain)."""
     if ctx is None:
         return False
-    if getattr(getattr(ctx, "agent", None), "name", None) == "worker":
+    if getattr(getattr(ctx, "agent", None), "name", None) in ("worker", "operation"):
         return True
     from pcode.worker_channel import current_worker
 
@@ -544,7 +577,12 @@ def _bridge_instructions(
 ) -> str:
     """Combined instructions for the capabilities currently bridged to Antigravity."""
     capabilities = ctx.capabilities or {}
-    parts: list[str] = []
+    if _is_operation_worker_ctx(ctx):
+        parts: list[str] = [CONDUCTOR_OPERATION_ANTIGRAVITY_NOTE]
+        if (cap := capabilities.get("conductor_operation")) is not None:
+            parts.extend(_capability_instructions(cap, ctx))
+        return "\n\n".join(dict.fromkeys(parts))
+    parts = []
     effective_worker = worker or _in_worker_ctx(ctx)
     if _is_conductor_ctx(ctx):
         from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS, WORKER_INSTRUCTIONS
@@ -553,6 +591,8 @@ def _bridge_instructions(
             parts.extend((WORKER_INSTRUCTIONS, CONDUCTOR_WORKER_ANTIGRAVITY_NOTE))
         else:
             parts.extend((CONDUCTOR_INSTRUCTIONS, CONDUCTOR_ANTIGRAVITY_NOTE))
+            if "delegate_task" in exposed and "operation" in _subagent_names(ctx):
+                parts.append(CONDUCTOR_OPERATION_DELEGATION_NOTE)
     for cap_id, capability in capabilities.items():
         if cap_id == "advisor_guidance" and "advisor" not in exposed:
             continue
@@ -584,12 +624,20 @@ def _system_prompt_append(
     """Concise pcode-specific instructions appended to `agy`'s system prompt on `session/new`."""
     from pcode.agent import PCODE_CLIENT_INSTRUCTIONS
 
+    if _is_operation_worker_ctx(ctx):
+        parts: list[str] = [CONDUCTOR_OPERATION_ANTIGRAVITY_NOTE]
+        if (
+            ctx is not None
+            and (cap := (ctx.capabilities or {}).get("conductor_operation")) is not None
+        ):
+            parts.extend(_capability_instructions(cap, ctx))
+        return "\n\n".join(dict.fromkeys(parts))
     conductor = _is_conductor_ctx(ctx)
     effective_worker = worker or _in_worker_ctx(ctx)
     if conductor:
         from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS, WORKER_INSTRUCTIONS
 
-        parts: list[str] = (
+        parts = (
             [WORKER_INSTRUCTIONS, CONDUCTOR_WORKER_ANTIGRAVITY_NOTE]
             if effective_worker
             else [CONDUCTOR_INSTRUCTIONS, CONDUCTOR_ANTIGRAVITY_NOTE]
@@ -606,6 +654,8 @@ def _system_prompt_append(
                     parts.append(WORKER_DELEGATION_PROMPT_NOTE)
                 elif conductor:
                     parts.append(CONDUCTOR_DELEGATION_PROMPT_NOTE)
+                    if "operation" in _subagent_names(ctx):
+                        parts.append(CONDUCTOR_OPERATION_DELEGATION_NOTE)
                 else:
                     parts.append(DELEGATION_PROMPT_NOTE)
             if "advisor" in exposed:

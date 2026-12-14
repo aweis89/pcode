@@ -1098,7 +1098,8 @@ def create_conductor_capabilities(
     delegation: bool = True,
 ) -> CombinedCapability:
     """Compose the global Conductor agent: session/workspace management, read-only
-    fan-out workers, and the file/search/shell tools for investigation.
+    fan-out workers, opt-in single-operation diagnosis sub-agent, and the
+    file/search/shell tools for investigation.
 
     It gets no coding guidance or repository context. Its instructions, not its
     tools, keep code changes, builds and tests in project sessions; the bundled
@@ -1140,48 +1141,65 @@ def create_conductor_capabilities(
     from pcode.models import offered_models
 
     suggested_models = () if models else tuple(offered_models())
-    worker = _create_conductor_worker(worker_capabilities, extensions)
+    # Keep ToolOutputLimits and ChildChannel (`ask_parent`) on the read-only triage
+    # worker rather than shared across all Conductor sub-agents so the single-purpose
+    # `operation` sub-agent has no extra tools or follow-up conversation channel.
+    worker = _create_conductor_worker(
+        [*worker_capabilities, replace(output_limits), ChildChannel()],
+        extensions,
+    )
+    from pcode.operation_agent import (
+        _ConductorOperationDelegation,
+        _create_conductor_operation_worker,
+    )
+
+    operation = (
+        None if remote_profile.active() is not None else _create_conductor_operation_worker()
+    )
     shared = _conductor_delegation(
         workspace,
         worker,
-        output_limits,
         cache_notices,
+        operation=operation,
         models=models,
         suggested_models=suggested_models,
     )
-    return CombinedCapability([*capabilities, shared, BackgroundDelegation()])
+    operation_gate = [_ConductorOperationDelegation()] if operation is not None else []
+    return CombinedCapability([*capabilities, shared, *operation_gate, BackgroundDelegation()])
 
 
 def _conductor_delegation(
     workspace: Path,
     worker: Agent,
-    output_limits,
     cache_notices,
     *,
+    operation: Agent | None = None,
     models: dict[str, ModelOption],
     suggested_models: tuple[str, ...],
 ) -> WorkspaceSubAgents:
-    """Read-only shared-mode delegation for Conductor fan-out triage."""
+    """Shared-mode delegation for Conductor: read-only triage worker + opt-in operation worker."""
+    agents = [SubAgent(worker, usage_limits=SUBAGENT_USAGE_LIMITS)]
+    if operation is not None:
+        agents.append(SubAgent(operation, usage_limits=SUBAGENT_USAGE_LIMITS))
     return WorkspaceSubAgents(
         workspace=workspace,
         worker_factory=None,
         nested=False,
-        agents=[SubAgent(worker, usage_limits=SUBAGENT_USAGE_LIMITS)],
+        agents=agents,
         agent_folders=None,
         models=models,
         suggested_models=suggested_models,
         event_stream_handler=stream_child_activity,
         contain_errors=True,
         shared_capabilities=[
+            ClaudeWorkspace(workspace, fallback=True),
             ModelOutputLimits(),
             FirstEventTimeout(),
             ImageGate(),
             StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),
-            replace(output_limits),
             *turn_limits(),
-            ChildChannel(),
         ],
     )
 
