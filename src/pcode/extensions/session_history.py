@@ -18,6 +18,11 @@ from pcode.conversation_ids import base_conversation
 from pcode.diagnostics import redact
 from pcode.history import History, Scope, fuse, group_results, parse_bound
 
+DESCRIPTION = (
+    "Search and read saved past conversations, including compacted history from this "
+    "session or other sessions in this project."
+)
+
 MAX_QUERIES = 5
 INSTRUCTIONS = (
     "Use search_sessions when asked about earlier work or decisions, or when the user refers"
@@ -220,5 +225,7 @@ def setup(pcode) -> None:
             id=pcode.id,
             tools=[Tool(search_sessions, takes_ctx=True), Tool(read_session, takes_ctx=True)],
             instructions=INSTRUCTIONS,
+            description=DESCRIPTION,
+            defer_loading=not pcode.is_conductor,
         )
     )

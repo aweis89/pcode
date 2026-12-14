@@ -28,6 +28,15 @@ TaskStatusFilter = Literal["open", "backlog", "active", "done", "all"]
 
 PARENT_ONLY_TOOLS = frozenset({"task_update", "task_delete"})
 
+PARENT_DESCRIPTION = (
+    "Manage this project's local Kanban board (list tasks, file Backlog follow-ups for "
+    "unrelated bugs or cleanups, update, or delete tasks)."
+)
+WORKER_DESCRIPTION = (
+    "Inspect this project's local Kanban board (task_list) and file Backlog follow-ups "
+    "(task_create) for unrelated bugs or cleanups."
+)
+
 PARENT_INSTRUCTIONS = (
     "You can manage this project's local Kanban board directly with task_list, task_create, "
     "task_update, and task_delete (mark done or reopen, edit title/body/blockers, link to "
@@ -273,5 +282,7 @@ def setup(pcode) -> None:
             id=pcode.id,
             tools=tools,
             instructions=_instructions,
+            description=WORKER_DESCRIPTION if restricted else PARENT_DESCRIPTION,
+            defer_loading=not pcode.is_conductor,
         )
     )

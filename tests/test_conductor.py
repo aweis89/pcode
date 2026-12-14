@@ -1157,8 +1157,19 @@ def test_ask_host_headless_aside_refuses_recursive_conductor_calls(tmp_path):
         seen_returns: list[str] = []
 
         async def model(messages, info):
+            visible = {t.name for t in info.function_tools}
+            if "ask_host" not in visible:
+                yield {
+                    0: DeltaToolCall(
+                        name="load_capability",
+                        json_args='{"id": "ext.conductor"}',
+                    )
+                }
+                return
             last = messages[-1].parts
-            returns = [p for p in last if isinstance(p, ToolReturnPart)]
+            returns = [
+                p for p in last if isinstance(p, ToolReturnPart) and p.tool_name == "ask_host"
+            ]
             if returns:
                 seen_returns.extend(str(p.content) for p in returns)
                 yield "done without recursion"
