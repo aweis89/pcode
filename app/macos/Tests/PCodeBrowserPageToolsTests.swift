@@ -62,6 +62,53 @@ struct PCodeBrowserPageToolsTests {
     }
 
     @Test @MainActor
+    func browserWebViewsOptIntoOneTimeCodeAutoFill() throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        let tabView = try #require(tab.webView as? PCodeBrowserWebView)
+        #expect(tabView.conforms(to: NSTextContent.self))
+        #expect(tabView.contentType == .oneTimeCode)
+
+        final class StubDelegate: NSObject, WKUIDelegate, WKNavigationDelegate {}
+        let stub = StubDelegate()
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let popup = PCodeBrowserPopupWindow(
+            configuration: config,
+            windowFeatures: WKWindowFeatures(),
+            openerWindow: nil,
+            uiDelegate: stub,
+            makeGate: { _ in stub },
+            onOpenInBrowser: { _ in },
+            onClose: { _ in }
+        )
+        defer { popup.teardown(closeWindow: true) }
+        let popupView = try #require(popup.webView as? PCodeBrowserWebView)
+        #expect(popupView.conforms(to: NSTextContent.self))
+        #expect(popupView.contentType == .oneTimeCode)
+        #expect(popupView.browserTab == nil)
+    }
+
+    @Test
+    func autoFillHeuristicControllerHookMatchesOSVersion() {
+        #expect(!PCodeAppHooksImpl.enablesAutoFillHeuristicController(
+            for: OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0)
+        ))
+        #expect(PCodeAppHooksImpl.enablesAutoFillHeuristicController(
+            for: OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 1)
+        ))
+        #expect(PCodeAppHooksImpl.enablesAutoFillHeuristicController(
+            for: OperatingSystemVersion(majorVersion: 26, minorVersion: 1, patchVersion: 0)
+        ))
+        #expect(PCodeAppHooksImpl.enablesAutoFillHeuristicController(
+            for: OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 1)
+        ))
+        #expect(PCodeAppHooksImpl.enablesAutoFillHeuristicController(
+            for: OperatingSystemVersion(majorVersion: 15, minorVersion: 5, patchVersion: 0)
+        ))
+    }
+
+    @Test @MainActor
     func selectedPageTextGoesToTheAgent() async throws {
         let tab = PCodeBrowserTab(dataStore: .nonPersistent())
         defer { tab.teardown() }

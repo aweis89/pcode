@@ -52,6 +52,16 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         return PCodeTypography.shared.syncGhosttyOverrideFile()
     }
 
+    var enablesAutoFillHeuristicController: Bool {
+        Self.enablesAutoFillHeuristicController(for: ProcessInfo.processInfo.operatingSystemVersion)
+    }
+
+    /// Re-enable macOS's AutoFill heuristic controller except on macOS 26.0.0,
+    /// where upstream Ghostty hit the RC1 terminal CPU spike.
+    static func enablesAutoFillHeuristicController(for version: OperatingSystemVersion) -> Bool {
+        !(version.majorVersion == 26 && version.minorVersion == 0 && version.patchVersion == 0)
+    }
+
     func showWorkspace(_ ghostty: Ghostty.App) {
         // At launch (and harmlessly on reopen): reopen the socket the user left on
         // and restore any Keep Awake sleep assertion.
