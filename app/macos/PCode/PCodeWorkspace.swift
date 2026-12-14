@@ -10137,46 +10137,69 @@ private struct PCodeSidebarHostRoot: View {
     }
 }
 
-private struct PCodeSidebarDestinations: View {
+struct PCodeWorkspaceDestinations: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var registry: PCodeBrowserRegistry
     let boardEnabled: Bool
+    let compact: Bool
     @State private var hovered: String?
 
     var body: some View {
-        HStack(spacing: 2) {
+        let count = registry.entries.count
+        let running = workspace.isConductorRunning
+        let unread = workspace.unreadCount
+        let status = [running ? "Running" : nil, unread > 0 ? PCodeUnread.countDescription(unread) : nil]
+            .compactMap { $0 }.joined(separator: ", ")
+        HStack(spacing: compact ? 0 : 2) {
             destination("Browser", symbol: "globe", active: workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut,
-                        help: "Browse all tabs (⌥⌘G) · Find a tab (⌃⌘G)", count: registry.entries.count) {
-                workspace.openGlobalBrowser()
+                        help: "Browse all tabs (⌥⌘G) · Find a tab (⌃⌘G)",
+                        value: count == 1 ? "1 tab" : "\(count) tabs", count: count) {
+                workspace.toggleGlobalBrowser()
             }
             if boardEnabled {
-                destination("Board", symbol: "rectangle.3.group", active: workspace.showingBoard,
+                destination("Board", symbol: "rectangle.split.3x1", active: workspace.showingBoard,
                             help: "Toggle Task Board (⌥⌘B)") { workspace.toggleBoard() }
             }
             destination("Conductor", symbol: PCodeConductor.systemImage,
                         active: workspace.showingConductor || workspace.isConductorPoppedOut,
-                        help: "Conductor (⌥⌘K): \(PCodeConductor.shortSummary)") { workspace.toggleConductor() }
+                        help: "Conductor (⌥⌘K): \(PCodeConductor.shortSummary)",
+                        value: status, running: running, unread: unread > 0) { workspace.toggleConductor() }
         }
     }
 
     private func destination(_ title: String, symbol: String, active: Bool, help: String,
-                             count: Int = 0, action: @escaping () -> Void) -> some View {
+                             value: String = "", count: Int = 0, running: Bool = false, unread: Bool = false,
+                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(height: 16)
-                    .overlay(alignment: .leading) {
-                        if count > 0 {
-                            Text(count > 99 ? "99+" : "\(count)")
-                                .font(.system(size: 9, weight: .medium).monospacedDigit())
-                                .fixedSize().offset(x: 18)
+                    .font(.system(size: compact ? 14 : 13, weight: compact ? .regular : .medium))
+                    .frame(width: compact ? PCodeDestinationLayout.toggleWidth : nil, height: compact ? 26 : 16)
+                    .overlay(alignment: .topTrailing) {
+                        if unread && !active {
+                            Circle().fill(Color.accentColor)
+                                .frame(width: 5, height: 5)
+                                .offset(x: compact ? -3 : 6, y: compact ? 3 : 0)
                         }
                     }
-                Text(title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+                    .overlay(alignment: compact ? .bottomTrailing : .leading) {
+                        if count > 0 {
+                            let badge = Text(count > 99 ? "99+" : "\(count)")
+                                .font(.system(size: compact ? 8 : 9, weight: .medium).monospacedDigit())
+                                .fixedSize()
+                            if compact {
+                                badge.padding(.horizontal, 2).background(.regularMaterial, in: Capsule())
+                            } else {
+                                badge.offset(x: 18)
+                            }
+                        }
+                    }
+                if !compact {
+                    Text(title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+                }
             }
-            .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(0.78))
-            .frame(maxWidth: .infinity, minHeight: 40)
+            .foregroundStyle(active || running ? Color.accentColor : Color.primary.opacity(0.78))
+            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? nil : 40)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(active ? Color.accentColor.opacity(0.13) : Color.primary.opacity(hovered == title ? 0.07 : 0)))
             .contentShape(Rectangle())
@@ -10185,9 +10208,9 @@ private struct PCodeSidebarDestinations: View {
         .onHover { inside in
             if inside { hovered = title } else if hovered == title { hovered = nil }
         }
-        .help(help)
+        .help(value.isEmpty ? help : "\(help) — \(value)")
         .accessibilityLabel(title)
-        .accessibilityValue(count > 0 ? "\(count) tabs" : "")
+        .accessibilityValue(value)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
@@ -10212,10 +10235,9 @@ private struct PCodeSidebarView: View {
             PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
                 workspace.newSession()
             }
-            if !workspace.sessionSearchActive {
-                PCodeSidebarDestinations(workspace: workspace, registry: workspace.browserRegistry, boardEnabled: taskBoard.enabled)
-                Divider()
-            }
+            PCodeWorkspaceDestinations(workspace: workspace, registry: workspace.browserRegistry,
+                                       boardEnabled: taskBoard.enabled, compact: false)
+            Divider()
             sidebarHeaderRow
         }
         .padding(.horizontal, 10)
