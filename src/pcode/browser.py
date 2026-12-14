@@ -1481,7 +1481,11 @@ def pane_browser_capability(pcode: Any):
     async def browser_network(
         failed_only: bool = False, clear: bool = False, preview: bool = False
     ) -> str:
-        """Inspect buffered requests; optionally filter failures, preview or clear after reading."""
+        """Inspect buffered requests; optionally filter failures, preview or clear after reading.
+
+        On a localhost/loopback dev page, loopback requests also show the full path, redacted
+        query and headers, and a short response body excerpt (failures and JSON/text).
+        """
         return await _action("network", failed_only=failed_only, clear=clear, preview=preview)
 
     async def browser_timeline(clear: bool = False) -> str:
