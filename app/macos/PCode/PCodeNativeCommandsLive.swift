@@ -52,6 +52,11 @@ extension PCodeNativeCommands.Context {
                 MainActor.assumeIsolated {
                     pane?.transcriptScrollView?.transcriptDocumentView.showThinking
                 }
+            },
+            openWebLink: { [weak pane] url in
+                MainActor.assumeIsolated {
+                    pane?.openWebLink(url) ?? false
+                }
             })
     }
 }

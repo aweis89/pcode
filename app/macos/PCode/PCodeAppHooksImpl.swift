@@ -68,6 +68,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         MainActor.assumeIsolated {
             PCodeModelAccess.shared.apply()
             PCodeKeepAwake.shared.start()
+            PCodeOpenURLServer.shared.startIfNeeded()
         }
         PCodeWorkspaceController.show(ghostty)
     }

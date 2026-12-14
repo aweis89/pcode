@@ -150,6 +150,8 @@ enum PCodeWorkspaceMode {
         "TERMINFO", "XDG_DATA_DIRS", "MANPATH", "VTE_VERSION", "LANGUAGE",
         "PCODE_DOCK", "PCODE_EDITOR_ONLY", "PCODE_NATIVE_TRANSCRIPT", "PCODE_HUSH_LOGIN",
         "PCODE_HOST_ID", "PCODE_PROFILE_ID", "PCODE_PROFILE_NAME",
+        "PCODE_OPEN_URL_SOCKET", "PCODE_OPEN_SHIM_DIR", "PCODE_BROWSER_HELPER",
+        "PCODE_OPEN_URL_BIN", "PCODE_OPEN_SHIM_IN_FLIGHT", "PCODE_PROJECT_PATH", "PCODE_PANE_ID",
         "CLAUDE_CONFIG_DIR", "PCODE_CODEX_CREDENTIALS_FILE", "CODEX_HOME",
         "PCODE_ANTIGRAVITY_APP_DATA_DIR",
     ]
@@ -268,6 +270,13 @@ enum PCodeWorkspaceMode {
     static func awaitLoginShellCache(timeout: TimeInterval) {
         warmLoginShellCache()
         _ = cacheWarming.wait(timeout: .now() + timeout)
+    }
+
+    /// Resolved absolute path to `pcode` once the login-shell cache has warmed, if any.
+    static var cachedCommandPath: String? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cachedEnv?.commandPath
     }
 
     /// Direct command + cached login-shell env once ready, else the login-shell fallback.
@@ -9128,6 +9137,34 @@ final class PCodeWorkspace: ObservableObject {
         if pane.shell == nil {
             var config = Ghostty.SurfaceConfiguration()
             config.workingDirectory = pane.directory
+            let profile = MainActor.assumeIsolated {
+                PCodeBrowserSettingsStore.shared.defaultProfile(forProject: pane.projectPath)
+            }
+            let enableShims = MainActor.assumeIsolated {
+                PCodeBrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
+            }
+            var existingForShell = ProcessInfo.processInfo.environment
+            let profileBrowser = PCodeProfileStore.shellVisibleBrowser(forProfileID: profile.id)
+            if let profileBrowser,
+               (existingForShell["BROWSER"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                existingForShell["BROWSER"] = profileBrowser
+                config.environmentVariables["BROWSER"] = profileBrowser
+            }
+            let openURLEnv = PCodeOpenURLServer.terminalEnvironment(
+                projectPath: pane.projectPath,
+                profileID: profile.id,
+                profileName: profile.name,
+                paneID: pane.id,
+                hostID: pane.composer?.hostID ?? pane.launchHostID,
+                socketPath: PCodeOpenURLServer.shared.socketPath,
+                enableShims: enableShims,
+                pcodeBinaryPath: PCodeWorkspaceMode.cachedCommandPath,
+                existingEnv: existingForShell,
+                prependPath: false
+            )
+            for (key, value) in openURLEnv {
+                config.environmentVariables[key] = value
+            }
             guard let app = ghostty.app else { return }
             let shell = Ghostty.SurfaceView(app, baseConfig: config)
             PCode.applyColorScheme(to: shell)
@@ -9215,6 +9252,22 @@ final class PCodeWorkspace: ObservableObject {
         let launchHostID = existingHostID ?? Self.newHostID()
         if existingHostID == nil {
             config.environmentVariables["PCODE_HOST_ID"] = launchHostID
+        }
+        let enableShims = MainActor.assumeIsolated {
+            PCodeBrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
+        }
+        var existingForShim = ProcessInfo.processInfo.environment
+        existingForShim.merge(config.environmentVariables) { _, new in new }
+        let openURLEnv = PCodeOpenURLServer.terminalEnvironment(
+            projectPath: resolvedProject,
+            socketPath: PCodeOpenURLServer.shared.socketPath,
+            enableShims: enableShims,
+            pcodeBinaryPath: PCodeWorkspaceMode.cachedCommandPath,
+            existingEnv: existingForShim,
+            prependPath: true
+        )
+        for (key, value) in openURLEnv {
+            config.environmentVariables[key] = value
         }
         // pcode keeps its own startup errors on screen until Enter (`hold_failed_start`).
         config.waitAfterCommand = false

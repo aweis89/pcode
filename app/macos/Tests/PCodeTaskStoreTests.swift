@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -902,5 +903,150 @@ struct PCodeTaskStoreTests {
         // At 1.50 s elapsed, advance to the exact 1.55 s ceiling.
         clock.advance(by: 0.05)
         #expect(controller.target == nil)
+    }
+
+    @Test @MainActor
+    func boardHeaderLayoutFitsSingleRowWhenWideAndStacksWhenNarrow() {
+        final class FrameRecorder {
+            var leading: CGRect = .zero
+            var trailing: CGRect = .zero
+        }
+
+        func measure(
+            width: CGFloat,
+            alignTrailingToTrailingEdge: Bool = true,
+            trailingMinWidth: CGFloat = 200,
+            trailingIdealWidth: CGFloat = 250
+        ) -> (size: CGSize, leading: CGRect, trailing: CGRect) {
+            let recorder = FrameRecorder()
+            let view = PCodeBoardHeaderLayout(
+                horizontalSpacing: 12,
+                verticalSpacing: 8,
+                alignTrailingToTrailingEdge: alignTrailingToTrailingEdge
+            ) {
+                Color.clear
+                    .frame(width: 200, height: 24)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("hdr")) } action: { recorder.leading = $0 }
+                Color.clear
+                    .frame(minWidth: trailingMinWidth, idealWidth: trailingIdealWidth, maxWidth: 300, minHeight: 24, maxHeight: 24)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("hdr")) } action: { recorder.trailing = $0 }
+            }
+            .coordinateSpace(name: "hdr")
+            .frame(width: width, alignment: .topLeading)
+
+            let controller = NSHostingController(rootView: view)
+            let size = controller.sizeThatFits(in: CGSize(width: width, height: 400))
+            let window = NSWindow(
+                contentRect: NSRect(x: -20_000, y: -20_000, width: width, height: max(size.height, 40)),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = controller.view
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            return (size, recorder.leading, recorder.trailing)
+        }
+
+        // 1. Wide container: single row, trailing flush to right edge.
+        let wide = measure(width: 600)
+        #expect(abs(wide.size.height - 24) < 0.5)
+        #expect(abs(wide.leading.minX - 0) < 0.5)
+        #expect(abs(wide.trailing.maxX - 600) < 0.5)
+        #expect(abs(wide.leading.minY - wide.trailing.minY) < 0.5)
+
+        // 2. Tight container where trailing's flexible width still fits: stays on one row.
+        let tightSingle = measure(width: 430, trailingMinWidth: 160, trailingIdealWidth: 250)
+        #expect(abs(tightSingle.size.height - 24) < 0.5)
+        #expect(abs(tightSingle.trailing.maxX - 430) < 0.5)
+        #expect(tightSingle.trailing.minX >= tightSingle.leading.maxX + 11.5)
+
+        // 3. Narrow container below minimum single-row width: stacks cleanly on two rows.
+        let narrow = measure(width: 350, trailingMinWidth: 160, trailingIdealWidth: 250)
+        #expect(abs(narrow.size.height - 56) < 0.5)
+        #expect(abs(narrow.leading.minY - 0) < 0.5)
+        #expect(abs(narrow.trailing.minY - 32) < 0.5)
+
+        // 4. Identity mode (alignTrailingToTrailingEdge == false): keeps trailing beside leading.
+        let inline = measure(width: 600, alignTrailingToTrailingEdge: false)
+        #expect(abs(inline.size.height - 24) < 0.5)
+        #expect(abs(inline.trailing.minX - 212) < 0.5)
+
+        // 5. Minimum-size query reports stacked width, not the single-row sum.
+        let minController = NSHostingController(rootView: PCodeBoardHeaderLayout(horizontalSpacing: 12, verticalSpacing: 8) {
+            Color.clear.frame(width: 200, height: 24)
+            Color.clear.frame(minWidth: 160, idealWidth: 250, maxWidth: 300, minHeight: 24, maxHeight: 24)
+        })
+        let minSize = minController.sizeThatFits(in: CGSize(width: 0, height: 400))
+        #expect(minSize.width <= 200.5)
+    }
+
+    @Test @MainActor
+    func boardHeaderTitleAndPillStaySingleLineAtNarrowWidths() {
+        final class HeightRecorder {
+            var titleHeight: CGFloat = 0
+            var pillHeight: CGFloat = 0
+        }
+
+        for containerWidth in [1100.0, 840.0, 620.0, 440.0] as [CGFloat] {
+            let recorder = HeightRecorder()
+            let view = PCodeBoardHeaderLayout(horizontalSpacing: 12, verticalSpacing: 8) {
+                PCodeBoardHeaderLayout(horizontalSpacing: 10, verticalSpacing: 6, alignTrailingToTrailingEdge: false) {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "rectangle.3.group")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Board")
+                                .font(.system(size: 14, weight: .semibold))
+                                .lineLimit(1)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { recorder.titleHeight = $0 }
+                        }
+                        .fixedSize()
+                        .layoutPriority(2)
+
+                        Text("async-coder")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    HStack(spacing: 4) {
+                        Circle().frame(width: 6, height: 6)
+                        Text("2 needs you")
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { recorder.pillHeight = $0 }
+                }
+                HStack(spacing: 0) {
+                    Color.clear
+                        .frame(minWidth: 96, idealWidth: 140, maxWidth: 220, minHeight: 24, maxHeight: 24)
+                    Spacer(minLength: 8)
+                    Color.clear
+                        .frame(width: 340, height: 24)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(width: containerWidth, alignment: .topLeading)
+
+            let controller = NSHostingController(rootView: view)
+            let size = controller.sizeThatFits(in: CGSize(width: containerWidth, height: 400))
+            let window = NSWindow(
+                contentRect: NSRect(x: -20_000, y: -20_000, width: containerWidth, height: max(size.height, 40)),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = controller.view
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+            // Single-line 14pt text is ~17pt tall; wrapped "Bo/ar/d" was ~51pt tall.
+            #expect(recorder.titleHeight > 0 && recorder.titleHeight < 24, "title wrapped at width \(containerWidth): height=\(recorder.titleHeight)")
+            #expect(recorder.pillHeight > 0 && recorder.pillHeight < 26, "pill wrapped at width \(containerWidth): height=\(recorder.pillHeight)")
+        }
     }
 }

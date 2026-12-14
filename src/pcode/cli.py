@@ -97,6 +97,11 @@ def main() -> None:
         from pcode.app_ui import main as app_ui
 
         sys.exit(app_ui(sys.argv[2:]))
+    if sys.argv[1:2] == ["open-url"]:
+        # Open an http(s):// URL in Pcode.app's browser: fast path, no frontend needed.
+        from pcode.open_url import main as open_url
+
+        sys.exit(open_url(sys.argv[2:]))
     if sys.argv[1:2] == ["task"]:
         # Local task store CLI: fast short-lived command, no frontend needed.
         from pcode.tasks import main as task_main

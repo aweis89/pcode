@@ -3460,11 +3460,23 @@ private struct PCodeBrowserSettingsPane: View {
             .pickerStyle(.menu)
             .fixedSize()
             Text(store.openLinksIn == .pcode
-                ? "Web links clicked in a session open in its browser tab, using that session's profile."
+                ? "Web links clicked in a session open in its browser tab, using that session's profile and matching space."
                 : "Web links clicked in a session open in your macOS default browser.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if store.openLinksIn == .pcode {
+                Toggle(
+                    "Route terminal CLI commands ($BROWSER and open)",
+                    isOn: Binding(get: { store.routeTerminalOpen }, set: { store.setRouteTerminalOpen($0) })
+                )
+                .toggleStyle(.checkbox)
+                .padding(.top, 4)
+                Text("Sets $BROWSER and shims open for http(s):// URLs in new Pcode terminals and agent shells (such as gcloud auth login and gh auth login). Non-URL open calls pass through to /usr/bin/open, and turning this off takes effect immediately.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

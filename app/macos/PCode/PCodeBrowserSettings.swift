@@ -470,6 +470,9 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var trust = PCodeBrowserTrust()
     var searchEngine = PCodeBrowserSearchEngine()
     var openLinksIn: PCodeBrowserLinkTarget = .system
+    /// Route terminal CLI URL openers (`$BROWSER` and an `open` PATH shim) into
+    /// Pcode Browser when `openLinksIn == .pcode`.
+    var routeTerminalOpen: Bool = false
     /// When idle Browser tabs close into the Archive.
     var autoArchive: PCodeBrowserAutoArchive = .twelveHours
 
@@ -479,6 +482,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         trust: PCodeBrowserTrust = PCodeBrowserTrust(),
         searchEngine: PCodeBrowserSearchEngine = PCodeBrowserSearchEngine(),
         openLinksIn: PCodeBrowserLinkTarget = .system,
+        routeTerminalOpen: Bool = false,
         autoArchive: PCodeBrowserAutoArchive = .twelveHours
     ) {
         self.profiles = profiles
@@ -486,6 +490,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         self.trust = trust
         self.searchEngine = searchEngine
         self.openLinksIn = openLinksIn
+        self.routeTerminalOpen = routeTerminalOpen
         self.autoArchive = autoArchive
         normalize()
     }
@@ -506,6 +511,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
             ?? PCodeBrowserSearchEngine()
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
+        routeTerminalOpen = (try? container.decodeIfPresent(Bool.self, forKey: .routeTerminalOpen)) ?? false
         autoArchive = ((try? container.decodeIfPresent(PCodeBrowserAutoArchive.self, forKey: .autoArchive)) ?? nil)
             ?? .twelveHours
         normalize()
@@ -581,6 +587,9 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var trust: PCodeBrowserTrust { settings.trust }
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
     var openLinksIn: PCodeBrowserLinkTarget { settings.openLinksIn }
+    var routeTerminalOpen: Bool { settings.routeTerminalOpen }
+    /// True when terminal CLI routing (`$BROWSER` + `open` shim) is active.
+    var isTerminalOpenRoutingEnabled: Bool { settings.openLinksIn == .pcode && settings.routeTerminalOpen }
     var autoArchive: PCodeBrowserAutoArchive { settings.autoArchive }
 
     private let defaults: UserDefaults
@@ -837,6 +846,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setOpenLinksIn(_ target: PCodeBrowserLinkTarget) {
         update { $0.openLinksIn = target }
+    }
+
+    func setRouteTerminalOpen(_ enabled: Bool) {
+        update { $0.routeTerminalOpen = enabled }
     }
 
     // MARK: Archive
