@@ -216,6 +216,8 @@ struct PCodeGlobalBrowserTitleContent: View {
 private struct PCodeGlobalBrowserWindowView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @AppStorage("browser.followActiveSession") private var followsSession =
         UserDefaults.standard.bool(forKey: "browser.followActiveProject")
 
@@ -246,7 +248,7 @@ private struct PCodeGlobalBrowserWindowView: View {
             if let id, workspace.isGlobalBrowserPoppedOut { workspace.revealBrowserSession(id) }
         }
         .background(Button("") { workspace.showBrowserPalette(.tabs) }
-            .keyboardShortcut("g", modifiers: [.command, .control]).hidden())
+            .pcodeShortcut(.findBrowserTab, store: shortcuts).hidden())
         .sheet(item: Binding(
             get: { workspace.browserPalette.flatMap { $0.poppedOut ? $0 : nil } },
             set: { if $0 == nil { workspace.browserPalette = nil } }

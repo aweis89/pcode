@@ -56,10 +56,14 @@ struct PCodeKeyboardShortcutsTests {
         let raw: [String: Any] = [
             "retiredAction": ["key": "x", "command": true],
             "usage": NSNull(),
+            // Hand-edited values that would trap or fire on plain typing.
+            "modelPicker": ["key": "ab", "command": true],
+            "toggleShell": ["key": "j", "option": true],
         ]
         defaults.set(try JSONSerialization.data(withJSONObject: raw), forKey: PCodeShortcutStore.defaultsKey)
         let store = PCodeShortcutStore(defaults: defaults)
         #expect(store.overrides.count == 1)
+        #expect(store.shortcut(for: .modelPicker) == PCodeShortcutAction.modelPicker.defaultShortcut)
         #expect(store.shortcut(for: .usage) == nil)
     }
 
@@ -112,6 +116,12 @@ struct PCodeKeyboardShortcutsTests {
         store.set(PCodeShortcut("e", [.command, .control]), for: .insertFile)
         #expect(action("A", [.command, .shift]) == nil)
         #expect(action("e", [.command, .control]) == .openFilePicker)
+
+        // Shift chords are saved unshifted; the event's `characters` are shifted (`{`).
+        store.set(PCodeShortcut("[", [.command, .shift]), for: .togglePlan)
+        #expect(PCodeComposerTextView.action(
+            keyCode: 33, characters: "{", modifiers: [.command, .shift],
+            onFirstLine: false, onLastLine: false, shortcutKey: "[", shortcuts: store) == .showPlan)
 
         typealias Direction = PCodeNavigationDirection
         #expect(Direction.shortcut("[", modifiers: .command, shortcuts: store) == .back)

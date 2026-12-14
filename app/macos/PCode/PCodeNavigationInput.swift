@@ -158,7 +158,7 @@ private struct PCodeNavigationInput: NSViewRepresentable {
             let direction: PCodeNavigationDirection?
             switch event.type {
             case .keyDown:
-                direction = .shortcut(event.charactersIgnoringModifiers, modifiers: event.modifierFlags)
+                direction = .shortcut(PCodeShortcut.key(of: event), modifiers: event.modifierFlags)
                 guard direction != nil,
                       !PCodeNavigationSwipe.reserved(window.firstResponder as? NSView, forScroll: false)
                 else { return false }

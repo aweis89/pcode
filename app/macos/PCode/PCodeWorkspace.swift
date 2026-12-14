@@ -10356,6 +10356,8 @@ private struct PCodeBrowserSidebarHeader: View {
 private struct PCodeSidebarView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -14141,6 +14143,8 @@ enum PCodeWindowTitleBarMetrics {
 private struct PCodeWindowTitleBar: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.controlActiveState) private var controlActiveState
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true

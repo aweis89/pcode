@@ -79,7 +79,7 @@ final class PCodeComposerTextView: NSTextView {
     static func action(
         keyCode: UInt16, characters: String?, modifiers: NSEvent.ModifierFlags,
         onFirstLine: Bool, onLastLine: Bool, menuOpen: Bool = false,
-        shortcuts: PCodeShortcutStore = .shared
+        shortcutKey: String? = nil, shortcuts: PCodeShortcutStore = .shared
     ) -> Action? {
         let mods = modifiers.intersection([.shift, .control, .option, .command])
         if menuOpen {
@@ -99,8 +99,10 @@ final class PCodeComposerTextView: NSTextView {
                 }
             }
         }
-        if shortcuts.matches(.insertFile, characters: characters, modifiers: mods) { return .openFilePicker }
-        if shortcuts.matches(.togglePlan, characters: characters, modifiers: mods) { return .showPlan }
+        // `characters` keeps Shift (`{` for ⇧[); shortcuts are saved unshifted.
+        let key = shortcutKey ?? characters
+        if shortcuts.matches(.insertFile, characters: key, modifiers: mods) { return .openFilePicker }
+        if shortcuts.matches(.togglePlan, characters: key, modifiers: mods) { return .showPlan }
         if keyCode == 48, mods.isEmpty { return .complete }
         if keyCode == 53, mods.isEmpty { return .escape }
         let isReturn = keyCode == 36 || keyCode == 76
@@ -244,7 +246,8 @@ final class PCodeComposerTextView: NSTextView {
                modifiers: event.modifierFlags,
                onFirstLine: caretOnFirstLine,
                onLastLine: caretOnLastLine,
-               menuOpen: isMenuOpen())
+               menuOpen: isMenuOpen(),
+               shortcutKey: PCodeShortcut.key(of: event))
         {
             if action == .newline {
                 insertNewlineIgnoringFieldEditor(nil)
@@ -268,7 +271,7 @@ final class PCodeComposerTextView: NSTextView {
            let action = Self.action(
                keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
                modifiers: event.modifierFlags, onFirstLine: false, onLastLine: false,
-               menuOpen: isMenuOpen()),
+               menuOpen: isMenuOpen(), shortcutKey: PCodeShortcut.key(of: event)),
            action != .newline
         {
             return onAction?(action) == true
@@ -731,6 +734,8 @@ private struct PCodeComposerControl: ViewModifier {
 /// send/stop), and a quiet activity row that appears only while work or a plan is active.
 struct PCodeNativeSessionPaneContent: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
     /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.

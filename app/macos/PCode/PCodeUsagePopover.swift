@@ -620,6 +620,8 @@ private struct PCodeUsageRoutingControl: View {
 /// Native view displaying plan usage across all subscription providers.
 struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.pcodeWindowOnScreen) private var windowOnScreen

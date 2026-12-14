@@ -13,6 +13,10 @@ struct PCodeShortcut: Codable, Equatable, Hashable {
 
     static let returnKey = "\r"
 
+    /// One key with ⌘ or ⌃, as the recorder makes: a hand-edited value that isn't
+    /// would trap in `keyEquivalent` or fire on plain typing.
+    var isUsable: Bool { key.count == 1 && (command || control) }
+
     init(_ key: String, _ modifiers: NSEvent.ModifierFlags) {
         self.key = key.lowercased()
         command = modifiers.contains(.command)
@@ -304,8 +308,9 @@ final class PCodeShortcutStore: ObservableObject, @unchecked Sendable {
 
     /// The title of a menu item outside this registry (a Ghostty or system item) that
     /// already answers `shortcut`, which would win over or shadow the Pcode action.
-    func foreignMenuItemTitle(for shortcut: PCodeShortcut, in menu: NSMenu? = NSApp.mainMenu) -> String? {
-        guard let menu else { return nil }
+    @MainActor
+    func foreignMenuItemTitle(for shortcut: PCodeShortcut, in menu: NSMenu? = nil) -> String? {
+        guard let menu = menu ?? NSApp.mainMenu else { return nil }
         for item in menu.items {
             if let submenu = item.submenu, let title = foreignMenuItemTitle(for: shortcut, in: submenu) {
                 return title
@@ -362,7 +367,7 @@ final class PCodeShortcutStore: ObservableObject, @unchecked Sendable {
                 result[action] = .some(nil)
             } else if let data = try? JSONSerialization.data(withJSONObject: value),
                       let shortcut = try? decoder.decode(PCodeShortcut.self, from: data),
-                      !shortcut.key.isEmpty {
+                      shortcut.isUsable {
                 result[action] = .some(shortcut)
             }
         }
@@ -370,8 +375,8 @@ final class PCodeShortcutStore: ObservableObject, @unchecked Sendable {
     }
 }
 
-/// Hint text that follows the user's bindings. These read the store when a view renders,
-/// so a hint picks up a rebind the next time its view draws.
+/// Hint text that follows the user's bindings. These read the store when a view renders;
+/// the main containers observe the store so their hints redraw on a rebind.
 extension PCodeShortcutAction {
     /// `⌥⌘K`, or "" when unbound.
     var label: String { PCodeShortcutStore.shared.label(self) }

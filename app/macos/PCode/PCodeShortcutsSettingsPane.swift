@@ -88,6 +88,7 @@ private struct PCodeShortcutRecorder: View {
     @Binding var isRecording: Bool
     let onRecord: (PCodeShortcut?) -> Void
     @State private var monitor: Any?
+    @State private var resignObserver: NSObjectProtocol?
 
     var body: some View {
         Button {
@@ -105,18 +106,31 @@ private struct PCodeShortcutRecorder: View {
 
     private func start() {
         stop()
+        // Settings is key: the recorder was just clicked. Only its keys are taken, and
+        // recording ends once it isn't key, so a recorder left listening behind a closed
+        // or background Settings window can't swallow typing elsewhere (the hosting view
+        // stays alive when the window closes, so onDisappear isn't enough).
+        guard let window = NSApp.keyWindow else {
+            isRecording = false
+            return
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { finish() }
+        }
         // A local monitor sees the key before menus and key buttons do, so recording
         // ⌘L doesn't also open the model picker.
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.window === window else { return event }
+            if event.isARepeat { return nil }
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if event.keyCode == 53, mods.isEmpty {  // Escape
-                isRecording = false
+                finish()
             } else if (event.keyCode == 51 || event.keyCode == 117), mods.isEmpty {  // Delete, Forward Delete
-                onRecord(nil)
-                isRecording = false
+                finish(recording: nil)
             } else if let chord = PCodeShortcut.recorded(from: event) {
-                onRecord(chord)
-                isRecording = false
+                finish(recording: chord)
             } else {
                 NSSound.beep()
             }
@@ -124,8 +138,23 @@ private struct PCodeShortcutRecorder: View {
         }
     }
 
+    /// Stop listening at once (no second record from a queued key), then save.
+    private func finish() {
+        stop()
+        isRecording = false
+    }
+
+    /// As `finish()`, saving `chord` (nil leaves the action unbound).
+    private func finish(recording chord: PCodeShortcut?) {
+        stop()
+        onRecord(chord)
+        isRecording = false
+    }
+
     private func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        resignObserver = nil
     }
 }

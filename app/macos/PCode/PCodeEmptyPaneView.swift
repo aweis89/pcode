@@ -21,6 +21,8 @@ extension EnvironmentValues {
 /// the same before and after the host connects.
 struct PCodeEmptyPaneView: View {
     @ObservedObject var workspace: PCodeWorkspace
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     let pane: PCodeSessionPane
     @ObservedObject var transcript: PCodeLiveTranscriptController
     let theme: PCodeTranscriptTheme
