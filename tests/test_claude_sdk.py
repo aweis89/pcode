@@ -566,9 +566,11 @@ def test_foreign_history_is_replayed_as_text(world):
     assert cli.options.resume is None
     [[block]] = cli.requests
     assert block["text"].startswith(claude.REPLAY_INTRO)
-    assert '[Called tool lookup (id call_1) with {"key": "a"}]' in block["text"]
+    assert '[Called tool mcp__pcode__lookup (id call_1) with {"key": "a"}]' in block["text"]
     assert "[Result of tool call call_1]\nvalue-a" in block["text"]
     assert block["text"].endswith("[User]\nwhat was a?\n</conversation>")
+    # System prompt also names the MCP prefix so fresh sessions don't emit bare names.
+    assert claude.TOOL_PREFIX in cli.system_prompt
 
 
 def test_missing_transcript_falls_back_to_replay(world):
@@ -823,7 +825,12 @@ def test_a_stray_call_poisons_no_fork_point_even_after_restart(world):
     original, stale, replayed = world.clients
     assert stale.options.resume == original.session_id  # the stray was not foreseeable
     assert replayed.options.resume is None  # but nothing before it is forked again
-    assert texts(replayed.requests[0])[0].startswith(claude.REPLAY_INTRO)
+    replayed_text = texts(replayed.requests[0])[0]
+    assert replayed_text.startswith(claude.REPLAY_INTRO)
+    # Replayed tool calls use the CLI's prefixed name so a stray call never
+    # reinforces bare names into a repeat-replay loop.
+    assert '[Called tool mcp__pcode__lookup (id ' in replayed_text
+    assert "[Called tool lookup (id " not in replayed_text
 
     restart()  # the drop is persisted: no process forks the stray history
     result = run(lambda: agent.run("again", message_history=second.all_messages()))

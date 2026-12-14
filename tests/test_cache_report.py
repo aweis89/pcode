@@ -151,6 +151,55 @@ def test_delegated_runs_are_scored_separately(tmp_path):
     assert "delegated: requests=4" in cache_report.render(report)
 
 
+def test_concurrent_delegated_workers_do_not_mask_pinned_reads(tmp_path):
+    """Interleaved healthy and pinned workers must still report the pinned run."""
+    directory = write_session(tmp_path, "fffffff7", healthy=True)
+    store = PrivateStepStore(database=directory / "steps.sqlite3")
+    healthy_history: list = [ModelRequest(parts=[UserPromptPart(content="healthy")])]
+    pinned_history: list = [ModelRequest(parts=[UserPromptPart(content="pinned")])]
+
+    async def build() -> None:
+        h_total = 4000
+        p_total = 4000
+        for index in range(12):
+            # Alternate timestamps between the two concurrent runs.
+            h_read = h_total if index else 0
+            h_total += 300
+            healthy_history.append(
+                response(200 + index * 2, read=h_read, write=300, total=h_total)
+            )
+            healthy_history.append(ModelRequest(parts=[UserPromptPart(content="next")]))
+            await store.save_snapshot(
+                ContinuableSnapshot(
+                    run_id="01a2755c-2c0b-healthy",
+                    step_index=index,
+                    messages=list(healthy_history),
+                    parent_run_id="run",
+                )
+            )
+
+            p_read = 4000 if index else 0
+            p_total += 400
+            pinned_history.append(
+                response(201 + index * 2, read=p_read, write=p_total - p_read, total=p_total)
+            )
+            pinned_history.append(ModelRequest(parts=[UserPromptPart(content="next")]))
+            await store.save_snapshot(
+                ContinuableSnapshot(
+                    run_id="01a2755c-2c02-pinned",
+                    step_index=index,
+                    messages=list(pinned_history),
+                    parent_run_id="run",
+                )
+            )
+
+    asyncio.run(build())
+    report = cache_report.analyze(directory)
+    failures = [f.message for f in report.findings if f.level == "fail"]
+    assert any("01a2755c-2c02" in msg and "Reads pinned at 4,000" in msg for msg in failures)
+    assert cache_report.main([str(directory.name), "--root", str(tmp_path), "--check"]) == 1
+
+
 def test_duplicate_plan_reminders_are_reported(tmp_path):
     tag = cache_report.PLAN_TAG
     directory = write_session(
