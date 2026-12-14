@@ -251,6 +251,23 @@ final class PCodeSessionChangesStore: ObservableObject {
 
     // MARK: - Event ingestion
 
+    private var rebuildBatchDepth = 0
+    private var rebuildPending = false
+
+    /// Apply a burst of live events (a host's catch-up on connect) with one rebuild of
+    /// `sessionFiles` at the end instead of one per edit.
+    func coalescingRebuilds(_ body: () -> Void) {
+        rebuildBatchDepth += 1
+        defer {
+            rebuildBatchDepth -= 1
+            if rebuildBatchDepth == 0, rebuildPending {
+                rebuildPending = false
+                rebuildSessionFiles()
+            }
+        }
+        body()
+    }
+
     func apply(_ event: PCodeHostEvent, now: Date = Date()) {
         applyInternal(event, now: now, replayingHistory: false)
     }
@@ -935,6 +952,10 @@ final class PCodeSessionChangesStore: ObservableObject {
     }
 
     private func rebuildSessionFiles() {
+        guard rebuildBatchDepth == 0 else {
+            rebuildPending = true
+            return
+        }
         sessionFilesHaveDeferredHunks = defersHunkParsing && !bucketsByPath.isEmpty
         let sortedBuckets = bucketsByPath.values.sorted { lhs, rhs in
             if lhs.lastModifiedAt != rhs.lastModifiedAt {

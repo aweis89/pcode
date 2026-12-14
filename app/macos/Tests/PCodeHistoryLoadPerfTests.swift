@@ -438,6 +438,64 @@ extension PCodeTranscriptTests {
         })
     }
 
+    /// A connect's catch-up applies to the Inspector stores under `coalescingRebuilds`,
+    /// which must publish the same lists as rebuilding after every event.
+    @Test @MainActor func coalescedInspectorRebuildsMatchPerEvent() {
+        let events: [PCodeHostEvent] = [
+            .turnStarted(prompt: "Go", isSide: false, runID: "r1"),
+            .toolStarted(callID: "s1", parentCallID: "", name: "shell", detail: "make", command: "make", purpose: ""),
+            .toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "sub-agent", command: "", purpose: ""),
+            .toolStarted(callID: "c1", parentCallID: "d1", name: "grep", detail: "foo", command: "", purpose: ""),
+            .toolSummary(callID: "c1", parentCallID: "d1", name: "grep", detail: "foo", command: "", failed: false, elapsedSeconds: 0.2, error: "", result: "hit", isBackgroundJob: false),
+            .toolSummary(callID: "s1", parentCallID: "", name: "shell", detail: "make", command: "make", failed: true, elapsedSeconds: 1, error: "", result: "boom", isBackgroundJob: false),
+            .editCompleted(callID: "e1", parentCallID: "", path: "/tmp/project/a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, truncated: false),
+            .editCompleted(callID: "e2", parentCallID: "d1", path: "/tmp/project/b.swift", operation: "edit", patch: "@@ -1 +1,2 @@\n-x\n+y\n+z\n", added: 2, removed: 1, truncated: false),
+            .toolStarted(callID: "s2", parentCallID: "", name: "shell", detail: "ls", command: "ls", purpose: ""),
+        ]
+        let start = Date(timeIntervalSince1970: 1_000_000)
+
+        func run(coalesced: Bool) -> (PCodeInspectorCommandsStore, PCodeInspectorAgentsStore, PCodeSessionChangesStore) {
+            let commands = PCodeInspectorCommandsStore()
+            let agents = PCodeInspectorAgentsStore()
+            let changes = PCodeSessionChangesStore(sessionDirectory: "/tmp/project")
+            let applyAll = {
+                for (offset, event) in events.enumerated() {
+                    let now = start.addingTimeInterval(Double(offset))
+                    commands.apply(event, now: now)
+                    agents.apply(event, now: now)
+                    changes.apply(event, now: now)
+                }
+            }
+            if coalesced {
+                changes.coalescingRebuilds {
+                    agents.coalescingRebuilds {
+                        commands.coalescingRebuilds {
+                            applyAll()
+                            // Deferred: nothing is published until the batch ends.
+                            #expect(commands.commands.isEmpty)
+                            #expect(agents.agents.isEmpty)
+                            #expect(changes.sessionFiles.isEmpty)
+                        }
+                    }
+                }
+            } else {
+                applyAll()
+            }
+            return (commands, agents, changes)
+        }
+
+        let perEvent = run(coalesced: false)
+        let batched = run(coalesced: true)
+        #expect(!perEvent.0.commands.isEmpty)
+        #expect(batched.0.commands == perEvent.0.commands)
+        #expect(!perEvent.1.agents.isEmpty)
+        #expect(batched.1.agents.map(\.id) == perEvent.1.agents.map(\.id))
+        #expect(batched.1.agents.map(\.status) == perEvent.1.agents.map(\.status))
+        #expect(perEvent.2.sessionFiles.count == 2)
+        #expect(batched.2.sessionFiles.map(\.path) == perEvent.2.sessionFiles.map(\.path))
+        #expect(batched.2.sessionStats.added == perEvent.2.sessionStats.added)
+    }
+
     // MARK: - Deferred changes-store hunk parsing
 
     @Test @MainActor func deferredChangesStoreHunkParsingPreservesStatsAndHydratesOnDemand() {
