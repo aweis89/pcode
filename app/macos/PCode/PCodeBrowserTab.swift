@@ -71,6 +71,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var userPauseBlockToken: AgentBlockToken?
     /// Token tracking `isWaitingForHuman` / `requestHumanHandoff(...)`.
     private var handoffBlockToken: AgentBlockToken?
+    /// Token tracking `beginAuthControl(...)` / `ensureAuthBlock()` (Fill or auth-wall upgrade).
+    private var authControlBlockToken: AgentBlockToken?
     /// True when the user explicitly clicked Resume while a non-user block (e.g. popover) remained open.
     private var userResumedWhileBlocked = false
     /// Set whenever an `.authentication` block was entered; cleared after post-auth cleanup on resume.
@@ -884,6 +886,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         if handoffBlockToken == token {
             handoffBlockToken = nil
         }
+        if authControlBlockToken == token {
+            authControlBlockToken = nil
+        }
         if removed.token.reason == .authentication, !isAuthBlocked {
             performPostAuthCleanup()
         }
@@ -975,14 +980,22 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
-    /// Pauses for credential fill: holds both user-control and authentication blocks so
-    /// console output during fill is suppressed and post-auth cleanup runs when resumed.
-    func beginAuthControl(reason: String) {
+    /// Upgrades an existing pause or handoff to hold an `.authentication` block without
+    /// altering the active banner text. Released automatically when the pause/handoff exits.
+    func ensureAuthBlock() {
+        guard !isClosed, authControlBlockToken == nil else { return }
+        authControlBlockToken = beginAgentBlock(.authentication)
+    }
+
+    /// Pauses for credential fill: holds an `.authentication` block so console output during
+    /// fill is suppressed and post-auth cleanup runs when exited, and enters user-control pause
+    /// when no active handoff banner is already shown (or when `preserveHandoff` is false).
+    func beginAuthControl(reason: String, preserveHandoff: Bool = false) {
         guard !isClosed else { return }
-        takeControl(reason: reason)
-        if !isAuthBlocked {
-            _ = beginAgentBlock(.authentication)
+        if !preserveHandoff || !isWaitingForHuman {
+            takeControl(reason: reason)
         }
+        ensureAuthBlock()
     }
 
     func resumeAgent() {
@@ -998,6 +1011,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         userPauseBlockToken = nil
         handoffBlockToken = nil
+        authControlBlockToken = nil
         if hadBlocks { agentBlockEpoch &+= 1 }
         if wasAuth {
             performPostAuthCleanup()
@@ -1021,6 +1035,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         agentBlocks.removeAll()
         userPauseBlockToken = nil
         handoffBlockToken = nil
+        authControlBlockToken = nil
         userResumedWhileBlocked = false
         needsPostAuthCleanup = false
         isWaitingForHuman = false
@@ -1045,7 +1060,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     func cancelHumanHandoff() {
-        let wasAuth = isAuthBlocked
+        let wasAuth = isAuthBlocked || needsPostAuthCleanup
         let wasWaitingForHuman = isWaitingForHuman
         isWaitingForHuman = false
         // Rejecting an agent-initiated handoff must not silently clear an explicit user pause
@@ -1057,6 +1072,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             humanHandoffReason = nil
         } else {
             humanHandoffReason = "Paused by you. Interact with the page, then click Resume Agent."
+        }
+        if !isWaitingForHuman, !isPausedByUser, let token = authControlBlockToken {
+            authControlBlockToken = nil
+            if agentBlocks.removeValue(forKey: token.id) != nil {
+                agentBlockEpoch &+= 1
+            }
         }
         if wasAuth && !isAuthBlocked {
             performPostAuthCleanup()
@@ -1082,7 +1103,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// session disables `/browser off` or closes), never clearing `isPausedByUser` or
     /// another session's handoff or independent block on a shared pinned tab.
     func cancelOwnedHandoffs(ownerID: UUID) {
-        let wasAuth = isAuthBlocked
+        let wasAuth = isAuthBlocked || needsPostAuthCleanup
         let beforeCount = agentBlocks.count
         if humanHandoffOwnerID == ownerID {
             isWaitingForHuman = false
@@ -1096,6 +1117,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             }
         }
         agentBlocks = agentBlocks.filter { _, entry in entry.ownerID != ownerID }
+        if !isWaitingForHuman, !isPausedByUser, let token = authControlBlockToken {
+            authControlBlockToken = nil
+            agentBlocks.removeValue(forKey: token.id)
+        }
         if agentBlocks.count != beforeCount { agentBlockEpoch &+= 1 }
         if wasAuth && !isAuthBlocked {
             performPostAuthCleanup()
@@ -1449,12 +1474,21 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
 
         syncNavigationState()
+        if isAgentBlocked {
+            return agentBlockedResult(for: "navigate")
+        }
         switch outcome {
         case .success:
+            let checkEpoch = agentBlockEpoch
             let authCheck = await evalBridge(
                 "window.__pcodeBrowser ? window.__pcodeBrowser.hasPasswordField() : {ok: true, has_password_field: false}",
                 arguments: [:]
             )
+            if isAgentBlocked || agentBlockEpoch != checkEpoch {
+                return isAgentBlocked
+                    ? agentBlockedResult(for: "navigate")
+                    : ["ok": false, "blocked": true, "error": "Refused `navigate`: Tab was blocked for agent access during navigation."]
+            }
             return [
                 "ok": true,
                 "url": PCodeInspectorBrowserStore.agentFacingURL(currentURLString),
@@ -1467,10 +1501,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func takeDOMSnapshot(_ params: [String: Any]) async -> [String: Any] {
+        guard !isAgentBlocked else { return agentBlockedResult(for: "snapshot") }
+        let blockEpochBefore = agentBlockEpoch
         var result = await evalBridge(
             "window.__pcodeBrowser ? window.__pcodeBrowser.snapshot(params) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: ["params": params]
         )
+        if isAgentBlocked || agentBlockEpoch != blockEpochBefore {
+            return isAgentBlocked
+                ? agentBlockedResult(for: "snapshot")
+                : ["ok": false, "blocked": true, "error": "Refused `snapshot`: Tab was blocked for agent access during snapshot."]
+        }
         // Never send form or link destinations through the RPC. Workflow replay uses
         // only a digest to detect same-label replacements on the same page.
         if let targets = result.removeValue(forKey: "destinations") as? [String: String] {

@@ -872,4 +872,153 @@ struct PCodeBrowserIsolationTests {
             #expect(!malformed.contains(leaked), "malformed URL leaked \(leaked): \(malformed)")
         }
     }
+
+    @Test func fillCancelAndFillWhilePausedMaintainCleanAuthLifecycle() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <form><input id="u" autocomplete="username"><input id="p" type="password"></form>
+        <p>Sign in</p>
+        """)
+
+        // 1. Fill -> Cancel must release .authentication, run post-auth cleanup, and NOT brick the tab.
+        tab.beginAuthControl(reason: "Filling credentials")
+        #expect(tab.isAuthBlocked)
+        #expect(tab.isPausedByUser)
+        _ = try? await tab.webView.callAsyncJavaScript("console.log('during-fill-secret');", contentWorld: .page)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        store.cancelHumanHandoff(tabID: tab.id)
+        await tab.awaitPendingBridgeStateReset()
+        #expect(!tab.isAgentBlocked, "Fill -> Cancel left tab permanently blocked: \(tab.activeAgentBlockReasons)")
+        #expect(!tab.isAuthBlocked)
+        #expect(!tab.isPausedByUser)
+        #expect(tab.consoleEntries.isEmpty, "Fill -> Cancel leaked console output from auth")
+
+        // Agent actions and console capture must work again after Cancel.
+        let snapAfterCancel = await store.performRPCAction("snapshot", params: [:])
+        #expect(snapAfterCancel["ok"] as? Bool == true)
+        _ = try? await tab.webView.callAsyncJavaScript("console.log('post-cancel-ok');", contentWorld: .page)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        #expect(tab.consoleEntries.contains(where: { $0.message.contains("post-cancel-ok") }))
+
+        // 2. Clicking Fill while already paused (Take Control) still acquires .authentication.
+        store.takeControl(tabID: tab.id)
+        #expect(tab.isPausedByUser)
+        #expect(!tab.isAuthBlocked)
+        tab.beginAuthControl(reason: "Filling while paused", preserveHandoff: true)
+        #expect(tab.isAuthBlocked)
+        _ = try? await tab.webView.callAsyncJavaScript("console.log('paused-fill-secret');", contentWorld: .page)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        store.resumeAgent(tabID: tab.id)
+        await tab.awaitPendingBridgeStateReset()
+        #expect(!tab.isAgentBlocked)
+        #expect(tab.consoleEntries.isEmpty, "Resume after Take Control + Fill must clear console")
+
+        // 3. Clicking Fill inside a manual handoff acquires .authentication without losing the
+        // handoff banner, and cancelling that handoff cleanly releases .authentication too.
+        let handoffTask = Task {
+            await store.performRPCAction("request_human", params: [
+                "reason": "Complete checkout",
+                "resume_on_navigation": true,
+            ])
+        }
+        for _ in 0..<40 where !tab.isWaitingForHuman {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(tab.isWaitingForHuman)
+        tab.beginAuthControl(reason: "Filling inside manual handoff", preserveHandoff: true)
+        #expect(tab.isWaitingForHuman, "beginAuthControl(preserveHandoff: true) must preserve active handoff")
+        #expect(tab.isAuthBlocked)
+        #expect(!tab.canOfferNavigationResume, "Auth upgrade must disarm resumeOnNavigation")
+
+        store.cancelHumanHandoff(tabID: tab.id)
+        let handoffRes = await handoffTask.value
+        await tab.awaitPendingBridgeStateReset()
+        #expect(handoffRes["ok"] as? Bool == false || handoffRes["status"] as? String == "cancelled")
+        #expect(!tab.isAgentBlocked, "Cancelling manual handoff after Fill leaked auth block: \(tab.activeAgentBlockReasons)")
+    }
+
+    @Test func modalBackdropCssIconAndExtensionQueryLinksNotFalselyStripped() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        tab.webView.setFrameSize(NSSize(width: 600, height: 400))
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <style>
+          html,body{margin:0;padding:0;}
+          #backdrop { position:fixed; inset:0; z-index:10; background:rgba(0,0,0,0.4); }
+          #css-eye { position:fixed; left:230px; top:20px; width:24px; height:24px; z-index:20;
+                     background-image: linear-gradient(red, blue); }
+          #shimmer { position:fixed; left:20px; top:20px; width:200px; height:36px; z-index:15;
+                     pointer-events:none; }
+        </style>
+        <div id="backdrop"></div>
+        <form style="position:relative;z-index:20;">
+          <input id="pw" type="password" value="pw123"
+                 style="position:fixed;left:20px;top:20px;width:200px;height:36px;">
+          <div id="shimmer"></div>
+          <div id="css-eye" role="button" tabindex="0" aria-label="Toggle visibility"></div>
+          <a id="docs" href="https://example.com/docs?q=chrome-extension:guide"
+             style="position:fixed;left:20px;top:80px;">Extension docs</a>
+        </form>
+        """)
+
+        let snap = await store.performRPCAction("snapshot", params: [:])
+        let elements = (snap["elements"] as? String) ?? ""
+        #expect(elements.contains("Toggle visibility"), "first-party CSS background-image button stripped: \(elements)")
+        #expect(elements.contains("Extension docs"), "ordinary link with chrome-extension: in query stripped: \(elements)")
+
+        let masked = try await tab.webView.callAsyncJavaScript(
+            "return window.__pcodeBrowser.maskTargets().map(el => el.id).sort().join(',');",
+            contentWorld: PCodeInspectorBrowserStore.agentWorld
+        ) as? String
+        #expect(masked == "pw", "backdrop/shimmer/css-eye/docs falsely masked: \(masked ?? "nil")")
+    }
+
+    @Test func numericJsonSecretsAndMalformedNestedUrlsAreRedacted() {
+        let scrubbed = PCodeInspectorBrowserStore.sanitizeAgentText(
+            #"{"otp": 123456, "passcode": 987654, "token": "abc", "count": 42}"#
+        )
+        for leaked in ["123456", "987654", "abc"] {
+            #expect(!scrubbed.contains(leaked), "numeric JSON secret leaked \(leaked): \(scrubbed)")
+        }
+        #expect(scrubbed.contains("\"count\": 42"))
+
+        // Malformed nested URL in query string must not survive verbatim with userinfo/token.
+        let nestedMalformed = PCodeInspectorBrowserStore.agentFacingURL(
+            "https://app.test/cb?next=https%3A%2F%2Falice%3Apw%40evil.test%2F%7Bbad%7D%3Ftoken%3Dsec99%26ok%3D1&page=1"
+        )
+        for leaked in ["alice", "pw", "sec99"] {
+            #expect(!nestedMalformed.contains(leaked), "malformed nested URL leaked \(leaked): \(nestedMalformed)")
+        }
+        #expect(nestedMalformed.contains("page=1"))
+
+        // Deeply nested URL (depth > 2) still drops userinfo and query.
+        let deep = PCodeBrowserHistory.key(
+            for: URL(string: "https://bob:hunter2@app.test/cb?token=tok1&page=1#frag")!,
+            depth: 3
+        ) ?? ""
+        for leaked in ["bob", "hunter2", "tok1", "frag"] {
+            #expect(!deep.contains(leaked), "depth>2 URL leaked \(leaked): \(deep)")
+        }
+    }
+
+    @Test func navigateRefusesWhenBlockedMidFlight() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+
+        // Start a navigation while unblocked, then immediately activate an extensionPopover block.
+        let navTask = Task {
+            await tab.navigate(to: URL(string: "about:blank")!)
+        }
+        let token = tab.beginAgentBlock(.extensionPopover)
+        let res = await navTask.value
+        tab.endAgentBlock(token)
+
+        #expect(res["ok"] as? Bool == false)
+        #expect(res["blocked"] as? Bool == true)
+    }
 }

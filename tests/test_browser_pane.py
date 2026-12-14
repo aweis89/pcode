@@ -881,8 +881,20 @@ def test_python_redaction_covers_schemeless_urls_acronyms_nested_and_json():
         assert leaked not in nested
     assert "tab=home" in nested
 
-    # Inline JSON and key=value secrets in console/errors are redacted.
-    scrubbed = _sanitize_agent_text('{"password": "pw1", "token": "tk2"} otp=123456 msg=ok')
-    for leaked in ("pw1", "tk2", "123456"):
+    # Inline JSON (string and numeric) and key=value secrets in console/errors are redacted.
+    scrubbed = _sanitize_agent_text(
+        '{"password": "pw1", "token": "tk2", "otp": 123456, "passcode": 987654} otp=654321 msg=ok'
+    )
+    for leaked in ("pw1", "tk2", "123456", "987654", "654321"):
         assert leaked not in scrubbed
     assert "msg=ok" in scrubbed
+
+    # Depth > 2 and malformed URL fallbacks strip userinfo as well as query/fragment.
+    deep = _sanitize_agent_url("https://alice:secret@app.test/cb?token=t1#frag", _depth=3)
+    for leaked in ("alice", "secret", "t1", "frag"):
+        assert leaked not in deep
+    assert deep == "https://app.test/cb"
+
+    malformed = _sanitize_agent_url("http://bob:hunter2@[bad-ipv6/path?code=999#sec")
+    for leaked in ("bob", "hunter2", "999", "sec"):
+        assert leaked not in malformed

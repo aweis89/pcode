@@ -258,8 +258,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard supportsAgent, !retired, self.tab(withID: tab.id) === tab, !tab.isClosed else { return }
         if allowed {
             guard profile(for: tab).allowAgent else { return }
-            if (isFetchingCredentials || pendingFill?.tabID == tab.id) && !tab.isPausedOrWaiting {
-                takeControl(tabID: tab.id, reason: "Finish filling credentials before resuming agent control.")
+            if isFetchingCredentials || pendingFill?.tabID == tab.id {
+                tab.beginAuthControl(
+                    reason: "Finish filling credentials before resuming agent control.",
+                    preserveHandoff: true
+                )
             }
             tab.markUsed()
             tabConsent[tab.id] = true
@@ -715,7 +718,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         options: [.caseInsensitive]
     )
     private nonisolated static let agentSensitiveJSONRegex = try! NSRegularExpression(
-        pattern: #"("(?:password|passwd|pwd|passcode|token|access_token|id_token|refresh_token|reset_token|api_key|apikey|secret|client_secret|session_id|totp|otp|auth_code|verification_code|security_code)"\s*:\s*)"([^"]*)""#,
+        pattern: #"("(?:password|passwd|pwd|passcode|token|access_token|id_token|refresh_token|reset_token|auth_token|api_token|api_key|apikey|secret|client_secret|session_id|totp|otp|auth_code|verification_code|security_code)"\s*:\s*)(?:"([^"]*)"|(-?\d+(?:\.\d+)?))"#,
         options: [.caseInsensitive]
     )
 
@@ -1654,8 +1657,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             ) {
                 return tab.agentBlockedResult(for: action)
             }
-            // The user already has this tab (Take Control, Fill, or another handoff): wait for
-            // that pause to end instead of replacing its banner.
+            // The user already has this tab (Take Control, Fill, or another handoff): upgrade to
+            // an authentication block so console capture is suppressed and post-auth cleanup runs
+            // on resume, without replacing their banner.
+            tab.ensureAuthBlock()
             let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
             status = resumed ? "resumed" : "cancelled"
         } else {
@@ -1712,9 +1717,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard canFill else { return }
         let tab = activeTab
         let expectedCommittedURL = tab.committedURL
-        if isAgentAllowed(tab) && !tab.isPausedOrWaiting {
+        if isAgentAllowed(tab) {
             tab.beginAuthControl(
-                reason: "Agent paused while you fill credentials. Submit the form, then click Resume Agent."
+                reason: "Agent paused while you fill credentials. Submit the form, then click Resume Agent.",
+                preserveHandoff: true
             )
             objectWillChange.send()
         }
@@ -2228,8 +2234,13 @@ extension PCodeInspectorBrowserStore {
         }
         return false;
       }
+      function stripUrlFallback(raw) {
+        var base = String(raw || '').split(/[?#]/)[0];
+        base = base.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
+        return base.replace(/^[^/?#:]+:[^/?#@]*@/, '');
+      }
       function scrubUrlParams(raw, depth) {
-        if ((depth || 0) > 2) return String(raw || '').split(/[?#]/)[0];
+        if ((depth || 0) > 2) return stripUrlFallback(raw);
         try {
           var u = new URL(String(raw || ''), window.location.href);
           u.username = '';
@@ -2243,7 +2254,7 @@ extension PCodeInspectorBrowserStore {
           });
           return u.origin + u.pathname + (kept.length ? '?' + kept.join('&') : '');
         } catch (_) {
-          return String(raw || '').split(/[?#]/)[0];
+          return stripUrlFallback(raw);
         }
       }
       function scrubText(s) {
@@ -2435,6 +2446,7 @@ extension PCodeInspectorBrowserStore {
       var savedMasks = [];
       var maskedState = null;
       var sensitiveRe = /(passw|passcode|otp|totp|2fa|mfa|pin|cvv|cvc|card.?num|secret|token|verification.?code|security.?code|auth.?code)/i;
+      var extensionSchemeStartRe = /^\s*(?:safari-web-extension|webkit-extension|chrome-extension):/i;
       var extensionSchemeRe = /(?:safari-web-extension|webkit-extension|chrome-extension):/i;
       var shadowHostTags = {
         div: 1, span: 1, aside: 1, section: 1, header: 1, footer: 1,
@@ -2449,12 +2461,12 @@ extension PCodeInspectorBrowserStore {
       function hasExtensionOrigin(el, computedStyle) {
         if (!el || el.nodeType !== 1) return false;
         try {
-          if (el.ownerDocument && extensionSchemeRe.test(String(el.ownerDocument.URL || ''))) return true;
+          if (el.ownerDocument && extensionSchemeStartRe.test(String(el.ownerDocument.URL || ''))) return true;
         } catch (_) {}
         var attrs = ['src', 'href', 'data', 'action', 'formaction'];
         for (var i = 0; i < attrs.length; i++) {
           var val = el.getAttribute(attrs[i]);
-          if (val && extensionSchemeRe.test(val)) return true;
+          if (val && extensionSchemeStartRe.test(val)) return true;
         }
         try {
           var style = computedStyle;
@@ -2572,6 +2584,16 @@ extension PCodeInspectorBrowserStore {
         if (hasPseudoContent(view, el)) return false;
         var style = computedStyle || view.getComputedStyle(el);
         if (!style) return false;
+        // Never treat viewport-sized modal backdrops, non-interactive decorative overlays, or
+        // first-party CSS-icon buttons (background/mask image without an extension scheme) as
+        // closed shadow hosts.
+        var vw = Math.max(window.innerWidth || 0, 1);
+        var vh = Math.max(window.innerHeight || 0, 1);
+        if ((box.width >= vw * 0.6 && box.height >= vh * 0.6) || (box.width > 520 && box.height > 520)) return false;
+        if (style.pointerEvents === 'none') return false;
+        if ((style.backgroundImage && style.backgroundImage !== 'none') ||
+            (style.maskImage && style.maskImage !== 'none') ||
+            (style.webkitMaskImage && style.webkitMaskImage !== 'none')) return false;
         var positioned = style.position === 'fixed' || style.position === 'absolute';
         var z = parseInt(style.zIndex, 10);
         if (positioned && (geom.overlaps || (Number.isFinite(z) && z > 0))) return true;
@@ -3061,8 +3083,13 @@ extension PCodeInspectorBrowserStore {
         }
         return false;
       }
+      function stripAgentUrlFallback(raw) {
+        var base = String(raw || '').split(/[?#]/)[0];
+        base = base.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
+        return base.replace(/^[^/?#:]+:[^/?#@]*@/, '');
+      }
       function scrubAgentUrl(raw, depth) {
-        if ((depth || 0) > 2) return String(raw || '').split(/[?#]/)[0];
+        if ((depth || 0) > 2) return stripAgentUrlFallback(raw);
         try {
           var u = new URL(String(raw || ''));
           if (u.protocol === 'http:' || u.protocol === 'https:') {
@@ -3077,9 +3104,9 @@ extension PCodeInspectorBrowserStore {
             });
             return u.origin + u.pathname + (kept.length ? '?' + kept.join('&') : '');
           }
-          return u.origin !== 'null' ? (u.origin + u.pathname) : String(raw || '').split(/[?#]/)[0];
+          return u.origin !== 'null' ? (u.origin + u.pathname) : stripAgentUrlFallback(raw);
         } catch (_) {
-          return String(raw || '').split(/[?#]/)[0];
+          return stripAgentUrlFallback(raw);
         }
       }
 

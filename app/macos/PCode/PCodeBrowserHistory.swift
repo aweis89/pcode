@@ -75,11 +75,19 @@ final class PCodeBrowserHistory {
     /// The key a URL is stored under (no fragment, no `user:password@`, no
     /// credential-like query parameters), or nil for non-http(s) URLs.
     nonisolated static func key(for url: URL) -> String? {
+        key(for: url, depth: 0)
+    }
+
+    nonisolated static func key(for url: URL, depth: Int) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         components.fragment = nil
         components.user = nil
         components.password = nil
+        if depth > 2 {
+            components.percentEncodedQuery = nil
+            return components.string
+        }
         guard let query = components.percentEncodedQuery else { return components.string }
         // Filtered as text: the percent-encoded setters trap on characters WebKit leaves
         // unescaped in queries (`|`, `{`, a bare `%`).
@@ -92,14 +100,20 @@ final class PCodeBrowserHistory {
             if let eqIndex {
                 let rawVal = String(pair[pair.index(after: eqIndex)...])
                 if let decoded = rawVal.removingPercentEncoding,
-                   (decoded.lowercased().hasPrefix("http://") || decoded.lowercased().hasPrefix("https://")),
-                   let nestedURL = URL(string: decoded),
-                   let scrubbed = key(for: nestedURL),
-                   scrubbed != decoded,
-                   let reencoded = scrubbed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=#+")))
+                   (decoded.lowercased().hasPrefix("http://") || decoded.lowercased().hasPrefix("https://"))
                 {
-                    kept.append("\(rawName)=\(reencoded)")
-                    continue
+                    let scrubbed: String
+                    if let nestedURL = URL(string: decoded), let nestedKey = key(for: nestedURL, depth: depth + 1) {
+                        scrubbed = nestedKey
+                    } else {
+                        scrubbed = stripMalformedURLFallback(decoded)
+                    }
+                    if scrubbed != decoded {
+                        if let reencoded = scrubbed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=#+"))) {
+                            kept.append("\(rawName)=\(reencoded)")
+                        }
+                        continue
+                    }
                 }
             }
             kept.append(String(pair))
@@ -107,6 +121,20 @@ final class PCodeBrowserHistory {
         components.percentEncodedQuery = nil
         guard let base = components.string else { return nil }
         return kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")
+    }
+
+    private nonisolated static func stripMalformedURLFallback(_ raw: String) -> String {
+        var base = raw.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw
+        base = base.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? base
+        if let schemeEnd = base.range(of: "://") {
+            let afterScheme = base[schemeEnd.upperBound...]
+            let pathStart = afterScheme.firstIndex(of: "/") ?? afterScheme.endIndex
+            let authority = afterScheme[..<pathStart]
+            if let atIdx = authority.lastIndex(of: "@") {
+                return String(base[..<schemeEnd.upperBound]) + String(afterScheme[afterScheme.index(after: atIdx)...])
+            }
+        }
+        return base
     }
 
     /// Query parameter names that carry one-time codes, tokens or secrets (OAuth callbacks,

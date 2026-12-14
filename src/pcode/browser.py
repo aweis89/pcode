@@ -1056,8 +1056,8 @@ _SECRET_TOKEN_RE = re.compile(
 _QUERY_PAIR_RE = re.compile(r"([?&])([A-Za-z0-9_.\-%]+)=([^&#\s\"'<>)\]]*)")
 _SENSITIVE_JSON_RE = re.compile(
     r'("(?:password|passwd|pwd|passcode|token|access_token|id_token|refresh_token|reset_token'
-    r"|api_key|apikey|secret|client_secret|session_id|totp|otp|auth_code|verification_code"
-    r'|security_code)"\s*:\s*)"([^"]*)"',
+    r"|auth_token|api_token|api_key|apikey|secret|client_secret|session_id|totp|otp|auth_code"
+    r'|verification_code|security_code)"\s*:\s*)(?:"([^"]*)"|(-?\d+(?:\.\d+)?))',
     re.IGNORECASE,
 )
 _SENSITIVE_PAIR_RE = re.compile(
@@ -1086,16 +1086,30 @@ def _is_sensitive_query_name(name: str) -> bool:
     return words[-1] == "id" and "session" in words[:-1]
 
 
+def _strip_url_fallback(raw: str) -> str:
+    base = raw.split("?", 1)[0].split("#", 1)[0]
+    if "://" in base:
+        scheme, rest = base.split("://", 1)
+        head, sep, tail = rest.partition("/")
+        if "@" in head:
+            head = head.rsplit("@", 1)[1]
+        return f"{scheme}://{head}{sep}{tail}"
+    head, sep, tail = base.partition("/")
+    if "@" in head:
+        head = head.rsplit("@", 1)[1]
+    return f"{head}{sep}{tail}"
+
+
 def _sanitize_agent_url(raw: str, _depth: int = 0) -> str:
     """Strip userinfo, fragments, and sensitive query params from a URL shown to an agent."""
     if not raw:
         return ""
     if _depth > 2:
-        return raw.split("?", 1)[0].split("#", 1)[0]
+        return _strip_url_fallback(raw)
     try:
         parts = urlsplit(raw)
     except ValueError:
-        return raw.split("?", 1)[0].split("#", 1)[0]
+        return _strip_url_fallback(raw)
     scheme = parts.scheme
     netloc = parts.netloc
     path = parts.path
