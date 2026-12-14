@@ -129,9 +129,14 @@ struct PCodeBrowserNavigator: View {
                 .padding(6)
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
                 Button { workspace.newContextualBrowserTab() } label: {
-                    Image(systemName: "plus").frame(width: 18, height: 18).contentShape(Rectangle())
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help("New tab")
+                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
+                .help("New tab")
+                .accessibilityLabel("New tab")
             }
             if !selection.isEmpty { selectionBar(ctx) }
             ScrollViewReader { proxy in

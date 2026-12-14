@@ -40,6 +40,142 @@ enum PCodeChromeStyle {
     static func activeResizeIndicatorColor() -> Color {
         Color.accentColor.opacity(0.6)
     }
+
+    // MARK: - Title bar chrome metrics
+
+    /// Shared height for all top-bar icon buttons, pills, and the address field.
+    static let titleBarControlHeight: CGFloat = 26
+
+    /// Shared width for single-icon top-bar buttons.
+    static let titleBarIconWidth: CGFloat = 28
+
+    /// Shared corner radius for top-bar hover highlights, active pills, and the address field.
+    static let titleBarCornerRadius: CGFloat = 6
+
+    /// Unified optical size and weight for top-bar SF Symbols.
+    static let titleBarIconFont: Font = .system(size: 13, weight: .regular)
+
+    /// Total horizontal footprint of a `PCodeTitleBarDivider` (1pt hairline + symmetric padding).
+    static let titleBarDividerWidth: CGFloat = 13
+}
+
+/// Hairline separator dividing logical zones in the window title bar.
+struct PCodeTitleBarDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.secondary.opacity(0.24))
+            .frame(width: 1, height: 14)
+            .padding(.horizontal, (PCodeChromeStyle.titleBarDividerWidth - 1) / 2)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Unified hover, press, and active-tint button style for top-bar controls.
+struct PCodeTitleBarButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var active: Bool = false
+    /// Accent foreground without an active background pill (e.g., unread badge or running state).
+    var accented: Bool = false
+    var tint: Color = .accentColor
+    var cornerRadius: CGFloat = PCodeChromeStyle.titleBarCornerRadius
+
+    func makeBody(configuration: Configuration) -> some View {
+        let highlight = enabled && (hovering || configuration.isPressed)
+        let foreground: Color = (active || accented)
+            ? tint
+            : (highlight ? Color.primary : Color.secondary)
+        return configuration.label
+            .foregroundStyle(foreground)
+            .background {
+                ZStack {
+                    if active { tint.opacity(0.16) }
+                    if highlight { Color.primary.opacity(configuration.isPressed ? 0.14 : 0.08) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
+            .opacity(enabled ? 1 : 0.38)
+            .onHover { hovering = $0 }
+            .onDisappear { hovering = false }
+    }
+}
+
+/// Matching hover/active chrome for `Menu` controls (which ignore `ButtonStyle` and strip
+/// SwiftUI backgrounds/hover placed inside their `label:`). Apply this modifier OUTSIDE `Menu`
+/// while keeping the hit-target `.frame(...)` inside `label:` so the entire highlighted box is clickable.
+struct PCodeTitleBarMenuChrome: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var active: Bool = false
+    var accented: Bool = false
+    /// Dim bare icon menus to match `.secondary` buttons at rest; disable for labeled pills.
+    var dimAtRest: Bool = true
+    var tint: Color = .accentColor
+    var baseFill: Color = .clear
+    var cornerRadius: CGFloat = PCodeChromeStyle.titleBarCornerRadius
+
+    func body(content: Content) -> some View {
+        let highlight = enabled && hovering
+        let contentOpacity: Double = !enabled
+            ? 0.38
+            : ((!dimAtRest || active || accented || highlight) ? 1 : 0.58)
+        content
+            .opacity(contentOpacity)
+            .background {
+                ZStack {
+                    baseFill
+                    if active { tint.opacity(0.16) }
+                    if highlight { Color.primary.opacity(0.08) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .onDisappear { hovering = false }
+    }
+}
+
+/// Compact hover-tinted button style for accessories nestled inside the address field pill.
+struct PCodeAddressAccessoryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let highlight = enabled && (hovering || configuration.isPressed)
+        return configuration.label
+            .foregroundStyle(highlight ? Color.primary : Color.secondary.opacity(0.85))
+            .background {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(Color.primary.opacity(highlight ? (configuration.isPressed ? 0.16 : 0.1) : 0))
+            }
+            .opacity(enabled ? 1 : 0.35)
+            .onHover { hovering = $0 }
+            .onDisappear { hovering = false }
+    }
+}
+
+extension View {
+    func pcodeTitleBarMenuChrome(
+        active: Bool = false,
+        accented: Bool = false,
+        dimAtRest: Bool = true,
+        tint: Color = .accentColor,
+        baseFill: Color = .clear,
+        cornerRadius: CGFloat = PCodeChromeStyle.titleBarCornerRadius
+    ) -> some View {
+        modifier(
+            PCodeTitleBarMenuChrome(
+                active: active,
+                accented: accented,
+                dimAtRest: dimAtRest,
+                tint: tint,
+                baseFill: baseFill,
+                cornerRadius: cornerRadius
+            )
+        )
+    }
 }
 
 /// Frames a workspace content pane (chat canvas, Inspector, Board, Global Browser, or launcher)

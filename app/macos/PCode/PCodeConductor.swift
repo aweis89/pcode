@@ -24,7 +24,8 @@ enum PCodeConductor {
     static let windowAutosaveName = "PCodeConductorWindow"
 
     /// SF Symbol for Conductor itself (titlebar toggle, sidebar button, header badge).
-    static let systemImage = "sparkles"
+    /// Kept distinct from the Browser assistant's `sparkles` icon so both read clearly in one bar.
+    static let systemImage = "wand.and.stars"
     /// SF Symbol for every Summarize Inbox control, kept distinct from Conductor's own.
     static let summarizeInboxSystemImage = "text.badge.checkmark"
     /// One-line description shown in the empty state and Settings.

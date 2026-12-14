@@ -629,18 +629,28 @@ final class PCodeBrowserDownloadList: ObservableObject {
 /// Toolbar icon for the downloads popover. Hidden until something has downloaded this run.
 struct PCodeBrowserDownloadsButton: View {
     @ObservedObject var list = PCodeBrowserDownloadList.shared
+    /// Use full window title-bar metrics (`28×26`, `13pt`) when hosted in the main title bar.
+    var titleBarSized: Bool = false
     @State private var showing = false
 
     var body: some View {
         if !list.items.isEmpty {
             Button { showing.toggle() } label: {
                 Image(systemName: list.hasActive ? "arrow.down.circle.fill" : "arrow.down.circle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(list.hasActive ? Color.accentColor : Color.secondary)
-                    .frame(width: 22, height: 22)
+                    .font(titleBarSized ? PCodeChromeStyle.titleBarIconFont : .system(size: 11.5, weight: .medium))
+                    .frame(
+                        width: titleBarSized ? PCodeChromeStyle.titleBarIconWidth : 24,
+                        height: titleBarSized ? PCodeChromeStyle.titleBarControlHeight : 22
+                    )
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                PCodeTitleBarButtonStyle(
+                    active: showing,
+                    accented: list.hasActive,
+                    cornerRadius: titleBarSized ? PCodeChromeStyle.titleBarCornerRadius : 5
+                )
+            )
             .help("Downloads")
             .accessibilityLabel(list.hasActive ? "Downloads (in progress)" : "Downloads")
             .popover(isPresented: $showing, arrowEdge: .bottom) {
