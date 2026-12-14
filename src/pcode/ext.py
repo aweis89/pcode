@@ -207,6 +207,7 @@ class ExtensionAPI:
         *,
         session_dir: Path | None = None,
         is_worker: bool = False,
+        is_conductor: bool = False,
     ) -> None:
         from pcode.sessions import session_root
 
@@ -214,6 +215,7 @@ class ExtensionAPI:
         self.name = name
         self.workspace = workspace
         self.is_worker = is_worker
+        self.is_conductor = is_conductor
         self.ui = ui
         self.id = ID_PREFIX + name
         self._tools: list = []
@@ -372,7 +374,12 @@ def _wrap_acp_bridge(capability):
             bridge_to_acp: bool = True
 
         _ACP_BRIDGED_CLASS = _ACPBridged
-    return _ACP_BRIDGED_CLASS(wrapped=capability, id=getattr(capability, "id", None))
+    return _ACP_BRIDGED_CLASS(
+        wrapped=capability,
+        id=getattr(capability, "id", None),
+        description=getattr(capability, "description", None),
+        defer_loading=getattr(capability, "defer_loading", False),
+    )
 
 
 @dataclass
@@ -462,6 +469,7 @@ def load_extension(
     session_dir: Path | None = None,
     module_name: str | None = None,
     is_worker: bool = False,
+    is_conductor: bool = False,
 ) -> Extension:
     """Import the module, run `setup`, and validate what it contributed.
 
@@ -504,7 +512,12 @@ def load_extension(
         if not callable(setup):
             raise AttributeError("extension defines no setup(pcode) function")
         api = ExtensionAPI(
-            extension.name, workspace, ui, session_dir=session_dir, is_worker=is_worker
+            extension.name,
+            workspace,
+            ui,
+            session_dir=session_dir,
+            is_worker=is_worker,
+            is_conductor=is_conductor,
         )
         # Keep partial setup's resources available for cleanup on failure too.
         extension.closers = api.closers

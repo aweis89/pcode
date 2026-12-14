@@ -40,6 +40,12 @@ from pcode.remote import HostError
 from pcode.rpc import RemoteError
 from pcode.worker_channel import current_worker
 
+PARENT_DESCRIPTION = (
+    "Inspect, query, start, steer, or stop other pcode sessions/hosts, and coordinate "
+    "shared project resources or outcome requests with Conductor."
+)
+WORKER_DESCRIPTION = "Inspect live state of other pcode session hosts (list_hosts, inspect_host)."
+
 PARENT_INSTRUCTIONS = (
     "You can inspect, query, and manage other pcode sessions. "
     "For triaging many open or historical sessions, start with list_hosts (or search_sessions) "
@@ -941,16 +947,25 @@ def setup(pcode) -> None:
 
     if pcode.is_worker:
         tools = [Tool(list_hosts, takes_ctx=True), Tool(inspect_host, takes_ctx=True)]
-        pcode.add_capability(Capability(id=pcode.id, tools=tools, instructions=WORKER_INSTRUCTIONS))
+        pcode.add_capability(
+            Capability(
+                id=pcode.id,
+                tools=tools,
+                instructions=WORKER_INSTRUCTIONS,
+                description=WORKER_DESCRIPTION,
+                defer_loading=not pcode.is_conductor,
+            )
+        )
         return
 
     from pcode.conductor_tools import build_start_session_tool, conductor_state_dir
 
     cond_dir = conductor_state_dir(create=False).resolve()
     resolved_own = own_workspace.resolve()
-    default_workspace = (
-        None if resolved_own == cond_dir or cond_dir in resolved_own.parents else resolved_own
+    in_conductor = pcode.is_conductor or (
+        resolved_own == cond_dir or cond_dir in resolved_own.parents
     )
+    default_workspace = None if in_conductor else resolved_own
     start_session_tool = build_start_session_tool(
         workspace_action=getattr(getattr(pcode, "ui", None), "_workspace_action", None),
         session_dir=session_dir,
@@ -977,4 +992,12 @@ def setup(pcode) -> None:
     def _instructions(ctx: RunContext) -> str:
         return WORKER_INSTRUCTIONS if _in_worker(ctx) else guidance
 
-    pcode.add_capability(_ConductorCapability(id=pcode.id, tools=tools, instructions=_instructions))
+    pcode.add_capability(
+        _ConductorCapability(
+            id=pcode.id,
+            tools=tools,
+            instructions=_instructions,
+            description=PARENT_DESCRIPTION,
+            defer_loading=not in_conductor,
+        )
+    )

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+from collections.abc import Collection
 from typing import Any
 
 REPLAY_INTRO = (
@@ -83,13 +84,21 @@ def _result_text(block: dict) -> str:
     return "\n".join(_render_block(item) for item in content or [])
 
 
-def _render_block(block: dict) -> str:
+def _render_block(
+    block: dict,
+    *,
+    tool_prefix: str = "",
+    excluded_tools: frozenset[str] = frozenset(),
+) -> str:
     kind = block.get("type")
     if kind == "text":
         return block.get("text", "")
     if kind == "tool_use":
+        name = str(block.get("name") or "")
+        if tool_prefix and name and not name.startswith(tool_prefix) and name not in excluded_tools:
+            name = f"{tool_prefix}{name}"
         arguments = json.dumps(block.get("input"), ensure_ascii=False, default=str)
-        return f"[Called tool {block.get('name')} (id {block.get('id')}) with {arguments}]"
+        return f"[Called tool {name} (id {block.get('id')}) with {arguments}]"
     if kind == "tool_result":
         status = " (error)" if block.get("is_error") else ""
         return f"[Result of tool call {block.get('tool_use_id')}{status}]\n{_result_text(block)}"
@@ -119,13 +128,22 @@ def _web_result_text(content: Any) -> str:
     return str(source.get("data", "")) if isinstance(source, dict) else ""
 
 
-def replay(messages: list[dict], open_tool_ids: tuple[str, ...] = ()) -> list[dict]:
+def replay(
+    messages: list[dict],
+    open_tool_ids: tuple[str, ...] = (),
+    *,
+    tool_prefix: str = "",
+    excluded_tools: Collection[str] = (),
+) -> list[dict]:
     """One user turn carrying `messages`, for a CLI transcript that lacks them.
 
     Results for the tool calls the transcript ends on (`open_tool_ids`) stay
     structured, since the API requires them; everything else becomes text.
     Images and documents from the final message are still attached.
+    Pass `tool_prefix` (e.g. `mcp__pcode__`) so replayed pcode tool calls show
+    the CLI's wire names rather than bare names that would induce stray calls.
     """
+    excluded = frozenset(excluded_tools)
     first = _blocks(messages[0]) if messages else []
     head = [
         b for b in first if b.get("type") == "tool_result" and b["tool_use_id"] in open_tool_ids
@@ -147,7 +165,15 @@ def replay(messages: list[dict], open_tool_ids: tuple[str, ...] = ()) -> list[di
     ]
     turns = []
     for message in rest:
-        text = "\n".join(filter(None, (_render_block(b) for b in _blocks(message))))
+        text = "\n".join(
+            filter(
+                None,
+                (
+                    _render_block(b, tool_prefix=tool_prefix, excluded_tools=excluded)
+                    for b in _blocks(message)
+                ),
+            )
+        )
         if text:
             turns.append(f"[{message['role'].title()}]\n{text}")
     attached = [b for b in _blocks(messages[-1]) if b.get("type") in ("image", "document")]

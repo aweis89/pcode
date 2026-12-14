@@ -26,6 +26,8 @@ from pcode.conversation_ids import base_conversation
 from pcode.schedules import ScheduleStore
 from pcode.tasks import TaskError, normalize_project_path
 
+DESCRIPTION = "Create, list, update, or delete scheduled or recurring prompts for this project."
+
 INSTRUCTIONS = (
     "To run a prompt later or on a repeating schedule, use schedule_create: each run "
     "starts a new session in the project (or, with `session`, sends the prompt to an "
@@ -42,7 +44,7 @@ def setup(pcode) -> None:
 
     own = pcode.workspace.resolve()
     state = conductor_state_dir(create=False).resolve()
-    in_conductor = own == state or state in own.parents
+    in_conductor = pcode.is_conductor or own == state or state in own.parents
     session_dir = pcode.session_dir
 
     def guard(ctx: RunContext) -> None:
@@ -312,5 +314,7 @@ def setup(pcode) -> None:
                 Tool(schedule_delete, takes_ctx=True),
             ],
             instructions=INSTRUCTIONS + (CONDUCTOR_NOTE if in_conductor else ""),
+            description=DESCRIPTION,
+            defer_loading=not in_conductor,
         )
     )

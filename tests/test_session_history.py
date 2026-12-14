@@ -123,8 +123,16 @@ def test_real_agent_context_scopes_to_current_session(tmp_path, root):
     calls = []
 
     def respond(messages, info):
+        visible = {t.name for t in info.function_tools}
+        if "search_sessions" not in visible:
+            return ModelResponse(
+                parts=[ToolCallPart("load_capability", {"id": "ext.session_history"})]
+            )
         returns = [
-            part for msg in messages for part in msg.parts if isinstance(part, ToolReturnPart)
+            part
+            for msg in messages
+            for part in msg.parts
+            if isinstance(part, ToolReturnPart) and part.tool_name == "search_sessions"
         ]
         if not returns:
             return ModelResponse(

@@ -52,20 +52,16 @@ DELEGATE = "delegate_task"
 MANAGER_TOOLS = frozenset({"review_worker"})
 
 INSTRUCTIONS = (
-    "Unless sub-agents are off, use `delegate_task` for independent investigations or changes "
-    "when parallel work or a fresh context helps. Handle small, tightly coupled tasks directly. "
-    "Give each worker a self-contained brief and link it to its plan step when applicable. "
-    "Run independent work in parallel, use `include_reports` for dependencies, and verify the "
-    "combined result. "
-    "Verify delegated work proportionally before calling "
-    "`review_worker(worker_id, verdict, note)`. "
-    "For code or file changes, inspect the diff or changed files and run focused checks rather "
-    "than trusting the worker's report alone (for isolated worktrees, review the branch before "
-    "integrating and verify the combined changes). "
-    "For lightweight research or read-only exploration, keep verification proportional: "
-    "sanity-check key claims or paths without heavy ceremony. "
-    "A plan step linked to one or more workers (`plan_step`) cannot be completed until every "
-    "linked worker is accepted (or a rejected attempt is superseded by a later accepted retry)."
+    "Handle focused, moderate, or tightly coupled tasks directly in this session; each worker "
+    "starts a fresh context and multiplies token use. Reserve `delegate_task` for genuinely "
+    "large separable workstreams, broad exploration that would crowd this context, or explicit "
+    "user requests for sub-agents (such as a review) — leaving aggressive parallelism for "
+    "manager mode or `prefer` policy. When you do delegate, give a self-contained brief, link "
+    "`plan_step` when applicable, pass dependencies via `include_reports`, and verify the result "
+    "proportionally before calling `review_worker(worker_id, verdict, note)` (inspect the diff "
+    "and run focused checks for code changes; sanity-check key paths for lightweight research). "
+    "A `plan_step` linked to workers cannot be completed until every linked worker is accepted "
+    "(or a failed/rejected attempt is superseded by an accepted retry)."
 )
 
 RULES = """\
