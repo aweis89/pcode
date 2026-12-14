@@ -381,9 +381,9 @@ def _bind_delegation_slots(
     *,
     exclude: object = None,
 ) -> bool:
-    """Ensure any `WorkspaceSubAgents` capability on `ctx` uses `slots` for built-in workers.
+    """Ensure any `WorkspaceSubAgents` capability on `ctx` uses `slots` for all workers.
 
-    Returns True when `WorkspaceSubAgents` owns built-in `worker` slotting so
+    Returns True when `WorkspaceSubAgents` owns slotting so
     `wrap_tool_execute` does not acquire a duplicate concurrency gate.
     """
     owned = False
@@ -515,9 +515,7 @@ class NestedPolicyGuard(AbstractCapability):
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if tool_def.name != DELEGATE or not isinstance(args, dict):
             return await handler(args)
-        owned = self._sync_nested(ctx)
-        agent_name = str(args.get("agent_name") or "worker")
-        if agent_name == "worker" and owned:
+        if self._sync_nested(ctx):
             return await handler(args)
         policy = self._policy()
         if _will_refuse_delegate(ctx, policy, args, spent_fn=lambda: self._spent(ctx)):
@@ -606,10 +604,8 @@ class TeamCapability(AbstractCapability):
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if tool_def.name != DELEGATE or not isinstance(args, dict) or _side(ctx):
             return await handler(args)
-        agent_name = str(args.get("agent_name") or "worker")
-        # Built-in workers already acquire the shared `worker_slots` inside
-        # `WorkspaceSubAgents.delegate_task` (preserving QUEUED status and worktree snapshotting).
-        if agent_name == "worker" and _bind_delegation_slots(ctx, self._slots(), exclude=self):
+        # The toolset holds the slot for the actual work, even after a background receipt.
+        if _bind_delegation_slots(ctx, self._slots(), exclude=self):
             return await handler(args)
         policy = self._policy()
         if _will_refuse_delegate(
