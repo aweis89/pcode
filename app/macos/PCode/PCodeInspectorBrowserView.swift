@@ -98,7 +98,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         width += 120 + 16 // usable address field + internal padding
         if let scope = scopeMode, scope.pane == nil { width += 28 } // BrowserPointButton
         width += 28 // overflow
-        width += 28 // viewport
+        width += tab.viewport == nil ? 28 : PCodeBrowserViewportMenu.activeWidth + 4 // viewport
         if showInlineFill { width += 28 } // fill
         if hasTrailingControls { width += 176 } // split, labeled assistant, window controls
         return width
@@ -170,26 +170,26 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 Divider()
             }
 
-            ZStack {
-                // The agent overlay draws in web-view coordinates, so it shares the viewport frame.
-                PCodeBrowserViewportFrame(tab: tab) {
-                    ZStack {
-                        PCodeBrowserWebViewContainer(webView: tab.webView)
-                        PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
+            // Everything over the page shares its viewport frame: the agent overlay draws in
+            // web-view coordinates, and stays above the PDF viewer and empty state.
+            PCodeBrowserViewportFrame(tab: tab) {
+                ZStack {
+                    PCodeBrowserWebViewContainer(webView: tab.webView)
+
+                    // Both sit over the live page, which keeps history and agent access as is.
+                    if let document = tab.pdfDocument {
+                        PCodeBrowserPDFView(document: document, tab: tab)
+                            .id(ObjectIdentifier(document))
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Both sit over the live page, which keeps history and agent access as is.
-                if let document = tab.pdfDocument {
-                    PCodeBrowserPDFView(document: document, tab: tab)
-                        .id(ObjectIdentifier(document))
-                }
+                    if tab.currentURLString.isEmpty && !tab.isLoading {
+                        emptyStateOverlay
+                    }
 
-                if tab.currentURLString.isEmpty && !tab.isLoading {
-                    emptyStateOverlay
+                    PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .topTrailing) {
                 if tab.pdfDocument == nil { PCodeBrowserFindBar(model: tab.find) }
             }
@@ -1245,7 +1245,10 @@ private struct PCodeBrowserWebViewContainer: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView(frame: .zero)
-        attach(webView, to: container)
+        // Same guard as `updateNSView`: never pull the view out of element fullscreen.
+        if webView.fullscreenState == .notInFullscreen {
+            attach(webView, to: container)
+        }
         return container
     }
 

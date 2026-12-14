@@ -92,6 +92,19 @@ struct PCodeBrowserViewportTests {
         #expect(custom["mobile_user_agent"] == nil)
     }
 
+    @Test
+    func bigViewportsAreCapturedScaledDown() {
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 820, height: 1180)) == nil)
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 4000, height: 2000)) == 2000)
+        #expect(PCodeBrowserTab.snapshotWidth(for: CGSize(width: 1000, height: 4000)) == 500)
+    }
+
+    @Test
+    func theAssistantNeedsApprovalToResize() {
+        #expect(PCodeInspectorBrowserStore.assistantActions.contains("resize_viewport"))
+        #expect(PCodeBrowserAssistant.needsApproval("resize_viewport"))
+    }
+
     private func isInvalid(_ request: Viewport.Request) -> Bool {
         if case .invalid = request { return true }
         return false

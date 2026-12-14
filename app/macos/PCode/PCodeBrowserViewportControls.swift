@@ -77,26 +77,35 @@ struct PCodeBrowserViewportFrame<Content: View>: View {
     @ObservedObject var tab: PCodeBrowserTab
     @ViewBuilder var content: () -> Content
 
+    /// One view structure for both modes: switching between Responsive and a device size
+    /// only changes frames, so SwiftUI never rebuilds the web view's container (which would
+    /// pull the web view out of its window, or out of element fullscreen).
     var body: some View {
-        if let viewport = tab.viewport {
-            GeometryReader { geometry in
-                ScrollView([.horizontal, .vertical]) {
-                    VStack(spacing: 6) {
-                        caption(viewport)
-                        content()
-                            .frame(width: CGFloat(viewport.width), height: CGFloat(viewport.height))
-                            .clipped()
-                            .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 1).allowsHitTesting(false))
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                    }
-                    .padding(10)
-                    .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
+        let viewport = tab.viewport
+        GeometryReader { geometry in
+            ScrollView([.horizontal, .vertical]) {
+                VStack(spacing: viewport == nil ? 0 : 6) {
+                    if let viewport { caption(viewport) }
+                    content()
+                        .frame(
+                            width: viewport.map { CGFloat($0.width) } ?? geometry.size.width,
+                            height: viewport.map { CGFloat($0.height) } ?? geometry.size.height
+                        )
+                        .clipped()
+                        .overlay(
+                            Rectangle()
+                                .strokeBorder(Color.primary.opacity(viewport == nil ? 0 : 0.15), lineWidth: 1)
+                                .allowsHitTesting(false)
+                        )
+                        .shadow(color: .black.opacity(viewport == nil ? 0 : 0.12), radius: 6, y: 2)
                 }
+                .padding(viewport == nil ? 0 : 10)
+                .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
             }
-            .background(Color(nsColor: .underPageBackgroundColor))
-        } else {
-            content()
+            .scrollDisabled(viewport == nil)
+            .scrollIndicators(viewport == nil ? .never : .automatic)
         }
+        .background(viewport == nil ? Color.clear : Color(nsColor: .underPageBackgroundColor))
     }
 
     private func caption(_ viewport: PCodeBrowserViewport) -> some View {

@@ -25,6 +25,7 @@ from typing_extensions import TypedDict
 import pcode.browser as browser
 from pcode.browser import _head
 from pcode.browser_redact import sanitize_agent_text, sanitize_agent_url
+from pcode.images import unsendable
 
 PANE_BROWSER_INSTRUCTIONS = (
     "You have access to Pcode.app's embedded side-pane browser (`WKWebView`), visible "
@@ -329,6 +330,12 @@ def page_tools(call: PageCall, error: Callable[[dict[str, Any]], str]) -> list[A
                 png = base64.b64decode(encoded, validate=True)
             except ValueError as error:
                 return f"Error: invalid screenshot data ({error})."
+            if why := unsendable(png):
+                # A large emulated viewport can exceed what any provider accepts.
+                return (
+                    f"Error: the screenshot is too large to send ({why}). "
+                    "Use a smaller viewport with `browser_resize_viewport`."
+                )
             url = sanitize_agent_url(str(result.get("url") or ""))
             # The pane binds an empty tab id; the assistant names one of several tabs.
             of_tab = f" of tab {result.get('tab_id') or tab_id}" if tab_id else ""

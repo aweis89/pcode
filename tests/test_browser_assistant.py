@@ -758,3 +758,14 @@ async def test_assistant_tools_redact_sensitive_urls_console_and_errors():
     err = await tools["browser_navigate"]("tab-1", "https://app.test/?client_secret=cs8")
     assert "cs8" not in err
     assert "ok=true" in err
+
+
+async def test_oversized_screenshot_is_an_error_not_an_unsendable_image():
+    # A PNG header claiming 9000x9000 pixels: over every provider's side limit.
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (9000).to_bytes(4, "big") * 2
+    encoded = base64.b64encode(png).decode()
+    _, request = _recorder(lambda a, p: {"ok": True, "tab_id": p["tab_id"], "png_base64": encoded})
+    tools = _tools(scoped_browser_capability(request, TabScope(["tab-1"])))
+    result = await tools["browser_screenshot"]("tab-1")
+    assert isinstance(result, str)
+    assert result.startswith("Error: the screenshot is too large")
