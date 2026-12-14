@@ -381,6 +381,7 @@ struct PCodeBrowserPaletteView: View {
     /// Where a new tab goes outside the full-width Browser (`newBrowserTab(forProject:)`).
     var newTabProject: String? = nil
     let dismiss: () -> Void
+    @State private var detectedBookmarkLocations: [PCodeBrowserBookmarkLocation] = []
 
     private var store: PCodeInspectorBrowserStore { pane?.browserStore ?? workspace.displayedBrowserStore }
 
@@ -414,7 +415,7 @@ struct PCodeBrowserPaletteView: View {
         if current == .all, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if !tab.isClosed { commands.append(.toggleMute(muted: tab.isAudioMuted)) }
             commands.append(.showHistory)
-            commands += PCodeBrowserBookmarkLocation.detected().map { .importBookmarks($0) }
+            commands += detectedBookmarkLocations.map { .importBookmarks($0) }
             commands += [.importBookmarksFile, .exportBookmarks]
         }
         return PCodeBrowserPalette(
@@ -432,6 +433,11 @@ struct PCodeBrowserPaletteView: View {
             onAction: perform,
             dismiss: dismiss
         )
+        .task {
+            detectedBookmarkLocations = await Task.detached(priority: .utility) {
+                PCodeBrowserBookmarkLocation.detected()
+            }.value
+        }
     }
 
     private func perform(_ action: PCodeBrowserPalette.Action) {
@@ -712,7 +718,9 @@ private struct PaletteRow: View {
             return PCodeBrowserHistory.displayURL(fav.url)
         case .history(let entry): return PCodeBrowserHistory.displayURL(entry.url)
         case .ask: return "About the current tab"
-        case .command(.showHistory): return "⌘Y"
+        case .command(.showHistory):
+            let label = PCodeShortcutStore.shared.label(.browserHistory)
+            return label.isEmpty ? nil : label
         case .open, .search, .newBlankTab, .command: return nil
         }
     }

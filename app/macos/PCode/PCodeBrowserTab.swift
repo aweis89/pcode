@@ -203,8 +203,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var passkeyFallbackPrompt: PCodeBrowserPasskey.Prompt?
     /// Page keys that already showed a passkey banner in this document, for per-page rate limiting.
     var passkeyOfferedPageKeys: Set<String> = []
-    /// Guards against overlapping print sheets on the same tab.
-    var isPrinting = false
+    /// Active print targets keyed by `WKWebView` (or `self` for native PDF) so printing in a
+    /// tab and printing in an independent popup don't block each other.
+    var activePrintTargets: Set<ObjectIdentifier> = []
+    /// Windows currently presenting a print sheet for each target, so teardown / agent dismissal
+    /// can close attached print sheets cleanly.
+    var activePrintWindows: [ObjectIdentifier: NSWindow] = [:]
+    /// Per-webView rate limiter / loop guard for page-initiated `window.print()` calls.
+    var pagePrintGuards: [ObjectIdentifier: PCodeBrowserPrint.PagePrintGuard] = [:]
+    /// True while any print sheet is active for this tab or its popups.
+    var isPrinting: Bool { !activePrintTargets.isEmpty }
 
     var activeAgentBlockReasons: Set<AgentBlockReason> {
         var reasons = Set(agentBlocks.values.map(\.token.reason))
@@ -458,6 +466,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var activeAgentActions = 0
     var screenshotMaskDepth = 0
     private var titleObservation: NSKeyValueObservation?
+    private var urlObservation: NSKeyValueObservation?
     /// The last committed http(s) page recorded in `history`, for titles that arrive later.
     private var recordedURL: URL?
     /// Whether the latest main-frame navigation WebKit asked about was decided while the
@@ -899,6 +908,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         titleObservation = view.observe(\.title, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.titleDidChange() }
         }
+        urlObservation = view.observe(\.url, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.dismissPasskeyFallbackIfRouteChanged() }
+        }
         self._webView = view
         startAudioTracking(view)
         setupContentBlocking()
@@ -952,6 +964,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         for waiters in mediaWaiters { waiters.answer(.deny) }
         titleObservation?.invalidate()
         titleObservation = nil
+        urlObservation?.invalidate()
+        urlObservation = nil
+        PCodeBrowserWebNotificationCenter.shared.cleanup(tabID: id)
         stopAudioTracking()
         contentBlockingSubscription?.cancel()
         contentBlockingSubscription = nil
@@ -993,7 +1008,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         isContentBlockingActive = false
         lastDesiredContentBlocking = false
         isPictureInPictureActive = false
-        isPrinting = false
+        activePrintTargets.removeAll()
+        activePrintWindows.removeAll()
+        pagePrintGuards.removeAll()
         printRequestHandler = nil
         printPDFRequestHandler = nil
         messageProxy = nil
@@ -1168,6 +1185,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         isLoading = webView.isLoading
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+        dismissPasskeyFallbackIfRouteChanged()
     }
 
     func resolveNavigation(_ result: Result<Void, Error>, matching navigation: WKNavigation? = nil) {

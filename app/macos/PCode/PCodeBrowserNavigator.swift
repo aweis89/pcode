@@ -602,7 +602,6 @@ private struct PCodeBrowserListRow: View {
                     }
                     .lineLimit(1)
                     Spacer(minLength: 0)
-                    PCodeBrowserAudioButton(tab: entry.tab)
                     if entry.sessionID != nil {
                         Image(systemName: "link").foregroundStyle(Color.accentColor)
                             .help(entry.sessionName ?? "Connected to session")
@@ -612,6 +611,7 @@ private struct PCodeBrowserListRow: View {
             }
             .help([entry.title, entry.url.isEmpty ? nil : entry.url, entry.profileName, entry.sessionName]
                 .compactMap { $0 }.joined(separator: "\n"))
+            PCodeBrowserAudioButton(tab: entry.tab)
             if let pin, hovered || entry.pinned {
                 Button(action: pin) { Image(systemName: entry.pinned ? "pin.fill" : "pin") }
                     .help(entry.pinned ? "Unpin tab" : "Pin tab")

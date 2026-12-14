@@ -295,12 +295,38 @@ final class PCodeBrowserPopupWindow {
     /// any page stays `false` and can close itself automatically once the handoff completes.
     var hasCommittedWebPage = false
 
+    private final class WeakBox {
+        weak var popup: PCodeBrowserPopupWindow?
+        init(_ popup: PCodeBrowserPopupWindow) { self.popup = popup }
+    }
+    private static var openByWindow: [ObjectIdentifier: WeakBox] = [:]
+
+    /// Looks up the live popup owning `window` (for `File > Print Page…` validation & dispatch).
+    static func popup(for window: NSWindow) -> PCodeBrowserPopupWindow? {
+        openByWindow = openByWindow.filter { $0.value.popup != nil }
+        return openByWindow[ObjectIdentifier(window)]?.popup
+    }
+
     private var observations: [NSKeyValueObservation] = []
-    private var closeObserver: NSObjectProtocol?
-    private var keyMonitor: Any?
+    private nonisolated(unsafe) var closeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var keyMonitor: Any?
     private var passkeyMessageProxy: PasskeyMessageProxy?
     private var documentSerial = 0
+    private var committedURL: URL?
     private var passkeyOfferedPageKeys: Set<String> = []
+    private let onPrintHandler: (WKWebView) -> Bool
+    private let isPasskeySuppressed: (Bool) -> Bool
+
+    var canPrint: Bool {
+        guard window.attachedSheet == nil, let url = webView.url else { return false }
+        return url.absoluteString != "about:blank"
+    }
+
+    @discardableResult
+    func printPage() -> Bool {
+        guard canPrint else { return false }
+        return onPrintHandler(webView)
+    }
 
     init(
         configuration: WKWebViewConfiguration,
@@ -312,9 +338,12 @@ final class PCodeBrowserPopupWindow {
         onOpenInBrowser: @escaping (URL) -> Void,
         onOpenInSafari: @escaping (URL) -> Bool = { PCodeBrowserPasskey.openInSafari($0) },
         onPrint: @escaping (WKWebView) -> Bool = { _ in false },
+        isPasskeySuppressed: @escaping (Bool) -> Bool = { _ in false },
         onClose: @escaping (PCodeBrowserPopupWindow) -> Void
     ) {
         self.openedByAgent = openedByAgent
+        self.onPrintHandler = onPrint
+        self.isPasskeySuppressed = isPasskeySuppressed
         let screen = openerWindow?.screen ?? NSScreen.main
         let size = Self.resolvedSize(for: windowFeatures, visibleFrame: screen?.visibleFrame)
         configuration.preferences.isElementFullscreenEnabled = true
@@ -372,7 +401,10 @@ final class PCodeBrowserPopupWindow {
             }
         }
         self.passkeyMessageProxy = passkeyProxy
+        configuration.userContentController.removeScriptMessageHandler(forName: PCodeBrowserPasskey.messageHandlerName)
         configuration.userContentController.add(passkeyProxy, name: PCodeBrowserPasskey.messageHandlerName)
+
+        Self.openByWindow[ObjectIdentifier(window)] = WeakBox(self)
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.window,
@@ -394,8 +426,26 @@ final class PCodeBrowserPopupWindow {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.removeWindowMonitors()
                 onClose(self)
             }
+        }
+    }
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+    }
+
+    private func removeWindowMonitors() {
+        Self.openByWindow.removeValue(forKey: ObjectIdentifier(window))
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        if let observer = closeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            closeObserver = nil
         }
     }
 
@@ -431,6 +481,7 @@ final class PCodeBrowserPopupWindow {
 
     func recordCommit(url: URL?) {
         documentSerial += 1
+        committedURL = url
         state.loadError = nil
         state.failedURL = nil
         state.passkeyFallbackPrompt = nil
@@ -443,8 +494,12 @@ final class PCodeBrowserPopupWindow {
 
     private func handlePasskeyMessage(_ message: WKScriptMessage) {
         guard message.webView === webView,
+              !isPasskeySuppressed(isAgentAssociated)
+        else { return }
+        let origin = message.frameInfo.securityOrigin
+        guard PCodeBrowserPasskey.isSecureContext(scheme: origin.protocol, host: origin.host),
               let event = PCodeBrowserPasskey.FailureEvent(body: message.body),
-              let pageURL = webView.url,
+              let pageURL = PCodeBrowserPasskey.resolvedPageURL(committed: committedURL, live: webView.url),
               let key = PCodeBrowserPasskey.shouldOfferSafariFallback(
                   for: event,
                   pageURL: pageURL,
@@ -452,6 +507,9 @@ final class PCodeBrowserPopupWindow {
                   offeredPageKeys: passkeyOfferedPageKeys
               )
         else { return }
+        if passkeyOfferedPageKeys.count >= PCodeBrowserPasskey.maxOfferedPageKeys {
+            passkeyOfferedPageKeys.removeAll()
+        }
         passkeyOfferedPageKeys.insert(key)
         state.passkeyFallbackPrompt = PCodeBrowserPasskey.Prompt(url: pageURL, operation: event.operation)
     }
@@ -481,14 +539,7 @@ final class PCodeBrowserPopupWindow {
     }
 
     func teardown(closeWindow: Bool) {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
-        if let observer = closeObserver {
-            NotificationCenter.default.removeObserver(observer)
-            closeObserver = nil
-        }
+        removeWindowMonitors()
         observations.forEach { $0.invalidate() }
         observations.removeAll()
         webView.configuration.userContentController.removeScriptMessageHandler(
@@ -544,6 +595,12 @@ final class PCodeBrowserPopupWindow {
         let nextTitle = state.windowTitle
         if window.title != nextTitle {
             window.title = nextTitle
+        }
+        if let prompt = state.passkeyFallbackPrompt, !webView.isLoading {
+            let liveURL = PCodeBrowserPasskey.resolvedPageURL(committed: committedURL, live: webView.url)
+            if PCodeBrowserPasskey.shouldDismissPrompt(prompt, currentURL: liveURL) {
+                state.passkeyFallbackPrompt = nil
+            }
         }
     }
 }

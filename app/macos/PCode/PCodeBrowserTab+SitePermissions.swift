@@ -117,19 +117,38 @@ extension PCodeBrowserTab {
         in webView: WKWebView,
         decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
     ) {
+        let initialMainSerial = (webView === _webView) ? documentSerial : nil
         handleMediaCaptureRequest(
             origin: origin,
             request: .location,
             isMainFrame: isMainFrame,
             in: webView
-        ) { [weak self] decision in
-            guard decision == .grant else { decisionHandler(decision); return }
+        ) { [weak self, weak webView] decision in
+            guard decision == .grant, let self, !self.isClosed, let webView else {
+                decisionHandler(.deny)
+                return
+            }
+            let stillValid: () -> Bool = { [weak self, weak webView] in
+                guard let self, !self.isClosed, let webView else { return false }
+                let isMain = webView === self._webView
+                if isMain {
+                    if let initialMainSerial, self.documentSerial != initialMainSerial { return false }
+                    return !self.agentIsActing
+                }
+                guard let popup = self.popups.first(where: { $0.webView === webView }) else { return false }
+                return !(popup.isAgentAssociated && self.agentIsActing)
+            }
+            guard stillValid() else { decisionHandler(.deny); return }
             // The page may know the location only if macOS lets Pcode know it.
+            // Hold the agent block while macOS's Location Services dialog may be on screen.
             Task { @MainActor [weak self] in
-                let authorize = self?.locationAuthorization ?? { false }
-                let allowed = await authorize()
+                guard let self, stillValid() else { decisionHandler(.deny); return }
+                let block = self.beginAgentBlock(.permissionPrompt)
+                defer { self.endAgentBlock(block) }
+                let allowed = await self.locationAuthorization()
+                guard stillValid() else { decisionHandler(.deny); return }
                 if !allowed {
-                    self?.appendConsoleEntry(
+                    self.appendConsoleEntry(
                         level: "warn",
                         message: "Location denied: allow Pcode in System Settings > Privacy & Security > Location Services")
                 }
@@ -160,6 +179,7 @@ final class PCodeBrowserLocationAuthorization: NSObject, CLLocationManagerDelega
     }
 
     func authorize() async -> Bool {
+        guard CLLocationManager.locationServicesEnabled() else { return false }
         let manager = manager ?? {
             let made = CLLocationManager()
             made.delegate = self

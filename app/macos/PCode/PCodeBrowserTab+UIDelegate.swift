@@ -73,6 +73,10 @@ extension PCodeBrowserTab: WKUIDelegate {
                 onPrint: { [weak self] popupWebView in
                     self?.printWebView(popupWebView, frame: nil, initiatedByPage: false) ?? false
                 },
+                isPasskeySuppressed: { [weak self] isAgentAssociated in
+                    guard let self else { return true }
+                    return self.isClosed || self.isAuthBlocked || (isAgentAssociated && self.agentIsActing)
+                },
                 onClose: { [weak self] popup in
                     self?.removePopup(popup, closeWindow: false)
                 }
@@ -551,6 +555,10 @@ extension PCodeBrowserTab: WKUIDelegate {
     /// any capture running on that site in this tab or its popups.
     func revokeMediaPermissions(origin: String) {
         settings.mediaPermissions.revoke(origin: origin, profileID: historyProfileID)
+        if notificationsAllowedOnPage == origin {
+            notificationsAllowedOnPage = nil
+        }
+        syncNotificationPermission(for: origin)
         let views = ([_webView].compactMap { $0 } + popups.map(\.webView)).filter { view in
             guard let url = view.url, let scheme = url.scheme, let host = url.host else { return false }
             return Self.originString(scheme: scheme, host: host, port: url.port ?? 0) == origin
@@ -821,6 +829,14 @@ extension PCodeBrowserTab: WKUIDelegate {
         for dialog in openDialogs where key == nil || dialog.webView == key {
             dialog.parent.endSheet(dialog.sheet, returnCode: .abort)
         }
+        let printTargets = activePrintWindows.filter { targetKey, _ in
+            key == nil || targetKey == key
+        }
+        for (_, window) in printTargets {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet, returnCode: .abort)
+            }
+        }
     }
 
     var openDialogCount: Int { openDialogs.count }
@@ -831,8 +847,10 @@ extension PCodeBrowserTab: WKUIDelegate {
     }
 
     func clearSuppressedDialogs(for webView: WKWebView) {
-        suppressedDialogViews.remove(ObjectIdentifier(webView))
-        deniedMediaRequests[ObjectIdentifier(webView)] = nil
+        let key = ObjectIdentifier(webView)
+        suppressedDialogViews.remove(key)
+        deniedMediaRequests[key] = nil
+        pagePrintGuards[key] = nil
     }
 
     private func removePopup(_ popup: PCodeBrowserPopupWindow, closeWindow: Bool) {

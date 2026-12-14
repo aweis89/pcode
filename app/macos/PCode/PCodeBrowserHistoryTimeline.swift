@@ -23,6 +23,30 @@ enum PCodeBrowserHistoryTimeline {
         let sorted = entries
             .filter { matches($0, terms: terms) }
             .sorted { ($0.lastVisit, $1.url) > ($1.lastVisit, $0.url) }
+        let nowYear = calendar.component(.year, from: now)
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: now)
+        var sameYearFormatter: DateFormatter?
+        var otherYearFormatter: DateFormatter?
+        func title(for day: Date) -> String {
+            if calendar.isDate(day, inSameDayAs: now) { return "Today" }
+            if let yesterday, calendar.isDate(day, inSameDayAs: yesterday) { return "Yesterday" }
+            let sameYear = calendar.component(.year, from: day) == nowYear
+            let formatter: DateFormatter
+            if sameYear {
+                formatter = sameYearFormatter ?? {
+                    let f = makeDayFormatter(calendar: calendar, locale: locale, sameYear: true)
+                    sameYearFormatter = f
+                    return f
+                }()
+            } else {
+                formatter = otherYearFormatter ?? {
+                    let f = makeDayFormatter(calendar: calendar, locale: locale, sameYear: false)
+                    otherYearFormatter = f
+                    return f
+                }()
+            }
+            return formatter.string(from: day)
+        }
         var days: [Day] = []
         var current: (start: Date, entries: [PCodeBrowserHistoryEntry])?
         for entry in sorted {
@@ -32,16 +56,23 @@ enum PCodeBrowserHistoryTimeline {
                 continue
             }
             if let open = current {
-                days.append(Day(start: open.start, title: dayTitle(open.start, now: now, calendar: calendar, locale: locale),
-                                entries: open.entries))
+                days.append(Day(start: open.start, title: title(for: open.start), entries: open.entries))
             }
             current = (start, [entry])
         }
         if let open = current {
-            days.append(Day(start: open.start, title: dayTitle(open.start, now: now, calendar: calendar, locale: locale),
-                            entries: open.entries))
+            days.append(Day(start: open.start, title: title(for: open.start), entries: open.entries))
         }
         return days
+    }
+
+    private static func makeDayFormatter(calendar: Calendar, locale: Locale, sameYear: Bool) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = locale
+        formatter.setLocalizedDateFormatFromTemplate(sameYear ? "EEEEMMMMd" : "EEEEMMMMdy")
+        return formatter
     }
 
     /// "Today", "Yesterday", "Monday, December 8", or with the year once it isn't this year's.
@@ -50,13 +81,8 @@ enum PCodeBrowserHistoryTimeline {
         if calendar.isDate(day, inSameDayAs: now) { return "Today" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(day, inSameDayAs: yesterday) { return "Yesterday" }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
         let sameYear = calendar.component(.year, from: day) == calendar.component(.year, from: now)
-        formatter.setLocalizedDateFormatFromTemplate(sameYear ? "EEEEMMMMd" : "EEEEMMMMdy")
-        return formatter.string(from: day)
+        return makeDayFormatter(calendar: calendar, locale: locale, sameYear: sameYear).string(from: day)
     }
 
     /// Every term must appear in the title or the address (scheme and `www.` aside).
@@ -86,6 +112,8 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
     let model: PCodeBrowserHistoryModel
 
+    private static let autosaveName = "PCodeBrowserHistory"
+
     /// Opens (or brings forward) the History window on `profileID`'s history.
     static func show(workspace: PCodeWorkspace, profileID: UUID? = nil) {
         let profile = profileID ?? workspace.displayedBrowserStore.activeTab.historyProfileID
@@ -96,7 +124,10 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
         }
         let controller = PCodeBrowserHistoryWindow(workspace: workspace, profileID: profile)
         current = controller
-        controller.window.center()
+        let isTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        if isTest || !controller.window.setFrameUsingName(Self.autosaveName) {
+            controller.window.center()
+        }
         controller.window.makeKeyAndOrderFront(nil)
     }
 
@@ -109,7 +140,9 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
         window.title = "History"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 420, height: 360)
-        window.setFrameAutosaveName("PCodeBrowserHistory")
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            window.setFrameAutosaveName(Self.autosaveName)
+        }
         window.contentViewController = NSHostingController(rootView: PCodeBrowserHistoryView(model: model))
         window.delegate = self
     }
@@ -123,16 +156,24 @@ final class PCodeBrowserHistoryWindow: NSObject, NSWindowDelegate {
 @MainActor
 final class PCodeBrowserHistoryModel: ObservableObject {
     @Published var profileID: UUID { didSet { if profileID != oldValue { reload() } } }
-    @Published var query = ""
+    @Published var query = "" { didSet { if query != oldValue { recomputeDays() } } }
     @Published private(set) var entries: [PCodeBrowserHistoryEntry] = []
+    @Published private(set) var days: [PCodeBrowserHistoryTimeline.Day] = []
+    @Published private(set) var profiles: [PCodeBrowserProfile] = []
 
     private weak var workspace: PCodeWorkspace?
     private let history: PCodeBrowserHistory
-    private var observer: NSObjectProtocol?
+    private nonisolated(unsafe) var observer: NSObjectProtocol?
+    private var settingsCancellable: AnyCancellable?
 
     init(workspace: PCodeWorkspace, profileID: UUID) {
         self.workspace = workspace
-        self.profileID = profileID
+        let initialProfiles = workspace.globalBrowserStore.settings.profiles
+        self.profiles = initialProfiles
+        let validProfile = workspace.globalBrowserStore.settings.profile(id: profileID)?.id
+            ?? initialProfiles.first?.id
+            ?? PCodeBrowserProfile.defaultID
+        self.profileID = validProfile
         history = workspace.globalBrowserStore.history
         observer = NotificationCenter.default.addObserver(
             forName: PCodeBrowserHistory.didChangeNotification, object: history, queue: .main
@@ -143,6 +184,15 @@ final class PCodeBrowserHistoryModel: ObservableObject {
                 self.reload()
             }
         }
+        settingsCancellable = workspace.globalBrowserStore.settings.$settings
+            .receive(on: RunLoop.main)
+            .sink { [weak self] settings in
+                guard let self else { return }
+                self.profiles = settings.profiles
+                if !settings.profiles.contains(where: { $0.id == self.profileID }) {
+                    self.profileID = settings.profiles.first?.id ?? PCodeBrowserProfile.defaultID
+                }
+            }
         reload()
     }
 
@@ -150,28 +200,48 @@ final class PCodeBrowserHistoryModel: ObservableObject {
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
-    var profiles: [PCodeBrowserProfile] { workspace?.globalBrowserStore.settings.profiles ?? [] }
-
-    var days: [PCodeBrowserHistoryTimeline.Day] {
-        PCodeBrowserHistoryTimeline.days(entries, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
     func reload() {
         entries = history.entries(profileID: profileID)
+        recomputeDays()
     }
 
-    /// A click loads the page in the Browser's current tab when it browses as this profile;
-    /// Cmd-click (or a tab in another profile) opens a new tab in this profile.
+    private func recomputeDays() {
+        days = PCodeBrowserHistoryTimeline.days(
+            entries,
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    /// A click loads the page in the Browser's current tab only when the browser is visible on a
+    /// regular, non-pinned, non-favourite, non-agent-busy tab of the same profile; otherwise it
+    /// opens a new tab in this profile.
     func open(_ entry: PCodeBrowserHistoryEntry, newTab: Bool) {
-        guard let workspace, let url = URL(string: entry.url) else { return }
+        guard let workspace, let url = URL(string: entry.url), PCodeBrowserLinkTarget.isWebLink(url) else { return }
+        let resolvedProfile = workspace.globalBrowserStore.settings.profile(id: profileID)?.id
+            ?? PCodeBrowserProfile.defaultID
         let current = workspace.displayedBrowserStore.activeTab
-        if !newTab, !current.isClosed, current.historyProfileID == profileID {
+        let inspectorShowingBrowser = workspace.selectedPane.map {
+            $0.inspectorState.isOpen && $0.inspectorState.activeTab == .browser
+        } ?? false
+        let browserVisible = workspace.showingGlobalBrowser
+            || workspace.isGlobalBrowserPoppedOut
+            || inspectorShowingBrowser
+        let entryMeta = workspace.browserRegistry.entries.first { $0.id == current.id }
+        let canReuseCurrent = !newTab
+            && browserVisible
+            && !current.isClosed
+            && current.historyProfileID == resolvedProfile
+            && !current.isAgentDriving
+            && !current.isPausedOrWaiting
+            && entryMeta?.pinned != true
+            && entryMeta?.favoriteID == nil
+        if canReuseCurrent {
             current.open(url)
             workspace.browserRegistry.refresh()
             workspace.showBrowserTab(current.id)
             return
         }
-        let tab = workspace.globalBrowserStore.newTab(profileID: profileID)
+        let tab = workspace.globalBrowserStore.newTab(profileID: resolvedProfile)
         tab.open(url)
         workspace.browserRegistry.refresh()
         workspace.showBrowserTab(tab.id)

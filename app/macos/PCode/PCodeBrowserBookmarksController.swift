@@ -49,28 +49,55 @@ enum PCodeBrowserBookmarksController {
         registry?.activeSpaceProfileID ?? PCodeBrowserProfile.defaultID
     }
 
-    static func importBookmarks(from location: PCodeBrowserBookmarkLocation) {
-        let data: Data
-        do {
-            data = try Data(contentsOf: location.file)
-        } catch {
-            showReadError(error, location: location)
-            return
+    /// Upper bound on imported bookmark files (Arc's sidebar JSON can reach tens of MB).
+    private nonisolated static let maxImportFileBytes = 100 * 1024 * 1024
+
+    private nonisolated static func readImportFile(_ url: URL) throws -> Data {
+        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           size > maxImportFileBytes {
+            throw PCodeBrowserBookmarkError.unreadable("The file is larger than 100 MB.")
         }
-        do {
-            let imported: PCodeBrowserBookmarkImport
-            switch location.browser {
-            case .chrome, .brave, .edge:
-                imported = PCodeBrowserBookmarkImport(
-                    bookmarks: try PCodeBrowserBookmarkParser.chromium(data, source: location.browser.name))
-            case .safari:
-                imported = PCodeBrowserBookmarkImport(bookmarks: try PCodeBrowserBookmarkParser.safari(data))
-            case .arc:
-                imported = try PCodeBrowserBookmarkParser.arc(data)
+        return try Data(contentsOf: url)
+    }
+
+    static func importBookmarks(from location: PCodeBrowserBookmarkLocation) {
+        Task.detached(priority: .userInitiated) {
+            enum Outcome: Sendable {
+                case loaded(PCodeBrowserBookmarkImport)
+                case readFailed(any Error)
+                case parseFailed(any Error)
             }
-            finish(imported, sourceName: location.displayName)
-        } catch {
-            alert("Couldn\u{2019}t Import from \(location.displayName)", error.localizedDescription)
+            let outcome: Outcome
+            do {
+                let data = try Self.readImportFile(location.file)
+                do {
+                    let imported: PCodeBrowserBookmarkImport
+                    switch location.browser {
+                    case .chrome, .brave, .edge:
+                        imported = PCodeBrowserBookmarkImport(
+                            bookmarks: try PCodeBrowserBookmarkParser.chromium(data, source: location.browser.name))
+                    case .safari:
+                        imported = PCodeBrowserBookmarkImport(bookmarks: try PCodeBrowserBookmarkParser.safari(data))
+                    case .arc:
+                        imported = try PCodeBrowserBookmarkParser.arc(data)
+                    }
+                    outcome = .loaded(imported)
+                } catch {
+                    outcome = .parseFailed(error)
+                }
+            } catch {
+                outcome = .readFailed(error)
+            }
+            await MainActor.run {
+                switch outcome {
+                case .loaded(let imported):
+                    finish(imported, sourceName: location.displayName)
+                case .readFailed(let error):
+                    showReadError(error, location: location)
+                case .parseFailed(let error):
+                    alert("Couldn\u{2019}t Import from \(location.displayName)", error.localizedDescription)
+                }
+            }
         }
     }
 
@@ -82,17 +109,29 @@ enum PCodeBrowserBookmarksController {
         panel.allowedContentTypes = [.html]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard let data = try? Data(contentsOf: url) else {
-            alert("Couldn\u{2019}t Read the File", "\u{201C}\(url.lastPathComponent)\u{201D} couldn\u{2019}t be opened.")
-            return
+        let fileName = url.lastPathComponent
+        let sourceName = url.deletingPathExtension().lastPathComponent
+        Task.detached(priority: .userInitiated) {
+            let result: Result<[PCodeBrowserBookmark], any Error> = Result {
+                let data = try Self.readImportFile(url)
+                let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+                return PCodeBrowserBookmarkParser.netscapeHTML(html)
+            }
+            await MainActor.run {
+                switch result {
+                case .failure(let error):
+                    let detail = (error as? PCodeBrowserBookmarkError)?.localizedDescription
+                        ?? "\u{201C}\(fileName)\u{201D} couldn\u{2019}t be opened."
+                    alert("Couldn\u{2019}t Read the File", detail)
+                case .success(let bookmarks):
+                    guard !bookmarks.isEmpty else {
+                        alert("No Bookmarks Found", "\u{201C}\(fileName)\u{201D} has no web links in bookmarks HTML format.")
+                        return
+                    }
+                    finish(PCodeBrowserBookmarkImport(bookmarks: bookmarks), sourceName: sourceName)
+                }
+            }
         }
-        let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        let bookmarks = PCodeBrowserBookmarkParser.netscapeHTML(html)
-        guard !bookmarks.isEmpty else {
-            alert("No Bookmarks Found", "\u{201C}\(url.lastPathComponent)\u{201D} has no web links in bookmarks HTML format.")
-            return
-        }
-        finish(PCodeBrowserBookmarkImport(bookmarks: bookmarks), sourceName: url.deletingPathExtension().lastPathComponent)
     }
 
     static func exportBookmarks() {

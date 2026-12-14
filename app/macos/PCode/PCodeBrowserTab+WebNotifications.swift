@@ -33,13 +33,29 @@ extension PCodeBrowserTab {
     }
 
     /// `Notification.permission` for `origin` on the tab's current page.
+    /// Pages navigated by the agent don't inherit remembered Always Allow grants.
     func notificationPermission(origin: String) -> PCodeBrowserNotificationPermission {
         let deniedKey = Self.mediaRequestKey(origin: origin, request: .notifications, isMainFrame: true)
         let viewID = _webView.map(ObjectIdentifier.init)
+        let granted = !committedPageByAgent
+            && settings.mediaPermissions.granted(origin: origin, profileID: historyProfileID).contains(.notifications)
         return .state(
-            granted: settings.mediaPermissions.granted(origin: origin, profileID: historyProfileID).contains(.notifications),
+            granted: granted,
             allowedOnPage: notificationsAllowedOnPage == origin,
             deniedOnPage: viewID.flatMap { deniedMediaRequests[$0]?.contains(deniedKey) } ?? false
+        )
+    }
+
+    /// Pushes the updated `Notification.permission` to the live page (e.g. after revocation).
+    func syncNotificationPermission(for origin: String) {
+        guard let view = _webView, mediaPermissionOrigin == origin else { return }
+        let perm = notificationPermission(origin: origin).rawValue
+        view.callAsyncJavaScript(
+            "const f = window.__pcodeNotificationSetPermission; if (typeof f === 'function') f(p);",
+            arguments: ["p": perm],
+            in: nil,
+            in: .page,
+            completionHandler: nil
         )
     }
 
@@ -60,24 +76,40 @@ extension PCodeBrowserTab {
         case .initialize:
             reply(notificationPermission(origin: origin).rawValue)
         case .requestPermission:
+            if agentIsActing {
+                appendConsoleEntry(level: "warn", message: "Page request for notifications denied while the agent is acting")
+                reply(PCodeBrowserNotificationPermission.denied.rawValue)
+                return
+            }
             guard notificationPermission(origin: origin) == .default else {
                 reply(notificationPermission(origin: origin).rawValue)
                 return
             }
+            let serial = documentSerial
             handleMediaCaptureRequest(origin: origin, request: .notifications, isMainFrame: true, in: webView) {
                 [weak self, weak webView] decision in
-                guard let self, let webView, webView === self._webView else {
+                guard let self, !self.isClosed, let webView, webView === self._webView,
+                      self.documentSerial == serial, !self.agentIsActing
+                else {
                     reply(PCodeBrowserNotificationPermission.denied.rawValue)
                     return
                 }
                 if decision == .grant {
-                    // Allow (once) lasts for this page; Always Allow is in the store already.
-                    self.notificationsAllowedOnPage = origin
+                    // Allow (once) — or an explicit human grant on an agent-navigated page —
+                    // lasts for this page; Always Allow on a human page is already in the store.
+                    if self.notificationPermission(origin: origin) != .granted {
+                        self.notificationsAllowedOnPage = origin
+                    }
                     Task { await PCodeBrowserWebNotificationCenter.shared.requestAuthorization() }
                 }
                 reply(self.notificationPermission(origin: origin).rawValue)
             }
         case .show(let content):
+            guard !agentIsActing else {
+                appendConsoleEntry(level: "warn", message: "Notification dropped while the agent is acting")
+                reply(false)
+                return
+            }
             guard notificationPermission(origin: origin) == .granted else { reply(false); return }
             guard notificationRateLimiter.allow() else {
                 appendConsoleEntry(level: "warn", message: "Notification dropped: this page is showing too many")

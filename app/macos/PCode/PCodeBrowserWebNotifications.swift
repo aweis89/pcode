@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import UserNotifications
 import WebKit
 
@@ -54,12 +55,12 @@ enum PCodeBrowserNotificationMessage: Equatable, Sendable {
         return id
     }
 
-    /// Tags only name a notification to replace, so anything outside `[A-Za-z0-9_-]` is
-    /// dropped. Nil when nothing is left.
+    /// Tags name a notification to replace. Any non-empty string (bounded for safety) is kept
+    /// verbatim and hashed when forming the macOS notification identifier so distinct tags never
+    /// collide after stripping punctuation.
     static func tag(_ value: Any?) -> String? {
-        guard let raw = value as? String else { return nil }
-        let kept = String(String.UnicodeScalarView(raw.unicodeScalars.filter(isPlain)).prefix(maxTagLength))
-        return kept.isEmpty ? nil : kept
+        guard let raw = value as? String, !raw.isEmpty else { return nil }
+        return String(raw.prefix(512))
     }
 
     private static func isPlain(_ scalar: Unicode.Scalar) -> Bool {
@@ -159,6 +160,11 @@ final class PCodeBrowserWebNotificationCenter {
 
     private var tabs: [UUID: WeakTab] = [:]
     private var authorization: Task<Bool, Never>?
+    /// Latest notification id shown under each `(tabID, tag)`, so closing an older replaced
+    /// notification doesn't dismiss its replacement.
+    private var activeTagIDs: [UUID: [String: String]] = [:]
+    /// Notification ids closed before async delivery finished, per tab (bounded).
+    private var closedIDs: [UUID: Set<String>] = [:]
 
     private var center: UNUserNotificationCenter? {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
@@ -181,16 +187,74 @@ final class PCodeBrowserWebNotificationCenter {
     }
 
     nonisolated static func identifier(tabID: UUID, id: String, tag: String?) -> String {
-        identifierPrefix + tabID.uuidString + "-" + (tag.map { "tag-" + $0 } ?? id)
+        let suffix: String
+        if let tag {
+            let digest = SHA256.hash(data: Data(tag.utf8))
+            let hex = digest.map { String(format: "%02x", $0) }.joined()
+            suffix = "tag-" + hex
+        } else {
+            suffix = "id-" + id
+        }
+        return identifierPrefix + tabID.uuidString + "-" + suffix
+    }
+
+    /// Pure decision helper: records a pending post and returns whether a later close for `id`
+    /// should remove the macOS notification for `tag`. Exposed for testing.
+    func registerPost(id: String, tag: String?, tabID: UUID) {
+        closedIDs[tabID]?.remove(id)
+        if let tag {
+            activeTagIDs[tabID, default: [:]][tag] = id
+        }
+    }
+
+    /// Returns whether `id` is still eligible for delivery (not closed and not replaced by a
+    /// newer notification with the same tag).
+    func shouldDeliver(id: String, tag: String?, tabID: UUID) -> Bool {
+        if closedIDs[tabID]?.contains(id) == true { return false }
+        if let tag, activeTagIDs[tabID]?[tag] != id { return false }
+        return true
+    }
+
+    /// Records a close and returns whether the macOS notification with `identifier` should be
+    /// removed (false when a newer notification already replaced `id` under `tag`).
+    @discardableResult
+    func registerClose(id: String, tag: String?, tabID: UUID) -> Bool {
+        var closed = closedIDs[tabID] ?? []
+        if closed.count >= 256 { closed.removeAll() }
+        closed.insert(id)
+        closedIDs[tabID] = closed
+        if let tag {
+            guard activeTagIDs[tabID]?[tag] == id else { return false }
+            activeTagIDs[tabID]?.removeValue(forKey: tag)
+            return true
+        }
+        return true
+    }
+
+    func cleanup(tabID: UUID) {
+        tabs.removeValue(forKey: tabID)
+        activeTagIDs.removeValue(forKey: tabID)
+        closedIDs.removeValue(forKey: tabID)
     }
 
     func post(_ content: PCodeBrowserNotificationContent, origin: String, from tab: PCodeBrowserTab) {
+        let tabID = tab.id
+        registerPost(id: content.id, tag: content.tag, tabID: tabID)
         guard let center else { return }
         tabs = tabs.filter { $0.value.tab != nil }
-        tabs[tab.id] = WeakTab(tab)
-        let tabID = tab.id
-        Task { @MainActor in
-            guard await self.requestAuthorization() else { return }
+        tabs[tabID] = WeakTab(tab)
+        Task { @MainActor [weak self, weak tab] in
+            guard let self else { return }
+            let allowed = await self.requestAuthorization()
+            guard let tab, !tab.isClosed else { return }
+            guard allowed else {
+                tab.appendConsoleEntry(
+                    level: "warn",
+                    message: "Notification not shown: allow Pcode in System Settings > Notifications"
+                )
+                return
+            }
+            guard self.shouldDeliver(id: content.id, tag: content.tag, tabID: tabID) else { return }
             let note = UNMutableNotificationContent()
             note.title = content.title
             note.subtitle = PCodeBrowserSitePermissionItems.display(origin)
@@ -206,7 +270,8 @@ final class PCodeBrowserWebNotificationCenter {
     }
 
     func close(id: String, tag: String?, tabID: UUID) {
-        guard let center else { return }
+        let shouldRemove = registerClose(id: id, tag: tag, tabID: tabID)
+        guard shouldRemove, let center else { return }
         let identifier = Self.identifier(tabID: tabID, id: id, tag: tag)
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
@@ -272,7 +337,7 @@ extension PCodeBrowserWebNotificationCenter {
             silent: o.silent === undefined ? null : !!o.silent, requireInteraction: !!o.requireInteraction,
             renotify: !!o.renotify, timestamp: Date.now(), actions: [],
           };
-          for (const k in fields) Object.defineProperty(this, k, { value: fields[k], enumerable: true });
+          for (const k of Object.keys(fields)) Object.defineProperty(this, k, { value: fields[k], enumerable: true });
           Object.defineProperty(this, '__pcodeID', { value: id });
           this.onclick = null; this.onshow = null; this.onclose = null; this.onerror = null;
           live.set(id, this);
@@ -298,6 +363,9 @@ extension PCodeBrowserWebNotificationCenter {
       Object.defineProperty(window, 'Notification', { value: Notification, writable: true, configurable: true });
       Object.defineProperty(window, '__pcodeNotificationEvent', {
         value: (id, type) => { const n = live.get(id); if (n && type === 'click') { live.delete(id); fire(n, 'click'); } },
+      });
+      Object.defineProperty(window, '__pcodeNotificationSetPermission', {
+        value: (p) => { if (p === 'granted' || p === 'denied' || p === 'default') permission = p; },
       });
       const permissions = navigator.permissions;
       if (permissions && typeof permissions.query === 'function') {

@@ -5,6 +5,40 @@ import WebKit
 
 /// Printing and "Save as PDF" helpers for browser tabs and popups.
 enum PCodeBrowserPrint {
+    /// Per-document loop/rate guard for page-initiated `window.print()` calls so a hostile page
+    /// running `while (true) window.print()` cannot lock the window behind endless print sheets.
+    struct PagePrintGuard: Sendable {
+        static let maxCallsPerWindow = 2
+        static let windowDuration: TimeInterval = 10
+        static let maxConsecutiveCancels = 2
+
+        private var timestamps: [Date] = []
+        private var consecutiveCancels = 0
+        private(set) var isSuppressed = false
+
+        mutating func allow(at now: Date = Date()) -> Bool {
+            guard !isSuppressed else { return false }
+            timestamps.removeAll { now.timeIntervalSince($0) >= Self.windowDuration }
+            guard timestamps.count < Self.maxCallsPerWindow else {
+                isSuppressed = true
+                return false
+            }
+            timestamps.append(now)
+            return true
+        }
+
+        mutating func recordCompletion(success: Bool) {
+            if success {
+                consecutiveCancels = 0
+            } else {
+                consecutiveCancels += 1
+                if consecutiveCancels >= Self.maxConsecutiveCancels {
+                    isSuppressed = true
+                }
+            }
+        }
+    }
+
     /// Returns a fresh print configuration based on the user's shared macOS Page Setup.
     @MainActor
     static func makePrintInfo() -> NSPrintInfo {
@@ -116,23 +150,28 @@ extension PCodeBrowserTab {
     /// on its hosting window. Returns `true` when a print operation was started.
     @discardableResult
     func printPage(completion: (@MainActor (Bool) -> Void)? = nil) -> Bool {
-        guard canPrint, !isPrinting else {
+        guard canPrint else {
             completion?(false)
             return false
         }
 
         if let document = pdfDocument {
+            let targetKey = ObjectIdentifier(self)
+            guard !activePrintTargets.contains(targetKey) else {
+                completion?(false)
+                return false
+            }
             let title = PCodeBrowserPrint.jobTitle(
                 pageTitle: pageTitle,
                 url: loadedWebView?.url ?? URL(string: currentURLString)
             )
             if let handler = printPDFRequestHandler {
-                isPrinting = true
+                activePrintTargets.insert(targetKey)
                 var finished = false
                 handler(document, title) { [weak self] success in
                     guard !finished else { return }
                     finished = true
-                    self?.isPrinting = false
+                    self?.activePrintTargets.remove(targetKey)
                     completion?(success)
                 }
                 return true
@@ -148,9 +187,11 @@ extension PCodeBrowserTab {
                 completion?(false)
                 return false
             }
-            isPrinting = true
+            activePrintTargets.insert(targetKey)
+            activePrintWindows[targetKey] = window
             PCodeBrowserPrint.runOperation(operation, jobTitle: title, on: window) { [weak self] success in
-                self?.isPrinting = false
+                self?.activePrintTargets.remove(targetKey)
+                self?.activePrintWindows.removeValue(forKey: targetKey)
                 completion?(success)
             }
             return true
@@ -173,41 +214,76 @@ extension PCodeBrowserTab {
         initiatedByPage: Bool = false,
         completion: (@MainActor (Bool) -> Void)? = nil
     ) -> Bool {
-        guard !isClosed, !isPrinting else {
+        let targetKey = ObjectIdentifier(webView)
+        guard !isClosed, !activePrintTargets.contains(targetKey) else {
             completion?(false)
             return false
         }
 
+        let isMainWebView = (webView === _webView)
+        let popup = isMainWebView ? nil : popups.first { $0.webView === webView }
+
         if initiatedByPage {
-            if suppressedDialogViews.contains(ObjectIdentifier(webView)) {
+            guard isMainWebView || popup != nil else {
                 completion?(false)
                 return false
             }
-            if webView === _webView, agentIsActing {
+            if suppressedDialogViews.contains(targetKey) {
+                completion?(false)
+                return false
+            }
+            let isAgentView = isMainWebView || (popup?.isAgentAssociated ?? false)
+            if isAgentView, agentIsActing {
                 appendConsoleEntry(level: "warn", message: "Page print() dismissed automatically")
                 completion?(false)
                 return false
             }
+            var guardState = pagePrintGuards[targetKey] ?? PCodeBrowserPrint.PagePrintGuard()
+            guard guardState.allow() else {
+                pagePrintGuards[targetKey] = guardState
+                appendConsoleEntry(level: "warn", message: "Page print() blocked: too many print requests")
+                completion?(false)
+                return false
+            }
+            pagePrintGuards[targetKey] = guardState
         }
 
         let title = PCodeBrowserPrint.jobTitle(
-            pageTitle: webView === _webView ? pageTitle : (webView.title ?? ""),
-            url: webView.url ?? (webView === _webView ? URL(string: currentURLString) : nil)
+            pageTitle: isMainWebView ? pageTitle : (webView.title ?? ""),
+            url: webView.url ?? (isMainWebView ? URL(string: currentURLString) : nil)
         )
 
+        let blockToken: AgentBlockToken? = initiatedByPage && isMainWebView
+            ? beginAgentBlock(.permissionPrompt)
+            : nil
+
+        let finishTarget: @MainActor (Bool) -> Void = { [weak self] success in
+            if let self {
+                self.activePrintTargets.remove(targetKey)
+                self.activePrintWindows.removeValue(forKey: targetKey)
+                if let blockToken { self.endAgentBlock(blockToken) }
+                if initiatedByPage {
+                    var state = self.pagePrintGuards[targetKey] ?? PCodeBrowserPrint.PagePrintGuard()
+                    state.recordCompletion(success: success)
+                    self.pagePrintGuards[targetKey] = state
+                }
+            }
+            completion?(success)
+        }
+
         if let handler = printRequestHandler {
-            isPrinting = true
+            activePrintTargets.insert(targetKey)
             var finished = false
-            handler(webView, frame, title) { [weak self] success in
+            handler(webView, frame, title) { success in
                 guard !finished else { return }
                 finished = true
-                self?.isPrinting = false
-                completion?(success)
+                finishTarget(success)
             }
             return true
         }
 
         guard let window = webView.window, window.attachedSheet == nil else {
+            if let blockToken { endAgentBlock(blockToken) }
             completion?(false)
             return false
         }
@@ -217,10 +293,10 @@ extension PCodeBrowserTab {
             frame: frame,
             printInfo: PCodeBrowserPrint.makePrintInfo()
         )
-        isPrinting = true
-        PCodeBrowserPrint.runOperation(operation, jobTitle: title, on: window) { [weak self] success in
-            self?.isPrinting = false
-            completion?(success)
+        activePrintTargets.insert(targetKey)
+        activePrintWindows[targetKey] = window
+        PCodeBrowserPrint.runOperation(operation, jobTitle: title, on: window) { success in
+            finishTarget(success)
         }
         return true
     }
@@ -248,12 +324,19 @@ final class PCodeBrowserPrintMenu: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard menuItem.action == #selector(printBrowserPage(_:)) else { return true }
         return MainActor.assumeIsolated {
-            Self.activePrintableTab()?.canPrint ?? false
+            if let window = NSApp.keyWindow, let popup = PCodeBrowserPopupWindow.popup(for: window) {
+                return popup.canPrint
+            }
+            return Self.activePrintableTab()?.canPrint ?? false
         }
     }
 
     @objc private func printBrowserPage(_ sender: Any?) {
         MainActor.assumeIsolated {
+            if let window = NSApp.keyWindow, let popup = PCodeBrowserPopupWindow.popup(for: window) {
+                if !popup.printPage() { NSSound.beep() }
+                return
+            }
             if Self.activePrintableTab()?.printPage() != true {
                 NSSound.beep()
             }

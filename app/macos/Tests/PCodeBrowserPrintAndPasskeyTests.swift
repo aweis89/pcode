@@ -170,6 +170,43 @@ struct PCodeBrowserPrintAndPasskeyTests {
         #expect(tab.consoleEntries.contains { $0.message.contains("Page print() dismissed automatically") })
     }
 
+    @Test func pagePrintRateLimitsRunawayLoopsAndRejectsForeignWebViews() {
+        var guardState = PCodeBrowserPrint.PagePrintGuard()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        let first = guardState.allow(at: t0)
+        let second = guardState.allow(at: t0.addingTimeInterval(1))
+        // Third call inside the window suppresses runaway window.print() loops.
+        let third = guardState.allow(at: t0.addingTimeInterval(2))
+        #expect(first)
+        #expect(second)
+        #expect(!third)
+        #expect(guardState.isSuppressed)
+
+        // Two consecutive cancellations also suppress.
+        var cancelGuard = PCodeBrowserPrint.PagePrintGuard()
+        let cancelFirst = cancelGuard.allow(at: t0)
+        cancelGuard.recordCompletion(success: false)
+        let cancelSecond = cancelGuard.allow(at: t0.addingTimeInterval(20))
+        cancelGuard.recordCompletion(success: false)
+        let cancelThird = cancelGuard.allow(at: t0.addingTimeInterval(40))
+        #expect(cancelFirst)
+        #expect(cancelSecond)
+        #expect(!cancelThird)
+
+        // Foreign webView is rejected for page-initiated print.
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        _ = tab.webView
+        var called = false
+        tab.printRequestHandler = { _, _, _, finish in
+            called = true
+            finish(true)
+        }
+        let foreign = WKWebView()
+        #expect(!tab.printWebView(foreign, frame: nil, initiatedByPage: true))
+        #expect(!called)
+    }
+
     @Test func printMenuInstallsInFileMenuWithoutKeyEquivalent() throws {
         let fileMenu = NSMenu(title: "File")
         fileMenu.addItem(NSMenuItem(title: "New Session", action: nil, keyEquivalent: "n"))
@@ -232,13 +269,24 @@ struct PCodeBrowserPrintAndPasskeyTests {
             for: conditional, pageURL: loginURL, documentSerial: 1, offeredPageKeys: []
         ) == nil)
 
-        // Non-web URLs are ignored.
+        // Non-web and insecure plain http:// URLs are ignored; localhost http:// is allowed.
         #expect(PCodeBrowserPasskey.shouldOfferSafariFallback(
             for: notAllowed, pageURL: URL(string: "about:blank"), documentSerial: 1, offeredPageKeys: []
         ) == nil)
         #expect(PCodeBrowserPasskey.shouldOfferSafariFallback(
             for: notAllowed, pageURL: URL(fileURLWithPath: "/tmp/index.html"), documentSerial: 1, offeredPageKeys: []
         ) == nil)
+        #expect(PCodeBrowserPasskey.shouldOfferSafariFallback(
+            for: notAllowed, pageURL: URL(string: "http://insecure.example.com/login"), documentSerial: 1, offeredPageKeys: []
+        ) == nil)
+        #expect(PCodeBrowserPasskey.shouldOfferSafariFallback(
+            for: notAllowed, pageURL: URL(string: "http://localhost:3000/login"), documentSerial: 1, offeredPageKeys: []
+        ) != nil)
+
+        // SPA path change dismisses active banner; query change on same path keeps it.
+        let prompt = PCodeBrowserPasskey.Prompt(url: loginURL, operation: .get)
+        #expect(!PCodeBrowserPasskey.shouldDismissPrompt(prompt, currentURL: retryURL))
+        #expect(PCodeBrowserPasskey.shouldDismissPrompt(prompt, currentURL: settingsURL))
 
         // First failure on a page offers the fallback and produces a stable rate-limit key.
         let firstKey = try #require(PCodeBrowserPasskey.shouldOfferSafariFallback(

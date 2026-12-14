@@ -258,8 +258,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.cancelUpload()
             self.clearFrameRegistry()
             // "Don't allow more dialogs" lasts for that page only, as does Don't Allow for media.
-            self.suppressedDialogViews.remove(ObjectIdentifier(webView))
-            self.deniedMediaRequests[ObjectIdentifier(webView)] = nil
+            let viewKey = ObjectIdentifier(webView)
+            self.suppressedDialogViews.remove(viewKey)
+            self.deniedMediaRequests[viewKey] = nil
+            self.pagePrintGuards[viewKey] = nil
             if webView === self._webView { self.notificationsAllowedOnPage = nil }
             self.userLoadInFlight = false
             self.committedURL = webView.url
@@ -272,6 +274,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                 self.committedMainFrameResponse = self.pendingMainFrameResponse
                 self.pendingMainFrameResponse = nil
                 self.applySavedZoom(webView)
+                self.reapplyAudioMuteIfNeeded(to: webView)
                 self.syncContentBlocking(for: webView.url, reloadIfChanged: false)
             }
             self.resetPageTools()

@@ -141,6 +141,11 @@ extension PCodeWorkspace {
         guard let shortcut = PCodeBrowserShortcut.match(event) else { return false }
         if shortcut == .print {
             guard let tab = printableBrowserTab(in: event.window) else { return false }
+            // Outside full-width/popped-out Browser, let ⌘P fall through to Quick File Picker
+            // when the inspector browser tab is blank.
+            let isDedicatedBrowser = isGlobalBrowserFullWidth
+                || (isGlobalBrowserPoppedOut && event.window?.windowController is PCodeGlobalBrowserWindowController)
+            if !tab.canPrint, !isDedicatedBrowser { return false }
             if !tab.printPage() { NSSound.beep() }
             return true
         }

@@ -57,16 +57,29 @@ enum PCodeBrowserAudio {
         return true
     }
 
-    /// Fallback without the private API: mutes every media element now and any added later.
+    /// Fallback without the private API: mutes every media element now and any added later,
+    /// tracking only elements Pcode muted so unmuting never unmutes intentionally muted media.
     static func muteElementsJS(_ muted: Bool) -> String {
         """
         const muted = \(muted ? "true" : "false");
+        const tracked = (window.__pcodeMutedElements = window.__pcodeMutedElements || new WeakSet());
         const apply = (root) => {
-          for (const el of root.querySelectorAll('audio, video')) el.muted = muted;
+          if (!root || typeof root.querySelectorAll !== 'function') return;
+          for (const el of root.querySelectorAll('audio, video')) {
+            if (muted) {
+              if (!el.muted) { tracked.add(el); el.muted = true; }
+            } else if (tracked.has(el)) {
+              tracked.delete(el);
+              el.muted = false;
+            }
+          }
+          for (const frame of root.querySelectorAll('iframe')) {
+            try { if (frame.contentDocument) apply(frame.contentDocument); } catch (_) {}
+          }
         };
         apply(document);
         if (window.__pcodeMuteObserver) { window.__pcodeMuteObserver.disconnect(); window.__pcodeMuteObserver = null; }
-        if (muted) {
+        if (muted && document.documentElement) {
           window.__pcodeMuteObserver = new MutationObserver(() => apply(document));
           window.__pcodeMuteObserver.observe(document.documentElement, { childList: true, subtree: true });
         }
@@ -77,6 +90,7 @@ enum PCodeBrowserAudio {
 
 /// KVO on WebKit's private `_isPlayingAudio`, which a Swift key path can't name.
 final class PCodeBrowserAudioObserver: NSObject {
+    private nonisolated(unsafe) static var kvoContext = 0
     private var view: WKWebView?
     private let onChange: (Bool) -> Void
 
@@ -86,17 +100,21 @@ final class PCodeBrowserAudioObserver: NSObject {
         self.view = view
         self.onChange = onChange
         super.init()
-        view.addObserver(self, forKeyPath: PCodeBrowserAudio.playingAudioKeyPath, options: [.initial, .new], context: nil)
+        view.addObserver(self, forKeyPath: PCodeBrowserAudio.playingAudioKeyPath, options: [.initial, .new], context: &Self.kvoContext)
     }
 
     override func observeValue(forKeyPath keyPath: String?, of object: Any?,
                                change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+        guard context == &Self.kvoContext else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+            return
+        }
         guard keyPath == PCodeBrowserAudio.playingAudioKeyPath else { return }
         onChange((change?[.newKey] as? NSNumber)?.boolValue ?? false)
     }
 
     func invalidate() {
-        view?.removeObserver(self, forKeyPath: PCodeBrowserAudio.playingAudioKeyPath)
+        view?.removeObserver(self, forKeyPath: PCodeBrowserAudio.playingAudioKeyPath, context: &Self.kvoContext)
         view = nil
     }
 
@@ -135,6 +153,15 @@ extension PCodeBrowserTab {
     }
 
     func toggleAudioMuted() { setAudioMuted(!isAudioMuted) }
+
+    /// Re-applies audio mute on navigation when using the JS fallback (private `_setPageMuted:`
+    /// already persists across navigations on the same WKWebView).
+    func reapplyAudioMuteIfNeeded(to view: WKWebView) {
+        guard isAudioMuted else { return }
+        if PCodeBrowserAudio.setPageMuted(view, muted: true) { return }
+        let js = PCodeBrowserAudio.muteElementsJS(true)
+        Task { @MainActor in _ = await PCodeBrowserSelection.run(js, in: view) }
+    }
 
     private func applyMute(to view: WKWebView) {
         if PCodeBrowserAudio.setPageMuted(view, muted: isAudioMuted) { return }

@@ -413,8 +413,8 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
         PCodeShortcutStore.shared.bind(find, to: .findBrowserTab)
         find.target = self
         viewMenu.insertItem(find, at: viewMenu.index(of: item) + 1)
-        let history = NSMenuItem(title: "Browser History", action: #selector(showBrowserHistory(_:)), keyEquivalent: "y")
-        history.keyEquivalentModifierMask = [.command]
+        let history = NSMenuItem(title: "Browser History", action: #selector(showBrowserHistory(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(history, to: .browserHistory)
         history.target = self
         viewMenu.insertItem(history, at: viewMenu.index(of: find) + 1)
     }

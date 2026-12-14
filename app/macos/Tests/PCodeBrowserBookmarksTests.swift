@@ -236,6 +236,49 @@ struct PCodeBrowserBookmarkTests {
         }
     }
 
+    @Test func arcParserHandlesCyclicAndDAGItemsWithoutExponentialBlowup() throws {
+        // 40-level diamond DAG where each node points to the next twice (would be 2^40 without visited set).
+        var items: [Any] = []
+        for i in 0..<40 {
+            let id = "n\(i)"
+            let next = "n\(i + 1)"
+            items.append(id)
+            items.append(["id": id, "childrenIds": [next, next], "data": ["list": [:]]])
+        }
+        items.append("n40")
+        items.append(["id": "n40", "childrenIds": ["n0"], "data": ["tab": ["savedURL": "https://dag.example.com/", "savedTitle": "Leaf"]]])
+        let payload: [String: Any] = [
+            "sidebar": [
+                "containers": [
+                    [
+                        "topAppsContainerIDs": ["n0"],
+                        "items": items,
+                        "spaces": [],
+                    ]
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let imported = try PCodeBrowserBookmarkParser.arc(data)
+        #expect(imported.favorites == [Mark(title: "Leaf", url: "https://dag.example.com/")])
+    }
+
+    @Test func netscapeHTMLHandlesCommentsQuotedAngleBracketsAndDataHref() {
+        let html = """
+        <DL><p>
+            <!-- <DT><H3>Commented Folder</H3><DL><p> -->
+            <DT><H3>Real</H3>
+            <DL><p>
+                <DT><A ICON="data:image/svg+xml,<svg><rect/></svg>" DATA-HREF="https://wrong.example.com/" HREF="https://right.example.com/">Right</A>
+            </DL><p>
+        </DL><p>
+        """
+        #expect(PCodeBrowserBookmarkParser.netscapeHTML(html) == [
+            Mark(title: "Right", url: "https://right.example.com/", folderPath: ["Real"]),
+        ])
+        #expect(!PCodeBrowserBookmarkParser.isWebURL("https:///nohost"))
+    }
+
     @Test func parsesNetscapeHTMLFromBrowserExports() {
         let html = """
         <!DOCTYPE NETSCAPE-Bookmark-file-1>
@@ -302,7 +345,8 @@ struct PCodeBrowserBookmarkTests {
             imported, existingPinned: ["https://pinned.example.com/"], existingFavorites: [])
         #expect(result.favorites.map(\.url) == ["https://fav.example.com/", "https://new.example.com/"])
         #expect(result.bookmarks.map(\.url) == ["https://a.example.com/", "https://b.example.com/"])
-        #expect(result.duplicates == 4)
+        // "A again", "Pinned", "Fav" (in bookmarks) are duplicates; hostless URL is skipped, not a duplicate.
+        #expect(result.duplicates == 3)
     }
 
     @Test func detectsInstalledBrowsersUnderAHome() throws {

@@ -69,11 +69,41 @@ struct PCodeBrowserSitePermissionTests {
         #expect(PCodeBrowserNotificationMessage.parse(["type": "close"]) == nil)
     }
 
-    @Test func tagsKeepOnlyPlainCharacters() {
-        #expect(PCodeBrowserNotificationMessage.tag("room/42 ü") == "room42")
-        #expect(PCodeBrowserNotificationMessage.tag("…") == nil)
-        #expect(PCodeBrowserNotificationMessage.tag(String(repeating: "t", count: 100))?.count == 64)
+    @Test func tagsPreserveDistinctStringsAndAvoidCollisions() {
+        #expect(PCodeBrowserNotificationMessage.tag("room/42 ü") == "room/42 ü")
+        #expect(PCodeBrowserNotificationMessage.tag("") == nil)
         #expect(PCodeBrowserNotificationMessage.tag(nil) == nil)
+        #expect(PCodeBrowserNotificationMessage.tag(String(repeating: "t", count: 600))?.count == 512)
+
+        let tab = UUID()
+        // Punctuation differences stay distinct (no collision after stripping).
+        #expect(PCodeBrowserWebNotificationCenter.identifier(tabID: tab, id: "n1", tag: "room/1")
+            != PCodeBrowserWebNotificationCenter.identifier(tabID: tab, id: "n1", tag: "room:1"))
+        // Untagged id starting with "tag-" never collides with a tagged notification.
+        #expect(PCodeBrowserWebNotificationCenter.identifier(tabID: tab, id: "tag-foo", tag: nil)
+            != PCodeBrowserWebNotificationCenter.identifier(tabID: tab, id: "n1", tag: "foo"))
+    }
+
+    @Test @MainActor func closeBeforeDeliveryAndReplacedTagDoNotClobber() {
+        let center = PCodeBrowserWebNotificationCenter.shared
+        let tab = UUID()
+        defer { center.cleanup(tabID: tab) }
+
+        center.registerPost(id: "n1", tag: "chat", tabID: tab)
+        #expect(center.shouldDeliver(id: "n1", tag: "chat", tabID: tab))
+
+        // n2 replaces n1 under the same tag.
+        center.registerPost(id: "n2", tag: "chat", tabID: tab)
+        #expect(!center.shouldDeliver(id: "n1", tag: "chat", tabID: tab))
+        #expect(center.shouldDeliver(id: "n2", tag: "chat", tabID: tab))
+
+        // Closing the replaced n1 must not dismiss n2.
+        #expect(!center.registerClose(id: "n1", tag: "chat", tabID: tab))
+        #expect(center.shouldDeliver(id: "n2", tag: "chat", tabID: tab))
+
+        // Closing n2 before delivery cancels it.
+        #expect(center.registerClose(id: "n2", tag: "chat", tabID: tab))
+        #expect(!center.shouldDeliver(id: "n2", tag: "chat", tabID: tab))
     }
 
     @Test func sanitizesTitleAndBody() {
@@ -191,6 +221,69 @@ struct PCodeBrowserSitePermissionTests {
         // Another origin on the same page (after a cross-origin navigation) isn't covered.
         tab.handleNotificationMessage(.initialize, origin: "https://other.example", isMainFrame: true, in: view, reply: replies.handler())
         #expect(replies.values.last == "default")
+    }
+
+    @Test @MainActor
+    func revokingNotificationsStopsCurrentPageImmediately() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        tab.mediaPermissionPrompt = { _, _, _ in .alwaysAllow }
+        var delivered = 0
+        tab.deliverWebNotification = { _, _ in delivered += 1 }
+        let replies = Replies()
+        let view = tab.webView
+
+        tab.handleNotificationMessage(.requestPermission, origin: Self.site, isMainFrame: true, in: view, reply: replies.handler())
+        try await waitUntil { replies.values.count == 1 }
+        #expect(replies.values == ["granted"])
+
+        tab.handleNotificationMessage(Self.show("n1"), origin: Self.site, isMainFrame: true, in: view, reply: replies.handler())
+        #expect(replies.values.last == "true")
+        #expect(delivered == 1)
+
+        tab.revokeMediaPermissions(origin: Self.site)
+        #expect(tab.notificationPermission(origin: Self.site) == .default)
+        tab.handleNotificationMessage(Self.show("n2"), origin: Self.site, isMainFrame: true, in: view, reply: replies.handler())
+        #expect(replies.values.last == "false")
+        #expect(delivered == 1)
+    }
+
+    @Test @MainActor
+    func notificationsRespectAgentIsolationAndDocumentNavigation() async throws {
+        let tab = makeTab()
+        defer { tab.teardown() }
+        tab.settings.mediaPermissions.grant([.notifications], origin: Self.site, profileID: tab.historyProfileID)
+        var delivered = 0
+        tab.deliverWebNotification = { _, _ in delivered += 1 }
+        let replies = Replies()
+        let view = tab.webView
+
+        // Agent-navigated page does not inherit Always Allow.
+        tab.committedPageByAgent = true
+        #expect(tab.notificationPermission(origin: Self.site) == .default)
+        tab.handleNotificationMessage(Self.show("n1"), origin: Self.site, isMainFrame: true, in: view, reply: replies.handler())
+        #expect(replies.values.last == "false")
+        #expect(delivered == 0)
+
+        // Human page blocks .show and .requestPermission while the agent is actively acting.
+        tab.committedPageByAgent = false
+        tab.activeAgentActions = 1
+        tab.handleNotificationMessage(Self.show("n2"), origin: Self.site, isMainFrame: true, in: view, reply: replies.handler())
+        tab.handleNotificationMessage(.requestPermission, origin: "https://other.example", isMainFrame: true, in: view, reply: replies.handler())
+        #expect(replies.values.suffix(2) == ["false", "denied"])
+        #expect(delivered == 0)
+
+        // Navigating mid-prompt discards a stale allow grant.
+        tab.activeAgentActions = 0
+        tab.mediaPermissionPrompt = { _, _, _ in
+            tab.documentSerial += 1
+            return .allow
+        }
+        let beforeCount = replies.values.count
+        tab.handleNotificationMessage(.requestPermission, origin: "https://other.example", isMainFrame: true, in: view, reply: replies.handler())
+        try await waitUntil { replies.values.count == beforeCount + 1 }
+        #expect(replies.values.last == "denied")
+        #expect(tab.notificationsAllowedOnPage == nil)
     }
 
     @Test @MainActor

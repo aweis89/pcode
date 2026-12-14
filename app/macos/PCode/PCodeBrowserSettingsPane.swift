@@ -19,6 +19,8 @@ struct PCodeBrowserSettingsPane: View {
     @State private var customRulesDraft: String?
     /// Parsed rule/skipped counts for the custom-rules editor, updated off the main thread.
     @State private var customRulesSummary: (ruleCount: Int, skipped: Int) = (0, 0)
+    /// Detected browser bookmark files, loaded once off the main thread.
+    @State private var bookmarkLocations: [PCodeBrowserBookmarkLocation] = []
 
     var body: some View {
         Form {
@@ -144,19 +146,23 @@ struct PCodeBrowserSettingsPane: View {
             }
         }
         .formStyle(.grouped)
+        .task {
+            bookmarkLocations = await Task.detached(priority: .utility) {
+                PCodeBrowserBookmarkLocation.detected()
+            }.value
+        }
     }
 
     // MARK: Bookmarks
 
     private var bookmarksSection: some View {
-        let locations = PCodeBrowserBookmarkLocation.detected()
-        return Section("Bookmarks") {
+        Section("Bookmarks") {
             LabeledContent {
                 Menu("Import From") {
-                    ForEach(Array(locations.enumerated()), id: \.offset) { _, location in
+                    ForEach(Array(bookmarkLocations.enumerated()), id: \.offset) { _, location in
                         Button(location.displayName) { PCodeBrowserBookmarksController.importBookmarks(from: location) }
                     }
-                    if !locations.isEmpty { Divider() }
+                    if !bookmarkLocations.isEmpty { Divider() }
                     Button("Bookmarks HTML File\u{2026}") { PCodeBrowserBookmarksController.importHTMLFile() }
                 }
                 .fixedSize()

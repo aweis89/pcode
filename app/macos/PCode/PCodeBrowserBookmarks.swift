@@ -1,7 +1,7 @@
 import Foundation
 
 /// One bookmark read from another browser, before it becomes a pinned tab or favourite.
-struct PCodeBrowserBookmark: Equatable {
+struct PCodeBrowserBookmark: Equatable, Sendable {
     var title: String
     var url: String
     /// Folder names from the source's root down, e.g. `["Bookmarks Bar", "Work"]`.
@@ -11,14 +11,14 @@ struct PCodeBrowserBookmark: Equatable {
 }
 
 /// What one import produced: bookmarks (pinned tabs) and, from Arc, its favourites.
-struct PCodeBrowserBookmarkImport: Equatable {
+struct PCodeBrowserBookmarkImport: Equatable, Sendable {
     var bookmarks: [PCodeBrowserBookmark] = []
     var favorites: [PCodeBrowserBookmark] = []
 
     var isEmpty: Bool { bookmarks.isEmpty && favorites.isEmpty }
 }
 
-enum PCodeBrowserBookmarkError: Error, Equatable, LocalizedError {
+enum PCodeBrowserBookmarkError: Error, Equatable, LocalizedError, Sendable {
     case unreadable(String)
     case unrecognized(String)
 
@@ -31,7 +31,7 @@ enum PCodeBrowserBookmarkError: Error, Equatable, LocalizedError {
 }
 
 /// Browsers whose bookmarks Pcode can read straight from disk.
-enum PCodeBrowserBookmarkBrowser: String, CaseIterable, Equatable {
+enum PCodeBrowserBookmarkBrowser: String, CaseIterable, Equatable, Sendable {
     case chrome, brave, edge, safari, arc
 
     var name: String {
@@ -56,7 +56,7 @@ enum PCodeBrowserBookmarkBrowser: String, CaseIterable, Equatable {
 }
 
 /// A bookmarks file on this Mac: a browser, and for Chromium browsers one of its profiles.
-struct PCodeBrowserBookmarkLocation: Equatable {
+struct PCodeBrowserBookmarkLocation: Equatable, Sendable {
     let browser: PCodeBrowserBookmarkBrowser
     let file: URL
     /// The Chromium profile's name ("Person 1", "Work"); nil when the browser has one.
@@ -115,11 +115,19 @@ struct PCodeBrowserBookmarkLocation: Equatable {
 
 // MARK: - Parsers
 
-/// Pure parsers for each browser's bookmarks format. Only http(s) links are kept.
+/// Pure parsers for each browser's bookmarks format. Only http(s) links with a host are kept.
 enum PCodeBrowserBookmarkParser {
+    static let maxDepth = 64
+    static let maxVisitedNodes = 50_000
+    static let maxBookmarks = 25_000
+
     static func isWebURL(_ string: String) -> Bool {
-        guard let scheme = URL(string: string)?.scheme?.lowercased() else { return false }
-        return scheme == "http" || scheme == "https"
+        guard let url = URL(string: string),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty
+        else { return false }
+        return true
     }
 
     private static func bookmark(title: String?, url: String?, path: [String]) -> PCodeBrowserBookmark? {
@@ -135,7 +143,10 @@ enum PCodeBrowserBookmarkParser {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let roots = json["roots"] as? [String: Any] else { throw PCodeBrowserBookmarkError.unrecognized(source) }
         var result: [PCodeBrowserBookmark] = []
-        func walk(_ node: [String: Any], path: [String]) {
+        var visitedNodes = 0
+        func walk(_ node: [String: Any], path: [String], depth: Int) {
+            guard depth < maxDepth, visitedNodes < maxVisitedNodes, result.count < maxBookmarks else { return }
+            visitedNodes += 1
             if node["type"] as? String == "url" {
                 if let mark = bookmark(title: node["name"] as? String, url: node["url"] as? String, path: path) {
                     result.append(mark)
@@ -145,10 +156,10 @@ enum PCodeBrowserBookmarkParser {
             let children = node["children"] as? [[String: Any]] ?? []
             let name = (node["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let childPath = name.isEmpty ? path : path + [name]
-            for child in children { walk(child, path: childPath) }
+            for child in children { walk(child, path: childPath, depth: depth + 1) }
         }
         for key in ["bookmark_bar", "other", "synced"] {
-            if let root = roots[key] as? [String: Any] { walk(root, path: []) }
+            if let root = roots[key] as? [String: Any] { walk(root, path: [], depth: 0) }
         }
         return result
     }
@@ -172,7 +183,10 @@ enum PCodeBrowserBookmarkParser {
               root["Children"] != nil || root["WebBookmarkType"] != nil
         else { throw PCodeBrowserBookmarkError.unrecognized("Safari") }
         var result: [PCodeBrowserBookmark] = []
-        func walk(_ node: [String: Any], path: [String], isRoot: Bool) {
+        var visitedNodes = 0
+        func walk(_ node: [String: Any], path: [String], isRoot: Bool, depth: Int) {
+            guard depth < maxDepth, visitedNodes < maxVisitedNodes, result.count < maxBookmarks else { return }
+            visitedNodes += 1
             switch node["WebBookmarkType"] as? String {
             case "WebBookmarkTypeLeaf":
                 let title = (node["URIDictionary"] as? [String: Any])?["title"] as? String
@@ -190,13 +204,13 @@ enum PCodeBrowserBookmarkParser {
                 }
                 let childPath = isRoot || name.isEmpty ? path : path + [name]
                 for child in node["Children"] as? [[String: Any]] ?? [] {
-                    walk(child, path: childPath, isRoot: false)
+                    walk(child, path: childPath, isRoot: false, depth: depth + 1)
                 }
             default:
                 return
             }
         }
-        walk(root, path: [], isRoot: true)
+        walk(root, path: [], isRoot: true, depth: 0)
         return result
     }
 
@@ -224,8 +238,14 @@ enum PCodeBrowserBookmarkParser {
         }
         guard !items.isEmpty || !spaces.isEmpty else { throw PCodeBrowserBookmarkError.unrecognized("Arc") }
 
+        var visitedIDs: Set<String> = []
+        var visitedNodes = 0
         func collect(_ id: String, path: [String], into result: inout [PCodeBrowserBookmark], depth: Int = 0) {
-            guard depth < 64, let item = items[id] else { return }
+            guard depth < maxDepth, visitedNodes < maxVisitedNodes, result.count < maxBookmarks,
+                  visitedIDs.insert(id).inserted,
+                  let item = items[id]
+            else { return }
+            visitedNodes += 1
             let data = item["data"] as? [String: Any] ?? [:]
             if let tab = data["tab"] as? [String: Any] {
                 let custom = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -260,14 +280,19 @@ enum PCodeBrowserBookmarkParser {
     /// The `NETSCAPE-Bookmark-file-1` HTML every browser exports: `<DT><H3>` names a folder
     /// whose `<DL>` follows, `<DT><A HREF>` is a bookmark. Tolerant of missing end tags.
     static func netscapeHTML(_ html: String) -> [PCodeBrowserBookmark] {
-        guard let regex = try? NSRegularExpression(pattern: "<(/?)([A-Za-z0-9]+)([^>]*)>") else { return [] }
-        let text = html as NSString
+        // Strip HTML comments before tokenizing so commented-out <DL>/<A> tags can't corrupt the stack.
+        let cleaned = html.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
+        // Quote-aware attribute scan so `>` inside quoted ICON/HREF attributes never ends the tag early.
+        let tagPattern = "<(/?)([A-Za-z0-9]+)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>"
+        guard let regex = try? NSRegularExpression(pattern: tagPattern) else { return [] }
+        let text = cleaned as NSString
         var result: [PCodeBrowserBookmark] = []
         // nil marks a list without a heading (the outermost one).
         var stack: [String?] = []
         var pendingFolder: String?
         var openTag: (name: String, attributes: String, textStart: Int)?
-        for match in regex.matches(in: html, range: NSRange(location: 0, length: text.length)) {
+        for match in regex.matches(in: cleaned, range: NSRange(location: 0, length: text.length)) {
+            if result.count >= maxBookmarks { break }
             let closing = text.substring(with: match.range(at: 1)) == "/"
             let name = text.substring(with: match.range(at: 2)).uppercased()
             let attributes = text.substring(with: match.range(at: 3))
@@ -304,7 +329,7 @@ enum PCodeBrowserBookmarkParser {
     }
 
     static func attribute(_ name: String, in attributes: String) -> String? {
-        let pattern = "(?i)\\b\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+        let pattern = "(?i)(?:^|\\s)\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: attributes, range: NSRange(attributes.startIndex..., in: attributes))
         else { return nil }
@@ -449,7 +474,8 @@ enum PCodeBrowserBookmarkDedupe {
         var seenFavorites = existingFavorites
         var seenPinned = existingPinned.union(existingFavorites)
         for var mark in imported.favorites {
-            guard let key = key(mark.url), seenFavorites.insert(key).inserted else {
+            guard let key = key(mark.url) else { continue }
+            guard seenFavorites.insert(key).inserted else {
                 result.duplicates += 1
                 continue
             }
@@ -458,7 +484,8 @@ enum PCodeBrowserBookmarkDedupe {
             result.favorites.append(mark)
         }
         for var mark in imported.bookmarks {
-            guard let key = key(mark.url), seenPinned.insert(key).inserted else {
+            guard let key = key(mark.url) else { continue }
+            guard seenPinned.insert(key).inserted else {
                 result.duplicates += 1
                 continue
             }

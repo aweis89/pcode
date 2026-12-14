@@ -53,16 +53,59 @@ enum PCodeBrowserPasskey {
         let operation: FailureEvent.Operation
     }
 
+    static let maxOfferedPageKeys = 64
+
     /// Only errors that indicate platform/agent inability to service a WebAuthn passkey.
     static func isFallbackError(_ errorName: String) -> Bool {
         errorName == "NotAllowedError" || errorName == "NotSupportedError"
     }
 
+    /// WebAuthn is only defined in secure contexts (`https://` or `http://localhost` / loopback).
+    static func isSecureContext(scheme: String, host: String) -> Bool {
+        let s = scheme.lowercased()
+        let h = host.lowercased()
+        guard !h.isEmpty else { return false }
+        if s == "https" { return true }
+        if s == "http" {
+            return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" || h.hasSuffix(".localhost")
+        }
+        return false
+    }
+
+    static func isSecureContext(_ url: URL) -> Bool {
+        guard let scheme = url.scheme, let host = url.host else { return false }
+        return isSecureContext(scheme: scheme, host: host)
+    }
+
+    /// Resolves the active document URL for a passkey failure: prefers the live URL only when it
+    /// shares the committed origin (capturing SPA `pushState` path changes without trusting a
+    /// provisional cross-origin navigation), otherwise falls back to `committedURL`.
+    static func resolvedPageURL(committed: URL?, live: URL?) -> URL? {
+        guard let committed else { return live }
+        if let live,
+           committed.scheme?.lowercased() == live.scheme?.lowercased(),
+           committed.host?.lowercased() == live.host?.lowercased(),
+           committed.port == live.port
+        {
+            return live
+        }
+        return committed
+    }
+
+    /// Whether an active passkey banner should dismiss after an SPA route change (different host or path).
+    static func shouldDismissPrompt(_ prompt: Prompt, currentURL: URL?) -> Bool {
+        guard let currentURL,
+              let promptHost = prompt.url.host?.lowercased(),
+              let currentHost = currentURL.host?.lowercased()
+        else { return true }
+        return promptHost != currentHost || prompt.url.path != currentURL.path
+    }
+
     /// Rate-limit key for a page: combines `documentSerial` (so reloads/full navigations reset)
     /// with lowercased host + path (so query-param retries stay rate-limited while SPA route
-    /// changes to a different path get a fresh opportunity). Returns `nil` for non-web URLs.
+    /// changes to a different path get a fresh opportunity). Returns `nil` for non-secure URLs.
     static func pageKey(documentSerial: Int, url: URL?) -> String? {
-        guard let url, PCodeBrowserLinkTarget.isWebLink(url),
+        guard let url, isSecureContext(url),
               let host = url.host?.lowercased(), !host.isEmpty
         else { return nil }
         return "\(documentSerial)|\(host)\(url.path)"
@@ -172,23 +215,49 @@ extension PCodeBrowserTab {
     /// Handles a `pcodePasskey` script message from this tab's page (main frame or subframe).
     @discardableResult
     func handlePasskeyScriptMessage(_ message: WKScriptMessage) -> Bool {
-        guard !isClosed, let view = _webView, message.webView === view else { return false }
-        return handlePasskeyFailureBody(message.body, pageURL: view.url ?? URL(string: currentURLString))
+        guard !isClosed, !agentIsActing, !isAuthBlocked,
+              let view = _webView, message.webView === view
+        else { return false }
+        let origin = message.frameInfo.securityOrigin
+        guard PCodeBrowserPasskey.isSecureContext(scheme: origin.protocol, host: origin.host) else {
+            return false
+        }
+        let pageURL = PCodeBrowserPasskey.resolvedPageURL(
+            committed: committedURL,
+            live: view.url ?? URL(string: currentURLString)
+        )
+        return handlePasskeyFailureBody(message.body, pageURL: pageURL)
     }
 
     /// Pure-ish entry point for tests and `handlePasskeyScriptMessage`.
     @discardableResult
     func handlePasskeyFailureBody(_ body: Any, pageURL: URL?) -> Bool {
-        guard !isClosed, let event = PCodeBrowserPasskey.FailureEvent(body: body) else { return false }
+        guard !isClosed, !agentIsActing, !isAuthBlocked,
+              let event = PCodeBrowserPasskey.FailureEvent(body: body)
+        else { return false }
         guard let key = PCodeBrowserPasskey.shouldOfferSafariFallback(
             for: event,
             pageURL: pageURL,
             documentSerial: documentSerial,
             offeredPageKeys: passkeyOfferedPageKeys
         ), let url = pageURL else { return false }
+        if passkeyOfferedPageKeys.count >= PCodeBrowserPasskey.maxOfferedPageKeys {
+            passkeyOfferedPageKeys.removeAll()
+        }
         passkeyOfferedPageKeys.insert(key)
         passkeyFallbackPrompt = PCodeBrowserPasskey.Prompt(url: url, operation: event.operation)
         return true
+    }
+
+    /// Dismisses a passkey banner when an SPA navigates to a different route (`history.pushState`).
+    func dismissPasskeyFallbackIfRouteChanged() {
+        guard let prompt = passkeyFallbackPrompt,
+              let view = _webView, !view.isLoading
+        else { return }
+        let liveURL = PCodeBrowserPasskey.resolvedPageURL(committed: committedURL, live: view.url)
+        if PCodeBrowserPasskey.shouldDismissPrompt(prompt, currentURL: liveURL) {
+            passkeyFallbackPrompt = nil
+        }
     }
 
     /// Opens the active passkey fallback URL explicitly in Safari and dismisses the banner.
