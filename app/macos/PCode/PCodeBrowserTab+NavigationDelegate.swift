@@ -54,6 +54,23 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                 self.expectHandoffNavigation(navigationAction)
                 let byUser = self.takeUserLoad(navigationAction)
                     || (self.userLoadInFlight && navigationAction.navigationType == .other)
+                if webView === self._webView, !self.isClosed, let url, self.needsWebViewSwap(for: url) {
+                    // Crossing between an extension's own pages and ordinary pages requires
+                    // swapping the web view. Never swap for an agent-driven navigation.
+                    let maySwap = self.extensionPageContext != nil
+                        || byUser
+                        || (!self.agentIsActing && !self.openedByAgent)
+                    decisionHandler(.cancel)
+                    if maySwap {
+                        if PCodeBrowserExtensions.isExtensionPage(url) {
+                            self.syncExtensionPageBlock(for: url)
+                        }
+                        self.prepareWebView(for: url)
+                        self.pendingUserLoad = .load(url)
+                        _ = self.webView.load(navigationAction.request)
+                    }
+                    return
+                }
                 self.mainFrameNavigationByUser = byUser
                 if byUser {
                     // The user's own load from the chrome (or its server redirect): never gated,
@@ -272,6 +289,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                 self.pendingMainFrameResponse = nil
                 self.applySavedZoom(webView)
                 self.syncContentBlocking(for: webView.url, reloadIfChanged: false)
+                self.syncExtensionPageBlock(for: webView.url)
             }
             self.resetPageTools()
             if self.resumeOnNavigation {
@@ -342,6 +360,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             if webView === self._webView {
                 self.pendingMainFrameResponse = nil
                 self.syncContentBlocking(for: self.contentBlockingURL, reloadIfChanged: false)
+                self.syncExtensionPageBlock(for: webView.url)
             }
             self.userLoadInFlight = false
         }

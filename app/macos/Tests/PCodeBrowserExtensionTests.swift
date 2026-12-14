@@ -223,6 +223,259 @@ struct PCodeBrowserExtensionTests {
         #expect(window.activeTab(for: context) === first)
     }
 
+    /// An MV3 extension whose background touches WebKit-omitted APIs at startup (`notifications`,
+    /// `webNavigation.onCreatedNavigationTarget`, `storage.managed`, `scripting.ExecutionWorld`)
+    /// — which kills it without the compat shim — and answers "ping".
+    static func makeTabDriver(module: Bool = false) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-tab-driver-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let type = module ? ", \"type\": \"module\"" : ""
+        let manifest = """
+        {"manifest_version": 3, "name": "Tab Driver", "version": "1.0",
+         "permissions": ["tabs", "notifications", "webNavigation", "scripting", "storage", "nativeMessaging"],
+         "background": {"service_worker": "worker.js"\(type)},
+         "options_page": "options.html", "action": {"default_popup": "page.html"}}
+        """
+        let worker = """
+        chrome.notifications.onClicked.addListener(() => {});
+        chrome.webNavigation.onCreatedNavigationTarget.addListener(() => {});
+        chrome.storage.managed.onChanged.addListener(() => {});
+        if (chrome.scripting.ExecutionWorld.ISOLATED !== 'ISOLATED') throw new Error('bad ExecutionWorld');
+        chrome.runtime.onMessage.addListener((message, sender, reply) => { reply(message === 'ping' ? 'pong' : null); });
+        """
+        try manifest.write(to: dir.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try worker.write(to: dir.appendingPathComponent("worker.js"), atomically: true, encoding: .utf8)
+        for page in ["page.html", "options.html"] {
+            try "<body>\(page)</body>".write(to: dir.appendingPathComponent(page), atomically: true, encoding: .utf8)
+        }
+        return dir
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+    }
+
+    @Test func extensionOpensNavigatesAndClosesTabsInItsProfile() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionTests.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let first = store.activeTab
+        let controller = try #require(first.webView.configuration.webExtensionController)
+        let context = try await host.load(Self.makeTabDriver(), into: controller)
+        let window = try #require(first.window(for: context) as? PCodeBrowserExtensionWindow)
+        #expect(window.pane === store)
+
+        // An extension page in an ordinary tab gates the agent before it even loads.
+        let page = context.baseURL.appendingPathComponent("page.html")
+        try first.openForExtension(page)
+        #expect(first.isAgentBlocked(for: .extensionPopover))
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        #expect((snapshot["blocked"] as? Bool) == true, "\(snapshot)")
+        try await PCodeBrowserProfileTrustTests.loadAsUser(first, "<p>Plain</p>")
+        try await waitUntil { !first.isAgentBlocked(for: .extensionPopover) }
+        #expect(first.activeAgentBlockReasons.isEmpty, "an ordinary page lifts the gate")
+
+        // runtime.openOptionsPage: a tab in the same profile and pane, built so the page gets
+        // its extension APIs, and gated.
+        try await host.webExtensionController(controller, openOptionsPageFor: context)
+        #expect(store.tabs.count == 2)
+        let options = try #require(store.tabs.last)
+        #expect(options.profileID == first.profileID)
+        #expect(options.webView.configuration.webExtensionController === controller)
+        #expect(store.activeTabID == options.id)
+        #expect(options.isSelected(for: context))
+        #expect(!first.isSelected(for: context))
+        #expect(options.isAgentBlocked(for: .extensionPopover))
+        try await waitUntil { options.webView.url?.lastPathComponent == "options.html" && !options.webView.isLoading }
+        try #require(options.webView.url?.lastPathComponent == "options.html")
+        func run(_ script: String) async throws -> Any? {
+            try await options.webView.callAsyncJavaScript(script, contentWorld: .page)
+        }
+
+        // Extension pages get the extension runtime UA (with Chrome/ so cross-browser extensions
+        // don't spin on Safari-only native app loops); ordinary web tabs stay Safari.
+        let extUA = try await run("return navigator.userAgent;") as? String
+        let webUA = try await first.webView.callAsyncJavaScript("return navigator.userAgent;", contentWorld: .page) as? String
+        #expect(extUA?.contains("Chrome/") == true, "\(extUA ?? "nil")")
+        #expect(webUA?.contains("Chrome/") == false, "\(webUA ?? "nil")")
+
+        // The background survived its compat-shimmed listeners; native messaging says no host.
+        #expect(try await run("return await browser.runtime.sendMessage('ping');") as? String == "pong")
+        let missing = try await run("""
+            try { await browser.runtime.sendNativeMessage('com.example.app', {}); return 'sent'; }
+            catch (error) { return String(error.message); }
+            """) as? String
+        #expect(missing?.contains("not found") == true, "\(missing ?? "nil")")
+
+        // tabs.create, then tabs.update to an ordinary page lifts the gate once it commits.
+        let createdID = try await run(
+            "return (await browser.tabs.create({url: browser.runtime.getURL('page.html')})).id;") as? Int
+        #expect(store.tabs.count == 3)
+        let created = try #require(store.tabs.last)
+        #expect(store.activeTabID == created.id)
+        #expect(created.isAgentBlocked(for: .extensionPopover))
+        _ = try await run("await browser.tabs.update(\(createdID ?? -1), {url: 'about:blank'}); return 1;")
+        try await waitUntil { !created.isAgentBlocked(for: .extensionPopover) }
+        #expect(created.activeAgentBlockReasons.isEmpty)
+
+        // An ordinary tab updated to an extension page swaps web views, gets APIs, and gates
+        // the agent; updating it back to an ordinary page swaps back and lifts the gate.
+        let firstID = try await run(
+            "return (await browser.tabs.query({})).find(t => !t.url || t.url.startsWith('http')).id;") as? Int
+        _ = try await run("await browser.tabs.update(\(firstID ?? -1), {url: browser.runtime.getURL('page.html')}); return 1;")
+        try await waitUntil { first.webView.url?.lastPathComponent == "page.html" && !first.webView.isLoading }
+        #expect(first.isAgentBlocked(for: .extensionPopover))
+        let swappedRuntime = try await first.webView.callAsyncJavaScript("return typeof browser?.runtime?.id;", contentWorld: .page) as? String
+        #expect(swappedRuntime == "string")
+        _ = try await run("await browser.tabs.update(\(firstID ?? -1), {url: 'about:blank'}); return 1;")
+        try await waitUntil { !first.isAgentBlocked(for: .extensionPopover) }
+        #expect(first.activeAgentBlockReasons.isEmpty)
+
+        // Unknown extension URLs are refused cleanly.
+        let refused = try await run("""
+            try { await browser.tabs.update(\(firstID ?? -1), {url: 'webkit-extension://00000000-0000-0000-0000-000000000000/page.html'}); return 'loaded'; }
+            catch (error) { return 'refused'; }
+            """) as? String
+        #expect(refused == "refused")
+        #expect(!first.isAgentBlocked(for: .extensionPopover))
+
+        // Tab metadata & zoom hooks, window close refusal.
+        #expect(first.indexInWindow(for: context) == 0)
+        #expect(options.indexInWindow(for: context) == 1)
+        #expect(window.windowType(for: context) == .normal)
+        try await first.setZoomFactor(1.25, for: context)
+        #expect(abs(first.zoomFactor(for: context) - 1.25) < 0.01)
+        await #expect(throws: (any Error).self) { try await window.close(for: context) }
+
+        // Selecting and closing.
+        try await first.activate(for: context)
+        #expect(store.activeTabID == first.id)
+        try await created.activate(for: context)
+        #expect(store.activeTabID == created.id)
+        _ = try await run("await browser.tabs.remove(\(createdID ?? -1)); return 1;")
+        #expect(store.tabs.count == 2)
+        #expect(created.isClosed)
+
+        // openOptionsPage again reuses the options tab.
+        try await first.activate(for: context)
+        _ = try await run("await browser.runtime.openOptionsPage(); return 1;")
+        #expect(store.tabs.count == 2)
+        #expect(store.activeTabID == options.id)
+
+        // windows.create opens its URLs as tabs in this pane and returns its window.
+        let windowTabs = try await run("""
+            const created = await browser.windows.create({url: ['about:blank', 'about:blank'], focused: true});
+            const current = await browser.windows.getCurrent();
+            return [created.id === current.id, (await browser.tabs.query({windowId: created.id})).length];
+            """) as? [Any]
+        #expect(store.tabs.count == 4)
+        #expect((windowTabs?.first as? Bool) == true, "\(windowTabs ?? [])")
+        #expect((windowTabs?.last as? Int) == 4, "\(windowTabs ?? [])")
+        let privateWindow = try await run("""
+            try { await browser.windows.create({incognito: true}); return 'opened'; }
+            catch (error) { return 'refused'; }
+            """) as? String
+        #expect(privateWindow == "refused")
+        #expect(store.tabs.count == 4)
+
+        // A non-extension block (like user auth handoff) prevents extensions from stealing focus.
+        try await first.activate(for: context)
+        let authBlock = first.beginAgentBlock(.authentication)
+        defer { first.endAgentBlock(authBlock) }
+        _ = try await run("await browser.tabs.create({url: 'about:blank', active: true}); return 1;")
+        #expect(store.tabs.count == 5)
+        #expect(store.activeTabID == first.id, "auth handoff keeps focus")
+    }
+
+    @Test func extensionTabsNeverOpenWhereTheProfileIsGone() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionTests.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let first = store.activeTab
+        let controller = try #require(first.webView.configuration.webExtensionController)
+        let context = try await host.load(Self.makeTabDriver(), into: controller)
+        // A controller for a profile with no pane open has nowhere to put a tab.
+        let orphan = try #require(host.controller(for: UUID(), dataStore: .default()))
+        let orphanContext = try await host.load(Self.makeTabDriver(), into: orphan)
+        await #expect(throws: (any Error).self) {
+            try await host.webExtensionController(orphan, openOptionsPageFor: orphanContext)
+        }
+        #expect(store.tabs.count == 1)
+        // Turned off: nothing opens.
+        host.deactivate()
+        await #expect(throws: (any Error).self) {
+            try await host.webExtensionController(controller, openOptionsPageFor: context)
+        }
+        #expect(store.tabs.count == 1)
+    }
+
+    @Test func compatShimPatchesOnlyExtensionsThatAskForNotifications() throws {
+        let classic = try Self.makeTabDriver()
+        try PCodeBrowserExtensionCompat.patch(classic)
+        try PCodeBrowserExtensionCompat.patch(classic)
+        let worker = try String(contentsOf: classic.appendingPathComponent("worker.js"), encoding: .utf8)
+        #expect(worker.hasPrefix(PCodeBrowserExtensionCompat.scriptMarker + " importScripts(\"/__pcode_compat.js\");\n"))
+        #expect(worker.components(separatedBy: PCodeBrowserExtensionCompat.scriptMarker).count == 2, "patched once")
+        #expect(FileManager.default.fileExists(atPath: classic.appendingPathComponent("__pcode_compat.js").path))
+
+        let module = try Self.makeTabDriver(module: true)
+        try PCodeBrowserExtensionCompat.patch(module)
+        let moduleWorker = try String(contentsOf: module.appendingPathComponent("worker.js"), encoding: .utf8)
+        #expect(moduleWorker.hasPrefix(PCodeBrowserExtensionCompat.scriptMarker + " import \"/__pcode_compat.js\";\n"))
+
+        // MV2 background page: a script tag at the top of <head>.
+        let page = try Self.makeTabDriver()
+        try """
+        {"manifest_version": 2, "name": "Page", "version": "1", "permissions": ["notifications"],
+         "background": {"page": "bg/background.html"}}
+        """.write(to: page.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: page.appendingPathComponent("bg"), withIntermediateDirectories: true)
+        try "<html><head><script src=\"a.js\"></script></head></html>"
+            .write(to: page.appendingPathComponent("bg/background.html"), atomically: true, encoding: .utf8)
+        try PCodeBrowserExtensionCompat.patch(page)
+        try PCodeBrowserExtensionCompat.patch(page)
+        let html = try String(contentsOf: page.appendingPathComponent("bg/background.html"), encoding: .utf8)
+        #expect(html == "<html><head>\(PCodeBrowserExtensionCompat.pageMarker)<script src=\"/__pcode_compat.js\"></script><script src=\"a.js\"></script></head></html>")
+
+        // MV2 background scripts array: inline block, idempotent and upgradeable.
+        let scriptsExt = try Self.makeTabDriver()
+        try """
+        {"manifest_version": 2, "name": "Scripts", "version": "1", "permissions": ["webNavigation"],
+         "background": {"scripts": ["bg.js"]}}
+        """.write(to: scriptsExt.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try "\(PCodeBrowserExtensionCompat.scriptMarker)\nold();\n\(PCodeBrowserExtensionCompat.scriptEndMarker)\nconsole.log(1);\n"
+            .write(to: scriptsExt.appendingPathComponent("bg.js"), atomically: true, encoding: .utf8)
+        try PCodeBrowserExtensionCompat.patch(scriptsExt)
+        try PCodeBrowserExtensionCompat.patch(scriptsExt)
+        let bg = try String(contentsOf: scriptsExt.appendingPathComponent("bg.js"), encoding: .utf8)
+        #expect(bg.hasPrefix(PCodeBrowserExtensionCompat.shimSource))
+        #expect(bg.hasSuffix("console.log(1);\n"))
+        #expect(!bg.contains("old();"))
+        #expect(bg.components(separatedBy: PCodeBrowserExtensionCompat.scriptMarker).count == 2)
+
+        // No shimmed permission: untouched. A path outside the folder: refused.
+        let fake = try Self.makeFakeVault()
+        let before = try Data(contentsOf: fake.appendingPathComponent("manifest.json"))
+        try PCodeBrowserExtensionCompat.patch(fake)
+        #expect(!FileManager.default.fileExists(atPath: fake.appendingPathComponent("__pcode_compat.js").path))
+        #expect(try Data(contentsOf: fake.appendingPathComponent("manifest.json")) == before)
+        let escape = try Self.makeTabDriver()
+        try """
+        {"manifest_version": 3, "name": "Escape", "version": "1", "permissions": ["notifications"],
+         "background": {"service_worker": "../outside.js"}}
+        """.write(to: escape.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        #expect(throws: (any Error).self) { try PCodeBrowserExtensionCompat.patch(escape) }
+    }
+
     /// Manual compatibility probe for a real extension build: run with
     /// `TEST_RUNNER_PCODE_EXTENSION_PROBE=/path/to/unpacked make app-test ONLY=PCodeBrowserExtensionTests`.
     /// Loads a copy (never the original folder), starts its background content, and writes what
@@ -275,6 +528,24 @@ struct PCodeBrowserExtensionTests {
         log("registered=\(context.openTabs.contains(tab)) active=\(context.focusedWindow?.activeTab?(for: context) === tab)")
         let action = context.action(for: tab)
         log("action=\(action?.label ?? "none") popup=\(action?.presentsPopup ?? false)")
+        if let action, !action.presentsPopup {
+            // Extensions like 1Password leave default_popup unset once initialized with no account
+            // and handle action.onClicked by opening an onboarding tab.
+            let tabsBefore = store.tabs.count
+            tab.performExtensionAction(context)
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            let opened = store.tabs.count > tabsBefore ? store.tabs.last : nil
+            let loadedState: String
+            if let opened {
+                loadedState = await Self.evaluate(
+                    "return [document.readyState, document.body?.childElementCount, typeof browser?.runtime?.id].join('|');",
+                    in: opened.webView
+                )
+            } else {
+                loadedState = "none"
+            }
+            log("action click tabs \(tabsBefore)->\(store.tabs.count) popupNow=\(action.presentsPopup) openedPath=\(opened?.webView.url?.path ?? "none") gated=\(opened?.isAgentBlocked(for: .extensionPopover) ?? false) state=\(loadedState)")
+        }
         if let action, action.presentsPopup {
             log("action enabled=\(action.isEnabled) anchor=\(tab.webView.visibleRect) attached=\(tab.webView.window != nil)")
             tab.performExtensionAction(context)
@@ -284,29 +555,84 @@ struct PCodeBrowserExtensionTests {
             log("popover gated=\(tab.isAgentBlocked(for: .extensionPopover))")
             guard let popup = action.popupWebView else { log("popup unavailable"); return }
             try await Task.sleep(nanoseconds: 1_000_000_000)
-            let status: String = await withCheckedContinuation { done in
-                let once = ResumeOnce(done)
-                // Return only capability flags, never page text or an extension's account data.
-                popup.callAsyncJavaScript("""
-                    const tabs = await browser.tabs.query({active: true});
-                    return [document.readyState, document.body?.childElementCount, navigator.userAgent,
-                            typeof browser, typeof chrome, 'found test tab=' + tabs.some(t => t.url === 'https://example.com/login')].join('|');
-                    """, in: nil, in: .page) { result in
-                    switch result {
-                    case .success(let value): once.finish(value as? String ?? "unavailable")
-                    case .failure(let error): once.finish(error.localizedDescription)
+            // Capability flags only, never page text or an extension's account data. Separate
+            // calls tell a hung page (nothing answers) from a hung API (only that call stalls).
+            log("popup responsive=\(await Self.evaluate("return 'yes';", in: popup))")
+            log("popup page=\(await Self.evaluate("""
+                return [document.readyState, document.body?.childElementCount, navigator.userAgent,
+                        typeof browser, typeof chrome, typeof chrome?.notifications,
+                        typeof chrome?.webNavigation?.onCreatedNavigationTarget,
+                        typeof chrome?.offscreen, typeof chrome?.sidePanel].join('|');
+                """, in: popup))")
+            log("popup tabs.query=\(await Self.evaluate("""
+                const tabs = await browser.tabs.query({active: true, currentWindow: true});
+                return 'found test tab=' + tabs.some(t => t.url === 'https://example.com/login');
+                """, in: popup))")
+            // Check whether a bundled .wasm file can be fetched/instantiated under the extension's CSP.
+            if let wasmPath = Self.firstWasmRelativePath(in: copy) {
+                log("popup wasm-probe (\(wasmPath))=\(await Self.evaluate("""
+                    try {
+                      const res = await fetch('/\(wasmPath)');
+                      const ct = res.headers.get('Content-Type');
+                      const buf = await res.arrayBuffer();
+                      let compiled = 'no';
+                      try { await WebAssembly.compile(buf); compiled = 'ok'; } catch (e) { compiled = 'compile-err:' + e; }
+                      return 'status=' + res.status + ' type=' + res.type + ' ct=' + ct + ' bytes=' + buf.byteLength + ' compile=' + compiled;
+                    } catch (e) {
+                      return 'fetch-err:' + e;
                     }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { once.finish("no answer after 5s") }
+                    """, in: popup))")
             }
-            log("popup status=\(status)")
             log("popup errors=\(context.errors.map(\.localizedDescription))")
+            window(for: tab)?.dismissPopup(for: tab)
         }
+        // Onboarding and options pages open in extension tabs.
+        do {
+            try await host.webExtensionController(controller, openOptionsPageFor: context)
+            if let options = store.tabs.last, options !== tab {
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                log("options tab gated=\(options.isAgentBlocked(for: .extensionPopover)) api=\(await Self.evaluate("return typeof browser?.runtime?.id;", in: options.webView))")
+            }
+        } catch {
+            log("options tab=\(error.localizedDescription)")
+        }
+        log("final errors=\(context.errors.map(\.localizedDescription))")
+        store.selectTab(tab.id)
         let injected = try await tab.webView.callAsyncJavaScript(
             "return Array.from(document.documentElement.querySelectorAll('*')).filter(e => !/^(HTML|HEAD|BODY|FORM|LABEL|INPUT|BUTTON|META|TITLE)$/.test(e.tagName)).map(e => e.tagName.toLowerCase()).join(',');",
             contentWorld: .page
         ) as? String
         log("injected-elements=\(injected ?? "")")
+    }
+
+    @available(macOS 15.4, *)
+    private func window(for tab: PCodeBrowserTab) -> PCodeBrowserExtensionWindow? {
+        tab.extensionWindow as? PCodeBrowserExtensionWindow
+    }
+
+    /// Finds the first `.wasm` resource inside an unpacked extension directory, if any.
+    private static func firstWasmRelativePath(in root: URL) -> String? {
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return nil }
+        let prefix = root.standardizedFileURL.path + "/"
+        for case let url as URL in enumerator where url.pathExtension.lowercased() == "wasm" {
+            let path = url.standardizedFileURL.path
+            if path.hasPrefix(prefix) { return String(path.dropFirst(prefix.count)) }
+        }
+        return nil
+    }
+
+    /// Runs `script` in a page's main world, giving up after `timeout` seconds.
+    private static func evaluate(_ script: String, in view: WKWebView, timeout: TimeInterval = 5) async -> String {
+        await withCheckedContinuation { done in
+            let once = ResumeOnce(done)
+            view.callAsyncJavaScript(script, in: nil, in: .page) { result in
+                switch result {
+                case .success(let value): once.finish("\(value)")
+                case .failure(let error): once.finish("error: \((error as NSError).userInfo["WKJavaScriptExceptionMessage"] ?? error.localizedDescription)")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { once.finish("no answer after \(Int(timeout))s") }
+        }
     }
 
     /// Resumes a continuation exactly once, whichever of a callback or a timeout comes first.

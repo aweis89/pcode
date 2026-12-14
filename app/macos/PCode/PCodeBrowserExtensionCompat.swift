@@ -1,0 +1,188 @@
+import Foundation
+
+/// Fills gaps in WebKit's extension APIs that would otherwise stop an extension's background
+/// from starting, by patching Pcode's own unpacked copy of the extension before it loads.
+///
+/// WebKit omits several Chrome extension APIs — notably `chrome.notifications`,
+/// `chrome.storage.managed`, `chrome.scripting.ExecutionWorld`, and some `chrome.webNavigation`
+/// events such as `onCreatedNavigationTarget`. Chrome extensions that request those permissions
+/// touch them unconditionally at startup, and a single `TypeError` kills the whole background.
+/// For an extension whose manifest requests one of those permissions, a small shim
+/// (`shimSource`) fills in only the missing namespaces/properties ahead of the background's own
+/// code (no-op: notifications aren't shown and `getPermissionLevel` reports `denied`, managed
+/// storage is empty). Modified WebKit sub-namespace wrappers are pinned via a global symbol so
+/// GC doesn't collect and recreate them without the added properties. Nothing else is touched,
+/// a folder already patched is left as is, and ZIPs (which WebKit reads in place) are skipped.
+enum PCodeBrowserExtensionCompat {
+    static let shimFile = "__pcode_compat.js"
+    static let scriptMarker = "/* pcode-compat */"
+    static let scriptEndMarker = "/* /pcode-compat */"
+    static let pageMarker = "<!-- pcode-compat -->"
+    static let shimmedPermissions: Set<String> = ["notifications", "webNavigation", "scripting", "storage"]
+
+    static let shimSource = #"""
+    /* pcode-compat */
+    (() => {
+      const spaces = [globalThis.browser, globalThis.chrome]
+        .filter((space, index, all) => space && typeof space === 'object' && all.indexOf(space) === index);
+      if (!spaces.length) return;
+      const pins = [];
+      const event = () => {
+        const listeners = new Set();
+        return {
+          addListener: listener => { listeners.add(listener); },
+          removeListener: listener => { listeners.delete(listener); },
+          hasListener: listener => listeners.has(listener),
+          hasListeners: () => listeners.size > 0,
+        };
+      };
+      const answer = (value, callback) => {
+        if (typeof callback !== 'function') return Promise.resolve(value);
+        setTimeout(() => callback(value), 0);
+      };
+      const defineMissing = (target, name, value) => {
+        if (!target || target[name] !== undefined) return false;
+        try {
+          Object.defineProperty(target, name, { value, configurable: true, enumerable: true });
+          return true;
+        } catch (_) {
+          return false;
+        }
+      };
+      let counter = 0;
+      const notifications = {
+        TemplateType: { BASIC: 'basic', IMAGE: 'image', LIST: 'list', PROGRESS: 'progress' },
+        PermissionLevel: { GRANTED: 'granted', DENIED: 'denied' },
+        create(id, options, callback) {
+          if (typeof id !== 'string') { callback = options; id = ''; }
+          return answer(id || 'pcode-notification-' + (++counter), callback);
+        },
+        update(id, options, callback) { return answer(false, callback); },
+        clear(id, callback) { return answer(false, callback); },
+        getAll(callback) { return answer({}, callback); },
+        getPermissionLevel(callback) { return answer('denied', callback); },
+        onClicked: event(), onClosed: event(), onButtonClicked: event(),
+        onPermissionLevelChanged: event(), onShowSettings: event(),
+      };
+      const managedStorage = {
+        get(keys, callback) {
+          if (typeof keys === 'function') { callback = keys; keys = null; }
+          const defaults = keys && typeof keys === 'object' && !Array.isArray(keys) ? Object.assign({}, keys) : {};
+          return answer(defaults, callback);
+        },
+        getBytesInUse(keys, callback) {
+          if (typeof keys === 'function') { callback = keys; }
+          return answer(0, callback);
+        },
+        getKeys(callback) { return answer([], callback); },
+        onChanged: event(),
+      };
+      const executionWorld = { ISOLATED: 'ISOLATED', MAIN: 'MAIN' };
+      const missingWebNavEvents = [
+        'onCreatedNavigationTarget',
+        'onHistoryStateUpdated',
+        'onReferenceFragmentUpdated',
+        'onTabReplaced',
+      ];
+      for (const space of spaces) {
+        pins.push(space);
+        defineMissing(space, 'notifications', notifications);
+        if (space.webNavigation && typeof space.webNavigation === 'object') {
+          pins.push(space.webNavigation);
+          for (const name of missingWebNavEvents) {
+            defineMissing(space.webNavigation, name, event());
+          }
+        }
+        if (space.scripting && typeof space.scripting === 'object') {
+          pins.push(space.scripting);
+          defineMissing(space.scripting, 'ExecutionWorld', executionWorld);
+        }
+        if (space.storage && typeof space.storage === 'object') {
+          pins.push(space.storage);
+          defineMissing(space.storage, 'managed', managedStorage);
+        }
+      }
+      // Keep strong references to patched WebKit namespace wrappers so GC does not drop
+      // them and recreate fresh wrappers without our added properties.
+      try {
+        Object.defineProperty(globalThis, Symbol.for('pcode.compat.pins'), { value: pins, configurable: true });
+      } catch (_) {}
+    })();
+    /* /pcode-compat */
+
+    """#
+
+    /// Patches `folder` in place if it needs it. Failures are logged and leave the extension
+    /// as it was; WebKit then reports whatever the extension does without the shim.
+    static func prepare(_ folder: URL) {
+        do {
+            try patch(folder)
+        } catch {
+            NSLog("PCodeBrowserExtensionCompat: %@ not patched: %@", folder.lastPathComponent, "\(error)")
+        }
+    }
+
+    static func patch(_ folder: URL) throws {
+        var isDirectory: ObjCBool = false
+        let manifestURL = folder.appendingPathComponent("manifest.json")
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue,
+              let data = FileManager.default.contents(atPath: manifestURL.path),
+              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let permissions = manifest["permissions"] as? [Any],
+              permissions.contains(where: { ($0 as? String).map(shimmedPermissions.contains) == true }),
+              let background = manifest["background"] as? [String: Any]
+        else { return }
+        try shimSource.write(to: folder.appendingPathComponent(shimFile), atomically: true, encoding: .utf8)
+        if let worker = background["service_worker"] as? String {
+            let isModule = (background["type"] as? String) == "module"
+            let line = isModule ? "import \"/\(shimFile)\";" : "importScripts(\"/\(shimFile)\");"
+            try prepend(scriptMarker + " " + line + "\n", to: try resolve(worker, in: folder), marker: scriptMarker)
+        } else if let scripts = background["scripts"] as? [String], let first = scripts.first {
+            try prependBlock(shimSource, to: try resolve(first, in: folder))
+        } else if let page = background["page"] as? String {
+            try insertScriptTag(into: try resolve(page, in: folder))
+        }
+    }
+
+    /// A path from the manifest, refused if it leaves the extension's folder.
+    private static func resolve(_ path: String, in folder: URL) throws -> URL {
+        let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        let url = folder.appendingPathComponent(path).standardizedFileURL.resolvingSymlinksInPath()
+        guard url.path.hasPrefix(root + "/") else { throw CocoaError(.fileReadInvalidFileName) }
+        return url
+    }
+
+    private static func prepend(_ text: String, to url: URL, marker: String) throws {
+        let original = try String(contentsOf: url, encoding: .utf8)
+        guard !original.hasPrefix(marker) else { return }
+        try (text + original).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Prepends an inline shim block, replacing an earlier version if one is already present.
+    private static func prependBlock(_ block: String, to url: URL) throws {
+        let original = try String(contentsOf: url, encoding: .utf8)
+        if original.hasPrefix(scriptMarker) {
+            guard let end = original.range(of: scriptEndMarker) else { return }
+            var body = original[end.upperBound...]
+            while body.first == "\n" { body = body.dropFirst() }
+            let updated = block + body
+            guard updated != original else { return }
+            try updated.write(to: url, atomically: true, encoding: .utf8)
+            return
+        }
+        try (block + original).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private static func insertScriptTag(into url: URL) throws {
+        let original = try String(contentsOf: url, encoding: .utf8)
+        guard !original.contains(pageMarker) else { return }
+        let tag = "\(pageMarker)<script src=\"/\(shimFile)\"></script>"
+        var patched = original
+        if let head = original.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+            patched.insert(contentsOf: tag, at: head.upperBound)
+        } else {
+            patched = tag + original
+        }
+        try patched.write(to: url, atomically: true, encoding: .utf8)
+    }
+}

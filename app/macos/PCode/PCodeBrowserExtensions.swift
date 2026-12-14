@@ -53,6 +53,14 @@ enum PCodeBrowserExtensions {
     /// set it, and the bridge reads it once per document.
     static let privateValuesJS = "Object.defineProperty(window, '__pcodePrivateValues', { value: true });"
 
+    /// User-agent suffix for extension backgrounds, popups, and extension pages (not ordinary
+    /// web tabs). Includes `Chrome/` alongside Safari so cross-browser extensions don't assume
+    /// Safari.app's native macOS app-extension host is attached (e.g. Bitwarden's `checkSafari()`
+    /// enters an infinite `sendNativeMessage("sleep")` loop when it sees a Safari-only UA).
+    static var runtimeUserAgentSuffix: String {
+        "Chrome/134.0.0.0 \(PCodeBrowserTab.safariUserAgentSuffix)"
+    }
+
     /// Deletes a deleted profile's installed extensions.
     nonisolated static func removeInstalled(in directory: URL?, profileID: UUID) {
         guard let folder = directory?.appendingPathComponent(profileID.uuidString),
@@ -111,7 +119,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// Bumped when a profile or one of its extensions is removed, so an answer to a prompt
     /// that was already up isn't written back.
     private var epochs: [UUID: Int] = [:]
-    private let windows = NSHashTable<PCodeBrowserExtensionWindow>.weakObjects()
+    let windows = NSHashTable<PCodeBrowserExtensionWindow>.weakObjects()
 
     init(directory: URL?, persistent: Bool, decisions: PCodeBrowserExtensionDecisions,
          prompter: @escaping PCodeBrowserExtensionPrompter) {
@@ -134,7 +142,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         // A fresh configuration: none of the tab's message handlers or agent scripts.
         let viewConfig = WKWebViewConfiguration()
         viewConfig.websiteDataStore = dataStore
-        viewConfig.applicationNameForUserAgent = PCodeBrowserTab.safariUserAgentSuffix
+        viewConfig.applicationNameForUserAgent = PCodeBrowserExtensions.runtimeUserAgentSuffix
         config.webViewConfiguration = viewConfig
         let controller = WKWebExtensionController(configuration: config)
         controller.delegate = self
@@ -193,6 +201,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     func load(
         _ url: URL, into controller: WKWebExtensionController, identifier: String? = nil
     ) async throws -> WKWebExtensionContext {
+        PCodeBrowserExtensionCompat.prepare(url)
         let extensionValue = try await WKWebExtension(resourceBaseURL: url)
         guard controller.delegate === self, let profileID = profileID(for: controller) else { throw CancellationError() }
         // A stable identifier keeps the extension's storage (and the user's answers) across launches.
@@ -334,7 +343,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         return await next.value
     }
 
-    private func profileID(for controller: WKWebExtensionController) -> UUID? {
+    func profileID(for controller: WKWebExtensionController) -> UUID? {
         controllers.first { $0.value === controller }?.key
     }
 
@@ -633,6 +642,9 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
 
     init(controller: WKWebExtensionController) { self.controller = controller }
 
+    /// The browser pane this window is a slice of.
+    var pane: PCodeInspectorBrowserStore? { (active ?? members.first)?.extensionPane }
+
     func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] {
         controller === context.webExtensionController ? members : []
     }
@@ -700,6 +712,19 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
             guard let self, let tab, !tab.isClosed, tab.extensionWindow === self else { return }
             self.controller.didChangeTabProperties(property, for: tab)
         }.store(in: &observations[tab.id, default: []])
+    }
+
+    /// Re-attaches KVO listeners after a tab swaps its web view (e.g. crossing into or out of
+    /// an extension's own pages).
+    func reobserve(_ tab: PCodeBrowserTab) {
+        guard members.contains(tab) else { return }
+        observations[tab.id] = nil
+        if let view = tab.extensionView {
+            observe(view, \.url, .URL, tab)
+            observe(view, \.title, .title, tab)
+            observe(view, \.isLoading, .loading, tab)
+        }
+        controller.didChangeTabProperties([.URL, .title, .loading], for: tab)
     }
 
     func present(_ popover: NSPopover, for tab: PCodeBrowserTab) -> Bool {
@@ -777,7 +802,7 @@ extension PCodeBrowserExtensionHost {
         focusedWindow(controller)
     }
 
-    private func focusedWindow(_ controller: WKWebExtensionController) -> PCodeBrowserExtensionWindow? {
+    func focusedWindow(_ controller: WKWebExtensionController) -> PCodeBrowserExtensionWindow? {
         windows.allObjects.filter { $0.controller === controller && $0.active != nil }.max { $0.lastFocus < $1.lastFocus }
     }
 
