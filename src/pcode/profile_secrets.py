@@ -189,12 +189,19 @@ def _applied(env: Mapping[str, str]) -> dict[str, str]:
 
 def withdraw(env: MutableMapping[str, str]) -> None:
     """Remove the variables an earlier `apply` added and that still hold its values."""
+    removed_browser = False
     for name, fingerprint in _applied(env).items():
         value = env.get(name)
         if value is not None and _fingerprint(value) == fingerprint:
             del env[name]
+            if name == "BROWSER":
+                removed_browser = True
     env.pop(APPLIED_ENV, None)
     env.pop(HIDDEN_ENV, None)
+    if removed_browser and "BROWSER" not in env:
+        helper = env.get("PCODE_BROWSER_HELPER", "").strip()
+        if helper:
+            env["BROWSER"] = helper
 
 
 def apply(profile_id: str, env: MutableMapping[str, str] | None = None) -> list[str]:

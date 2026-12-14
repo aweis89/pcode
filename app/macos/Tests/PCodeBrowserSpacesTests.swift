@@ -456,7 +456,6 @@ struct PCodeBrowserSpacesTests {
         #expect(entry.projectPath == nil)
     }
 
-<<<<<<< HEAD
     @Test func oldRecordsWithProjectPathDecodeAndDropProjectOnSave() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
         let spacesFile = PCodeBrowserRegistry.spacesFile(for: file)

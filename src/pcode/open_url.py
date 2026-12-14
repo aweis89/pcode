@@ -27,6 +27,7 @@ PROFILE_ID_ENV = "PCODE_PROFILE_ID"
 PROFILE_NAME_ENV = "PCODE_PROFILE_NAME"
 HOST_ID_ENV = "PCODE_HOST_ID"
 PANE_ID_ENV = "PCODE_PANE_ID"
+IN_FLIGHT_ENV = "PCODE_OPEN_SHIM_IN_FLIGHT"
 
 TIMEOUT_SECONDS = 2.0
 FALLBACK_EXIT_CODE = 2
@@ -49,8 +50,11 @@ Options:
 
 def _state_dir(env: Mapping[str, str] = os.environ) -> Path:
     raw = env.get("XDG_STATE_HOME", "").strip()
-    base = Path(raw).expanduser() if raw else Path.home() / ".local" / "state"
-    return base / "pcode"
+    if raw:
+        expanded = Path(raw).expanduser()
+        if expanded.is_absolute():
+            return expanded / "pcode"
+    return Path.home() / ".local" / "state" / "pcode"
 
 
 def default_socket_path(env: Mapping[str, str] = os.environ) -> Path:
@@ -74,16 +78,28 @@ def is_web_url(url: str) -> bool:
     return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
 
 
-def _is_loop_target(exe: str, *, helper_path: str | None, shim_dir: str | None) -> bool:
-    """True when `exe` would recurse back into macOS `open` or Pcode's own shim/helper."""
-    resolved = shutil.which(exe) if not os.path.isabs(exe) else exe
+def _is_loop_target(
+    exe: str,
+    args: list[str],
+    *,
+    helper_path: str | None,
+    shim_dir: str | None,
+    path_env: str | None,
+) -> bool:
+    """True when invoking `exe` + `args` would recurse into Pcode's own shim/helper."""
+    resolved = shutil.which(exe, path=path_env) if not os.path.isabs(exe) else exe
     candidates = [exe] + ([resolved] if resolved else [])
     helper_real = os.path.realpath(helper_path) if helper_path else None
     shim_real = os.path.realpath(shim_dir) if shim_dir else None
+
+    # `pcode open-url ...` would re-enter this command.
+    if os.path.basename(exe) == "pcode" and args[:1] == ["open-url"]:
+        return True
+
+    # Bare `open` / `/usr/bin/open` with no extra flags (or only `%s`) is redundant/recursive;
+    # `open -a "Google Chrome" %s` or `/usr/bin/open -a Firefox` has flags and is allowed.
+    non_placeholder_args = [a for a in args if a != "%s"]
     for item in candidates:
-        base = os.path.basename(item)
-        if base == "open" or item == "/usr/bin/open":
-            return True
         try:
             real = os.path.realpath(item)
         except OSError:
@@ -92,7 +108,20 @@ def _is_loop_target(exe: str, *, helper_path: str | None, shim_dir: str | None) 
             return True
         if shim_real and (real == shim_real or real.startswith(shim_real + os.sep)):
             return True
+        is_bare_open = not non_placeholder_args and (
+            os.path.basename(item) == "open" or item == "/usr/bin/open"
+        )
+        if is_bare_open:
+            return True
     return False
+
+
+def _has_custom_browser(env: Mapping[str, str] = os.environ) -> bool:
+    raw = env.get("BROWSER", "").strip()
+    if not raw:
+        return False
+    helper = env.get(BROWSER_HELPER_ENV, "").strip() or None
+    return not (helper and raw == helper)
 
 
 def dispatch_custom_browser(
@@ -102,8 +131,9 @@ def dispatch_custom_browser(
 ) -> bool:
     """Launch a user-configured `$BROWSER` (not Pcode's own helper).
 
-    Supports Python `webbrowser`-style `:`-separated commands, optional `%s`
-    substitution, and shell-quoted arguments. Returns True if a command ran.
+    Supports Python `webbrowser`-style `:`-separated commands, unquoted executable
+    paths containing spaces (e.g. `/Applications/Google Chrome.app/...`), optional
+    `%s` substitution, and shell-quoted arguments. Returns True if a command ran.
     """
     raw = env.get("BROWSER", "").strip()
     if not raw:
@@ -112,6 +142,8 @@ def dispatch_custom_browser(
     shim_dir = env.get(OPEN_SHIM_DIR_ENV, "").strip() or None
     if helper and raw == helper:
         return False
+    path_env = env.get("PATH")
+    child_env = {**env, IN_FLIGHT_ENV: "1"}
 
     for entry in raw.split(os.pathsep):
         entry = entry.strip()
@@ -119,28 +151,33 @@ def dispatch_custom_browser(
             continue
         if helper and entry == helper:
             continue
-        try:
-            parts = shlex.split(entry)
-        except ValueError:
-            continue
+        # Handle unquoted executable paths with spaces (common for macOS .app binaries).
+        if os.path.isabs(entry) and os.path.isfile(entry) and os.access(entry, os.X_OK):
+            parts = [entry]
+        else:
+            try:
+                parts = shlex.split(entry)
+            except ValueError:
+                continue
         if not parts:
             continue
-        exe = parts[0]
-        if _is_loop_target(exe, helper_path=helper, shim_dir=shim_dir):
+        exe, extra = parts[0], parts[1:]
+        if _is_loop_target(exe, extra, helper_path=helper, shim_dir=shim_dir, path_env=path_env):
             continue
-        resolved = exe if os.path.isabs(exe) else shutil.which(exe)
-        if not resolved or not os.access(resolved, os.X_OK):
+        resolved = exe if os.path.isabs(exe) else shutil.which(exe, path=path_env)
+        if not resolved or not os.path.isfile(resolved) or not os.access(resolved, os.X_OK):
             continue
-        if any("%s" in part for part in parts[1:]):
-            cmd = [resolved] + [part.replace("%s", url) for part in parts[1:]]
+        if any("%s" in part for part in extra):
+            cmd = [resolved] + [part.replace("%s", url) for part in extra]
         else:
-            cmd = [resolved, *parts[1:], url]
+            cmd = [resolved, *extra, url]
         try:
             subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=child_env,
                 start_new_session=True,
                 close_fds=True,
             )
@@ -161,10 +198,13 @@ def send_open_url(
     host_id: str | None = None,
     pane_id: str | None = None,
     from_shim: bool = False,
+    check_only: bool = False,
     timeout: float = TIMEOUT_SECONDS,
 ) -> dict:
     """Send an open-url request to Pcode.app and return its JSON response."""
     payload: dict[str, object] = {"url": url, "from_shim": from_shim}
+    if check_only:
+        payload["check_only"] = True
     if cwd:
         payload["cwd"] = cwd
     if project_path:
@@ -270,12 +310,24 @@ def main(argv: list[str], *, env: Mapping[str, str] = os.environ) -> int:
             )
         return FALLBACK_EXIT_CODE if from_shim else 1
 
-    if from_open_shim and dispatch_custom_browser(url, env=env):
-        return 0
-
     sock_path = Path(socket_arg).expanduser() if socket_arg else default_socket_path(env)
+
+    # When invoked by the `open` PATH shim with a user-configured custom $BROWSER,
+    # check live routing status on the socket first so disabling the setting (or
+    # quitting Pcode.app) immediately falls back to /usr/bin/open.
+    if from_open_shim and _has_custom_browser(env):
+        try:
+            check = send_open_url(url, socket_path=sock_path, from_shim=True, check_only=True)
+        except OSError:
+            return FALLBACK_EXIT_CODE
+        if check.get("ok") is not True:
+            return FALLBACK_EXIT_CODE
+        if dispatch_custom_browser(url, env=env):
+            return 0
+
+    explicit_override = bool(profile_arg or project_arg)
     try:
-        cwd = os.getcwd()
+        cwd: str | None = os.getcwd()
     except OSError:
         cwd = None
 
@@ -287,9 +339,19 @@ def main(argv: list[str], *, env: Mapping[str, str] = os.environ) -> int:
         profile_id = env.get(PROFILE_ID_ENV, "").strip() or None
         profile_name = env.get(PROFILE_NAME_ENV, "").strip() or None
 
-    project_path = (project_arg or env.get(PROJECT_PATH_ENV, "")).strip() or None
-    host_id = env.get(HOST_ID_ENV, "").strip() or None
-    pane_id = env.get(PANE_ID_ENV, "").strip() or None
+    if project_arg:
+        project_path: str | None = project_arg.strip() or None
+    elif profile_arg:
+        # Explicit --profile without --project: do not inherit the current session's
+        # project/cwd, which would override the requested profile's space.
+        project_path = None
+        cwd = None
+    else:
+        project_path = env.get(PROJECT_PATH_ENV, "").strip() or None
+
+    # Explicit --profile or --project bypasses locking onto the current session pane.
+    host_id = None if explicit_override else (env.get(HOST_ID_ENV, "").strip() or None)
+    pane_id = None if explicit_override else (env.get(PANE_ID_ENV, "").strip() or None)
 
     try:
         resp = send_open_url(
@@ -311,7 +373,7 @@ def main(argv: list[str], *, env: Mapping[str, str] = os.environ) -> int:
 
     if resp.get("ok") is True:
         return 0
-    if from_shim or resp.get("fallback") is True:
+    if from_shim:
         return FALLBACK_EXIT_CODE
     err = resp.get("error") or "failed to open URL"
     print(f"pcode open-url: {err}", file=sys.stderr)

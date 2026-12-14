@@ -87,6 +87,74 @@ struct PCodeOpenURLServerTests {
         ], to: sockPath)
         #expect(rejected["ok"] as? Bool == false)
         #expect((rejected["error"] as? String)?.contains("http") == true)
+
+        // Oversized (> 64 KiB) request line is rejected cleanly without crashing.
+        let huge = String(repeating: "a", count: PCodeOpenURLServer.maxRequestLineBytes + 1024)
+        let oversized = try Self.sendJSON([
+            "url": "https://example.com/\(huge)",
+            "from_shim": false,
+        ], to: sockPath)
+        #expect(oversized["ok"] as? Bool == false)
+    }
+
+    @Test func socketReplacesStaleSocketButRefusesRegularFileOrLiveSocket() throws {
+        let tmpDir = URL(fileURLWithPath: "/tmp").appendingPathComponent("pcode-ou-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // Refuses to unlink a regular file.
+        let regularPath = tmpDir.appendingPathComponent("regular.sock").path
+        try "keep".write(toFile: regularPath, atomically: true, encoding: .utf8)
+        let server = PCodeOpenURLServer()
+        #expect(!server.start(path: regularPath) { _ in .init(ok: true) })
+        #expect(try String(contentsOfFile: regularPath, encoding: .utf8) == "keep")
+
+        // Replaces a stale dead socket, and a second server refuses to hijack the live one.
+        let stalePath = tmpDir.appendingPathComponent("stale.sock").path
+        let rawFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(rawFD >= 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(stalePath.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: bytes) }
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(rawFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(bound == 0)
+        close(rawFD)
+
+        #expect(server.start(path: stalePath) { _ in .init(ok: true) })
+        defer { server.stop() }
+        let rival = PCodeOpenURLServer()
+        #expect(!rival.start(path: stalePath) { _ in .init(ok: true) })
+    }
+
+    @Test @MainActor func workspaceRequestRespectsSettingsAndCheckOnly() {
+        let suite = "pcode.openurl.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
+        let req = PCodeOpenURLServer.Request(
+            url: URL(string: "https://example.com")!,
+            fromShim: true,
+            checkOnly: true
+        )
+
+        // Default Browser: rejected with fallback.
+        let systemResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: nil)
+        #expect(!systemResp.ok && systemResp.fallback)
+
+        // Pcode Browser with routeTerminalOpen off: shim check rejected with fallback.
+        settings.setOpenLinksIn(.pcode)
+        let offResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: nil)
+        #expect(!offResp.ok && offResp.fallback)
+
+        // Pcode Browser with routeTerminalOpen on: check_only succeeds without needing a workspace.
+        settings.setRouteTerminalOpen(true)
+        let onResp = PCodeOpenURLServer.handleWorkspaceRequest(req, settings: settings, workspace: nil)
+        #expect(onResp.ok && !onResp.fallback)
     }
 
     @Test func terminalEnvironmentSetsContextAlwaysAndShimsOnlyWhenEnabled() throws {
@@ -178,5 +246,28 @@ struct PCodeOpenURLServerTests {
         #expect(dashProc.terminationStatus == 0)
         let dashLogged = try String(contentsOfFile: logFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(dashLogged == "open-url --from-open-shim http://localhost:8080/cb")
+
+        // Mixed-case scheme works via browserHelperScript too.
+        try FileManager.default.removeItem(atPath: logFile)
+        let helperProc = Process()
+        helperProc.executableURL = URL(fileURLWithPath: shims.helperPath)
+        helperProc.arguments = ["Https://example.com/mixed"]
+        helperProc.environment = ["PATH": "/usr/bin:/bin", "PCODE_OPEN_URL_BIN": fakePCode]
+        try helperProc.run()
+        helperProc.waitUntilExit()
+        #expect(helperProc.terminationStatus == 0)
+        let helperLogged = try String(contentsOfFile: logFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(helperLogged == "open-url --from-shim Https://example.com/mixed")
+
+        // PCODE_OPEN_SHIM_IN_FLIGHT=1 bypasses fakePCode (would exec /usr/bin/open, tested with -h or nonexistent file).
+        try FileManager.default.removeItem(atPath: logFile)
+        let flagProc = Process()
+        flagProc.executableURL = URL(fileURLWithPath: shims.openShimPath)
+        flagProc.arguments = ["-a", "NonExistentAppForPCodeTest", "https://example.com"]
+        flagProc.environment = ["PATH": "/usr/bin:/bin", "PCODE_OPEN_URL_BIN": fakePCode]
+        flagProc.standardError = FileHandle.nullDevice
+        try flagProc.run()
+        flagProc.waitUntilExit()
+        #expect(!FileManager.default.fileExists(atPath: logFile))
     }
 }

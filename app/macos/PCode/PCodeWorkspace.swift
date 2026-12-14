@@ -9143,6 +9143,13 @@ final class PCodeWorkspace: ObservableObject {
             let enableShims = MainActor.assumeIsolated {
                 PCodeBrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
             }
+            var existingForShell = ProcessInfo.processInfo.environment
+            let profileBrowser = PCodeProfileStore.shellVisibleBrowser(forProfileID: profile.id)
+            if let profileBrowser,
+               (existingForShell["BROWSER"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                existingForShell["BROWSER"] = profileBrowser
+                config.environmentVariables["BROWSER"] = profileBrowser
+            }
             let openURLEnv = PCodeOpenURLServer.terminalEnvironment(
                 projectPath: pane.projectPath,
                 profileID: profile.id,
@@ -9152,7 +9159,7 @@ final class PCodeWorkspace: ObservableObject {
                 socketPath: PCodeOpenURLServer.shared.socketPath,
                 enableShims: enableShims,
                 pcodeBinaryPath: PCodeWorkspaceMode.cachedCommandPath,
-                existingEnv: ProcessInfo.processInfo.environment,
+                existingEnv: existingForShell,
                 prependPath: false
             )
             for (key, value) in openURLEnv {
