@@ -177,7 +177,14 @@ struct PCodeBrowserTitleBarTests {
         let shown = Layout.inlineItems(width: 1400, widths: resting, addressFocused: false)
         #expect(!shown.contains(.connection))
         #expect(!shown.contains(.profile))
-        #expect(shown == [.forward, .split, .assistantLabel])
+        #expect(shown == [.forward, .split, .viewport, .assistantLabel])
+    }
+
+    @Test
+    func anActiveViewportBudgetsRoomForItsSizeLabel() {
+        let resting = Layout.itemWidths(isConnectedOrBusy: false, showsProfile: false)
+        let active = Layout.itemWidths(isConnectedOrBusy: false, showsProfile: false, viewportActive: true)
+        #expect((active[.viewport] ?? 0) > (resting[.viewport] ?? 0))
     }
 
     @Test

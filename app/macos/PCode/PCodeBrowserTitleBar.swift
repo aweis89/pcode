@@ -10,6 +10,7 @@ enum PCodeBrowserTitleBarLayout {
         case connection
         case profile
         case split
+        case viewport
         case assistantLabel
     }
 
@@ -36,11 +37,13 @@ enum PCodeBrowserTitleBarLayout {
     /// Standard budgeted widths for available optional items, shared by the view and its tests.
     static func itemWidths(
         isConnectedOrBusy: Bool,
-        showsProfile: Bool
+        showsProfile: Bool,
+        viewportActive: Bool = false
     ) -> [Item: CGFloat] {
         var widths: [Item: CGFloat] = [
             .forward: PCodeChromeStyle.titleBarIconWidth + 2,
             .split: PCodeChromeStyle.titleBarIconWidth,
+            .viewport: viewportActive ? PCodeBrowserViewportMenu.activeWidth : PCodeBrowserViewportMenu.inactiveWidth,
             .assistantLabel: assistantLabelExtraWidth,
         ]
         if isConnectedOrBusy {
@@ -130,7 +133,8 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     private var inline: Set<PCodeBrowserTitleBarLayout.Item> {
         let widths = PCodeBrowserTitleBarLayout.itemWidths(
             isConnectedOrBusy: isConnectedOrBusy,
-            showsProfile: PCodeBrowserTitleBarLayout.showsProfileInline(profileID: store.profile(for: tab).id)
+            showsProfile: PCodeBrowserTitleBarLayout.showsProfileInline(profileID: store.profile(for: tab).id),
+            viewportActive: tab.viewport != nil
         )
         return PCodeBrowserTitleBarLayout.inlineItems(
             width: width,
@@ -170,6 +174,9 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 ) { id in
                     PCodeBrowserSplitRequest.post(workspace: workspace, tabID: id)
                 }
+            }
+            if inline.contains(.viewport) {
+                PCodeBrowserViewportMenu(tab: tab, titleBarSized: true)
             }
             agentSplitControl(compact: !inline.contains(.assistantLabel))
             // Appears only once something has downloaded this run.

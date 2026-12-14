@@ -514,6 +514,8 @@ final class PCodeBrowserAssistant: ObservableObject {
     nonisolated static let readOnlyActions: Set<String> = [
         "snapshot", "screenshot", "console_logs", "network", "timeline", "wait_for", "scroll", "scroll_to",
         "hover", "request_human",
+        // Not `resize_viewport`: it outlives the request, and Mobile changes the user agent
+        // the user's own later browsing in that tab sends.
     ]
 
     nonisolated static func needsApproval(_ action: String) -> Bool { !readOnlyActions.contains(action) }

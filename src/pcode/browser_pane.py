@@ -25,6 +25,7 @@ from typing_extensions import TypedDict
 import pcode.browser as browser
 from pcode.browser import _head
 from pcode.browser_redact import sanitize_agent_text, sanitize_agent_url
+from pcode.images import unsendable
 
 PANE_BROWSER_INSTRUCTIONS = (
     "You have access to Pcode.app's embedded side-pane browser (`WKWebView`), visible "
@@ -38,7 +39,11 @@ PANE_BROWSER_INSTRUCTIONS = (
     "`@eN` refs), `browser_click` and "
     "`browser_type` to act by ref, `browser_scroll` to move through the page, "
     "`browser_screenshot` to see the rendered page, and `browser_console_logs` to "
-    "inspect console output, JS errors, and failed network requests. Use `browser_find` "
+    "inspect console output, JS errors, and failed network requests. To test responsive "
+    "breakpoints, `browser_resize_viewport(preset='mobile'|'tablet')` or `width`/`height` "
+    "lays the tab out at that CSS size (`preset='reset'` fills the pane again), and "
+    "`browser_screenshot(viewport=...)` resizes before capturing; either way the size "
+    "stays until reset. Use `browser_find` "
     "or a scoped snapshot to narrow results, `changes_only` for updates, and "
     "`browser_screenshot(annotate=True)` to locate refs visually. Prefer refs over "
     "`browser_click_at`. Use `browser_wait_for` or a click's `wait_for` instead of "
@@ -215,6 +220,21 @@ class _FormField(TypedDict, closed=True):
     value: str | bool
 
 
+_ViewportPreset = Literal["mobile", "tablet", "desktop", "reset"]
+# The app refuses sizes outside this range too.
+_ViewportSide = Annotated[int, Field(ge=200, le=4000)]
+
+
+class _ViewportSize(TypedDict, closed=True):
+    width: _ViewportSide
+    height: _ViewportSide
+
+
+def _viewport_note(result: dict[str, Any]) -> str:
+    """The app's account of a viewport change, sanitized."""
+    return sanitize_agent_text(str(result.get("message") or ""))
+
+
 # A page action: `(action, tab_id, params)` to the app's reply, or an error string when
 # the backend refuses before asking. Params arrive without None values.
 PageCall = Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any] | str]]
@@ -290,10 +310,16 @@ def page_tools(call: PageCall, error: Callable[[dict[str, Any]], str]) -> list[A
         """Find matching interactive refs and visible text in a page, dialog or subtree."""
         return await browser_snapshot(tab_id, scope=scope, ref=ref, query=query, offset=offset)
 
-    async def browser_screenshot(tab_id: str, annotate: bool = False) -> Any:
+    async def browser_screenshot(
+        tab_id: str,
+        annotate: bool = False,
+        viewport: _ViewportPreset | _ViewportSize | None = None,
+    ) -> Any:
         """Capture a PNG screenshot of the browser viewport.
 
         Set annotate to overlay element refs. Sensitive and password fields are masked.
+        Set viewport (a preset, or `{width, height}` in CSS px) to resize the tab first,
+        as `browser_resize_viewport` does; the size stays until reset.
         """
 
         def done(result: dict[str, Any]) -> Any:
@@ -304,15 +330,44 @@ def page_tools(call: PageCall, error: Callable[[dict[str, Any]], str]) -> list[A
                 png = base64.b64decode(encoded, validate=True)
             except ValueError as error:
                 return f"Error: invalid screenshot data ({error})."
+            if why := unsendable(png):
+                # A large emulated viewport can exceed what any provider accepts.
+                return (
+                    f"Error: the screenshot is too large to send ({why}). "
+                    "Use a smaller viewport with `browser_resize_viewport`."
+                )
             url = sanitize_agent_url(str(result.get("url") or ""))
             # The pane binds an empty tab id; the assistant names one of several tabs.
             of_tab = f" of tab {result.get('tab_id') or tab_id}" if tab_id else ""
+            note = f"\n{_viewport_note(result)}" if viewport is not None else ""
             return ToolReturn(
-                f"Screenshot captured{of_tab}. URL: {url}",
+                f"Screenshot captured{of_tab}. URL: {url}{note}",
                 content=[BinaryContent(data=png, media_type="image/png")],
             )
 
-        return await _reply("screenshot", tab_id, {"annotate": annotate or None}, done)
+        params = {"annotate": annotate or None, "viewport": viewport}
+        return await _reply("screenshot", tab_id, params, done)
+
+    async def browser_resize_viewport(
+        tab_id: str,
+        preset: _ViewportPreset | None = None,
+        width: _ViewportSide | None = None,
+        height: _ViewportSide | None = None,
+    ) -> str:
+        """Emulate a device viewport so CSS media queries see that size.
+
+        Give a preset (`mobile` 390x844 with a mobile user agent, `tablet` 820x1180,
+        `desktop` or `reset` to fill the pane again) or both width and height in CSS px
+        (200-4000). The tab keeps the size until reset.
+        """
+        if preset is not None and (width is not None or height is not None):
+            return "Error: give either preset or width and height, not both."
+        if preset is None and (width is None or height is None):
+            return "Error: give a preset, or both width and height."
+        params = {"preset": preset, "width": width, "height": height}
+        return await _reply(
+            "resize_viewport", tab_id, params, lambda r: _viewport_note(r) or "Viewport updated."
+        )
 
     async def browser_click(
         tab_id: str,
@@ -500,6 +555,7 @@ def page_tools(call: PageCall, error: Callable[[dict[str, Any]], str]) -> list[A
         browser_snapshot,
         browser_find,
         browser_screenshot,
+        browser_resize_viewport,
         browser_click,
         browser_type,
         browser_press,

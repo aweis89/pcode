@@ -322,7 +322,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         }
         let params = (args["params"] as? [String: Any]) ?? [:]
         MainActor.assumeIsolated {
-            if ["open", "navigate", "screenshot"].contains(action) {
+            if ["open", "navigate", "screenshot", "resize_viewport"].contains(action) {
                 pane.inspectorState.openBrowser()
             }
             let store = pane.browserStore

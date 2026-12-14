@@ -1568,7 +1568,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                         return
                     }
                     let background = ["new_tab", "switch_tab"].contains(action) && params["background"] as? Bool == true
-                    if !background && ["open", "navigate", "request_human", "screenshot", "upload", "new_tab", "switch_tab"].contains(action) {
+                    if !background && ["open", "navigate", "request_human", "screenshot", "resize_viewport", "upload", "new_tab", "switch_tab"].contains(action) {
                         self.browserPreviewID = nil
                         self.inspectorState.openBrowser()
                     }
