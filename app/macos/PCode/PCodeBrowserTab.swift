@@ -566,6 +566,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         // Private content-world bridge: page scripts cannot see or tamper with DOM refs or tainting.
         // It also runs in subframes: embedded-login fill, and agent actions Swift routes to a
         // registered frame (`PCodeBrowserAgentReach`).
+        controller.addUserScript(WKUserScript(
+            source: PCodeBrowserAgentReach.shadowAccessJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false,
+            in: PCodeInspectorBrowserStore.agentWorld
+        ))
         let bridgeScript = WKUserScript(
             source: PCodeInspectorBrowserStore.agentBridgeJS,
             injectionTime: .atDocumentStart,

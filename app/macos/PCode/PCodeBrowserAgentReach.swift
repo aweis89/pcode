@@ -76,6 +76,30 @@ enum PCodeBrowserAgentReach {
         Ref.qualified(local, frameID: frameID)
     }
 
+    /// Agent-world script that runs before `agentBridgeJS` in every frame. A world that may access
+    /// closed roots also sees WebKit's own user-agent roots (an `<input>`'s inner editor, media
+    /// controls), which the bridge would mistake for page editors. Only hosts `attachShadow`
+    /// accepts (custom elements and a short list of tags) can carry a page's root, so others
+    /// read as having none. This patches the agent world's own prototype; pages see nothing.
+    static let shadowAccessJS = #"""
+    (function() {
+      var proto = Element.prototype;
+      var desc = Object.getOwnPropertyDescriptor(proto, 'shadowRoot');
+      if (!desc || !desc.get || desc.get.__pcodePageRoots) return;
+      var hosts = { article: 1, aside: 1, blockquote: 1, body: 1, div: 1, footer: 1, h1: 1, h2: 1,
+        h3: 1, h4: 1, h5: 1, h6: 1, header: 1, main: 1, nav: 1, p: 1, section: 1, span: 1 };
+      var original = desc.get;
+      var getter = function() {
+        var root = original.call(this);
+        if (!root || root.mode === 'open') return root;
+        var name = this.localName || '';
+        return (name.indexOf('-') > 0 && this.namespaceURI === 'http://www.w3.org/1999/xhtml') || hosts[name] ? root : null;
+      };
+      Object.defineProperty(getter, '__pcodePageRoots', { value: true });
+      Object.defineProperty(proto, 'shadowRoot', { get: getter, configurable: true, enumerable: desc.enumerable });
+    })();
+    """#
+
     /// Agent-world script that runs after `agentBridgeJS` in every frame and adds native-input
     /// targeting and frame geometry, using the bridge's private `kit`.
     static let extensionJS = #"""
@@ -709,12 +733,13 @@ extension PCodeBrowserTab {
         var result = await evalAgent(AgentTarget(frame: nil, token: nil, local: ""), "api.snapshot(params)",
                                      arguments: ["params": params])
         let listed = (result.removeValue(forKey: "frames") as? [[NSNumber]]) ?? []
-        guard result["ok"] as? Bool == true, params["ref"] == nil, !listed.isEmpty, !registeredFrames.isEmpty else {
-            return result
-        }
+        // Frames ride along with the first page only; later pages (`offset`) are the main frame's.
+        let offset = (params["offset"] as? NSNumber)?.intValue ?? 0
+        guard result["ok"] as? Bool == true, params["ref"] == nil, offset == 0, !listed.isEmpty,
+              !registeredFrames.isEmpty
+        else { return result }
         var frameParams = params
         frameParams.removeValue(forKey: "workflow")
-        frameParams.removeValue(forKey: "offset")
         let targets = registeredTargets
         let shots = await evalEach(targets, "api.frameSnapshot(params)", params: frameParams, timeoutSeconds: 2)
         // Include a frame only where a section that is itself included shows it.
