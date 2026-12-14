@@ -1,6 +1,6 @@
 # Conversation tree navigation
 
-`/tree` (or `⌥⌘3` in [Pcode.app](app/transcript.md)) lets you rewind to any
+`/tree` (or `⌥⌘T` in [Pcode.app](app/transcript.md)) lets you rewind to any
 earlier turn and try a different direction without losing the branch you left.
 Every path stays in the session tree so you can compare approaches or switch
 back at any time (following the user/assistant selection model of

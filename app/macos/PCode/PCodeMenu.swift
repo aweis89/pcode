@@ -105,6 +105,7 @@ enum PCodeMenu {
                 PCodeGlobalBrowserMenu.shared.installInViewMenu(viewMenu)
                 PCodeConductorMenu.shared.installInViewMenu(viewMenu)
                 PCodeSidebarSortMenu.shared.install(in: viewMenu)
+                PCodeCommandPaletteMenu.shared.installInViewMenu(viewMenu)
             }
 
             if let windowMenu = submenu(named: "Window", in: menu) {
