@@ -116,6 +116,8 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
 
 /// The full workspace and pop-out share the same tab selection and navigation.
 struct PCodeGlobalBrowserView: View {
+    static let inlineSidebarWidth: CGFloat = 224
+
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var store: PCodeInspectorBrowserStore
@@ -134,7 +136,7 @@ struct PCodeGlobalBrowserView: View {
     var body: some View {
         HStack(spacing: 0) {
             if workspace.sidebarAutoHide && !workspace.sidebarRevealed {
-                PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
+                PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: Self.inlineSidebarWidth)
                 Divider()
             }
             // Unsplit, the toolbar lives in the window's title bar (`PCodeBrowserTitleBarChrome`);

@@ -164,40 +164,93 @@ struct PCodeBrowserTitleBarTests {
     // MARK: - Overflow layout
 
     private typealias Layout = PCodeBrowserTitleBarLayout
-    private let widths: [Layout.Item: CGFloat] = [
-        .navigationExtras: 50, .tabControls: 156, .split: 22, .fill: 22, .assistantLabel: 64,
-    ]
+    private var allWidths: [Layout.Item: CGFloat] {
+        Layout.itemWidths(isConnectedOrBusy: true, showsProfile: true)
+    }
 
     @Test
     func wideBarsShowEveryAvailableControlInline() {
-        let all = Layout.inlineItems(width: 1400, widths: widths, addressFocused: false)
+        let all = Layout.inlineItems(width: 1400, widths: allWidths, addressFocused: false)
         #expect(all == Set(Layout.Item.allCases))
-        // Unavailable controls (no credential provider: no fill) never take a slot.
-        var noFill = widths
-        noFill[.fill] = nil
-        #expect(!Layout.inlineItems(width: 1400, widths: noFill, addressFocused: false).contains(.fill))
+        // Resting pages without a connected session or non-default profile never reserve those slots.
+        let resting = Layout.itemWidths(isConnectedOrBusy: false, showsProfile: false)
+        let shown = Layout.inlineItems(width: 1400, widths: resting, addressFocused: false)
+        #expect(!shown.contains(.connection))
+        #expect(!shown.contains(.profile))
+        #expect(shown == [.forward, .split, .assistantLabel])
+    }
+
+    @Test
+    func defaultProfileStaysQuietWhileCustomProfilesShowInline() {
+        #expect(!Layout.showsProfileInline(profileID: PCodeBrowserProfile.defaultID))
+        #expect(Layout.showsProfileInline(profileID: UUID()))
+    }
+
+    @Test
+    func browserNavigationAlignsWithViewportAcrossSidebarModes() {
+        // Pinned or revealed sidebar: aligns with sidebar width.
+        #expect(Layout.browserLeadingClearance(baseLeading: 110, sidebarVisible: true, sidebarWidth: 230) == 230)
+        // Narrow sidebars never push navigation back into the traffic-light/sidebar-toggle zone.
+        #expect(Layout.browserLeadingClearance(baseLeading: 110, sidebarVisible: true, sidebarWidth: 80) == 110)
+        // Auto-hidden sidebar: PCodeGlobalBrowserView renders an inline sidebar (panelOuterInset + 224 + 1 = 233).
+        #expect(Layout.browserLeadingClearance(baseLeading: 110, sidebarVisible: false, sidebarWidth: 230)
+            == PCodeChromeStyle.panelOuterInset + PCodeGlobalBrowserView.inlineSidebarWidth + 1)
     }
 
     @Test
     func narrowBarsFoldTheLeastCommonControlsFirst() {
         let fixed = Layout.fixedWidth + Layout.restingAddressWidth
-        // Only room for forward/reload.
-        #expect(Layout.inlineItems(width: fixed + 60, widths: widths, addressFocused: false) == [.navigationExtras])
+        // Only room for Forward.
+        #expect(Layout.inlineItems(width: fixed + 40, widths: allWidths, addressFocused: false) == [.forward])
         // Nothing optional fits: everything is in the ⋯ menu, nothing wraps.
-        #expect(Layout.inlineItems(width: fixed, widths: widths, addressFocused: false).isEmpty)
-        #expect(Layout.inlineItems(width: 0, widths: widths, addressFocused: false).isEmpty)
-        // A middling bar drops the label and fill before navigation or the tab controls.
-        let middling = Layout.inlineItems(width: fixed + 300, widths: widths, addressFocused: false)
-        #expect(middling.isSuperset(of: [.navigationExtras, .tabControls]))
+        #expect(Layout.inlineItems(width: fixed, widths: allWidths, addressFocused: false).isEmpty)
+        #expect(Layout.inlineItems(width: 0, widths: allWidths, addressFocused: false).isEmpty)
+        // A middling bar keeps navigation and active state pills while folding split & assistant text label.
+        let middling = Layout.inlineItems(width: fixed + 290, widths: allWidths, addressFocused: false)
+        #expect(middling == [.forward, .connection, .profile])
+        #expect(!middling.contains(.split))
         #expect(!middling.contains(.assistantLabel))
+    }
+
+    @Test
+    func activeDownloadsReserveSpaceAndFoldOptionalItemsEarlier() {
+        let fixed = Layout.fixedWidth + Layout.restingAddressWidth
+        let width = fixed + 34 // Just enough for Forward without downloads.
+        #expect(Layout.inlineItems(width: width, widths: allWidths, addressFocused: false, hasDownloads: false) == [.forward])
+        #expect(Layout.inlineItems(width: width, widths: allWidths, addressFocused: false, hasDownloads: true).isEmpty)
     }
 
     @Test
     func focusingTheAddressFoldsControlsToGiveItRoom() {
         let width: CGFloat = 700
-        let resting = Layout.inlineItems(width: width, widths: widths, addressFocused: false)
-        let focused = Layout.inlineItems(width: width, widths: widths, addressFocused: true)
+        let resting = Layout.inlineItems(width: width, widths: allWidths, addressFocused: false)
+        let focused = Layout.inlineItems(width: width, widths: allWidths, addressFocused: true)
         #expect(focused.isSubset(of: resting))
         #expect(focused.count < resting.count)
+    }
+
+    @Test
+    func windowTitleBarTrailingClearanceMatchesVisibleToggles() {
+        typealias Metrics = PCodeWindowTitleBarMetrics
+        let toggle = Metrics.toggleWidth
+        let divider = Metrics.dividerWidth
+        let rightPad = Metrics.trailingInset - 4
+
+        // Session on screen, sidebar showing: [bell, terminal, inspector]
+        let session = Metrics.trailingClearance(
+            sidebarVisible: true, boardEnabled: true, sessionVisible: true, showingBrowserToolbar: false)
+        #expect(session == rightPad + 3 * toggle + 4)
+
+        // Full browser toolbar, sidebar showing: | [bell]
+        let browser = Metrics.trailingClearance(
+            sidebarVisible: true, boardEnabled: true, sessionVisible: false, showingBrowserToolbar: true)
+        #expect(browser == rightPad + toggle + divider)
+
+        // Collapsed sidebar adds the compact destinations and their divider.
+        let collapsed = Metrics.trailingClearance(
+            sidebarVisible: false, boardEnabled: false, sessionVisible: true, showingBrowserToolbar: false)
+        let destinations = PCodeDestinationLayout.compactWidth(sidebarVisible: false, boardEnabled: false)
+        #expect(destinations == 2 * toggle + divider)
+        #expect(collapsed == rightPad + 3 * toggle + destinations + 4)
     }
 }

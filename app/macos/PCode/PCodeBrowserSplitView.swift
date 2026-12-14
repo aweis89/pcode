@@ -304,10 +304,13 @@ enum PCodeBrowserSplitRequest {
 struct PCodeBrowserAssistantToggle: View {
     @ObservedObject var workspace: PCodeWorkspace
     var compact = false
+    /// When true, renders as the trailing segment of the unified browser-agent split control.
+    var grouped = false
 
     var body: some View {
         PCodeObserved(workspace.browserAssistant) { assistant in
             let status = assistant.activityStatus
+            let height = grouped ? PCodeChromeStyle.titleBarControlHeight : 22
             Button {
                 assistant.isPresented.toggle()
             } label: {
@@ -317,25 +320,25 @@ struct PCodeBrowserAssistantToggle: View {
                             Image(systemName: "sparkles")
                             Text("Ask agent")
                         }
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, grouped ? 8 : 9)
                         .fixedSize()
                     }
-                    Image(systemName: "sparkles").frame(width: 22)
+                    Image(systemName: "sparkles")
+                        .frame(width: grouped ? PCodeChromeStyle.titleBarIconWidth : 24)
                 }
-                .font(.system(size: 11, weight: .semibold))
-                .frame(height: 22)
-                .foregroundStyle(assistant.isPresented ? Color.white : Color.accentColor)
-                .background(Color.accentColor.opacity(assistant.isPresented ? 1 : 0.14), in: Capsule())
+                .font(.system(size: grouped ? 11.5 : 11, weight: .semibold))
+                .frame(height: height)
                 .overlay(alignment: .topTrailing) {
-                    if let status, !assistant.isPresented {
+                    if let status, !assistant.isPresented, !grouped {
                         Circle().fill(assistant.pendingApproval != nil ? Color.orange : status == "Paused" ? Color.yellow : Color.green)
                             .frame(width: 7, height: 7)
+                            .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AssistantButtonStyle(grouped: grouped, active: assistant.isPresented))
             .help(label(assistant))
             .accessibilityLabel(label(assistant))
         }
@@ -346,26 +349,58 @@ struct PCodeBrowserAssistantToggle: View {
         if assistant.isPresented { return "Hide Browser agent" }
         return assistant.activityStatus.map { "Show Browser agent (\($0))" } ?? "Show Browser agent"
     }
+
+    private struct AssistantButtonStyle: ButtonStyle {
+        @State private var hovering = false
+        let grouped: Bool
+        let active: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let pressed = configuration.isPressed
+            return configuration.label
+                .foregroundStyle(active ? Color.white : Color.accentColor)
+                .background {
+                    if grouped {
+                        active
+                            ? Color.accentColor.opacity(pressed ? 0.85 : 1)
+                            : ((hovering || pressed) ? Color.accentColor.opacity(pressed ? 0.24 : 0.14) : Color.clear)
+                    } else {
+                        RoundedRectangle(cornerRadius: PCodeChromeStyle.titleBarCornerRadius, style: .continuous)
+                            .fill(Color.accentColor.opacity(active ? (pressed ? 0.85 : 1) : (pressed ? 0.28 : (hovering ? 0.22 : 0.14))))
+                    }
+                }
+                .onHover { hovering = $0 }
+                .onDisappear { hovering = false }
+        }
+    }
 }
 
 /// Picks the tab to open beside the current one. Recent tabs come first, as in the navigator.
 struct PCodeBrowserSplitMenu: View {
     @ObservedObject var registry: PCodeBrowserRegistry
     let excluding: UUID
+    /// Use full window title-bar metrics (`28×26`, `13pt`) when hosted in the main title bar.
+    var titleBarSized = false
     let begin: (UUID?) -> Void
 
     var body: some View {
+        let width: CGFloat = titleBarSized ? PCodeChromeStyle.titleBarIconWidth : 24
+        let height: CGFloat = titleBarSized ? PCodeChromeStyle.titleBarControlHeight : 22
         Menu {
             PCodeBrowserSplitTabChoices(registry: registry, excluding: [excluding], choose: begin)
         } label: {
             Image(systemName: "rectangle.split.2x1")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 22, height: 22)
+                .font(titleBarSized ? PCodeChromeStyle.titleBarIconFont : .system(size: 11.5, weight: .medium))
+                .foregroundStyle(Color.primary)
+                .frame(width: width, height: height)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .frame(width: width, height: height)
+        .pcodeTitleBarMenuChrome(
+            cornerRadius: titleBarSized ? PCodeChromeStyle.titleBarCornerRadius : 5
+        )
         .fixedSize()
         .help("Split view: show another tab beside this one")
         .accessibilityLabel("Split view")

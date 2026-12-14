@@ -10257,7 +10257,7 @@ private struct PCodeWorkspaceDestinations: View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: symbol)
-                    .font(.system(size: compact ? 14 : 13, weight: compact ? .regular : .medium))
+                    .font(compact ? PCodeChromeStyle.titleBarIconFont : .system(size: 13, weight: .medium))
                     .frame(width: compact ? PCodeDestinationLayout.toggleWidth : nil, height: compact ? 26 : 16)
                     .overlay(alignment: .topTrailing) {
                         if unread && !active {
@@ -10294,6 +10294,65 @@ private struct PCodeWorkspaceDestinations: View {
     }
 }
 
+/// Back-to-Sessions header shown at the top of the left sidebar while viewing the full Browser.
+private struct PCodeBrowserSidebarHeader: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    private var accessibilityText: String {
+        workspace.unreadCount > 0
+            ? "Back to Sessions, \(PCodeUnread.countDescription(workspace.unreadCount))"
+            : "Back to Sessions"
+    }
+
+    var body: some View {
+        Button { workspace.dismissGlobalBrowser() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(hovering ? Color.primary : Color.secondary)
+                    .offset(x: (!reduceMotion && hovering) ? -1.5 : 0)
+                Text("Sessions")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(hovering ? Color.primary : Color.primary.opacity(0.84))
+                Spacer(minLength: 4)
+                if let badge = PCodeUnread.badgeLabel(workspace.unreadCount) {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BackRowButtonStyle(hovering: $hovering, reduceMotion: reduceMotion))
+        .help("Back to Sessions (⌥⌘G)")
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private struct BackRowButtonStyle: ButtonStyle {
+        @Binding var hovering: Bool
+        let reduceMotion: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let active = hovering || configuration.isPressed
+            return configuration.label
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.13 : (hovering ? 0.07 : 0)))
+                )
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
+                .onHover { hovering = $0 }
+                .onDisappear { hovering = false }
+        }
+    }
+}
+
 private struct PCodeSidebarView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
@@ -10316,10 +10375,7 @@ private struct PCodeSidebarView: View {
     private var sidebarHeader: some View {
         VStack(spacing: 8) {
             if browserSidebarActive {
-                Button { workspace.dismissGlobalBrowser() } label: {
-                    Label("Sessions", systemImage: "chevron.left").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain).padding(.vertical, 4)
+                PCodeBrowserSidebarHeader(workspace: workspace)
             } else {
                 PCodeSidebarNewConversationButton(project: workspace.selectedPane.map(workspace.projectName(for:))) {
                     workspace.newSession()
@@ -14043,8 +14099,8 @@ struct PCodeSessionPaneView: View {
 }
 
 enum PCodeDestinationLayout {
-    static let toggleWidth: CGFloat = 30
-    static let dividerWidth: CGFloat = 13
+    static let toggleWidth: CGFloat = PCodeChromeStyle.titleBarIconWidth
+    static let dividerWidth: CGFloat = PCodeChromeStyle.titleBarDividerWidth
 
     static func sidebarVisible(autoHide: Bool, revealed: Bool) -> Bool {
         !autoHide || revealed
@@ -14052,6 +14108,29 @@ enum PCodeDestinationLayout {
 
     static func compactWidth(sidebarVisible: Bool, boardEnabled: Bool) -> CGFloat {
         sidebarVisible ? 0 : toggleWidth * (boardEnabled ? 3 : 2) + dividerWidth
+    }
+}
+
+/// Pure layout metrics for the window title bar's trailing window zone.
+enum PCodeWindowTitleBarMetrics {
+    static let toggleWidth: CGFloat = PCodeChromeStyle.titleBarIconWidth
+    static let toggleSpacing: CGFloat = 2
+    static let trailingInset: CGFloat = 12
+    static let dividerWidth: CGFloat = PCodeChromeStyle.titleBarDividerWidth
+
+    /// Width reserved on the trailing edge before centre/browser content must end:
+    /// compact destinations (collapsed sidebar only), the bell, and Shell + Inspector
+    /// while a session is on screen. A hairline divider separates the browser toolbar.
+    static func trailingClearance(
+        sidebarVisible: Bool,
+        boardEnabled: Bool,
+        sessionVisible: Bool,
+        showingBrowserToolbar: Bool
+    ) -> CGFloat {
+        let toggles = CGFloat(sessionVisible ? 3 : 1) * toggleWidth
+        let destinations = PCodeDestinationLayout.compactWidth(sidebarVisible: sidebarVisible, boardEnabled: boardEnabled)
+        let leadingGap = showingBrowserToolbar ? dividerWidth : 4
+        return (trailingInset - 4) + toggles + destinations + leadingGap
     }
 }
 
@@ -14065,6 +14144,7 @@ private struct PCodeWindowTitleBar: View {
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.controlActiveState) private var controlActiveState
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
+    @State private var titleBarWidth: CGFloat = 0
 
     private var leadingClearance: CGFloat {
         workspace.isFullScreen ? 16 : workspace.trafficLightClearance
@@ -14074,13 +14154,21 @@ private struct PCodeWindowTitleBar: View {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
-    private static let toggleWidth = PCodeDestinationLayout.toggleWidth
-    private static let trailingInset: CGFloat = 12
+    private static let toggleWidth: CGFloat = PCodeWindowTitleBarMetrics.toggleWidth
+    private static let toggleSpacing: CGFloat = PCodeWindowTitleBarMetrics.toggleSpacing
+    private static let trailingInset: CGFloat = PCodeWindowTitleBarMetrics.trailingInset
 
+    private var sessionVisible: Bool {
+        !workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
+    }
+
+    /// Where the trailing titlebar content ends before the window-level controls.
     private var trailingClearance: CGFloat {
-        // Notification bell, shell and inspector always remain in the title bar.
-        Self.trailingInset + 3 * Self.toggleWidth + 4 + PCodeDestinationLayout.compactWidth(
-            sidebarVisible: workspace.sidebarVisible, boardEnabled: taskBoard.enabled
+        PCodeWindowTitleBarMetrics.trailingClearance(
+            sidebarVisible: workspace.sidebarVisible,
+            boardEnabled: taskBoard.enabled,
+            sessionVisible: sessionVisible,
+            showingBrowserToolbar: showingBrowserToolbar
         )
     }
 
@@ -14092,19 +14180,32 @@ private struct PCodeWindowTitleBar: View {
         showingGlobalBrowserTitle && workspace.globalBrowserSplitTabIDs.isEmpty
     }
 
+    private var browserLeadingClearance: CGFloat {
+        let baseLeading = leadingClearance - 4 + Self.toggleWidth + 8
+        let effectiveSidebar = titleBarWidth > 0
+            ? workspace.effectiveSidebarWidth(in: titleBarWidth)
+            : workspace.sidebarWidth
+        let sidebarVisible = !workspace.sidebarAutoHide || workspace.sidebarRevealed
+        return PCodeBrowserTitleBarLayout.browserLeadingClearance(
+            baseLeading: baseLeading,
+            sidebarVisible: sidebarVisible,
+            sidebarWidth: effectiveSidebar
+        )
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
                 .allowsHitTesting(false)
 
             Group {
-                let leading = leadingClearance + 3 * Self.toggleWidth
+                let leading = leadingClearance - 4 + 3 * Self.toggleWidth + 2 * Self.toggleSpacing + 8
                 let trailing = trailingClearance
                 if showingBrowserToolbar {
                     PCodeBrowserTitleBarChrome(
                         workspace: workspace,
                         store: workspace.displayedBrowserStore,
-                        leadingClearance: leadingClearance + Self.toggleWidth + 4,
+                        leadingClearance: browserLeadingClearance,
                         trailingClearance: trailing
                     )
                 } else if showingGlobalBrowserTitle {
@@ -14135,20 +14236,26 @@ private struct PCodeWindowTitleBar: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 0) {
-                titleBarToggle(
-                    "sidebar.left",
-                    active: workspace.sidebarAutoHide,
-                    help: workspace.sidebarAutoHide ? "Keep sidebar visible (⌥⌘S)" : "Auto-hide sidebar (⌥⌘S)"
-                ) { workspace.toggleSidebarAutoHide() }
-                    .padding(.leading, leadingClearance - 4)
-                // Browser supplies page history here; avoid two indistinguishable arrow pairs.
-                if !showingBrowserToolbar {
-                    titleBarToggle("chevron.left", help: "Back (⌘[)", action: { workspace.navigateBack() })
-                        .disabled(!workspace.canNavigateBack)
-                    titleBarToggle("chevron.right", help: "Forward (⌘])", action: { workspace.navigateForward() })
-                        .disabled(!workspace.canNavigateForward)
+                HStack(spacing: Self.toggleSpacing) {
+                    titleBarToggle(
+                        "sidebar.left",
+                        active: workspace.sidebarAutoHide,
+                        help: workspace.sidebarAutoHide ? "Keep sidebar visible (⌥⌘S)" : "Auto-hide sidebar (⌥⌘S)"
+                    ) { workspace.toggleSidebarAutoHide() }
+                    // Browser supplies page history here; avoid two indistinguishable arrow pairs.
+                    if !showingBrowserToolbar {
+                        titleBarToggle("chevron.left", help: "Back (⌘[)", action: { workspace.navigateBack() })
+                            .disabled(!workspace.canNavigateBack)
+                        titleBarToggle("chevron.right", help: "Forward (⌘])", action: { workspace.navigateForward() })
+                            .disabled(!workspace.canNavigateForward)
+                    }
                 }
+                .padding(.leading, leadingClearance - 4)
+
                 Spacer(minLength: 0)
+                if showingBrowserToolbar {
+                    PCodeTitleBarDivider()
+                }
                 if !workspace.sidebarVisible {
                     PCodeWorkspaceDestinations(
                         workspace: workspace, registry: workspace.browserRegistry,
@@ -14160,22 +14267,29 @@ private struct PCodeWindowTitleBar: View {
                         .frame(width: PCodeDestinationLayout.dividerWidth)
                         .accessibilityHidden(true)
                 }
+                // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
                 PCodeNotificationBell(watcher: workspace.notificationWatcher)
-                    .frame(width: Self.toggleWidth)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
-                if let pane = workspace.selectedPane {
-                    PaneToggles(
-                        pane: pane,
-                        inspector: pane.inspectorState,
-                        drawer: pane.composer?.btwDrawer ?? .empty,
-                        content: trailingToggles
-                    )
-                } else {
-                    trailingToggles(false, false)
+                if sessionVisible {
+                    if let pane = workspace.selectedPane {
+                        PaneToggles(
+                            pane: pane,
+                            inspector: pane.inspectorState,
+                            drawer: pane.composer?.btwDrawer ?? .empty,
+                            content: trailingToggles
+                        )
+                    } else {
+                        trailingToggles(false, false)
+                    }
                 }
             }
+            .padding(.trailing, Self.trailingInset - 4)
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
             .frame(maxHeight: .infinity)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
+            guard next.isFinite, abs(next - titleBarWidth) >= 1 else { return }
+            titleBarWidth = next
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
@@ -14193,23 +14307,19 @@ private struct PCodeWindowTitleBar: View {
         }
     }
 
+    /// Shell and Inspector act on the visible session, so they only appear with one.
     @ViewBuilder
     private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
-        let sessionVisible = !workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
         let conductorDocked = workspace.showingConductor && !workspace.isConductorPoppedOut
-        titleBarToggle("terminal", active: shellOpen && sessionVisible, help: "Toggle the shell under this session (⌘J)") {
+        titleBarToggle("terminal", active: shellOpen, help: "Toggle the shell under this session (⌘J)") {
             workspace.toggleShell()
         }
-        // Mirrors `toggleShell`'s guard; with the board up the shell would toggle unseen.
-        .disabled(workspace.selectedPane == nil || !sessionVisible)
-        titleBarToggle("sidebar.right", active: inspectorOpen && sessionVisible && !conductorDocked,
+        .disabled(workspace.selectedPane == nil)
+        titleBarToggle("sidebar.right", active: inspectorOpen && !conductorDocked,
                        help: "Toggle Session Inspector (⌘I)") {
             workspace.toggleInspector()
         }
-        // Mirrors `toggleInspector`: with no pane it only dismisses an in-window browser.
-        .disabled(workspace.selectedPane == nil
-            && !(workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut))
-        .padding(.trailing, Self.trailingInset - 4)
+        .disabled(workspace.selectedPane == nil)
     }
 
     private func titleBarToggle(
@@ -14220,12 +14330,11 @@ private struct PCodeWindowTitleBar: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                .frame(width: Self.toggleWidth, height: 26)
+                .font(PCodeChromeStyle.titleBarIconFont)
+                .frame(width: Self.toggleWidth, height: PCodeChromeStyle.titleBarControlHeight)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(PCodeChromeToggleStyle(active: active))
+        .buttonStyle(PCodeTitleBarButtonStyle(active: active))
         .help(help)
         .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
     }

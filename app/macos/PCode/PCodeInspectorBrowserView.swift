@@ -202,29 +202,32 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         HStack(spacing: isCompactToolbar ? 4 : 6) {
             Button(action: tab.goBack) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 22, height: 22)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 24, height: 22)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
             .disabled(!tab.canGoBack)
             .help("Back")
 
             if !isCompactToolbar {
                 Button(action: tab.goForward) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 22, height: 22)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
                 .disabled(!tab.canGoForward)
                 .help("Forward")
 
                 Button(action: tab.reloadOrStop) {
                     Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 22, height: 22)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
                 .help(tab.isLoading ? "Stop loading" : "Reload")
             }
 
@@ -283,6 +286,12 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .frame(width: 24, height: 22)
+        .pcodeTitleBarMenuChrome(
+            active: tab.isConsoleOpen,
+            accented: tab.errorCount > 0 && !tab.isConsoleOpen,
+            cornerRadius: 5
+        )
         .fixedSize()
         .help("More browser controls")
         .accessibilityLabel("More browser controls")
@@ -508,6 +517,8 @@ enum PCodeBrowserFill {
 
 struct PCodeBrowserFillButton: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
+    /// Compact variant nestled inside the title bar's address field pill.
+    var embedded: Bool = false
 
     var body: some View {
         let label = PCodeBrowserFill.label(store)
@@ -519,14 +530,14 @@ struct PCodeBrowserFillButton: View {
                     ProgressView()
                         .controlSize(.mini)
                 } else {
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 11, weight: .medium))
+                    Image(systemName: "key")
+                        .font(.system(size: embedded ? 11.5 : 12, weight: .regular))
                 }
             }
-            .frame(width: 22, height: 22)
+            .frame(width: embedded ? 20 : 24, height: embedded ? 20 : 22)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .modifier(FillButtonStyle(embedded: embedded))
         .disabled(!store.canFill)
         .help(
             store.supportsAgent
@@ -534,6 +545,18 @@ struct PCodeBrowserFillButton: View {
                 : label
         )
         .accessibilityLabel(label)
+    }
+
+    private struct FillButtonStyle: ViewModifier {
+        let embedded: Bool
+
+        func body(content: Content) -> some View {
+            if embedded {
+                content.buttonStyle(PCodeAddressAccessoryButtonStyle())
+            } else {
+                content.buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
+            }
+        }
     }
 }
 
@@ -629,15 +652,16 @@ struct PCodeBrowserPageMenuItems: View {
 /// The ⋯ glyph; tinted while the console is open.
 struct PCodeBrowserOverflowLabel: View {
     @ObservedObject var tab: PCodeBrowserTab
+    /// Use full window title-bar metrics (`28×26`, `13pt`) when hosted in the main title bar.
+    var titleBarSized = false
 
     var body: some View {
         Image(systemName: "ellipsis")
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.primary)
-            .frame(width: 22, height: 22)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.primary.opacity(tab.isConsoleOpen ? 0.1 : 0))
+            .font(titleBarSized ? PCodeChromeStyle.titleBarIconFont : .system(size: 11.5, weight: .medium))
+            .foregroundStyle(tab.isConsoleOpen ? Color.accentColor : Color.primary)
+            .frame(
+                width: titleBarSized ? PCodeChromeStyle.titleBarIconWidth : 24,
+                height: titleBarSized ? PCodeChromeStyle.titleBarControlHeight : 22
             )
             .contentShape(Rectangle())
     }
@@ -665,16 +689,18 @@ struct PCodeBrowserTabControls: View {
                 // In the Browser, ⌘T opens the palette; beside a session it stays a plain new tab.
                 if pane == nil { workspace.showBrowserPalette() } else { workspace.newContextualBrowserTab(beside: pane) }
             } label: {
-                Image(systemName: "plus").frame(width: 22, height: 22)
+                Image(systemName: "plus").frame(width: 24, height: 22).contentShape(Rectangle())
             }
+            .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
             .keyboardShortcut("t", modifiers: .command)
             .help(pane == nil ? "New tab or search (⌘T)" : "New tab")
             .accessibilityLabel("New tab")
 
             if let pane {
                 Button { showingTabs.toggle() } label: {
-                    Image(systemName: "square.on.square").frame(width: 22, height: 22)
+                    Image(systemName: "square.on.square").frame(width: 24, height: 22).contentShape(Rectangle())
                 }
+                .buttonStyle(PCodeTitleBarButtonStyle(active: showingTabs, cornerRadius: 5))
                 .help("Show all tabs")
                 .accessibilityLabel("Show all tabs")
                 .popover(isPresented: $showingTabs) {
@@ -683,19 +709,20 @@ struct PCodeBrowserTabControls: View {
                         pane: pane, mode: .tabs, dismiss: { showingTabs = false })
                 }
                 Button { workspace.showBrowserTab(tab.id, beside: nil) } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 22, height: 22)
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 24, height: 22).contentShape(Rectangle())
                 }
+                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
                 .help("Expand to full browser")
                 .accessibilityLabel("Expand to full browser")
                 Button { workspace.popOutBrowserTab(tab.id) } label: {
-                    Image(systemName: "macwindow").frame(width: 22, height: 22)
+                    Image(systemName: "macwindow").frame(width: 24, height: 22).contentShape(Rectangle())
                 }
+                .buttonStyle(PCodeTitleBarButtonStyle(cornerRadius: 5))
                 .help("Pop out tab into a separate window")
                 .accessibilityLabel("Pop out tab")
             }
         }
-        .font(.system(size: 11, weight: .medium))
-        .buttonStyle(.plain)
+        .font(.system(size: 11.5, weight: .medium))
         .padding(.horizontal, fullRow ? 8 : 0)
         .padding(.vertical, fullRow ? 3 : 0)
     }
@@ -707,15 +734,20 @@ struct PCodeBrowserTabControls: View {
         } label: {
             // AppKit uses the first Text as a menu's title; a badge initial here
             // would hide the account name even with ample toolbar space.
-            Label(profile.name, systemImage: "person.crop.circle.fill")
+            Label(profile.name, systemImage: "person.circle")
                 .lineLimit(1)
-                .padding(.horizontal, 6)
+                .foregroundStyle(Color.primary)
                 .frame(height: 22)
-                .background(PCodeBrowserProfileBadge.color(for: profile.id).opacity(0.16), in: Capsule())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(minWidth: 64, maxWidth: 108)
+        .padding(.horizontal, 7)
+        .frame(maxWidth: 108, minHeight: 22, maxHeight: 22)
+        .pcodeTitleBarMenuChrome(
+            dimAtRest: false,
+            baseFill: PCodeBrowserProfileBadge.color(for: profile.id).opacity(0.14),
+            cornerRadius: 5
+        )
         .layoutPriority(1)
         .help("Profile: \(profile.name). Reopen in another profile or choose a profile for new tabs.")
     }
@@ -726,6 +758,8 @@ struct PCodeBrowserTabControls: View {
         let paused = tab.isWaitingForHuman || tab.isPausedByUser
         let driving = tab.isAgentDriving
         let ownSession = pane?.browserStore === store
+        let isLabeled = owner != nil || paused || driving
+        let fg: Color = paused ? .orange : (driving ? .accentColor : .primary)
         return Menu {
             if paused {
                 Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
@@ -741,18 +775,24 @@ struct PCodeBrowserTabControls: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: owner == nil ? "link" : "link.circle.fill")
-                if owner != nil || paused || driving {
+                if isLabeled {
                     Text(paused ? "Paused" : driving ? "Driving" : title).lineLimit(1)
                 }
             }
-            .foregroundStyle(paused ? Color.orange : driving ? Color.accentColor : Color.primary)
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .background(Color.primary.opacity(0.07), in: Capsule())
+            .foregroundStyle(fg)
+            .frame(minWidth: isLabeled ? nil : 24, minHeight: 22, maxHeight: 22)
+            .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(minWidth: 28, maxWidth: owner == nil && !paused && !driving ? 28 : 132)
+        .padding(.horizontal, isLabeled ? 7 : 0)
+        .frame(minWidth: isLabeled ? nil : 24, maxWidth: isLabeled ? 132 : 24, minHeight: 22, maxHeight: 22)
+        .pcodeTitleBarMenuChrome(
+            accented: paused || driving,
+            dimAtRest: !isLabeled,
+            baseFill: isLabeled ? Color.primary.opacity(0.07) : .clear,
+            cornerRadius: 5
+        )
         .accessibilityLabel(owner == nil ? "Connect to session" : "Connected to \(title)")
         .help(owner == nil ? "Connect this tab to a session" : "Connected to \(title). Manage agent access or disconnect.")
     }

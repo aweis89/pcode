@@ -262,18 +262,19 @@ struct PCodeNotificationBell: View {
         let unread = watcher.history.filter { !watcher.readIDs.contains($0.id) }.count
         Button { watcher.showHistory.toggle() } label: {
             Image(systemName: unread > 0 ? "bell.fill" : "bell")
-                .frame(width: 26, height: 26)
+                .font(PCodeChromeStyle.titleBarIconFont)
+                .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
                 .overlay(alignment: .topTrailing) {
                     if let label = PCodeUnread.badgeLabel(unread) {
                         Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
                             .padding(.horizontal, 3).frame(minWidth: 13, minHeight: 13)
                             .background(Color.accentColor, in: Capsule())
-                            .offset(x: 2, y: -1)
+                            .offset(x: 1, y: 0)
                     }
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PCodeTitleBarButtonStyle(active: watcher.showHistory, accented: unread > 0))
         .help("Notifications (\(unread) unread)")
         .accessibilityLabel("Notifications, \(unread) unread")
         .popover(isPresented: $watcher.showHistory) { NotificationHistory(watcher: watcher) }

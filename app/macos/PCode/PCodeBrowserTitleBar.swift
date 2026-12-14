@@ -6,23 +6,78 @@ import SwiftUI
 enum PCodeBrowserTitleBarLayout {
     enum Item: CaseIterable, Hashable {
         // Listed by priority: earlier items keep their inline slot longest.
-        case navigationExtras
-        case tabControls
+        case forward
+        case connection
+        case profile
         case split
-        case fill
         case assistantLabel
     }
 
-    /// Back, Point, the ⋯ menu, the agent icon and spacing. Point needs a live overlay.
-    static let fixedWidth: CGFloat = 124
-    static let restingAddressWidth: CGFloat = 180
+    static let spacing: CGFloat = 4
+    static let profileMaxWidth: CGFloat = 112
+    static let connectionMaxWidth: CGFloat = 132
+    static let assistantLabelExtraWidth: CGFloat = 66
+    static let downloadsExtraWidth: CGFloat = PCodeChromeStyle.titleBarIconWidth + spacing
+
+    /// Actual rendered fixed floor when all optional controls are folded into `⋯`:
+    /// Back (`28`) + 2×`Spacer(minLength: 4)` + 4×`spacing(4)` (`24`) + compact `[⌖ | ✨]` (`55`)
+    /// + `spacing(4)` + `⋯` (`28`) + border margin (`1`) = `140pt`.
+    /// Address horizontal padding lives inside the address field's frame so it does not add to this.
+    static let fixedWidth: CGFloat = 140
+    static let restingAddressWidth: CGFloat = 216
     /// Focus widens the address floor, folding more controls away to make room to edit.
     static let focusedAddressWidth: CGFloat = 380
-    static let spacing: CGFloat = 6
+
+    /// Non-default profiles earn an inline badge; Default stays in ⋯ to keep resting chrome quiet.
+    static func showsProfileInline(profileID: UUID) -> Bool {
+        profileID != PCodeBrowserProfile.defaultID
+    }
+
+    /// Standard budgeted widths for available optional items, shared by the view and its tests.
+    static func itemWidths(
+        isConnectedOrBusy: Bool,
+        showsProfile: Bool
+    ) -> [Item: CGFloat] {
+        var widths: [Item: CGFloat] = [
+            .forward: PCodeChromeStyle.titleBarIconWidth + 2,
+            .split: PCodeChromeStyle.titleBarIconWidth,
+            .assistantLabel: assistantLabelExtraWidth,
+        ]
+        if isConnectedOrBusy {
+            widths[.connection] = connectionMaxWidth
+        }
+        if showsProfile {
+            widths[.profile] = profileMaxWidth
+        }
+        return widths
+    }
+
+    /// Align browser navigation with the browser viewport's leading edge:
+    /// - Pinned or revealed workspace sidebar: `sidebarWidth`
+    /// - Auto-hidden (unrevealed) workspace sidebar: `panelOuterInset + inlineSidebarWidth + 1`
+    /// Never moves left of `baseLeading` (traffic lights + sidebar toggle).
+    static func browserLeadingClearance(
+        baseLeading: CGFloat,
+        sidebarVisible: Bool,
+        sidebarWidth: CGFloat,
+        inlineSidebarWidth: CGFloat = PCodeGlobalBrowserView.inlineSidebarWidth,
+        panelOuterInset: CGFloat = PCodeChromeStyle.panelOuterInset
+    ) -> CGFloat {
+        let viewportLeading = sidebarVisible
+            ? sidebarWidth
+            : panelOuterInset + inlineSidebarWidth + 1
+        return max(baseLeading, viewportLeading)
+    }
 
     /// `widths` holds each available item's width; items missing from it are unavailable.
-    static func inlineItems(width: CGFloat, widths: [Item: CGFloat], addressFocused: Bool) -> Set<Item> {
-        var remaining = width - fixedWidth - (addressFocused ? focusedAddressWidth : restingAddressWidth)
+    static func inlineItems(
+        width: CGFloat,
+        widths: [Item: CGFloat],
+        addressFocused: Bool,
+        hasDownloads: Bool = false
+    ) -> Set<Item> {
+        let downloadsReserve = hasDownloads ? downloadsExtraWidth : 0
+        var remaining = width - fixedWidth - downloadsReserve - (addressFocused ? focusedAddressWidth : restingAddressWidth)
         var shown: Set<Item> = []
         for item in Item.allCases {
             guard let itemWidth = widths[item] else { continue }
@@ -36,9 +91,9 @@ enum PCodeBrowserTitleBarLayout {
     }
 }
 
-/// The docked Browser's toolbar, drawn inside the main window's title bar: navigation, a
-/// focus-expanding address field, and the controls that fit; the rest overflow into ⋯.
-/// Empty stretches stay draggable, like any title bar.
+/// The docked Browser's toolbar, drawn inside the main window's title bar: navigation aligned
+/// to the browser viewport, a focus-expanding address field with inline page accessories, and
+/// a focused trailing cluster separated from window-level controls. Empty stretches stay draggable.
 struct PCodeBrowserTitleBarChrome: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var store: PCodeInspectorBrowserStore
@@ -59,64 +114,66 @@ private struct PCodeBrowserTitleBarTabChrome: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
     @ObservedObject var settings: PCodeBrowserSettingsStore
+    @ObservedObject private var downloads = PCodeBrowserDownloadList.shared
     @State private var width: CGFloat = 0
     @State private var addressFocused = false
+    @State private var addressHovered = false
 
-    private var scope: PCodeBrowserScopeMode { PCodeBrowserScopeMode(workspace: workspace, pane: nil) }
+    private var ownerPane: PCodeSessionPane? {
+        workspace.panes.first { $0.browserStore === store }
+    }
 
     private var isConnectedOrBusy: Bool {
-        workspace.panes.contains { $0.browserStore === store }
-            || tab.isWaitingForHuman || tab.isPausedByUser || tab.isAgentDriving
+        ownerPane != nil || tab.isWaitingForHuman || tab.isPausedByUser || tab.isAgentDriving
     }
 
     private var inline: Set<PCodeBrowserTitleBarLayout.Item> {
-        var widths: [PCodeBrowserTitleBarLayout.Item: CGFloat] = [
-            .navigationExtras: 50,
-            // Profile pill, connection pill (a link icon until connected) and New Tab.
-            .tabControls: 96 + (isConnectedOrBusy ? 112 : 28) + 22 + 10,
-            .split: 22,
-            .assistantLabel: 64,
-        ]
-        if PCodeBrowserFill.showsInline(store) { widths[.fill] = 22 }
-        return PCodeBrowserTitleBarLayout.inlineItems(width: width, widths: widths, addressFocused: addressFocused)
+        let widths = PCodeBrowserTitleBarLayout.itemWidths(
+            isConnectedOrBusy: isConnectedOrBusy,
+            showsProfile: PCodeBrowserTitleBarLayout.showsProfileInline(profileID: store.profile(for: tab).id)
+        )
+        return PCodeBrowserTitleBarLayout.inlineItems(
+            width: width,
+            widths: widths,
+            addressFocused: addressFocused,
+            hasDownloads: !downloads.items.isEmpty
+        )
     }
 
     var body: some View {
         let inline = self.inline
         HStack(spacing: PCodeBrowserTitleBarLayout.spacing) {
-            iconButton("chevron.left", help: "Back", action: tab.goBack)
-                .disabled(!tab.canGoBack)
-            if inline.contains(.navigationExtras) {
-                iconButton("chevron.right", help: "Forward", action: tab.goForward)
-                    .disabled(!tab.canGoForward)
-                iconButton(
-                    tab.isLoading ? "xmark" : "arrow.clockwise",
-                    help: tab.isLoading ? "Stop loading" : "Reload",
-                    action: tab.reloadOrStop)
+            HStack(spacing: 2) {
+                navButton("chevron.left", help: "Back", action: tab.goBack)
+                    .disabled(!tab.canGoBack)
+                if inline.contains(.forward) {
+                    navButton("chevron.right", help: "Forward", action: tab.goForward)
+                        .disabled(!tab.canGoForward)
+                }
             }
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
             addressField
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
 
-            BrowserPointButton(workspace: workspace, tab: tab)
-            if inline.contains(.tabControls) {
-                PCodeBrowserTabControls(
-                    workspace: workspace, store: store, tab: tab, settings: settings, pane: nil,
-                    fullRow: false, agentEnabled: false, canToggleAgent: false, onSetAgentEnabled: nil)
+            if inline.contains(.profile) {
+                profileMenu
             }
-            if inline.contains(.fill) {
-                PCodeBrowserFillButton(store: store)
+            if inline.contains(.connection) {
+                connectionMenu
             }
             if inline.contains(.split) {
-                PCodeBrowserSplitMenu(registry: workspace.browserRegistry, excluding: tab.id) { id in
+                PCodeBrowserSplitMenu(
+                    registry: workspace.browserRegistry,
+                    excluding: tab.id,
+                    titleBarSized: true
+                ) { id in
                     PCodeBrowserSplitRequest.post(workspace: workspace, tabID: id)
                 }
             }
-            PCodeBrowserAssistantToggle(workspace: workspace, compact: !inline.contains(.assistantLabel))
-                .fixedSize()
+            agentSplitControl(compact: !inline.contains(.assistantLabel))
             // Appears only once something has downloaded this run.
-            PCodeBrowserDownloadsButton()
+            PCodeBrowserDownloadsButton(titleBarSized: true)
             overflowMenu(inline)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
@@ -125,14 +182,60 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         }
         .animation(.easeOut(duration: 0.15), value: addressFocused)
         .background {
-            // Folded into ⋯, New Tab keeps the ⌘T (the palette) it has inline.
-            if !inline.contains(.tabControls) {
-                Button("") { workspace.showBrowserPalette() }
-                    .keyboardShortcut("t", modifiers: .command)
-                    .hidden()
-                    .accessibilityHidden(true)
+            // New Tab lives in the browser sidebar; keep ⌘T opening the palette here.
+            Button("") { workspace.showBrowserPalette() }
+                .keyboardShortcut("t", modifiers: .command)
+                .hidden()
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var addressField: some View {
+        HStack(spacing: 3) {
+            PCodeBrowserAddressField(
+                tab: tab,
+                askAgent: { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
+                compactAtRest: true,
+                onFocusChange: { addressFocused = $0 },
+                commandLEnabled: { [weak workspace = workspace] in
+                    // Only while this bar is what the window shows; the Conductor and Peek keep ⌘L.
+                    guard let workspace else { return false }
+                    return workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
+                        && !workspace.peek.isShowing && !workspace.isConductorFocused
+                        && !workspace.isConductorSplitOverlay
+                }
+            )
+            if !addressFocused {
+                if PCodeBrowserFill.showsInline(store) {
+                    PCodeBrowserFillButton(store: store, embedded: true)
+                }
+                Button(action: tab.reloadOrStop) {
+                    Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .regular))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PCodeAddressAccessoryButtonStyle())
+                .help(tab.isLoading ? "Stop loading" : "Reload")
+                .accessibilityLabel(tab.isLoading ? "Stop loading" : "Reload")
             }
         }
+        .padding(.leading, 9)
+        .padding(.trailing, addressFocused ? 9 : 4)
+        // Padding stays inside the frame so the pill never exceeds its layout budget.
+        .frame(minWidth: 100, maxWidth: addressFocused ? .infinity : 440)
+        .frame(height: PCodeChromeStyle.titleBarControlHeight)
+        .layoutPriority(1)
+        .background(
+            RoundedRectangle(cornerRadius: PCodeChromeStyle.titleBarCornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(addressFocused ? 0.1 : (addressHovered ? 0.085 : 0.06)))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: PCodeChromeStyle.titleBarCornerRadius, style: .continuous)
+                .stroke(Color.accentColor.opacity(addressFocused ? 0.6 : 0), lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .onHover { addressHovered = $0 }
         .floatingCard(
             isPresented: Binding(
                 get: { !store.credentialChoices.isEmpty },
@@ -145,57 +248,139 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         }
     }
 
-    private var addressField: some View {
-        PCodeBrowserAddressField(
-            tab: tab,
-            askAgent: { tab, prompt in workspace.askBrowserAgent(tabIDs: [tab.id], prompt: prompt) },
-            compactAtRest: true,
-            onFocusChange: { addressFocused = $0 },
-            commandLEnabled: { [weak workspace = workspace] in
-                // Only while this bar is what the window shows; the Conductor and Peek keep ⌘L.
-                guard let workspace else { return false }
-                return workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
-                    && !workspace.peek.isShowing && !workspace.isConductorFocused
-                    && !workspace.isConductorSplitOverlay
-            }
-        )
-        // At rest the field is a centered pill; focused, it takes the bar's free space.
-        .frame(minWidth: 80, maxWidth: addressFocused ? .infinity : 420)
-        .layoutPriority(1)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(addressFocused ? 0.1 : 0.06))
-        )
+    private func agentSplitControl(compact: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: PCodeChromeStyle.titleBarCornerRadius, style: .continuous)
+        return HStack(spacing: 0) {
+            BrowserPointButton(workspace: workspace, tab: tab, grouped: true)
+            Rectangle()
+                .fill(Color.accentColor.opacity(0.22))
+                .frame(width: 1, height: 13)
+                .accessibilityHidden(true)
+            PCodeBrowserAssistantToggle(workspace: workspace, compact: compact, grouped: true)
+        }
+        .fixedSize()
+        .background(Color.accentColor.opacity(0.12))
+        .clipShape(shape)
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(Color.accentColor.opacity(addressFocused ? 0.6 : 0), lineWidth: 1)
+            shape
+                .strokeBorder(Color.accentColor.opacity(0.18), lineWidth: 1)
+                .allowsHitTesting(false)
         )
+        .overlay(alignment: .topTrailing) {
+            PCodeObserved(workspace.browserAssistant) { assistant in
+                if let status = assistant.activityStatus, !assistant.isPresented {
+                    Circle()
+                        .fill(assistant.pendingApproval != nil ? Color.orange : status == "Paused" ? Color.yellow : Color.green)
+                        .frame(width: 7, height: 7)
+                        .offset(x: 2, y: -2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+    }
+
+    private var profileMenu: some View {
+        let profile = store.profile(for: tab)
+        let profileColor = PCodeBrowserProfileBadge.color(for: profile.id)
+        return Menu {
+            PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
+        } label: {
+            Label(profile.name, systemImage: "person.circle")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Color.primary)
+                .lineLimit(1)
+                .frame(height: PCodeChromeStyle.titleBarControlHeight)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .padding(.horizontal, 8)
+        .frame(
+            maxWidth: PCodeBrowserTitleBarLayout.profileMaxWidth,
+            minHeight: PCodeChromeStyle.titleBarControlHeight,
+            maxHeight: PCodeChromeStyle.titleBarControlHeight
+        )
+        .pcodeTitleBarMenuChrome(
+            dimAtRest: false,
+            baseFill: profileColor.opacity(0.14),
+            cornerRadius: PCodeChromeStyle.titleBarCornerRadius
+        )
+        .help("Profile: \(profile.name). Reopen in another profile or choose a profile for new tabs.")
+    }
+
+    private var connectionMenu: some View {
+        let ownerTitle = ownerPane.map { workspace.displayTitle(for: $0) }
+        let paused = tab.isWaitingForHuman || tab.isPausedByUser
+        let driving = tab.isAgentDriving
+        let fg: Color = paused ? .orange : (driving ? .accentColor : .primary)
+        let pillLabel = paused ? "Paused" : (driving ? "Driving" : (ownerTitle ?? "Connect"))
+        let accessibilityText: String = {
+            if let ownerTitle { return "Connected to \(ownerTitle)" }
+            if paused { return "Browser agent paused" }
+            if driving { return "Browser agent driving" }
+            return "Connect to session"
+        }()
+        let helpText: String = {
+            if let ownerTitle { return "Connected to \(ownerTitle). Manage agent access or disconnect." }
+            if paused { return "Browser agent is paused on this tab. Resume or manage agent access." }
+            if driving { return "Browser agent is driving this tab. Pause or manage agent access." }
+            return "Connect this tab to a session"
+        }()
+        return Menu {
+            if paused {
+                Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
+                    .disabled(tab.handoff?.kind == .approval)
+            } else if driving {
+                Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
+            }
+            PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: ownerPane == nil ? "link" : "link.circle.fill")
+                Text(pillLabel).lineLimit(1)
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(fg)
+            .frame(height: PCodeChromeStyle.titleBarControlHeight)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .padding(.horizontal, 8)
+        .frame(
+            maxWidth: PCodeBrowserTitleBarLayout.connectionMaxWidth,
+            minHeight: PCodeChromeStyle.titleBarControlHeight,
+            maxHeight: PCodeChromeStyle.titleBarControlHeight
+        )
+        .pcodeTitleBarMenuChrome(
+            accented: paused || driving,
+            dimAtRest: false,
+            baseFill: (paused ? Color.orange : driving ? Color.accentColor : Color.primary).opacity(0.12),
+            cornerRadius: PCodeChromeStyle.titleBarCornerRadius
+        )
+        .accessibilityLabel(accessibilityText)
+        .help(helpText)
     }
 
     private func overflowMenu(_ inline: Set<PCodeBrowserTitleBarLayout.Item>) -> some View {
         Menu {
-            if !inline.contains(.navigationExtras) {
+            if !inline.contains(.forward) {
                 PCodeBrowserNavigationMenuItems(tab: tab)
                 Divider()
             }
-            if !inline.contains(.tabControls) {
-                Button { workspace.newContextualBrowserTab(beside: nil) } label: {
-                    Label("New Tab", systemImage: "plus")
+            Button { workspace.newContextualBrowserTab(beside: nil) } label: {
+                Label("New Tab", systemImage: "plus")
+            }
+            Menu("Profile: \(store.profile(for: tab).name)") {
+                PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
+            }
+            Menu(isConnectedOrBusy ? "Connection" : "Connect to Session") {
+                if tab.isWaitingForHuman || tab.isPausedByUser {
+                    Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
+                        .disabled(tab.handoff?.kind == .approval)
+                } else if tab.isAgentDriving {
+                    Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
                 }
-                Menu("Profile: \(store.profile(for: tab).name)") {
-                    PCodeBrowserProfileActions(workspace: workspace, store: store, tab: tab)
-                }
-                Menu("Connection") {
-                    if tab.isWaitingForHuman || tab.isPausedByUser {
-                        Button("Resume Agent") { store.resumeAgent(tabID: tab.id) }
-                            .disabled(tab.handoff?.kind == .approval)
-                    } else if tab.isAgentDriving {
-                        Button("Pause on This Tab") { store.takeControl(tabID: tab.id) }
-                    }
-                    PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
-                }
+                PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
             }
             if !inline.contains(.split) {
                 Menu("Split View") {
@@ -204,10 +389,8 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                     }
                 }
             }
-            if !inline.contains(.navigationExtras) || !inline.contains(.tabControls) || !inline.contains(.split) {
-                Divider()
-            }
-            PCodeBrowserPageMenuItems(store: store, tab: tab, asksAgent: true, includeFill: !inline.contains(.fill))
+            Divider()
+            PCodeBrowserPageMenuItems(store: store, tab: tab, asksAgent: true, includeFill: true)
             Divider()
             Menu("Workspace History") {
                 Button("Back (⌘[)") { workspace.navigateBack() }.disabled(!workspace.canNavigateBack)
@@ -220,23 +403,29 @@ private struct PCodeBrowserTitleBarTabChrome: View {
                 Label("Close Browser", systemImage: "xmark")
             }
         } label: {
-            PCodeBrowserOverflowLabel(tab: tab)
+            PCodeBrowserOverflowLabel(tab: tab, titleBarSized: true)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
+        .pcodeTitleBarMenuChrome(
+            active: tab.isConsoleOpen,
+            accented: tab.errorCount > 0 && !tab.isConsoleOpen,
+            cornerRadius: PCodeChromeStyle.titleBarCornerRadius
+        )
         .fixedSize()
         .help("More browser controls")
         .accessibilityLabel("More browser controls")
     }
 
-    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+    private func navButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .frame(width: 22, height: 22)
+                .font(PCodeChromeStyle.titleBarIconFont)
+                .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PCodeTitleBarButtonStyle())
         .help(help)
         .accessibilityLabel(help)
     }
