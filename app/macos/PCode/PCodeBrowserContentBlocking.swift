@@ -59,9 +59,24 @@ struct PCodeBrowserContentBlocking: Codable, Equatable, Sendable {
             return true
         }
         if normalized.hasPrefix("::ffff:") {
-            return isLoopbackIPv4(String(normalized.dropFirst("::ffff:".count)))
+            let mapped = String(normalized.dropFirst("::ffff:".count))
+            return isLoopbackIPv4(mapped) || isLoopbackMappedIPv6Hex(mapped)
         }
         return false
+    }
+
+    /// Matches canonicalized IPv4-mapped IPv6 loopback in `127.0.0.0/8` (`7f00:0` .. `7fff:ffff`,
+    /// e.g. WebKit's canonicalization of `[::ffff:127.0.0.1]` to `[::ffff:7f00:1]`).
+    private static func isLoopbackMappedIPv6Hex(_ tail: String) -> Bool {
+        let parts = tail.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              parts[0].count == 4,
+              parts[0].hasPrefix("7f"),
+              (1...4).contains(parts[1].count),
+              parts[0].allSatisfy(\.isHexDigit),
+              parts[1].allSatisfy(\.isHexDigit)
+        else { return false }
+        return true
     }
 
     private static func isLoopbackIPv4(_ host: String) -> Bool {
@@ -103,7 +118,10 @@ struct PCodeBrowserContentBlocking: Codable, Equatable, Sendable {
         guard !PCodeDomainSuffix.isRegistryPublicSuffix(text) else { return nil }
         if text.hasPrefix("www.") {
             let stripped = String(text.dropFirst(4))
-            if stripped.contains("."), !PCodeDomainSuffix.isRegistryPublicSuffix(stripped) {
+            if stripped.contains("."),
+               !PCodeDomainSuffix.isRegistryPublicSuffix(stripped),
+               !PCodeDomainSuffix.isSharedHostingSuffix(stripped)
+            {
                 text = stripped
             }
         }
@@ -412,10 +430,8 @@ enum PCodeBrowserContentBlockingRules {
         "googleoptimize.com",
         "app-measurement.com",
         "crashlytics.com",
-        "fundingchoicesmessages.google.com",
 
         // Social pixels & ad networks (Meta, X/Twitter, LinkedIn, TikTok, Pinterest, Snap, Reddit, Microsoft, Yahoo)
-        "connect.facebook.net",
         "pixel.facebook.com",
         "an.facebook.com",
         "ads-twitter.com",
@@ -536,9 +552,9 @@ enum PCodeBrowserContentBlockingRules {
         "responsys.net",
         "eloqua.com",
         "en25.com",
-        "marketo.net",
+        "munchkin.marketo.net",
         "mktoresp.com",
-        "pardot.com",
+        "pi.pardot.com",
         "hs-analytics.net",
         "hs-banner.com",
         "hsadspixel.net",
@@ -599,7 +615,6 @@ enum PCodeBrowserContentBlockingRules {
         "amplitude.com",
         "segment.io",
         "cdn.segment.com",
-        "api.segment.io",
         "kissmetrics.com",
         "kissmetrics.io",
         "woopra.com",
@@ -659,8 +674,6 @@ enum PCodeBrowserContentBlockingRules {
         "adsafeprotected.com",
         "iasds01.com",
         "integralads.com",
-        "whiteops.com",
-        "humansecurity.com",
         "pixalate.com",
         "confiant-integrations.net",
         "geoedge.be",
@@ -891,7 +904,6 @@ enum PCodeBrowserContentBlockingRules {
         "bannersnack.com",
         "barilliance.com",
         "betrad.com",
-        "evidon.com",
         "events.mapbox.com",
     ]
 
@@ -953,6 +965,8 @@ enum PCodeBrowserContentBlockingRules {
             "^https?://[^/?#]+\\.localhost[:/?#]",
             "^https?://127\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/?#]",
             "^https?://\\[::1\\][:/?#]",
+            "^https?://\\[::ffff:127\\.[0-9]+\\.[0-9]+\\.[0-9]+\\][:/?#]",
+            "^https?://\\[::ffff:7f[0-9a-f][0-9a-f]:[0-9a-f]+\\][:/?#]",
         ]
         for filter in loopbackTargetFilters {
             rules.append(
@@ -978,6 +992,8 @@ enum PCodeBrowserContentBlockingRules {
                     ifTopURL: [
                         "^https?://127\\.[0-9]+\\.[0-9]+\\.[0-9]+[:/?#]",
                         "^https?://\\[::1\\][:/?#]",
+                        "^https?://\\[::ffff:127\\.[0-9]+\\.[0-9]+\\.[0-9]+\\][:/?#]",
+                        "^https?://\\[::ffff:7f[0-9a-f][0-9a-f]:[0-9a-f]+\\][:/?#]",
                     ]
                 ),
                 action: .ignorePreviousRules

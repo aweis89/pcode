@@ -130,6 +130,7 @@ struct PCodeBrowserContentBlockingTests {
         #expect(PCodeBrowserContentBlocking.normalizedSiteHost("https://WWW.Example.com:8443/article?x=1") == "example.com")
         #expect(PCodeBrowserContentBlocking.normalizedSiteHost("*.sub.example.com.") == "sub.example.com")
         #expect(PCodeBrowserContentBlocking.normalizedSiteHost("www.co.uk") == "www.co.uk")
+        #expect(PCodeBrowserContentBlocking.normalizedSiteHost("www.vercel.app") == "www.vercel.app")
         #expect(PCodeBrowserContentBlocking.normalizedSiteHost("co.uk") == nil)
         #expect(PCodeBrowserContentBlocking.normalizedSiteHost("com") == nil)
         #expect(PCodeBrowserContentBlocking.normalizedSiteHost("localhost") == nil)
@@ -168,6 +169,8 @@ struct PCodeBrowserContentBlockingTests {
             "http://127.0.0.1:5173/",
             "http://127.0.1.1:8000/test",
             "http://[::1]:3000/",
+            "http://[::ffff:127.0.0.1]:8080/",
+            "http://[::ffff:7f00:1]:8080/",
             "blob:http://localhost:3000/abc-123",
         ] {
             let url = URL(string: raw)!
@@ -430,5 +433,143 @@ struct PCodeBrowserContentBlockingTests {
         settings.setContentBlockingEnabled(true)
         #expect(!tab.isContentBlockingActive)
         #expect(tab.contentBlockingReloadCount == 0)
+    }
+
+    @Test @MainActor
+    func wwwSharedHostingSiteDisableMatchesAndDetaches() async throws {
+        let scratch = PCodeScratchDefaults("content-blocking-www-shared")
+        defer { scratch.remove() }
+        let (ruleStore, dir) = try Self.makeTempRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
+        let blocker = PCodeBrowserContentBlocker(
+            store: ruleStore,
+            identifier: "test.www-shared.v1",
+            cleanupPrefix: nil
+        )
+        _ = try #require(await blocker.loadRuleList())
+
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
+        defer { tab.teardown() }
+
+        tab.webView.loadHTMLString("<p>vercel</p>", baseURL: URL(string: "https://www.vercel.app/")!)
+        #expect(await Self.waitUntil { tab.committedURL?.host == "www.vercel.app" })
+        #expect(tab.isContentBlockingActive)
+        #expect(tab.contentBlockingSiteHost == "www.vercel.app")
+        #expect(!tab.isContentBlockingDisabledForCurrentSite)
+
+        #expect(tab.toggleContentBlockingForCurrentSite())
+        #expect(tab.isContentBlockingDisabledForCurrentSite)
+        #expect(!tab.isContentBlockingActive)
+        #expect(tab.contentBlockingReloadCount == 1)
+        // Other tenants on the same shared host must stay blocked.
+        #expect(settings.contentBlocking.shouldBlock(url: URL(string: "https://tenant.vercel.app/")!))
+    }
+
+    @Test @MainActor
+    func targetBlankLinkDoesNotCorruptOpenerBlockingState() async throws {
+        let scratch = PCodeScratchDefaults("content-blocking-target-blank")
+        defer { scratch.remove() }
+        let (ruleStore, dir) = try Self.makeTempRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
+        settings.addContentBlockingAllowlist("allowlisted.example")
+        let blocker = PCodeBrowserContentBlocker(
+            store: ruleStore,
+            identifier: "test.target-blank.v1",
+            cleanupPrefix: nil
+        )
+        _ = try #require(await blocker.loadRuleList())
+
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
+        defer { tab.teardown() }
+
+        // Open an allowlisted page containing a target="_blank" link to a non-allowlisted site.
+        tab.webView.loadHTMLString(
+            #"<a id="lnk" target="_blank" href="https://other.example/">open</a>"#,
+            baseURL: URL(string: "https://allowlisted.example/")!
+        )
+        #expect(await Self.waitUntil { tab.committedURL?.host == "allowlisted.example" })
+        #expect(!tab.isContentBlockingActive)
+
+        let childTab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
+        defer { childTab.teardown() }
+        var openedInNewTab = false
+        tab.openInNewTab = { config in
+            openedInNewTab = true
+            return childTab.makeOpenedWebView(config)
+        }
+        _ = try? await tab.webView.callAsyncJavaScript(
+            "document.getElementById('lnk').click(); return true;",
+            contentWorld: .page
+        )
+        #expect(await Self.waitUntil(timeoutSeconds: 2) { openedInNewTab })
+
+        // Opener stayed on allowlisted.example and must remain detached, while the new tab gets blocking.
+        #expect(tab.committedURL?.host == "allowlisted.example")
+        #expect(!tab.isContentBlockingActive)
+        #expect(childTab.isContentBlockingActive)
+    }
+
+    @Test @MainActor
+    func failedProvisionalNavigationRestoresCommittedBlockingState() async throws {
+        let scratch = PCodeScratchDefaults("content-blocking-failed-nav")
+        defer { scratch.remove() }
+        let (ruleStore, dir) = try Self.makeTempRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
+        let blocker = PCodeBrowserContentBlocker(
+            store: ruleStore,
+            identifier: "test.failed-nav.v1",
+            cleanupPrefix: nil
+        )
+        _ = try #require(await blocker.loadRuleList())
+
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
+        defer { tab.teardown() }
+
+        tab.webView.loadHTMLString("<p>normal</p>", baseURL: URL(string: "https://blocked.example/")!)
+        #expect(await Self.waitUntil { tab.committedURL?.host == "blocked.example" })
+        #expect(tab.isContentBlockingActive)
+
+        // Start a navigation to an unreachable loopback port that will fail provisionally.
+        tab.webView.load(URLRequest(url: URL(string: "http://127.0.0.1:1/")!))
+        let settled = await Self.waitUntil { !tab.webView.isLoading && tab.isContentBlockingActive }
+        #expect(settled)
+        #expect(tab.committedURL?.host == "blocked.example")
+        #expect(tab.isContentBlockingActive)
+    }
+
+    @Test @MainActor
+    func disablingBeforeInitialCompileDoesNotReload() async throws {
+        let scratch = PCodeScratchDefaults("content-blocking-disable-early")
+        defer { scratch.remove() }
+        let (ruleStore, dir) = try Self.makeTempRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
+        // Slow provider so compile hasn't finished yet when we toggle off.
+        let blocker = PCodeBrowserContentBlocker(
+            store: ruleStore,
+            identifier: "test.disable-early.v1",
+            cleanupPrefix: nil,
+            rulesJSONProvider: {
+                Thread.sleep(forTimeInterval: 0.5)
+                return PCodeBrowserContentBlockingRules.json
+            }
+        )
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
+        defer { tab.teardown() }
+
+        tab.webView.loadHTMLString("<p>page</p>", baseURL: URL(string: "https://example.com/")!)
+        #expect(await Self.waitUntil { tab.committedURL?.host == "example.com" })
+        // Toggle off before rule list has finished compiling and attaching.
+        try #require(!tab.isContentBlockingActive)
+        settings.setContentBlockingEnabled(false)
+        #expect(tab.contentBlockingReloadCount == 0)
+        #expect(!tab.isContentBlockingActive)
     }
 }

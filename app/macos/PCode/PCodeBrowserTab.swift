@@ -319,6 +319,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var frameMessageProxy: ScriptMessageProxy?
     private var contentBlockingSubscription: AnyCancellable?
     private var attachedContentRuleList: WKContentRuleList?
+    private var popupAttachedRuleLists: [ObjectIdentifier: WKContentRuleList] = [:]
     private var lastDesiredContentBlocking = false
     private var pendingContentBlockingReload = false
     /// Subframe documents the bridge registered, keyed by their per-document token.
@@ -677,6 +678,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             _webView = nil
         }
         attachedContentRuleList = nil
+        popupAttachedRuleLists.removeAll()
         isContentBlockingActive = false
         lastDesiredContentBlocking = false
         isPictureInPictureActive = false
@@ -960,8 +962,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// True when the current page's site is on the per-site content-blocking allowlist.
     var isContentBlockingDisabledForCurrentSite: Bool {
-        guard let host = contentBlockingSiteHost else { return false }
-        return settings.contentBlocking.isAllowlisted(host: host)
+        guard contentBlockingSiteHost != nil else { return false }
+        return settings.contentBlocking.isAllowlisted(url: contentBlockingURL)
     }
 
     /// Toggles per-site content blocking for the current page (adds/removes its site on the
@@ -984,6 +986,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 MainActor.assumeIsolated {
                     guard let self, !self.isClosed else { return }
                     self.syncContentBlocking(for: self.contentBlockingURL, policy: next, reloadIfChanged: true)
+                    for popup in self.popups {
+                        self.syncPopupContentBlocking(popup, for: popup.webView.url, policy: next, reloadIfChanged: true)
+                    }
                 }
             }
     }
@@ -1028,6 +1033,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         } else {
             pendingContentBlockingReload = false
             contentBlocker.unregister(owner: self)
+            let wasAttached = attachedContentRuleList != nil
             if let ruleList = attachedContentRuleList {
                 view.configuration.userContentController.remove(ruleList)
                 attachedContentRuleList = nil
@@ -1035,7 +1041,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             if isContentBlockingActive {
                 isContentBlockingActive = false
             }
-            if changed && reloadIfChanged {
+            if wasAttached && changed && reloadIfChanged {
                 reloadForContentBlockingChange(view)
             }
         }
@@ -1043,7 +1049,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     private func applyContentBlockingAfterCompile() {
         guard !isClosed, let view = _webView, let ruleList = contentBlocker.compiledRuleList else { return }
-        let desired = settings.contentBlocking.shouldBlock(url: contentBlockingURL)
+        let targetURL = (view.isLoading ? view.url : nil) ?? contentBlockingURL
+        let desired = settings.contentBlocking.shouldBlock(url: targetURL)
         lastDesiredContentBlocking = desired
         let shouldReload = pendingContentBlockingReload
         pendingContentBlockingReload = false
@@ -1064,6 +1071,47 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             view.configuration.userContentController.remove(previous)
             attachedContentRuleList = nil
             isContentBlockingActive = false
+        }
+        for popup in popups {
+            syncPopupContentBlocking(popup, for: popup.webView.url, reloadIfChanged: false)
+        }
+    }
+
+    /// Keeps a popup window's isolated `WKUserContentController` in sync with content-blocking rules.
+    func syncPopupContentBlocking(
+        _ popup: PCodeBrowserPopupWindow,
+        for url: URL?,
+        policy: PCodeBrowserContentBlocking? = nil,
+        reloadIfChanged: Bool
+    ) {
+        guard !isClosed else { return }
+        let effectivePolicy = policy ?? settings.contentBlocking
+        let desired = effectivePolicy.shouldBlock(url: url)
+        let key = ObjectIdentifier(popup.webView)
+        let controller = popup.webView.configuration.userContentController
+        let previous = popupAttachedRuleLists[key]
+
+        if desired {
+            if let ruleList = contentBlocker.compiledRuleList {
+                if previous !== ruleList {
+                    if let previous { controller.remove(previous) }
+                    controller.add(ruleList)
+                    popupAttachedRuleLists[key] = ruleList
+                    if reloadIfChanged, let loaded = popup.webView.url, loaded.scheme?.lowercased() != "about" {
+                        popup.webView.reload()
+                    }
+                }
+            } else {
+                contentBlocker.register(owner: self) { [weak self] _ in
+                    self?.applyContentBlockingAfterCompile()
+                }
+            }
+        } else if let previous {
+            controller.remove(previous)
+            popupAttachedRuleLists.removeValue(forKey: key)
+            if reloadIfChanged, let loaded = popup.webView.url, loaded.scheme?.lowercased() != "about" {
+                popup.webView.reload()
+            }
         }
     }
 
@@ -2743,6 +2791,9 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                 self.pendingMainFrameResponse = policy == .allow
                     ? PCodeBrowserPDF.ResponseInfo(response: navigationResponse.response)
                     : nil
+                if policy != .allow {
+                    self.syncContentBlocking(for: self.contentBlockingURL, reloadIfChanged: false)
+                }
             }
             decisionHandler(policy)
         }
@@ -2793,7 +2844,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                         return
                     }
                     self.userLoadInFlight = true
-                    if !self.isClosed && !navigationAction.shouldPerformDownload {
+                    if !self.isClosed && !navigationAction.shouldPerformDownload && navigationAction.targetFrame?.isMainFrame == true {
                         self.syncContentBlocking(for: url, reloadIfChanged: false)
                     }
                     decisionHandler(self.isClosed ? .cancel : (navigationAction.shouldPerformDownload ? .download : .allow))
@@ -2871,8 +2922,12 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                         alreadyApprovedByAgentGate: true
                     )
                 } else {
-                    if popup == nil && isMainFrame && policy == .allow {
-                        self.syncContentBlocking(for: url, reloadIfChanged: false)
+                    if navigationAction.targetFrame?.isMainFrame == true && policy == .allow {
+                        if let popup {
+                            self.syncPopupContentBlocking(popup, for: url, reloadIfChanged: false)
+                        } else {
+                            self.syncContentBlocking(for: url, reloadIfChanged: false)
+                        }
                     }
                     decisionHandler(policy)
                 }
@@ -2894,8 +2949,12 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             }
             return
         }
-        if popup == nil && isMainFrame && policy == .allow && !isClosed {
-            syncContentBlocking(for: url, reloadIfChanged: false)
+        if navigationAction.targetFrame?.isMainFrame == true && policy == .allow && !isClosed {
+            if let popup {
+                syncPopupContentBlocking(popup, for: url, reloadIfChanged: false)
+            } else {
+                syncContentBlocking(for: url, reloadIfChanged: false)
+            }
         }
         decisionHandler(policy)
     }
@@ -3046,7 +3105,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         MainActor.assumeIsolated {
-            if webView === self._webView { self.pendingMainFrameResponse = nil }
+            if webView === self._webView {
+                self.pendingMainFrameResponse = nil
+                self.syncContentBlocking(for: self.contentBlockingURL, reloadIfChanged: false)
+            }
             self.userLoadInFlight = false
         }
         Task { @MainActor in
@@ -3114,6 +3176,9 @@ extension PCodeBrowserTab: WKUIDelegate {
                 }
             }
 
+            // Give popups their own WKUserContentController so content-blocking state on the
+            // opener tab and popup stay independent.
+            configuration.userContentController = WKUserContentController()
             let popup = PCodeBrowserPopupWindow(
                 configuration: configuration,
                 windowFeatures: windowFeatures,
@@ -3130,6 +3195,7 @@ extension PCodeBrowserTab: WKUIDelegate {
                 }
             )
             self.popups.append(popup)
+            self.syncPopupContentBlocking(popup, for: navigationAction.request.url, reloadIfChanged: false)
             popup.show()
             return popup.webView
         }
@@ -3640,6 +3706,10 @@ extension PCodeBrowserTab: WKUIDelegate {
     private func removePopup(_ popup: PCodeBrowserPopupWindow, closeWindow: Bool) {
         dismissDialogs(from: popup.webView)
         suppressedDialogViews.remove(ObjectIdentifier(popup.webView))
+        let key = ObjectIdentifier(popup.webView)
+        if let ruleList = popupAttachedRuleLists.removeValue(forKey: key) {
+            popup.webView.configuration.userContentController.remove(ruleList)
+        }
         popups.removeAll(where: { $0 === popup })
         popup.teardown(closeWindow: closeWindow)
     }
@@ -3704,6 +3774,9 @@ private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
         MainActor.assumeIsolated {
             self.tab?.clearSuppressedDialogs(for: webView)
             self.popup?.recordCommit(url: webView.url)
+            if let popup = self.popup {
+                self.tab?.syncPopupContentBlocking(popup, for: webView.url, reloadIfChanged: false)
+            }
         }
     }
 
