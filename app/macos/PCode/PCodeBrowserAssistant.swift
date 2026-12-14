@@ -518,7 +518,13 @@ final class PCodeBrowserAssistant: ObservableObject {
         // the user's own later browsing in that tab sends.
     ]
 
-    nonisolated static func needsApproval(_ action: String) -> Bool { !readOnlyActions.contains(action) }
+    /// A read-only action still needs approval when its params make it change the tab:
+    /// `screenshot` with a `viewport` resizes the tab (and may switch its user agent) for
+    /// good, the same as `resize_viewport`.
+    nonisolated static func needsApproval(_ action: String, params: [String: Any] = [:]) -> Bool {
+        if action == "screenshot", let viewport = params["viewport"], !(viewport is NSNull) { return true }
+        return !readOnlyActions.contains(action)
+    }
 
     var activeTurnID: String? { turns.last.flatMap { $0.state == .running ? $0.id : nil } }
     var isBusy: Bool { activeTurnID != nil }
@@ -1308,7 +1314,7 @@ final class PCodeBrowserAssistant: ObservableObject {
             held.append((callID, turnID, action, params))
             return
         }
-        guard Self.needsApproval(action), !approvedForRequest else {
+        guard Self.needsApproval(action, params: params), !approvedForRequest else {
             run(callID: callID, turnID: turnID, action: action, params: params)
             return
         }
@@ -1425,6 +1431,9 @@ final class PCodeBrowserAssistant: ObservableObject {
             return count > 0 ? "Fill \(count) form field\(count == 1 ? "" : "s")" : "Fill a form"
         case "history":
             return "Go \(params["direction"] as? String ?? params["action"] as? String ?? "back")"
+        case "screenshot":
+            let viewport = params["viewport"].map { clip(String(describing: $0), 60) } ?? ""
+            return "Resize the viewport (\(viewport)) and take a screenshot"
         case "select":
             return "Choose \(clip(String(describing: params["value"] ?? params["values"] ?? "an option"), 60))" + (target.map { " in \($0)" } ?? "")
         default:
