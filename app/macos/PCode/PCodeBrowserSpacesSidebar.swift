@@ -20,12 +20,9 @@ enum PCodeBrowserPinnedItem: Identifiable {
         }
     }
 
-    /// The Tabs view interleaves both by opening order; Projects keeps open pins by
-    /// recency and lists closed ones after them.
-    static func merge(_ live: [PCodeBrowserEntry], _ dormant: [PCodeBrowserDormantTab],
-                      byOrder: Bool) -> [PCodeBrowserPinnedItem] {
-        let items = live.map(Self.live) + dormant.sorted { $0.order > $1.order }.map(Self.dormant)
-        return byOrder ? items.sorted { $0.order > $1.order } : items
+    /// Interleaves open and closed pinned tabs by opening order.
+    static func merge(_ live: [PCodeBrowserEntry], _ dormant: [PCodeBrowserDormantTab]) -> [PCodeBrowserPinnedItem] {
+        (live.map(Self.live) + dormant.map(Self.dormant)).sorted { $0.order > $1.order }
     }
 }
 
@@ -250,16 +247,6 @@ struct PCodeBrowserSpaceBar: View {
                 Toggle(profile.name, isOn: Binding(
                     get: { space.profileID == profile.id },
                     set: { _ in registry.updateSpace(space.id) { $0.profileID = profile.id } }))
-            }
-        }
-        Menu("Project") {
-            Toggle("None", isOn: Binding(
-                get: { space.projectPath == nil }, set: { _ in registry.updateSpace(space.id) { $0.projectPath = nil } }))
-            Divider()
-            ForEach(workspace.projectGroups, id: \.path) { group in
-                Toggle(group.name, isOn: Binding(
-                    get: { space.projectPath == group.path },
-                    set: { _ in registry.updateSpace(space.id) { $0.projectPath = group.path } }))
             }
         }
         if registry.spaces.count > 1 {

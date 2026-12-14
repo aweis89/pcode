@@ -26,19 +26,17 @@ The browser assistant can use browser tools, not your terminal, project files or
 
 Use the split button in Browser to choose a second tab or open a new one, or drag a tab from the sidebar onto the left or right edge of the page to open it on that side. Dropping a tab on a page that's already split replaces that side. Click either side to focus it. Choosing another tab in the sidebar replaces the focused side. Drag the divider to resize or double-click it to reset. Swap the two pages, choose **Compare both** to ask about the pair, or exit the split to keep the focused page in view.
 
-## Tabs, folders, and projects
+## Tabs, folders, and sessions
 
 Opening Browser takes you back to the page you were on, whichever session you came from. Switching sessions doesn't change the page either.
 
-The **Tabs** view puts pins first. New tabs start at the top of their group. Drag a tab above another to reorder it and adopt its folder and pin status. Using a tab doesn't change the order.
+The sidebar puts pins first, followed by loose tabs, your folders, and tabs connected to a session. New tabs start at the top of their group. Drag a tab above another to reorder it and adopt its folder and pin status. Using a tab doesn't change the order.
 
 Command-click to add or remove tabs from a selection. Shift-click selects a range of visible tabs. Choose **Ask Agent** to compare those pages, drag the selection together, or use the selection menu to pin, move, or **Group by Site**. Esc clears the selection.
 
-To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. New tabs from `⌘T` or the sidebar's **+** use the current tab's profile, project, and folder.
+To group tabs yourself, choose **Move to Folder > New Folder…** from a tab's context menu, or drag a tab onto a folder. Drop a tab on **Tabs** to take it out of its folder. Right-click a folder to rename it or ungroup its tabs. Tabs connected to a session collect under that session's heading, unless you've put them in a folder. New tabs from `⌘T` or the sidebar's **+** use the current tab's profile and folder.
 
-Switch to **Projects** to group tabs by project instead. This view follows the session sidebar's project order but keeps its own collapsed folders. It hides empty projects except the current one. Use **Show All Projects** to see them all. Use a project's **+** to open a tab with its default profile, or **Unsorted** for an unrelated tab. Browser remembers which view you last used.
-
-A detached Browser stays on the page you're reading when you switch sessions. Turn on **Follow active project** in its toolbar to switch to each project's most recent tab instead. If a project has no tabs, Browser stays on the current page.
+A detached Browser stays on the page you're reading when you switch sessions. Turn on **Follow active session** in its toolbar to switch to the active session's most recent tab instead. If that session has no tabs, Browser stays on the current page.
 
 ## Keyboard shortcuts
 
@@ -46,7 +44,7 @@ These work while you're using Browser: on the page, in the address field, or in 
 
 | Keys | Action |
 | --- | --- |
-| `⇧⌘T` | Reopen the last closed tab with its profile, project, and folder. Press it again for earlier tabs. Elsewhere `⇧⌘T` stays **Quick Add Task**. |
+| `⇧⌘T` | Reopen the last closed tab with its profile and folder. Press it again for earlier tabs. Elsewhere `⇧⌘T` stays **Quick Add Task**. |
 | `⇧⌘C` | Copy the page's URL |
 | `⌘1` – `⌘8` | Go to that tab in the sidebar, counting from the top |
 | `⌘9` | Go to the last tab in the sidebar |
@@ -61,7 +59,7 @@ While a download runs, a download icon appears in Browser's toolbar. Click it to
 
 Spaces keep separate sets of tabs, so work, research and personal browsing don't crowd one list. The dots at the bottom of the sidebar are your spaces. Click one, or swipe sideways with two fingers over the sidebar, to switch. Browser lands on that space's most recent tab. Click **+** to add a space. Right-click a space to rename it, give it an emoji or SF Symbol icon and a colour, or delete it. Deleting a space moves its tabs to the neighbouring one. Drag tabs onto a dot to move them there, or use **Move to Space** in a tab's menu. Tabs connected to a session show in every space.
 
-A space can pick a **Profile for New Tabs**, so new tabs there sign in as that profile. It can also name a **Project**, which files its new tabs under that project. Neither is required. Spaces don't change your coding projects or sessions.
+A space can pick a **Profile for New Tabs**, so new tabs there sign in as that profile. Spaces don't change your coding projects or sessions.
 
 Favourites are the icon grid at the top of the sidebar, shared by every space. Choose **Add to Favourites** from a tab's menu. Once the grid is showing, you can also drop tabs or links onto it. Clicking a favourite opens its saved address in its own profile, or jumps to its tab if it's already open. If the tab wanders off, right-click and choose **Go Back to Saved Address**. Favourites are kept across restarts.
 
@@ -71,15 +69,14 @@ Double-click a tab's title to rename it, or choose **Rename Tab…**. Clear the 
 
 Tabs you haven't used for a while close into the Archive on their own. Click the archive box at the bottom of the sidebar to search the space's archived tabs and reopen one where it was. You can also archive tabs by hand from their menu. Pinned tabs, favourites, and the tab on screen are never archived. Neither are tabs a session owns, tabs an agent is using, or tabs waiting for you to finish a sign-in or approval. Idle time counts across restarts, so after a long break tabs may be archived when Browser opens. Set the delay, or turn it off, under **Settings > Browser > Archive Tabs**.
 
-In the **Tabs** view, drag a link out of a page onto a sidebar folder to open it there as a background tab. Dropping it on **Tabs** or **Pinned** works the same way.
+Drag a link out of a page onto a sidebar folder to open it there as a background tab. Dropping it on **Tabs** or **Pinned** works the same way.
 
-## Projects, profiles, and sessions
+## Profiles and sessions
 
-- **Project** sets a tab's default profile and where it appears in the **Projects** view. Drag a tab to a project there, or use **Move to Project** in its context menu. Pin frequently used tabs to keep them above everything else.
-- **Profile** determines which logins, site storage, and history a tab uses. Moving a tab between projects never switches accounts. If the destination uses a different profile, you can open a separate copy there. The original stays signed in. Unrelated tabs use the last explicitly chosen browsing profile or Default.
-- **Session** is an optional connection. Use the connection menu to connect or disconnect a tab. Viewing a page beside a session doesn't transfer control to it. Human tabs require permission for that tab as well as session browser control. A profile that blocks agent control still takes precedence.
+- **Profile** determines which logins, site storage, and history a tab uses. Tabs opened from a session default to that project's profile. Unrelated tabs use the space's **Profile for New Tabs**, the last explicitly chosen browsing profile, or Default.
+- **Session** is an optional connection. Use the connection menu to connect or disconnect a tab. A tab connected to a session inherits that session's project automatically for search, tab-picker ranking, and **Fix in Project…** (there is no manual project assignment). Viewing a page beside a session doesn't transfer control to it. Human tabs require permission for that tab as well as session browser control. A profile that blocks agent control still takes precedence.
 
-Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts that session and project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, spaces, custom names, and project assignments, but without session connections or agent grants. Page titles aren't saved, so archived tabs show their address after a restart. A restart doesn't preserve unsaved page state.
+Press `⌥⌘4` to open Browser beside a conversation. The tab picker puts tabs from that session and its project first. You can also pop Browser out onto a second display. Switching views keeps the live page, including form and scroll state. Closing a session leaves its tabs available in Browser. After a restart, Browser reopens saved addresses with their profiles, pins, folders, spaces, and custom names, but without session connections or agent grants. Page titles aren't saved, so archived tabs show their address after a restart. A restart doesn't preserve unsaved page state.
 
 ## Share tabs with a coding session
 
@@ -95,7 +92,7 @@ Click the point button (the crosshair) and pick an element. Choose **Ask Browser
 - A screenshot of the element, with password and payment fields masked like the agent's own screenshots. It's saved privately where pasted images go, so the session can read it.
 - On a local dev server (`localhost`, `*.localhost`, loopback), hints about where the element comes from, such as framework source attributes and entry modules, when the page exposes them.
 
-Pick the session to receive it. Sessions that already show this tab or belong to its project come first, or choose **New Session in…** a project. **Add to Prompt** puts the brief in that session's composer as a draft, with the page details labeled as untrusted. Nothing is sent until you send it. Leave **Share this tab** on (the default for local pages) to share the tab as `/browser` does, and the draft asks the agent to check its fix there. Tabs whose profile blocks the agent can't be pointed at, so they never reach this step.
+Pick the session to receive it. Sessions that already show this tab or share its connected session's project come first, or choose **New Session in…** a project. **Add to Prompt** puts the brief in that session's composer as a draft, with the page details labeled as untrusted. Nothing is sent until you send it. Leave **Share this tab** on (the default for local pages) to share the tab as `/browser` does, and the draft asks the agent to check its fix there. Tabs whose profile blocks the agent can't be pointed at, so they never reach this step.
 
 ### Automatic sign-in pause and redacted password fill
 

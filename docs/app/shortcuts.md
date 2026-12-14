@@ -39,7 +39,7 @@ first use of the gesture.
 | `⌥⌘K` | Show or hide **Conductor** |
 | `⌥⌘B` | Show or hide the **Task Board** |
 | `⌥⌘G` | Show or hide **Browser** (all open tabs) |
-| `⌃⌘G` | Find an open browser tab across projects |
+| `⌃⌘G` | Find an open browser tab |
 | `⌘W` | Close the focused overlay, picker, shell drawer, side thread, or session |
 | `⇧⌘,` | Reload Ghostty configuration |
 
