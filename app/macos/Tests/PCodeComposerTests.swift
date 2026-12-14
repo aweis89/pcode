@@ -606,16 +606,36 @@ struct PCodeComposerTests {
             }
             return ranges
         }
-        edit("  /btw 🐈 /other")
+        func mark() -> (NSRange, PCodeComposerTextView.CommandMarkStyle)? {
+            view.commandMark.map { mark in
+                (NSRange(location: content.offset(from: layout.documentRange.location, to: mark.range.location),
+                         length: content.offset(from: mark.range.location, to: mark.range.endLocation)), mark.style)
+            }
+        }
+        edit("  /help 🐈 /other")
         editor.applyColors(foreground: .black, accent: .blue)
-        #expect(accented(.blue) == [NSRange(location: 2, length: 4)])
+        #expect(accented(.blue) == [NSRange(location: 2, length: 5)])
+        #expect(mark()?.0 == NSRange(location: 2, length: 5))
+        #expect(mark()?.1 == .chip)
         #expect(view.typingAttributes[.foregroundColor] as? NSColor == .black)
         editor.applyColors(foreground: .black, accent: .purple)
-        #expect(accented(.purple) == [NSRange(location: 2, length: 4)])
+        #expect(accented(.purple) == [NSRange(location: 2, length: 5)])
         edit("/model\nnext")
         #expect(accented(.purple) == [NSRange(location: 0, length: 6)])
         edit("/tmp/file")
         #expect(accented(.purple).isEmpty)
+        #expect(mark() == nil)
+        // Unknown: no accent or chip, a dotted underline instead.
+        edit("/wrong thing")
+        #expect(accented(.purple).isEmpty)
+        #expect(mark()?.0 == NSRange(location: 0, length: 6))
+        #expect(mark()?.1 == .dottedUnderline)
+        // Still typing a known prefix: a dimmer accent, no chip or underline.
+        edit("/mod")
+        #expect(accented(.purple).isEmpty)
+        #expect(mark() == nil)
+        edit("plain")
+        #expect(mark() == nil)
     }
 
     @Test func draftModeClassifiesNormalShellAndCommand() {
@@ -628,7 +648,16 @@ struct PCodeComposerTests {
         #expect(PCodeComposerDraftMode.classify("!!", catalog: cat) == .normal)
         #expect(PCodeComposerDraftMode.classify("/compact", catalog: cat) == .command)
         #expect(PCodeComposerDraftMode.classify("/model claude", catalog: cat) == .command)
+        #expect(PCodeComposerDraftMode.classify("/commands", catalog: cat) == .command)  // An alias.
+        #expect(PCodeComposerDraftMode.classify("/paste-image", catalog: cat) == .command)  // Router-answered.
         #expect(PCodeComposerDraftMode.classify("/tmp/shot.png what is this?", catalog: cat) == .normal)
+        #expect(PCodeComposerDraftMode.classify("/", catalog: cat) == .partialCommand)
+        #expect(PCodeComposerDraftMode.classify("/comp", catalog: cat) == .partialCommand)
+        #expect(PCodeComposerDraftMode.classify("/comp ", catalog: cat) == .unknownCommand)
+        #expect(PCodeComposerDraftMode.classify("/wrong", catalog: cat) == .unknownCommand)
+        #expect(PCodeComposerDraftMode.classify("/wrong do it", catalog: cat) == .unknownCommand)
+        // Before the host's catalog arrives, an unknown name may be a session command.
+        #expect(PCodeComposerDraftMode.classify("/compact", catalog: PCodeCommandCatalog()) == .partialCommand)
     }
 
     // MARK: Completion menu

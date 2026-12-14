@@ -276,6 +276,8 @@ final class PCodeComposerSession: ObservableObject {
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: PCodeComposerDraftMode = .normal
+    /// The draft's leading `/word` while `draftMode` is a command one, for the toolbar badge.
+    @Published private(set) var draftCommandWord: String?
     /// The user has sent something from this composer: a prompt, a `!command`, or a
     /// command queued before the host attached (`PCodeBlankPane`). Never reset.
     @Published private(set) var hasSentInput = false
@@ -1943,6 +1945,15 @@ final class PCodeComposerSession: ObservableObject {
         let mode = PCodeComposerDraftMode.classify(text, catalog: completion.catalog)
         if editorMade { editor.updateCommandColor(for: mode) }
         if draftMode != mode { draftMode = mode }
+        let word = mode.isCommand
+            ? text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init) : nil
+        if draftCommandWord != word { draftCommandWord = word }
+    }
+
+    /// The command a recognized `/command` draft runs (nil for terminal-only names).
+    var draftCommand: PCodeCommand? {
+        guard draftMode == .command, let draftCommandWord else { return nil }
+        return completion.catalog.find(draftCommandWord)
     }
 
     // MARK: Status strip

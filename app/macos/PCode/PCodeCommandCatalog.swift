@@ -224,6 +224,21 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         commands.first { $0.name == name || $0.aliases.contains(name) }
     }
 
+    /// Whether typing `name` runs something: an offered command or alias, or a
+    /// terminal one the router answers (`hiddenCommands`, outside override catalogs).
+    func recognizes(_ name: String) -> Bool {
+        find(name) != nil || (overrideCommands == nil && Self.hiddenCommands.contains(name))
+    }
+
+    /// Whether `fragment` could still become a command name or alias as typing continues.
+    func hasCommand(startingWith fragment: String) -> Bool {
+        commands.contains { ([$0.name] + $0.aliases).contains { $0.hasPrefix(fragment) } }
+    }
+
+    /// Before the host's catalog arrives only the app's own commands are known, so an
+    /// unrecognized name may just be a session command not loaded yet.
+    var knowsSessionCommands: Bool { overrideCommands != nil || !snapshot.commands.isEmpty }
+
     /// Who runs a submitted command line, as `runs_in_terminal` in
     /// `src/pcode/controller.py` decides: a terminal command by name or alias,
     /// and `/new PROMPT` (which starts a host beside this one), are not the

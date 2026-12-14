@@ -399,7 +399,42 @@ final class PCodeComposerTextView: NSTextView {
         rect.fill()
     }
 
+    /// How the leading `/command` word is marked: a rounded tint behind a recognized one,
+    /// a dotted underline under an unknown one.
+    enum CommandMarkStyle: Equatable { case chip, dottedUnderline }
+
+    /// Set by `PCodeComposerEditorView`; drawn, not stored, so the plain-text draft and
+    /// its undo stack stay untouched. (TextKit 2 draws no underline rendering attribute.)
+    var commandMark: (range: NSTextRange, style: CommandMarkStyle, color: NSColor)? {
+        didSet { needsDisplay = true }
+    }
+
+    private func drawCommandMark() {
+        guard let commandMark, let layout = textLayoutManager else { return }
+        let origin = textContainerOrigin
+        layout.enumerateTextSegments(in: commandMark.range, type: .standard, options: .rangeNotRequired) { _, frame, _, _ in
+            let word = frame.offsetBy(dx: origin.x, dy: origin.y)
+            switch commandMark.style {
+            case .chip:
+                commandMark.color.setFill()
+                NSBezierPath(roundedRect: word.insetBy(dx: -3.5, dy: 0.5), xRadius: 4.5, yRadius: 4.5).fill()
+            case .dottedUnderline:
+                let y = word.maxY - 2  // Flipped: just under the descenders.
+                let line = NSBezierPath()
+                line.move(to: NSPoint(x: word.minX + 1, y: y))
+                line.line(to: NSPoint(x: word.maxX, y: y))
+                line.lineWidth = 1.5
+                line.lineCapStyle = .round
+                line.setLineDash([0, 3.5], count: 2, phase: 0)
+                commandMark.color.setStroke()
+                line.stroke()
+            }
+            return true
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        drawCommandMark()  // Under the glyphs: the text view draws no background of its own.
         super.draw(dirtyRect)
         drawViBlock()
         guard string.isEmpty, !placeholder.isEmpty, let font else { return }
@@ -533,24 +568,43 @@ final class PCodeComposerEditorView: NSScrollView {
     }
 
     private var commandRange: NSRange?
+    private var commandMode: PCodeComposerDraftMode = .normal
 
     func updateCommandColor(for mode: PCodeComposerDraftMode) {
-        guard mode == .command || commandRange != nil else { return }
+        guard mode.isCommand || commandRange != nil else { return }
         let text = textView.string
-        let token = mode == .command ? text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first : nil
+        let token = mode.isCommand ? text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first : nil
         commandRange = token.map { NSRange($0.startIndex..<$0.endIndex, in: text) }
+        commandMode = mode
         refreshCommandColor()
     }
 
-    // Draw the accent without changing the plain-text draft, undo stack or typing attributes.
+    /// The command word's look: a recognized command gets the accent on a soft chip, one
+    /// still being typed a dimmer accent, and an unknown one plain text over a dotted
+    /// red underline. Rendering attributes and drawn marks leave the plain-text draft,
+    /// undo stack and typing attributes alone.
     private func refreshCommandColor() {
         guard let layout = textView.textLayoutManager else { return }
         layout.removeRenderingAttribute(.foregroundColor, for: layout.documentRange)
         guard let commandRange, let lastAccent, let content = layout.textContentManager,
               let start = content.location(layout.documentRange.location, offsetBy: commandRange.location),
               let end = content.location(start, offsetBy: commandRange.length),
-              let range = NSTextRange(location: start, end: end) else { return }
-        layout.addRenderingAttribute(.foregroundColor, value: lastAccent, for: range)
+              let range = NSTextRange(location: start, end: end) else {
+            textView.commandMark = nil
+            return
+        }
+        switch commandMode {
+        case .command:
+            layout.addRenderingAttribute(.foregroundColor, value: lastAccent, for: range)
+            textView.commandMark = (range, .chip, lastAccent.withAlphaComponent(0.15))
+        case .partialCommand:
+            layout.addRenderingAttribute(.foregroundColor, value: lastAccent.withAlphaComponent(0.7), for: range)
+            textView.commandMark = nil
+        case .unknownCommand:
+            textView.commandMark = (range, .dottedUnderline, NSColor.systemRed.withAlphaComponent(0.85))
+        case .normal, .shell:
+            textView.commandMark = nil
+        }
     }
 
     private func applyFont(_ snapshot: PCodeTypographySnapshot) {
@@ -619,16 +673,27 @@ struct PCodeComposerEditor: NSViewRepresentable {
 enum PCodeComposerDraftMode: Equatable {
     case normal
     case shell
+    /// The first word names a command (or alias) the catalog knows.
     case command
+    /// A `/` word still being typed that some command name starts with.
+    case partialCommand
+    /// A finished `/` word no command answers to (`/wrong`, `/wrong args`).
+    case unknownCommand
+
+    var isCommand: Bool { self == .command || self == .partialCommand || self == .unknownCommand }
 
     static func classify(_ raw: String, catalog: PCodeCommandCatalog) -> Self {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .normal }
         if PCodeComposerSession.isShellCommand(trimmed) { return .shell }
-        if trimmed.hasPrefix("/"), !PCodeComposerSession.isPathPrompt(trimmed, catalog: catalog) {
-            return .command
-        }
-        return .normal
+        guard trimmed.hasPrefix("/"), !PCodeComposerSession.isPathPrompt(trimmed, catalog: catalog),
+              let first = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init)
+        else { return .normal }
+        if catalog.recognizes(first) { return .command }
+        // Nothing typed after the word yet: it may still grow into a command name.
+        let stillTyping = trimmed == first && !(raw.last?.isWhitespace ?? false)
+        if stillTyping, catalog.hasCommand(startingWith: first) { return .partialCommand }
+        return catalog.knowsSessionCommands ? .unknownCommand : .partialCommand
     }
 }
 
@@ -821,7 +886,11 @@ struct PCodeNativeSessionPaneContent: View {
         switch draftMode {
         case .shell:
             return Color.orange.opacity(theme.isDark ? 0.50 : 0.55)
-        case .normal, .command:
+        case .unknownCommand:
+            return Color.red.opacity(theme.isDark ? 0.42 : 0.45)
+        case .command:
+            return Color(nsColor: theme.accent).opacity(contrast == .increased ? 0.9 : (isFocused ? 0.50 : 0.28))
+        case .normal, .partialCommand:
             if isFocused {
                 return Color(nsColor: theme.accent).opacity(contrast == .increased ? 0.85 : 0.32)
             }
@@ -1344,6 +1413,14 @@ struct PCodeNativeSessionPaneContent: View {
             if draftMode == .shell {
                 modeBadge(icon: "terminal", title: "Shell", tint: .orange)
                     .layoutPriority(1)
+            } else if draftMode == .command {
+                commandBadge
+            } else if draftMode == .unknownCommand {
+                let word = session.draftCommandWord ?? "/"
+                modeBadge(icon: "questionmark.circle", title: "Unknown command", tint: .red)
+                    .help("pcode has no \(word) command. Type / to see the ones it has.")
+                    .accessibilityLabel("Unknown command \(word)")
+                    .layoutPriority(1)
             }
 
             Spacer(minLength: 8)
@@ -1375,6 +1452,32 @@ struct PCodeNativeSessionPaneContent: View {
                 effortPopoverShown = false
             }
         }
+    }
+
+    /// A recognized `/command`: what it does, truncating first when the toolbar is tight.
+    private var commandBadge: some View {
+        let command = session.draftCommand
+        let word = session.draftCommandWord ?? ""
+        // An alias shows what it runs (`/resume` → `/switch`).
+        let title = command.map { $0.name == word ? $0.description : "\($0.name) · \($0.description)" } ?? "Command"
+        let tint = Color(nsColor: theme.accent)
+        return HStack(spacing: 3.5) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 9.5, weight: .semibold))
+            Text(title.isEmpty ? "Command" : title)
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(tint.opacity(0.95))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Capsule(style: .continuous).fill(tint.opacity(theme.isDark ? 0.16 : 0.12)))
+        .frame(maxWidth: 260, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .help(command.map { "\($0.name): \($0.description)" } ?? word)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Command \(command?.name ?? word)")
     }
 
     private func modeBadge(icon: String, title: String, tint: Color) -> some View {
