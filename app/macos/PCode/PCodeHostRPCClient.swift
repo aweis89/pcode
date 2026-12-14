@@ -630,6 +630,8 @@ struct PCodeHostClientState: Equatable {
     var workspace = ""
     var sessionID = ""
     var sessionTitle = ""
+    var sessionDirectory = ""
+    var saving = true
     var startupPending = false
     var startupError = ""
     var thinkingMode = ""
@@ -683,6 +685,10 @@ struct PCodeHostClientState: Equatable {
         workspace = (state["workspace"] as? String) ?? workspace
         sessionID = (state["session_id"] as? String) ?? ""
         sessionTitle = (state["session_title"] as? String) ?? ""
+        sessionDirectory = (state["session_directory"] as? String) ?? ""
+        if let isSaving = state["saving"] as? Bool {
+            saving = isSaving
+        }
         startupPending = (state["startup_pending"] as? Bool) ?? false
         startupError = (state["startup_error"] as? String) ?? ""
         tips = PCodeStripIdle.nativeTips((state["tips"] as? [String]) ?? [])
