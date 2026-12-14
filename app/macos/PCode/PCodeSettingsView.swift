@@ -3449,6 +3449,8 @@ private struct PCodeBrowserSettingsPane: View {
             PCodeSettingRow(label: "Agent Sites") { trust }
             Divider()
             PCodeSettingRow(label: "Search") { search }
+            Divider()
+            PCodeSettingRow(label: "Extensions") { PCodeBrowserExtensionsSettingsView(store: store) }
         }
         .padding(20)
         .frame(width: 480)

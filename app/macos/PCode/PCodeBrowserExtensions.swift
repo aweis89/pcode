@@ -3,23 +3,43 @@ import Combine
 import Foundation
 import WebKit
 
-/// Opt-in `WKWebExtension` support for the browser (spike; macOS 15.4+).
+/// `WKWebExtension` support for the browser (macOS 15.4+).
 ///
-/// Off unless `defaults write <bundle id> PCodeBrowserExtensionsEnabled -bool YES`. When on, each
-/// browser profile gets one `WKWebExtensionController` bound to that profile's website data
-/// store, and every unpacked extension (a folder or ZIP with a `manifest.json`) under
+/// Off unless turned on in Settings > Browser > Extensions (the spike's hidden
+/// `PCodeBrowserExtensionsEnabled` default still counts until the toggle is used). When on,
+/// each browser profile gets one `WKWebExtensionController` bound to that profile's website
+/// data store, and every unpacked extension (a folder or ZIP with a `manifest.json`) under
 /// `~/Library/Application Support/<bundle id>/browser-extensions/<profile id>/` loads into it.
-/// Nothing is bundled or downloaded.
+/// Settings installs copies there; nothing is bundled or downloaded.
+///
+/// Permissions: nothing is granted until the user approves it (`PCodeBrowserExtensionDecisions`).
+/// An extension asks once, on install or first load, for everything its manifest requires;
+/// optional permissions and site access requested later go through the same prompt.
 ///
 /// Agent isolation: a tab with a controller turns on the bridge's private-values mode
 /// (`privateValuesJS`), so an editable value the agent didn't type itself, such as a login an
 /// extension filled without firing events, never reaches a snapshot or an unmasked screenshot.
-/// The controller is never reachable from the agent's tools.
+/// The controller is never reachable from the agent's tools. Extension popups and background
+/// pages are WebKit-owned web views built from the controller's own `webViewConfiguration`,
+/// which has none of the tab's script message handlers, so they can't post to the agent bridge;
+/// content scripts run in WebKit's per-extension world, never in `agentWorld`. A script an
+/// extension injects into the page's main world can reach what any page script can (the
+/// console handler, which only feeds diagnostics), nothing more.
 ///
 /// Extension UI injected as ordinary or open-shadow page DOM (say, an inline username
 /// menu) is read like page content; extension iframes and closed shadow roots are not.
 enum PCodeBrowserExtensions {
-    static let enabledKey = "PCodeBrowserExtensionsEnabled"
+    /// The spike's hidden opt-in. Read only while `enabledKey` has never been set.
+    static let legacyEnabledKey = "PCodeBrowserExtensionsEnabled"
+    static let enabledKey = "PCodeBrowserExtensions.enabled"
+
+    /// How long a restored tab waits for its profile's extensions before loading its page
+    /// anyway, so a broken extension can't hold up browsing.
+    static let hydrationTimeout: TimeInterval = 3
+
+    static func isEnabled(defaults: UserDefaults) -> Bool {
+        (defaults.object(forKey: enabledKey) as? Bool) ?? defaults.bool(forKey: legacyEnabledKey)
+    }
 
     nonisolated static var defaultDirectory: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -33,15 +53,39 @@ enum PCodeBrowserExtensions {
     /// set it, and the bridge reads it once per document.
     static let privateValuesJS = "Object.defineProperty(window, '__pcodePrivateValues', { value: true });"
 
+    /// Deletes a deleted profile's installed extensions.
+    nonisolated static func removeInstalled(in directory: URL?, profileID: UUID) {
+        guard let folder = directory?.appendingPathComponent(profileID.uuidString),
+              FileManager.default.fileExists(atPath: folder.path) else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
     /// The host for a settings store whose defaults opt in, or nil.
     @MainActor
     static func makeHost(defaults: UserDefaults) -> AnyObject? {
-        guard defaults.bool(forKey: enabledKey) else { return nil }
+        guard isEnabled(defaults: defaults) else { return nil }
         if #available(macOS 15.4, *) {
-            return PCodeBrowserExtensionHost(directory: defaultDirectory, persistent: true)
+            return PCodeBrowserExtensionHost(
+                directory: defaultDirectory, persistent: true,
+                decisions: PCodeBrowserExtensionDecisions(defaults: defaults),
+                prompter: PCodeBrowserExtensionPrompt.ask
+            )
         }
         return nil
     }
+}
+
+/// An extension in a profile's managed folder, as Settings lists it.
+struct PCodeBrowserInstalledExtension: Identifiable {
+    enum Status { case waiting, allowed, refused, failed(String) }
+    /// Its folder or ZIP name, which is also its `WKWebExtensionContext.uniqueIdentifier`.
+    let id: String
+    let url: URL
+    let name: String
+    let version: String?
+    let icon: NSImage?
+    let enabled: Bool
+    let status: Status
 }
 
 /// One `WKWebExtensionController` per browser profile. Private (non-persistent) tabs get none.
@@ -51,24 +95,43 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// Where per-profile extension folders live; nil loads nothing automatically (tests).
     let directory: URL?
     private let persistent: Bool
+    let decisions: PCodeBrowserExtensionDecisions
+    /// Asks the user about permissions. Tests answer without UI.
+    var prompter: PCodeBrowserExtensionPrompter
+    /// See `PCodeBrowserExtensions.hydrationTimeout`.
+    var loadTimeout = PCodeBrowserExtensions.hydrationTimeout
+    /// False while Settings has extensions off: contexts are unloaded and new tabs get no
+    /// controller. Controllers are kept so turning them back on reuses them.
+    private(set) var isActive = true
     private var controllers: [UUID: WKWebExtensionController] = [:]
+    /// Profiles whose installed extensions are still loading, with a token per load pass.
+    private var loading: [UUID: UUID] = [:]
+    private var lastPrompt: Task<Bool, Never>?
+    private var consents: [String: Task<PCodeBrowserExtensionDecisions.Record?, Never>] = [:]
+    /// Bumped when a profile or one of its extensions is removed, so an answer to a prompt
+    /// that was already up isn't written back.
+    private var epochs: [UUID: Int] = [:]
     private let windows = NSHashTable<PCodeBrowserExtensionWindow>.weakObjects()
 
-    init(directory: URL?, persistent: Bool) {
+    init(directory: URL?, persistent: Bool, decisions: PCodeBrowserExtensionDecisions,
+         prompter: @escaping PCodeBrowserExtensionPrompter) {
         self.directory = directory
         self.persistent = persistent
+        self.decisions = decisions
+        self.prompter = prompter
         super.init()
     }
 
     /// The profile's controller, created (and its installed extensions loaded) on first use.
     func controller(for profileID: UUID, dataStore: WKWebsiteDataStore) -> WKWebExtensionController? {
-        guard dataStore.isPersistent else { return nil }
+        guard isActive, dataStore.isPersistent else { return nil }
         if let existing = controllers[profileID] { return existing }
         let config: WKWebExtensionController.Configuration = persistent
             ? .init(identifier: profileID)
             : .nonPersistent()
         config.defaultWebsiteDataStore = dataStore
         // Background pages and popups need the same browser identification as the tab.
+        // A fresh configuration: none of the tab's message handlers or agent scripts.
         let viewConfig = WKWebViewConfiguration()
         viewConfig.websiteDataStore = dataStore
         viewConfig.applicationNameForUserAgent = PCodeBrowserTab.safariUserAgentSuffix
@@ -84,6 +147,9 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// profile's data store (WebKit can't remove a store that is still in use). WebKit has no
     /// API to wipe a persistent controller's extension storage, so that is left on disk.
     func removeController(for profileID: UUID) {
+        epochs[profileID, default: 0] += 1
+        decisions.forgetProfile(profileID)
+        loading[profileID] = nil
         guard let controller = controllers.removeValue(forKey: profileID) else { return }
         controller.delegate = nil
         for context in controller.extensionContexts {
@@ -91,49 +157,426 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         }
     }
 
-    /// Loads one unpacked extension into a controller. Spike policy: everything the manifest
-    /// asks for is granted, since the user put it there on purpose behind an opt-in default.
-    /// Real installs need per-permission consent.
+    // MARK: Load state
+
+    /// Whether the profile's installed extensions are still loading. A restored tab holds its
+    /// first page load until they finish, so content scripts see it.
+    func isLoading(_ profileID: UUID) -> Bool { loading[profileID] != nil }
+
+    /// Waits until `isLoading` is false or `timeout` passes. Returns whether loading finished.
+    @discardableResult
+    func waitUntilLoaded(_ profileID: UUID, timeout: TimeInterval? = nil) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout ?? loadTimeout)
+        while isLoading(profileID) {
+            if Task.isCancelled { return false }
+            if Date() >= deadline {
+                // Later tabs needn't wait out the same stuck load again.
+                loading[profileID] = nil
+                return false
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return true
+    }
+
+    /// Marks a profile as loading (or done) by hand. For tests of a stuck load.
+    func setLoading(_ isLoading: Bool, for profileID: UUID) {
+        loading[profileID] = isLoading ? UUID() : nil
+    }
+
+    // MARK: Loading
+
+    /// Loads one unpacked extension into a controller, asking the user first if they've never
+    /// answered for it, and granting only what they approved. Throws `userCancelled` when the
+    /// extension isn't allowed or is turned off.
     @discardableResult
     func load(
         _ url: URL, into controller: WKWebExtensionController, identifier: String? = nil
     ) async throws -> WKWebExtensionContext {
         let extensionValue = try await WKWebExtension(resourceBaseURL: url)
+        guard controller.delegate === self, let profileID = profileID(for: controller) else { throw CancellationError() }
+        // A stable identifier keeps the extension's storage (and the user's answers) across launches.
+        let id = identifier ?? url.lastPathComponent
+        let record = await consent(to: extensionValue, id: id, profileID: profileID, window: nil)
+        guard let record, record.allowed, record.enabled else { throw CocoaError(.userCancelled) }
+        // Removed, turned off or its profile deleted while the prompt was up.
+        guard controller.delegate === self, isActive, controllers[profileID] === controller,
+              FileManager.default.fileExists(atPath: url.path) else { throw CancellationError() }
+        if let existing = controller.extensionContexts.first(where: { $0.uniqueIdentifier == id }) {
+            return existing
+        }
         let context = WKWebExtensionContext(for: extensionValue)
-        // A stable identifier keeps the extension's storage across launches.
-        context.uniqueIdentifier = identifier ?? url.lastPathComponent
-        for permission in extensionValue.requestedPermissions {
-            context.setPermissionStatus(.grantedExplicitly, for: permission)
-        }
-        for pattern in extensionValue.allRequestedMatchPatterns {
-            context.setPermissionStatus(.grantedExplicitly, for: pattern)
-        }
-        guard controller.delegate === self else { throw CancellationError() }
+        context.uniqueIdentifier = id
+        Self.apply(record, to: context)
         try controller.load(context)
-        for window in windows.allObjects where window.controller === controller {
-            window.active?.objectWillChange.send()
-        }
+        refreshWindows(for: controller)
         return context
     }
 
+    /// What the user was shown when they answered: a different extension under the same
+    /// folder name, or an update asking for more, must ask again.
+    static func fingerprint(_ extensionValue: WKWebExtension) -> String {
+        let permissions = extensionValue.requestedPermissions.map(\.rawValue).sorted()
+        let patterns = extensionValue.allRequestedMatchPatterns.map(\.string).sorted()
+        let name = extensionValue.displayName ?? ""
+        return ([name] + permissions + ["|"] + patterns).joined(separator: "\n")
+    }
+
+    /// The user's answer for an extension, asking now if there is none yet (or the extension
+    /// changed since). Nil if nothing was decided: extensions were turned off, or the extension
+    /// or its profile was removed while the prompt was up.
+    private func consent(
+        to extensionValue: WKWebExtension, id: String, profileID: UUID, window: NSWindow?
+    ) async -> PCodeBrowserExtensionDecisions.Record? {
+        let fingerprint = Self.fingerprint(extensionValue)
+        if let record = decisions.record(id, profileID: profileID), record.consented,
+           record.fingerprint == fingerprint {
+            return record
+        }
+        // Several paths can reach the same undecided extension at once; ask once.
+        let key = profileID.uuidString + "/" + id
+        if let pending = consents[key] { return await pending.value }
+        guard isActive else { return nil }
+        let epoch = epochs[profileID, default: 0]
+        let permissions = extensionValue.requestedPermissions
+        let patterns = extensionValue.allRequestedMatchPatterns
+        let request = PCodeBrowserExtensionPermissionRequest(
+            kind: .install,
+            extensionName: extensionValue.displayName ?? id,
+            items: PCodeBrowserExtensionPermissionText.describe(permissions: permissions, patterns: patterns),
+            window: window
+        )
+        let task = Task { @MainActor () -> PCodeBrowserExtensionDecisions.Record? in
+            let allowed = await self.ask(request)
+            guard self.isActive, self.epochs[profileID, default: 0] == epoch else { return nil }
+            self.decisions.update(id, profileID: profileID) { record in
+                record = PCodeBrowserExtensionDecisions.Record()
+                record.consented = true
+                record.allowed = allowed
+                record.enabled = allowed
+                record.fingerprint = fingerprint
+                guard allowed else { return }
+                for permission in permissions { record.permissions[permission.rawValue] = true }
+                for pattern in patterns { record.patterns[pattern.string] = true }
+            }
+            return self.decisions.record(id, profileID: profileID)
+        }
+        consents[key] = task
+        let result = await task.value
+        consents[key] = nil
+        return result
+    }
+
+    /// Restores exactly what the user decided; WebKit keeps no grants between launches.
+    static func apply(_ record: PCodeBrowserExtensionDecisions.Record, to context: WKWebExtensionContext) {
+        var granted: [WKWebExtension.Permission: Date] = [:]
+        var denied: [WKWebExtension.Permission: Date] = [:]
+        for (raw, allowed) in record.permissions {
+            let permission = WKWebExtension.Permission(rawValue: raw)
+            if allowed { granted[permission] = .distantFuture } else { denied[permission] = .distantFuture }
+        }
+        var grantedPatterns: [WKWebExtension.MatchPattern: Date] = [:]
+        var deniedPatterns: [WKWebExtension.MatchPattern: Date] = [:]
+        for (raw, allowed) in record.patterns {
+            guard let pattern = try? WKWebExtension.MatchPattern(string: raw) else { continue }
+            if allowed { grantedPatterns[pattern] = .distantFuture } else { deniedPatterns[pattern] = .distantFuture }
+        }
+        context.grantedPermissions = granted
+        context.deniedPermissions = denied
+        context.grantedPermissionMatchPatterns = grantedPatterns
+        context.deniedPermissionMatchPatterns = deniedPatterns
+    }
+
     private func loadInstalled(profileID: UUID, into controller: WKWebExtensionController) {
-        guard let directory else { return }
-        let folder = directory.appendingPathComponent(profileID.uuidString)
-        let entries = (try? FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
-        )) ?? []
-        let urls = entries.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        // One at a time, in name order. A tab restored at launch may load its page before these
-        // finish and miss the first fill: a known spike limitation.
+        let urls = installedURLs(profileID: profileID)
+        guard !urls.isEmpty else { return }
+        let token = UUID()
+        loading[profileID] = token
         Task { @MainActor in
+            // Approved ones first, in name order; tabs in this profile wait for these.
+            var undecided: [URL] = []
             for url in urls {
+                guard self.isActive, controller.delegate === self else { break }
+                let record = self.decisions.record(url.lastPathComponent, profileID: profileID)
+                if record?.enabled == false { continue }
+                guard let record, record.consented else {
+                    undecided.append(url)
+                    continue
+                }
+                guard record.allowed else { continue }
                 do {
                     try await self.load(url, into: controller)
                 } catch {
                     NSLog("PCodeBrowserExtensionHost: loading %@ failed: %@", url.path, "\(error)")
                 }
             }
+            if self.loading[profileID] == token { self.loading[profileID] = nil }
+            // New arrivals ask afterwards, so a prompt never holds up browsing.
+            for url in undecided {
+                guard self.isActive, controller.delegate === self else { break }
+                do {
+                    try await self.load(url, into: controller)
+                } catch {
+                    NSLog("PCodeBrowserExtensionHost: %@ not loaded: %@", url.lastPathComponent, "\(error)")
+                }
+            }
         }
+    }
+
+    /// One prompt at a time: an extension asking repeatedly queues behind the open question.
+    func ask(_ request: PCodeBrowserExtensionPermissionRequest) async -> Bool {
+        let previous = lastPrompt
+        let next = Task { @MainActor in
+            _ = await previous?.value
+            return await self.prompter(request)
+        }
+        lastPrompt = next
+        return await next.value
+    }
+
+    private func profileID(for controller: WKWebExtensionController) -> UUID? {
+        controllers.first { $0.value === controller }?.key
+    }
+
+    private func refreshWindows(for controller: WKWebExtensionController) {
+        for window in windows.allObjects where window.controller === controller {
+            window.active?.objectWillChange.send()
+        }
+    }
+}
+
+// MARK: - Runtime permission requests
+
+@available(macOS 15.4, *)
+extension PCodeBrowserExtensionHost {
+    func webExtensionController(
+        _ controller: WKWebExtensionController, promptForPermissions permissions: Set<WKWebExtension.Permission>,
+        in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext
+    ) async -> (Set<WKWebExtension.Permission>, Date?) {
+        let allowed = await askRuntime(
+            extensionContext, controller, tab,
+            items: Array(Set(permissions.map(PCodeBrowserExtensionPermissionText.describe))).sorted()
+        )
+        if allowed {
+            remember(extensionContext, controller) { record in
+                for permission in permissions { record.permissions[permission.rawValue] = true }
+            }
+        }
+        return (allowed ? permissions : [], nil)
+    }
+
+    func webExtensionController(
+        _ controller: WKWebExtensionController, promptForPermissionMatchPatterns matchPatterns: Set<WKWebExtension.MatchPattern>,
+        in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext
+    ) async -> (Set<WKWebExtension.MatchPattern>, Date?) {
+        let allowed = await askRuntime(
+            extensionContext, controller, tab,
+            items: PCodeBrowserExtensionPermissionText.describe(permissions: [], patterns: matchPatterns)
+        )
+        if allowed {
+            remember(extensionContext, controller) { record in
+                for pattern in matchPatterns { record.patterns[pattern.string] = true }
+            }
+        }
+        return (allowed ? matchPatterns : [], nil)
+    }
+
+    func webExtensionController(
+        _ controller: WKWebExtensionController, promptForPermissionToAccess urls: Set<URL>,
+        in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext
+    ) async -> (Set<URL>, Date?) {
+        // Remembered per site, which is how the prompt words it.
+        let patterns = Set(urls.compactMap { url -> WKWebExtension.MatchPattern? in
+            guard let scheme = url.scheme, let host = url.host, !host.isEmpty else { return nil }
+            return try? WKWebExtension.MatchPattern(scheme: scheme, host: host, path: "/*")
+        })
+        guard !patterns.isEmpty else { return ([], nil) }
+        let allowed = await askRuntime(
+            extensionContext, controller, tab,
+            items: PCodeBrowserExtensionPermissionText.describe(permissions: [], patterns: patterns)
+        )
+        if allowed {
+            remember(extensionContext, controller) { record in
+                for pattern in patterns { record.patterns[pattern.string] = true }
+            }
+        }
+        return (allowed ? urls : [], nil)
+    }
+
+    /// Asks over the requesting tab (which the agent can't drive meanwhile), or the key window.
+    private func askRuntime(
+        _ context: WKWebExtensionContext, _ controller: WKWebExtensionController,
+        _ tab: (any WKWebExtensionTab)?, items: [String]
+    ) async -> Bool {
+        guard controller === context.webExtensionController, controller.delegate === self, isActive else { return false }
+        let browserTab = tab as? PCodeBrowserTab
+        let block = browserTab?.beginAgentBlock(.permissionPrompt)
+        defer { if let browserTab, let block { browserTab.endAgentBlock(block) } }
+        return await ask(PCodeBrowserExtensionPermissionRequest(
+            kind: .runtime,
+            extensionName: context.webExtension.displayName ?? context.uniqueIdentifier,
+            items: items,
+            window: browserTab?.extensionView?.window
+        ))
+    }
+
+    private func remember(
+        _ context: WKWebExtensionContext, _ controller: WKWebExtensionController,
+        _ change: (inout PCodeBrowserExtensionDecisions.Record) -> Void
+    ) {
+        // Only for an extension still installed and approved (not one removed mid-prompt).
+        guard let profileID = profileID(for: controller),
+              decisions.record(context.uniqueIdentifier, profileID: profileID)?.allowed == true else { return }
+        decisions.update(context.uniqueIdentifier, profileID: profileID, change)
+    }
+}
+
+// MARK: - Managing installs (Settings)
+
+@available(macOS 15.4, *)
+extension PCodeBrowserExtensionHost {
+    func profileFolder(_ profileID: UUID) -> URL? {
+        directory?.appendingPathComponent(profileID.uuidString)
+    }
+
+    func removeInstalled(profileID: UUID) {
+        PCodeBrowserExtensions.removeInstalled(in: directory, profileID: profileID)
+    }
+
+    func installedURLs(profileID: UUID) -> [URL] {
+        guard let folder = profileFolder(profileID) else { return [] }
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        )) ?? []
+        return entries.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    func installed(profileID: UUID) async -> [PCodeBrowserInstalledExtension] {
+        var result: [PCodeBrowserInstalledExtension] = []
+        for url in installedURLs(profileID: profileID) {
+            let id = url.lastPathComponent
+            let record = decisions.record(id, profileID: profileID)
+            let status: PCodeBrowserInstalledExtension.Status = switch record {
+            case .some(let record) where record.consented: record.allowed ? .allowed : .refused
+            default: .waiting
+            }
+            do {
+                let value = try await WKWebExtension(resourceBaseURL: url)
+                result.append(PCodeBrowserInstalledExtension(
+                    id: id, url: url, name: value.displayName ?? id, version: value.displayVersion ?? value.version,
+                    icon: value.icon(for: CGSize(width: 32, height: 32)),
+                    enabled: record.map { $0.consented && $0.allowed && $0.enabled } ?? false, status: status
+                ))
+            } catch {
+                result.append(PCodeBrowserInstalledExtension(
+                    id: id, url: url, name: id, version: nil, icon: nil, enabled: false,
+                    status: .failed(error.localizedDescription)
+                ))
+            }
+        }
+        return result
+    }
+
+    /// Copies a folder or ZIP into the profile's managed folder after asking for its
+    /// permissions. Returns the new extension's id, or nil if the user refused (nothing is kept).
+    @discardableResult
+    func install(from source: URL, profileID: UUID, window: NSWindow?) async throws -> String? {
+        guard let folder = profileFolder(profileID) else { throw CocoaError(.fileNoSuchFile) }
+        // Reject anything WebKit can't read before copying it.
+        let extensionValue = try await WKWebExtension(resourceBaseURL: source)
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destination = Self.uniqueDestination(in: folder, for: source.lastPathComponent)
+        try fileManager.copyItem(at: source, to: destination)
+        let id = destination.lastPathComponent
+        decisions.forget(id, profileID: profileID)
+        let record = await consent(to: extensionValue, id: id, profileID: profileID, window: window)
+        guard record?.allowed == true else {
+            try? fileManager.removeItem(at: destination)
+            decisions.forget(id, profileID: profileID)
+            return nil
+        }
+        if isActive, let controller = controllers[profileID] {
+            try await load(destination, into: controller)
+        }
+        return id
+    }
+
+    /// Unloads the extension, moves its files to the Trash and forgets the user's answers.
+    func remove(_ id: String, profileID: UUID) throws {
+        epochs[profileID, default: 0] += 1
+        unload(id, profileID: profileID)
+        decisions.forget(id, profileID: profileID)
+        guard let url = profileFolder(profileID)?.appendingPathComponent(id),
+              FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        } catch {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Turns one extension on or off. Turning on one the user refused asks again.
+    func setEnabled(_ enabled: Bool, id: String, profileID: UUID, window: NSWindow?) async {
+        guard enabled else {
+            decisions.update(id, profileID: profileID) { $0.enabled = false }
+            unload(id, profileID: profileID)
+            return
+        }
+        guard let url = profileFolder(profileID)?.appendingPathComponent(id),
+              let extensionValue = try? await WKWebExtension(resourceBaseURL: url) else { return }
+        decisions.update(id, profileID: profileID) { record in
+            record.enabled = true
+            if !record.allowed { record.consented = false }
+        }
+        guard await consent(to: extensionValue, id: id, profileID: profileID, window: window)?.allowed == true else { return }
+        if isActive, let controller = controllers[profileID] {
+            do {
+                try await load(url, into: controller)
+            } catch {
+                NSLog("PCodeBrowserExtensionHost: enabling %@ failed: %@", id, "\(error)")
+            }
+        }
+    }
+
+    /// Settings turned extensions off: unload everything, and give new tabs no controller.
+    func deactivate() {
+        isActive = false
+        loading.removeAll()
+        for controller in controllers.values {
+            for context in controller.extensionContexts { try? controller.unload(context) }
+            refreshWindows(for: controller)
+        }
+    }
+
+    /// Settings turned extensions back on: reload every profile's installed extensions.
+    func activate() {
+        guard !isActive else { return }
+        isActive = true
+        for (profileID, controller) in controllers {
+            loadInstalled(profileID: profileID, into: controller)
+        }
+    }
+
+    private func unload(_ id: String, profileID: UUID) {
+        guard let controller = controllers[profileID] else { return }
+        for context in controller.extensionContexts where context.uniqueIdentifier == id {
+            try? controller.unload(context)
+        }
+        refreshWindows(for: controller)
+    }
+
+    static func uniqueDestination(in folder: URL, for name: String) -> URL {
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var candidate = folder.appendingPathComponent(name)
+        var index = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let next = ext.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(ext)"
+            candidate = folder.appendingPathComponent(next)
+            index += 1
+        }
+        return candidate
     }
 }
 

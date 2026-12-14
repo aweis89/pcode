@@ -54,6 +54,36 @@ struct PCodeBrowserExtensionTests {
         return dir
     }
 
+    /// Counts permission prompts and answers them with `answer`.
+    @MainActor
+    final class PromptCounter {
+        var answer: Bool
+        var requests: [PCodeBrowserExtensionPermissionRequest] = []
+        init(answer: Bool) { self.answer = answer }
+        var prompter: PCodeBrowserExtensionPrompter {
+            { [self] request in
+                requests.append(request)
+                return answer
+            }
+        }
+    }
+
+    static func makeDefaults() -> UserDefaults {
+        UserDefaults(suiteName: "pcode-browser-extension-tests-\(UUID().uuidString)")!
+    }
+
+    /// A host with no managed folder whose permission prompts are approved without UI.
+    @available(macOS 15.4, *)
+    static func makeHost(
+        directory: URL? = nil, defaults: UserDefaults? = nil, prompts: PromptCounter? = nil
+    ) -> PCodeBrowserExtensionHost {
+        PCodeBrowserExtensionHost(
+            directory: directory, persistent: false,
+            decisions: PCodeBrowserExtensionDecisions(defaults: defaults ?? makeDefaults()),
+            prompter: (prompts ?? PromptCounter(answer: true)).prompter
+        )
+    }
+
     private func pageJS(_ tab: PCodeBrowserTab, _ script: String) async throws -> Any? {
         try await tab.webView.callAsyncJavaScript(script, contentWorld: .page)
     }
@@ -61,7 +91,7 @@ struct PCodeBrowserExtensionTests {
     @Test func agentCannotReadValuesAnExtensionFilledSilently() async throws {
         guard #available(macOS 15.4, *) else { return }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
-        let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        let host = PCodeBrowserExtensionTests.makeHost()
         settings.extensionHost = host
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
         let tab = store.activeTab
@@ -137,7 +167,7 @@ struct PCodeBrowserExtensionTests {
     @Test func extensionTracksTabsAndPopupBlocksOnlyItsOwner() async throws {
         guard #available(macOS 15.4, *) else { return }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
-        let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        let host = PCodeBrowserExtensionTests.makeHost()
         settings.extensionHost = host
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
         let first = store.activeTab
@@ -163,6 +193,21 @@ struct PCodeBrowserExtensionTests {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         #expect(first.isAgentBlocked(for: .extensionPopover))
+        // Extension pages run in WebKit's own web views, with none of the tab's agent bridge.
+        let popupView = try #require(context.action(for: first)?.popupWebView)
+        #expect(popupView !== first.webView)
+        #expect(popupView.configuration.userContentController !== first.webView.configuration.userContentController)
+        #expect(!popupView.configuration.userContentController.userScripts.contains {
+            $0.source == PCodeInspectorBrowserStore.agentBridgeJS
+        })
+        #expect(controller.configuration.webViewConfiguration.userContentController.userScripts.isEmpty)
+        for world in [WKContentWorld.page, PCodeInspectorBrowserStore.agentWorld] {
+            let reachable = try await popupView.callAsyncJavaScript(
+                "const h = window.webkit && window.webkit.messageHandlers; return !!(h && (h.pcodeConsole || h.pcodeFrame));",
+                contentWorld: world
+            ) as? Bool
+            #expect(reachable == false)
+        }
         window.dismissPopup(for: first)
         #expect(first.activeAgentBlockReasons == [.permissionPrompt])
         first.performExtensionAction(context)
@@ -195,7 +240,7 @@ struct PCodeBrowserExtensionTests {
             .appendingPathComponent("pcode-extension-probe-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
         try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: copy)
-        let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        let host = PCodeBrowserExtensionTests.makeHost()
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         settings.extensionHost = host
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
@@ -281,7 +326,7 @@ struct PCodeBrowserExtensionTests {
     @Test func transferringAndTearingDownTabsUpdatesExtensionWindows() async throws {
         guard #available(macOS 15.4, *) else { return }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
-        let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        let host = PCodeBrowserExtensionTests.makeHost()
         settings.extensionHost = host
         let (source, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
         let (destination, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
@@ -339,7 +384,7 @@ struct PCodeBrowserExtensionTests {
 
     @Test func deletingAProfileReleasesItsController() throws {
         guard #available(macOS 15.4, *) else { return }
-        let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        let host = PCodeBrowserExtensionTests.makeHost()
         let id = UUID()
         let store = WKWebsiteDataStore.nonPersistent()
         #expect(host.controller(for: id, dataStore: store) == nil, "private tabs never run extensions")
@@ -361,5 +406,267 @@ struct PCodeBrowserExtensionTests {
         try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<label>City <input value=\"Lisbon\"></label>")
         let snapshot = "\(await store.performRPCAction("snapshot", params: [:]))"
         #expect(snapshot.contains("Lisbon"))
+    }
+
+    // MARK: - Permissions
+
+    /// An extension with required and optional permissions, in a fresh temporary folder.
+    static func makePermissionProbe() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-permission-probe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let manifest = """
+        {"manifest_version": 3, "name": "Permission Probe", "version": "2.1",
+         "permissions": ["storage"], "optional_permissions": ["cookies"],
+         "host_permissions": ["http://localhost/*"], "optional_host_permissions": ["https://example.com/*"]}
+        """
+        try manifest.write(to: dir.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        return dir
+    }
+
+    @Test func refusedExtensionIsNotLoadedAndTheAnswerPersists() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let defaults = Self.makeDefaults()
+        let prompts = PromptCounter(answer: false)
+        let host = Self.makeHost(defaults: defaults, prompts: prompts)
+        let profile = UUID()
+        let controller = try #require(host.controller(for: profile, dataStore: .default()))
+        let probe = try Self.makePermissionProbe()
+        await #expect(throws: CocoaError.self) { try await host.load(probe, into: controller, identifier: "probe") }
+        #expect(prompts.requests.count == 1)
+        #expect(prompts.requests.first?.kind == .install)
+        #expect(prompts.requests.first?.extensionName == "Permission Probe")
+        let items = prompts.requests.first?.items ?? []
+        #expect(items.contains("Read and change localhost"), "\(items)")
+        #expect(items.contains("Store data"), "\(items)")
+        #expect(!items.contains { $0.contains("example.com") || $0.contains("cookies") }, "optional ones aren't asked up front")
+        #expect(controller.extensionContexts.isEmpty)
+
+        // A later launch (new host, same defaults) remembers the refusal without asking again.
+        let again = PromptCounter(answer: true)
+        let relaunched = Self.makeHost(defaults: defaults, prompts: again)
+        let next = try #require(relaunched.controller(for: profile, dataStore: .default()))
+        await #expect(throws: CocoaError.self) { try await relaunched.load(probe, into: next, identifier: "probe") }
+        #expect(again.requests.isEmpty)
+        #expect(next.extensionContexts.isEmpty)
+        let record = try #require(relaunched.decisions.record("probe", profileID: profile))
+        #expect(record.consented && !record.allowed && !record.enabled)
+    }
+
+    @Test func approvalGrantsOnlyWhatWasAskedAndPersists() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let defaults = Self.makeDefaults()
+        let prompts = PromptCounter(answer: true)
+        let host = Self.makeHost(defaults: defaults, prompts: prompts)
+        let profile = UUID()
+        let controller = try #require(host.controller(for: profile, dataStore: .default()))
+        let probe = try Self.makePermissionProbe()
+        let localhost = try #require(URL(string: "http://localhost/page"))
+        let example = try #require(URL(string: "https://example.com/"))
+        let context = try await host.load(probe, into: controller, identifier: "probe")
+        #expect(prompts.requests.count == 1)
+        #expect(context.hasPermission(.storage))
+        #expect(!context.hasPermission(.cookies), "optional permissions aren't auto-granted")
+        #expect(context.hasAccess(to: localhost))
+        #expect(!context.hasAccess(to: example), "optional sites aren't auto-granted")
+
+        // Optional permissions requested at runtime go through the prompt and are remembered.
+        prompts.answer = false
+        let (cookies, _) = await host.webExtensionController(controller, promptForPermissions: [.cookies], in: nil, for: context)
+        #expect(cookies.isEmpty)
+        prompts.answer = true
+        let pattern = try WKWebExtension.MatchPattern(string: "https://example.com/*")
+        let (sites, _) = await host.webExtensionController(controller, promptForPermissionMatchPatterns: [pattern], in: nil, for: context)
+        #expect(sites == [pattern])
+        #expect(prompts.requests.count == 3)
+        #expect(prompts.requests.last?.kind == .runtime)
+
+        // A new launch restores exactly those answers, without asking.
+        let again = PromptCounter(answer: true)
+        let relaunched = Self.makeHost(defaults: defaults, prompts: again)
+        let next = try #require(relaunched.controller(for: profile, dataStore: .default()))
+        let restored = try await relaunched.load(probe, into: next, identifier: "probe")
+        #expect(again.requests.isEmpty)
+        #expect(restored.hasPermission(.storage))
+        #expect(!restored.hasPermission(.cookies), "a runtime refusal isn't a grant")
+        #expect(restored.permissionStatus(for: .cookies) != .deniedExplicitly, "but it lasts only the session")
+        #expect(restored.hasAccess(to: localhost))
+        #expect(restored.hasAccess(to: example))
+    }
+
+    @Test func installCopiesIntoTheManagedFolderAndRemoveForgets() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-ext-root-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prompts = PromptCounter(answer: false)
+        let host = Self.makeHost(directory: root, prompts: prompts)
+        let profile = UUID()
+        let probe = try Self.makePermissionProbe()
+        #expect(try await host.install(from: probe, profileID: profile, window: nil) == nil)
+        #expect(host.installedURLs(profileID: profile).isEmpty, "a refused install keeps nothing")
+
+        prompts.answer = true
+        let id = try #require(try await host.install(from: probe, profileID: profile, window: nil))
+        let second = try #require(try await host.install(from: probe, profileID: profile, window: nil))
+        #expect(id != second)
+        #expect(FileManager.default.fileExists(atPath: probe.path), "the original stays where it was")
+        let listed = await host.installed(profileID: profile)
+        #expect(listed.map(\.id) == [id, second])
+        #expect(listed.first?.name == "Permission Probe")
+        #expect(listed.first?.version == "2.1")
+        #expect(listed.first?.enabled == true)
+
+        await host.setEnabled(false, id: id, profileID: profile, window: nil)
+        #expect(await host.installed(profileID: profile).first?.enabled == false)
+        try host.remove(id, profileID: profile)
+        #expect(host.installedURLs(profileID: profile).map(\.lastPathComponent) == [second])
+        #expect(host.decisions.record(id, profileID: profile) == nil)
+    }
+
+    // MARK: - Settings toggle
+
+    @Test func toggleMigratesFromTheHiddenDefault() {
+        let legacy = Self.makeDefaults()
+        legacy.set(true, forKey: PCodeBrowserExtensions.legacyEnabledKey)
+        let settings = PCodeBrowserSettingsStore(defaults: legacy, profileDeleted: { _ in })
+        #expect(settings.extensionsEnabled, "the spike's opt-in still counts")
+        if #available(macOS 15.4, *) {
+            #expect(settings.extensionHost is PCodeBrowserExtensionHost)
+        }
+        settings.setExtensionsEnabled(false)
+        #expect(!settings.extensionsEnabled, "the toggle wins over the old key")
+        #expect(legacy.object(forKey: PCodeBrowserExtensions.enabledKey) as? Bool == false)
+        if #available(macOS 15.4, *) {
+            let host = settings.extensionHost as? PCodeBrowserExtensionHost
+            #expect(host != nil)
+            #expect(host?.isActive == false)
+            #expect(host?.controller(for: UUID(), dataStore: .default()) == nil, "new tabs get no extensions")
+        }
+
+        let fresh = PCodeBrowserSettingsStore(defaults: Self.makeDefaults(), profileDeleted: { _ in })
+        #expect(!fresh.extensionsEnabled)
+        #expect(fresh.extensionHost == nil)
+        fresh.setExtensionsEnabled(true)
+        #expect(fresh.extensionsEnabled)
+        if #available(macOS 15.4, *) {
+            #expect(fresh.extensionHost is PCodeBrowserExtensionHost)
+        }
+    }
+
+    // MARK: - Restored tabs wait for extensions
+
+    @Test func restoredTabWaitsForItsProfilesExtensions() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = Self.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.newTab(activate: false)
+        host.setLoading(true, for: tab.historyProfileID)
+        let url = try #require(URL(string: "about:blank#restored"))
+        tab.openDeferred(url)
+        tab.hydrate()
+        #expect(tab.hasWebView)
+        #expect(tab.webView.configuration.webExtensionController != nil)
+        #expect(tab.deferredURL == url, "the page waits while extensions load")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(tab.deferredURL == url)
+        #expect(tab.webView.url == nil)
+
+        host.setLoading(false, for: tab.historyProfileID)
+        for _ in 0..<50 where tab.deferredURL != nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(tab.deferredURL == nil, "the page loads once extensions are ready")
+        #expect(tab.extensionWait == nil)
+    }
+
+    @Test func aStuckExtensionLoadDoesNotBlockBrowsing() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = Self.makeHost()
+        host.loadTimeout = 0.3
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.newTab(activate: false)
+        host.setLoading(true, for: tab.historyProfileID)
+        tab.openDeferred(try #require(URL(string: "about:blank#stuck")))
+        let start = Date()
+        await tab.waitForPageToSettle()  // nothing held yet: returns
+        tab.hydrate()
+        #expect(tab.deferredURL != nil)
+        await tab.waitForPageToSettle()
+        #expect(tab.deferredURL == nil, "loaded after the timeout")
+        #expect(!host.isLoading(tab.historyProfileID), "later tabs don't wait out the same stuck load")
+        #expect(Date().timeIntervalSince(start) < 3)
+    }
+
+    @Test func openingAnotherPageReleasesTheHold() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = Self.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.newTab(activate: false)
+        host.setLoading(true, for: tab.historyProfileID)
+        tab.openDeferred(try #require(URL(string: "about:blank#saved")))
+        tab.hydrate()
+        #expect(tab.extensionWait != nil)
+        tab.open(try #require(URL(string: "about:blank#picked")))
+        #expect(tab.extensionWait == nil)
+        #expect(tab.deferredURL == nil)
+    }
+
+    @Test func aDifferentExtensionUnderTheSameNameAsksAgain() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-ext-root-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prompts = PromptCounter(answer: true)
+        let host = Self.makeHost(directory: root, prompts: prompts)
+        let profile = UUID()
+        let controller = try #require(host.controller(for: profile, dataStore: .default()))
+        let id = try #require(try await host.install(from: Self.makePermissionProbe(), profileID: profile, window: nil))
+        #expect(prompts.requests.count == 1)
+        #expect(await host.installed(profileID: profile).first?.enabled == true)
+
+        // Replaced by hand in Finder with something that asks for more.
+        let folder = try #require(host.profileFolder(profile)).appendingPathComponent(id)
+        let manifest = """
+        {"manifest_version": 3, "name": "Permission Probe", "version": "3.0",
+         "permissions": ["storage", "cookies"], "host_permissions": ["<all_urls>"]}
+        """
+        try manifest.write(to: folder.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        prompts.answer = false
+        try? controller.unload(try #require(controller.extensionContexts.first))
+        await #expect(throws: CocoaError.self) { try await host.load(folder, into: controller) }
+        #expect(prompts.requests.count == 2)
+        #expect(prompts.requests.last?.items.contains("Read and change all websites") == true)
+        #expect(controller.extensionContexts.isEmpty, "old grants don't carry over")
+    }
+
+    @Test func anUnansweredExtensionIsListedAsOff() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-ext-root-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let host = Self.makeHost(directory: root)
+        let profile = UUID()
+        let folder = try #require(host.profileFolder(profile))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: Self.makePermissionProbe(), to: folder.appendingPathComponent("dropped"))
+        let entry = try #require(await host.installed(profileID: profile).first)
+        #expect(!entry.enabled)
+        if case .waiting = entry.status {} else { Issue.record("expected waiting, got \(entry.status)") }
+    }
+
+    @Test func tabsWithoutExtensionsLoadRightAway() throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.newTab(activate: false)
+        tab.openDeferred(try #require(URL(string: "about:blank#plain")))
+        tab.hydrate()
+        #expect(tab.deferredURL == nil)
+        #expect(tab.extensionWait == nil)
     }
 }

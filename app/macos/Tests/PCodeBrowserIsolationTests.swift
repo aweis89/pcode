@@ -405,7 +405,7 @@ struct PCodeBrowserIsolationTests {
         let profile = try #require(settings.addProfile(name: "IsolationTest"))
         defer { PCodeBrowserSettingsStore.removeProfileData(profile.id) }
         settings.setDefaultProfile(profile.id, forProject: "/proj")
-        settings.extensionHost = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        settings.extensionHost = PCodeBrowserExtensionTests.makeHost()
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
         defer { store.teardown() }
         let tab = store.activeTab
