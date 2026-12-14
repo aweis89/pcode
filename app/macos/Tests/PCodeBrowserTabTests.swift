@@ -1444,6 +1444,186 @@ struct PCodeBrowserTabTests {
     }
 }
 
+/// Serialized so tests don't compete over macOS's single system Picture-in-Picture window.
+@Suite(.serialized)
+struct PCodeBrowserPictureInPictureTests {
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func pictureInPictureIsEnabledAndTogglesOnVideo() async throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        #expect(PCodeBrowserTab.allowsPictureInPicture(on: tab.webView.configuration.preferences))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        tab.webView.frame = container.bounds
+        container.addSubview(tab.webView)
+        window.contentView = container
+        window.orderBack(nil)
+
+        try await load(tab, Self.syntheticVideoHTML)
+        try await waitForSyntheticVideo(in: tab.webView)
+
+        let supported = try await tab.webView.callAsyncJavaScript(
+            "const v = document.getElementById('v'); return Boolean(v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode('picture-in-picture'));",
+            contentWorld: .page
+        ) as? Bool
+        #expect(supported == true)
+
+        // Enter via the tab's Picture-in-Picture toggle.
+        let entered = await tab.togglePictureInPicture()
+        #expect(entered == true)
+        for _ in 0..<60 where !tab.isPictureInPictureActive {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(tab.isPictureInPictureActive == true)
+        let hasPiPElement = try await tab.webView.callAsyncJavaScript(
+            "return document.pictureInPictureElement !== null;",
+            contentWorld: .page
+        ) as? Bool
+        #expect(hasPiPElement == true)
+
+        // Switching tabs detaches the web view from its container; PiP stays active.
+        tab.webView.removeFromSuperview()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let stillInPiP = try await tab.webView.callAsyncJavaScript(
+            "return document.pictureInPictureElement !== null;",
+            contentWorld: .page
+        ) as? Bool
+        #expect(stillInPiP == true)
+        container.addSubview(tab.webView)
+
+        // Calling toggle again exits Picture-in-Picture.
+        let exited = await tab.togglePictureInPicture()
+        #expect(exited == true)
+        for _ in 0..<60 where tab.isPictureInPictureActive {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(tab.isPictureInPictureActive == false)
+        let afterExit = try await tab.webView.callAsyncJavaScript(
+            "return document.pictureInPictureElement !== null;",
+            contentWorld: .page
+        ) as? Bool
+        #expect(afterExit == false)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func pictureInPictureClosesOnTabTeardown() async throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        let webView = tab.webView
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = webView
+        window.orderBack(nil)
+
+        try await load(tab, Self.syntheticVideoHTML)
+        try await waitForSyntheticVideo(in: webView)
+
+        let entered = await tab.togglePictureInPicture()
+        #expect(entered == true)
+        for _ in 0..<60 where !tab.isPictureInPictureActive {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(tab.isPictureInPictureActive == true)
+
+        // Closing the tab must close active PiP even though fullscreenState is `.notInFullscreen`.
+        #expect(webView.fullscreenState == .notInFullscreen)
+        tab.teardown()
+        #expect(tab.isPictureInPictureActive == false)
+        var leftPiP = false
+        for _ in 0..<60 {
+            let active = (try? await webView.callAsyncJavaScript(
+                "return document.pictureInPictureElement !== null;",
+                contentWorld: .page
+            ) as? Bool) ?? false
+            if !active {
+                leftPiP = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(leftPiP == true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func pictureInPictureReturnsFalseWithoutVideo() async throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        try await load(tab, "<p>No video here</p>")
+        #expect(await tab.togglePictureInPicture() == false)
+        #expect(tab.isPictureInPictureActive == false)
+    }
+
+    @Test @MainActor
+    func popupWindowEnablesPictureInPicture() {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        final class DummyGate: NSObject, WKNavigationDelegate {}
+        let popup = PCodeBrowserPopupWindow(
+            configuration: WKWebViewConfiguration(),
+            windowFeatures: WKWindowFeatures(),
+            openerWindow: nil,
+            uiDelegate: tab,
+            makeGate: { _ in DummyGate() },
+            onOpenInBrowser: { _ in },
+            onClose: { _ in }
+        )
+        defer { popup.teardown(closeWindow: true) }
+        #expect(popup.webView.configuration.preferences.isElementFullscreenEnabled == true)
+        #expect(PCodeBrowserTab.allowsPictureInPicture(on: popup.webView.configuration.preferences) == true)
+    }
+
+    private static let syntheticVideoHTML = """
+        <!doctype html><html><body>
+        <canvas id="c" width="320" height="180"></canvas>
+        <video id="v" controls muted playsinline autoplay width="320" height="180"></video>
+        <script>
+          const c = document.getElementById('c');
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#336699';
+          ctx.fillRect(0, 0, 320, 180);
+          const v = document.getElementById('v');
+          v.srcObject = c.captureStream(15);
+          v.play().catch(() => {});
+        </script>
+        </body></html>
+        """
+
+    @MainActor
+    private func load(_ tab: PCodeBrowserTab, _ html: String) async throws {
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        tab.webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/")!)
+        for _ in 0..<100 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if !tab.webView.isLoading, tab.webView.url != nil { break }
+        }
+    }
+
+    @MainActor
+    private func waitForSyntheticVideo(in webView: WKWebView) async throws {
+        for _ in 0..<100 {
+            let ready = (try? await webView.callAsyncJavaScript(
+                "const v = document.getElementById('v'); return Boolean(v && v.readyState >= 2 && v.videoWidth > 0);",
+                contentWorld: .page
+            ) as? Bool) ?? false
+            if ready { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+}
+
 /// Tiny HTTP/1.1 server for WebKit tests: serves fixed HTML by path on every interface, so
 /// `localhost:PORT` and `127.0.0.1:PORT` are two origins backed by one listener.
 final class LocalHTTPServer: @unchecked Sendable {
