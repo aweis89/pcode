@@ -323,6 +323,10 @@ def test_antigravity_transient_inline_errors(message):
     rendered = error_message(error)
     assert "Check the model string" not in rendered
     assert "Antigravity" in rendered
+    wrapped = RuntimeError("outer")
+    wrapped.__cause__ = error
+    assert transient(wrapped) is True
+    assert error_message(wrapped) == rendered
 
 
 @pytest.mark.parametrize(

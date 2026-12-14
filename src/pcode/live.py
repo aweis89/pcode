@@ -2487,8 +2487,12 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
         return f"Authentication failed ({name}). Refresh your provider login and restart."
     if (quota := quota_message(error)) is not None:
         return quota
-    if name == "AntigravityError" and transient(error):
-        if "network issue" in str(error).lower():
+    if "AntigravityError" in transport_types(error) and transient(error):
+        from pcode.antigravity import AntigravityError
+
+        agy_cause = find_cause(error, AntigravityError)
+        text = str(agy_cause if agy_cause is not None else error).lower()
+        if "network issue" in text:
             return (
                 "Could not communicate with Antigravity. "
                 "Check network/proxy settings and provider availability, then retry when ready. "

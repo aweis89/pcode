@@ -762,6 +762,14 @@ class _Session:
     # Extra `CONTINUE` turns sent while retrying `interrupted[-1]` in place
     # (after an inline `agy` error that already recorded the prompt).
     retry_turns: int = 0
+    # True only when `interrupted[-1]` ended with an inline `agy` error before
+    # producing any real output, so retrying it in place with `CONTINUE` won't
+    # split a partial reply across two turns.
+    retryable_interrupted: bool = False
+    # Number of `ModelResponse` messages in `earlier` when this session opened,
+    # so `behind == 0` never confuses a newer non-Antigravity response (e.g.
+    # after failover) with the original pre-session history.
+    base_responses: int = 0
     # The mode the session started in, when it offers `PLAN_MODE`, and whether
     # pcode's plan mode was last applied to it as on.
     first_mode: str | None = None
@@ -1315,8 +1323,15 @@ class AntigravityModel(Model):
                 if stream.unfinished or (
                     stream.failed and (stream.events_seen or stream.accepted_prompt)
                 ):
+                    inline_retryable = (
+                        not stream.unfinished
+                        and stream.failed
+                        and stream.accepted_prompt
+                        and not stream.events_seen
+                    )
                     if stream.retrying_accepted:
                         session.retry_turns += 1
+                        session.retryable_interrupted = inline_retryable
                         if len(stream.asked) > 1 and session.interrupted:
                             session.interrupted[-1] = "\n".join(
                                 t for t in [session.interrupted[-1], *stream.asked[1:]] if t
@@ -1324,6 +1339,14 @@ class AntigravityModel(Model):
                     else:
                         # As pcode keeps the request: the prompt, then any steering.
                         session.interrupted.append("\n".join(t for t in stream.asked if t))
+                        session.retryable_interrupted = inline_retryable
+                elif not stream.failed and stream.provider_response_id is not None:
+                    # A completed response brings history up to `session.turns`, so
+                    # nothing remains unanswered (unblocks idle retirement and any
+                    # post-settle continuation turn).
+                    session.interrupted = []
+                    session.retry_turns = 0
+                    session.retryable_interrupted = False
                 if stream.unfinished:
                     # Quarantine trailing cancel updates so a user Ctrl+C never
                     # immediately spawns a post-settle continuation turn.
@@ -1523,6 +1546,7 @@ class AntigravityModel(Model):
         """
         last = next((m for m in reversed(earlier) if isinstance(m, ModelResponse)), None)
         stamp = _parse_stamp(last) if last is not None else None
+        earlier_responses = sum(1 for m in earlier if isinstance(m, ModelResponse))
         session = self._session
         current_tools = self.tools.signature() if self.tools is not None else None
         if session is not None:
@@ -1532,17 +1556,22 @@ class AntigravityModel(Model):
             # plus any `CONTINUE` turns sent while retrying the newest one.
             ahead = len(session.interrupted) + session.retry_turns
             behind = session.turns - ahead
-            expected_behind = (session.session_id, behind) if behind > 0 else None
+            behind_matches = (
+                stamp == (session.session_id, behind)
+                if behind > 0
+                else (stamp is None and earlier_responses == session.base_responses)
+            )
             same = stamp == current or (
-                ahead > 0 and interrupted == session.interrupted and stamp == expected_behind
+                ahead > 0 and interrupted == session.interrupted and behind_matches
             )
             retrying_last = (
                 not same
+                and session.retryable_interrupted
                 and bool(session.interrupted)
                 and bool(prompt_text)
                 and interrupted == session.interrupted[:-1]
                 and prompt_text == session.interrupted[-1]
-                and stamp == expected_behind
+                and behind_matches
             )
             # Another process (a fork resumed elsewhere) may have moved it on.
             # No entry at all means the ledger can't be kept, not that it moved.
@@ -1560,6 +1589,7 @@ class AntigravityModel(Model):
                     # A kept reply: nothing after it is unanswered any more.
                     session.interrupted = []
                     session.retry_turns = 0
+                    session.retryable_interrupted = False
                 return session, [], retrying_last
             await self._drop()
         resumable = (
@@ -1629,7 +1659,13 @@ class AntigravityModel(Model):
         # `usage_update` for `session/new`'s default model isn't cached under it.
         connection.idle = self._idle_update
         turns = stamp[1] if not replay and stamp is not None else 0
-        self._session = _Session(connection, session_id, turns, tools_signature=current_tools)
+        self._session = _Session(
+            connection,
+            session_id,
+            turns,
+            base_responses=earlier_responses,
+            tools_signature=current_tools,
+        )
         self._sync_thought_config(self._session, config_source, record_default=True, fresh=replay)
         if replay:
             # A new session: nothing is known about its context yet.

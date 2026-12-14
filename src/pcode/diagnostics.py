@@ -156,7 +156,7 @@ TRANSIENT_TRANSPORT = frozenset(
 # Transient backend/transport failures `agy acp` surfaces inline instead of as
 # JSON-RPC errors (observed on `daily-cloudcode-pa` and local network blips).
 ANTIGRAVITY_TRANSIENT_MARKERS = (
-    "not_found (code 404): requested entity was not found.",
+    "not_found (code 404): requested entity was not found",
     "there was a network issue connecting to the server",
     "internal (code 500):",
     "unavailable (code 503):",
