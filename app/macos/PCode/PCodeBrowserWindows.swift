@@ -11,6 +11,9 @@ import SwiftUI
 @MainActor
 final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
     let store: PCodeInspectorBrowserStore
+    /// Where each tab moved in from the main Browser sat, so it goes back there on close
+    /// (the registry forgets a tab's folder, space and name once it leaves).
+    var homes: [UUID: (folder: String?, spaceID: UUID?, customTitle: String?)] = [:]
     private let onClose: (PCodeBrowserWindowController) -> Void
     private var titleSub: AnyCancellable?
     private var keyMonitor: Any?
@@ -68,8 +71,9 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Opens offset from the key window, so a second window doesn't land exactly on the first.
     func present(cascadingFrom anchor: NSWindow?) {
-        if let window, let anchor, anchor !== window {
-            window.setFrameTopLeftPoint(anchor.cascadeTopLeft(from: NSPoint(x: anchor.frame.minX, y: anchor.frame.maxY)))
+        if let window, let anchor, anchor !== window, !anchor.styleMask.contains(.fullScreen) {
+            window.setFrameTopLeftPoint(NSPoint(x: anchor.frame.minX + 24, y: anchor.frame.maxY - 24))
+            window.setFrame(window.constrainFrameRect(window.frame, to: anchor.screen), display: false)
         } else {
             window?.center()
         }
@@ -79,21 +83,24 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Tab shortcuts act on this window's own tabs, not the main Browser's.
     func handleShortcut(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard let window, window.attachedSheet == nil else { return false }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let key = event.charactersIgnoringModifiers?.lowercased()
         if flags == .command, key == "t" {
             store.newTab()
             return true
         }
         if flags == .command, key == "w" {
-            if store.tabs.count > 1 {
-                store.closeTab(store.activeTabID)
-            } else {
-                window?.performClose(nil)
-            }
+            // ⌘W always closes the tab; on the last one the window goes with it.
+            // (The window's close button instead hands its tabs back to the main Browser.)
+            let last = store.tabs.count == 1
+            store.closeTab(store.activeTabID)
+            if last { window.performClose(nil) }
             return true
         }
-        guard let shortcut = PCodeBrowserShortcut.match(event) else { return false }
+        // Same focus rule as the main Browser: leave these to a focused text input.
+        guard PCodeBrowserKeyFocus.allows(window.firstResponder),
+              let shortcut = PCodeBrowserShortcut.match(event) else { return false }
         let tab = store.activeTab
         switch shortcut {
         case .selectTab(let digit):
@@ -112,7 +119,7 @@ final class PCodeBrowserWindowController: NSWindowController, NSWindowDelegate {
             if !tab.printPage() { NSSound.beep() }
         case .reopenClosedTab:
             // Closed tabs reopen in the main Browser, which owns the closed-tab list.
-            return false
+            if PCodeWorkspaceController.existing?.workspace.reopenClosedBrowserTab() != true { NSSound.beep() }
         }
         return true
     }
@@ -236,8 +243,12 @@ extension PCodeWorkspace {
     /// Opens a new Browser window: blank, or holding `tabID` moved out of the main Browser.
     @discardableResult
     func openBrowserWindow(movingTab tabID: UUID? = nil) -> PCodeBrowserWindowController? {
+        // With the main window closed the registry is stopped, and tabs handed back on close
+        // would go to a store nothing saves. Bring the workspace back first.
+        if !browserRegistry.started { PCodeWorkspaceController.show(ghostty) }
         let anchor = NSApp.keyWindow
         let store = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false)
+        var home: (folder: String?, spaceID: UUID?, customTitle: String?)?
         if let tabID {
             guard canMoveBrowserTabToNewWindow(tabID),
                   let entry = browserRegistry.entries.first(where: { $0.id == tabID })
@@ -246,25 +257,32 @@ extension PCodeWorkspace {
                 NSSound.beep()
                 return nil
             }
+            home = (entry.folder, entry.spaceID, entry.customTitle)
             // A split can't show a tab that has left the registry.
             if globalBrowserSplitState.tabIDs.contains(tabID) { clearGlobalBrowserSplit() }
             entry.store.transferTab(tabID, to: store)
         } else {
+            // Swap the store's lazy placeholder for a tab in the current space's profile.
+            let placeholder = store.activeTabID
             store.newTab(profileID: emptySpaceProfileID)
+            store.closeTab(placeholder)
         }
         let controller = PCodeBrowserWindowController(store: store, ghostty: ghostty) { [weak self] closed in
             self?.browserWindowDidClose(closed)
         }
+        if let tabID, let home { controller.homes[tabID] = home }
         browserWindowControllers.append(controller)
         installBrowserWindowTerminateObserver()
         controller.present(cascadingFrom: anchor)
         return controller
     }
 
-    /// Only the main Browser's own tabs move: a session's tabs stay with its agent.
+    /// Only the main Browser's own tabs move: a session's tabs stay with its agent, and pinned
+    /// and favourite tabs keep their sidebar slot (a moved one would show as closed there).
     func canMoveBrowserTabToNewWindow(_ tabID: UUID) -> Bool {
         guard let entry = browserRegistry.entries.first(where: { $0.id == tabID }) else { return false }
-        return browserRegistry.isGlobal(entry.store) && entry.store.canTransferTab(tabID)
+        return browserRegistry.isGlobal(entry.store) && !entry.pinned && entry.favoriteID == nil
+            && entry.store.canTransferTab(tabID)
     }
 
     /// Hands every Browser window's tabs back to the main Browser and closes the windows,
@@ -273,14 +291,33 @@ extension PCodeWorkspace {
         let controllers = browserWindowControllers
         browserWindowControllers.removeAll()
         for controller in controllers {
-            controller.store.retireTabs(to: globalBrowserStore)
+            handBackTabs(of: controller)
             controller.closeProgrammatically()
         }
     }
 
     private func browserWindowDidClose(_ controller: PCodeBrowserWindowController) {
         browserWindowControllers.removeAll { $0 === controller }
-        controller.store.retireTabs(to: globalBrowserStore)
+        handBackTabs(of: controller)
+    }
+
+    /// Untouched blank tabs are dropped rather than becoming empty sidebar rows; tabs that
+    /// came from the main Browser go back to their folder, space and name.
+    private func handBackTabs(of controller: PCodeBrowserWindowController) {
+        let store = controller.store
+        for tab in store.tabs where tab.isPristineBlank && !tab.isPlaceholder {
+            store.closeTab(tab.id)
+        }
+        let returning = Set(store.tabs.map(\.id))
+        store.retireTabs(to: globalBrowserStore)
+        guard browserRegistry.started else { return }
+        browserRegistry.refresh()
+        for (id, home) in controller.homes where returning.contains(id) {
+            guard browserRegistry.entries.contains(where: { $0.id == id }) else { continue }
+            if let folder = home.folder { browserRegistry.move(id, toFolder: folder) }
+            if let space = home.spaceID { browserRegistry.move([id], toSpace: space) }
+            if let title = home.customTitle { browserRegistry.rename(id, to: title) }
+        }
     }
 
     private func installBrowserWindowTerminateObserver() {
