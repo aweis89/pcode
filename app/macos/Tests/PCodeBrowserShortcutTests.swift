@@ -125,7 +125,7 @@ struct PCodeBrowserShortcutTests {
 
     // MARK: Reopen closed tabs
 
-    @Test func closedTabsAreRememberedWithProjectFolderAndScrubbedURL() async throws {
+    @Test func closedTabsAreRememberedWithFolderAndScrubbedURL() async throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
         defer { global.teardown() }
@@ -136,13 +136,11 @@ struct PCodeBrowserShortcutTests {
         let tab = global.newTab()
         tab.currentURLString = "https://example.com/docs?page=2#section"
         await settle()
-        registry.assign(tab.id, projectPath: "/tmp/demo")
         registry.move(tab.id, toFolder: "Reading")
 
         global.closeTab(tab.id)
         await settle()
         let closed = try #require(registry.closedTabs.last)
-        #expect(closed.projectPath == "/tmp/demo")
         #expect(closed.folder == "Reading")
         #expect(closed.profileID == tab.historyProfileID)
         #expect(!closed.url.contains("#"))

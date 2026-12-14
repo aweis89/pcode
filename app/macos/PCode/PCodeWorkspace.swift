@@ -2331,7 +2331,6 @@ final class PCodeWorkspace: ObservableObject {
     var globalBrowserSplitStoreIDs: Set<UUID> { globalBrowserSplitState.storeIDs }
     @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
     @Published var browserFocusStore: PCodeInspectorBrowserStore?
-    @Published var browserRevealID = UUID()
 
     var browserCurrentProjectPath: String? {
         selectedPane.map { projectPath(for: $0) }
@@ -3404,13 +3403,12 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Opt-in "Follow active project" for the detached Browser. Passive following should
+    /// Opt-in "Follow active session" for the detached Browser. Passive following should
     /// neither raise the window nor create empty tabs.
     @MainActor
-    func revealBrowserProject(_ path: String) {
+    func revealBrowserSession(_ id: UUID) {
         guard displayedBrowserStore.canAutomaticallySwitchTabs else { return }
-        browserRevealID = UUID()
-        if let entry = browserRegistry.mostRecentTab(in: path), entry.canAutomaticallySelect {
+        if let entry = browserRegistry.mostRecentTab(sessionID: id), entry.canAutomaticallySelect {
             browserFocusStore = entry.store
             entry.store.selectTab(entry.id)
             browserRegistry.touch(entry.id)
@@ -3432,7 +3430,7 @@ final class PCodeWorkspace: ObservableObject {
                 last.store.selectTab(last.id)
             } else if globalBrowserStore.canAutomaticallySwitchTabs {
                 browserFocusStore = nil
-                let profile = globalBrowserStore.profileForNewTab(browserProfileID)
+                let profile = globalBrowserStore.profileForNewTab(emptySpaceProfileID)
                 if globalBrowserStore.activeTab.historyProfileID != profile.id {
                     globalBrowserStore.newTab(profileID: profile.id)
                 }

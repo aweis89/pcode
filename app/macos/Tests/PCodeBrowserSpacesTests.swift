@@ -116,7 +116,7 @@ struct PCodeBrowserSpacesTests {
         #expect(registry.archive.isEmpty)
     }
 
-    @Test func spacesKeepTheirOwnTabsProfileAndProject() async throws {
+    @Test func spacesKeepTheirOwnTabsAndProfile() async throws {
         guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let work = try #require(settings.addProfile(name: "Work"))
@@ -130,7 +130,7 @@ struct PCodeBrowserSpacesTests {
         #expect(registry.spaces.map(\.name) == ["Personal"])
         #expect(registry.entries.first?.spaceID == personal)
 
-        let space = registry.addSpace(name: " Work ", profileID: work.id, projectPath: "/tmp/work")
+        let space = registry.addSpace(name: " Work ", profileID: work.id)
         #expect(space.name == "Work")
         #expect(registry.activeSpaceID == space.id)
         registry.newTab(in: global, inheritingFrom: global)
@@ -138,7 +138,7 @@ struct PCodeBrowserSpacesTests {
         let made = try #require(registry.entries.first { $0.id == global.activeTabID })
         #expect(made.spaceID == space.id)
         #expect(made.tab.profileID == work.id)
-        #expect(made.projectPath == "/tmp/work")
+        #expect(made.projectPath == nil)
         #expect(made.belongs(to: space.id) && !made.belongs(to: personal))
         #expect(registry.mostRecentTab(inSpace: personal)?.id == first.id)
         #expect(registry.adjacentSpace(1)?.id == personal)
@@ -437,7 +437,6 @@ struct PCodeBrowserSpacesTests {
         registry.sync(global: global, sessions: [])
         let first = tab(global, "https://example.org/first")
         await settle()
-        registry.assign(first.id, projectPath: "/tmp/proj")
         registry.move(first.id, toFolder: "Reading")
 
         // Switch to a fresh empty space while `first` is still the active tab.
@@ -455,5 +454,79 @@ struct PCodeBrowserSpacesTests {
         #expect(entry.spaceID == space2.id)
         #expect(entry.folder == nil)
         #expect(entry.projectPath == nil)
+    }
+
+    @Test func oldRecordsWithProjectPathDecodeAndDropProjectOnSave() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        let spacesFile = PCodeBrowserRegistry.spacesFile(for: file)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: spacesFile)
+        }
+        let workID = UUID()
+        let favID = UUID()
+        let archID = UUID()
+        let profileID = PCodeBrowserProfile.defaultID.uuidString
+        let legacySpaces = """
+        {"spaces":[{"id":"\(workID.uuidString)","name":"Work","color":"green","projectPath":"/tmp/old-space"}],
+         "activeSpaceID":"\(workID.uuidString)",
+         "favorites":[{"id":"\(favID.uuidString)","url":"https://example.org/fav","profileID":"\(profileID)",\
+        "customTitle":"Fav","projectPath":"/tmp/old-fav"}],
+         "archive":[{"id":"\(archID.uuidString)","url":"https://example.org/arch","profileID":"\(profileID)",\
+        "spaceID":"\(workID.uuidString)","customTitle":"Old Arch","folder":"Refs",\
+        "projectPath":"/tmp/old-arch","archivedAt":1000}]}
+        """
+        let legacyTabs = """
+        [{"profileID":"\(profileID)","url":"https://example.org/live","projectPath":"/tmp/old-tab",\
+        "pinned":false,"folder":"Docs","spaceID":"\(workID.uuidString)","order":2},
+         {"profileID":"\(profileID)","url":"https://example.org/pin","projectPath":"/tmp/old-pin",\
+        "pinned":true,"customTitle":"Pinned","spaceID":"\(workID.uuidString)","order":1,"dormant":true}]
+        """
+        try Data(legacySpaces.utf8).write(to: spacesFile)
+        try Data(legacyTabs.utf8).write(to: file)
+
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = makeStore(settings)
+        defer { global.teardown() }
+        let registry = PCodeBrowserRegistry(file: file)
+        registry.sync(global: global, sessions: [])
+        registry.restore()
+
+        #expect(registry.spaces.map(\.name) == ["Work"])
+        #expect(registry.activeSpaceID == workID)
+        #expect(registry.favorites.count == 1)
+        #expect(registry.favorites.first?.id == favID)
+        #expect(registry.favorites.first?.title == "Fav")
+        #expect(registry.archive.count == 1)
+        let archived = try #require(registry.archive.first)
+        #expect(archived.id == archID)
+        #expect(archived.displayTitle == "Old Arch")
+        #expect(archived.folder == "Refs")
+        #expect(!archived.matches("old-arch"))
+        let live = try #require(registry.entries.first { $0.url.hasSuffix("/live") })
+        #expect(live.spaceID == workID)
+        #expect(live.folder == "Docs")
+        #expect(live.projectPath == nil)
+        let closed = try #require(registry.dormant.first)
+        #expect(closed.url == PCodeBrowserRegistry.safeURL("https://example.org/pin"))
+        #expect(closed.customTitle == "Pinned")
+        #expect(closed.spaceID == workID)
+        #expect(!closed.matches("old-pin"))
+
+        registry.flush()
+        let savedTabs = try String(contentsOf: file, encoding: .utf8)
+        let savedSpaces = try String(contentsOf: spacesFile, encoding: .utf8)
+        #expect(!savedTabs.contains("projectPath"))
+        #expect(!savedTabs.contains("/tmp/old-"))
+        #expect(!savedSpaces.contains("projectPath"))
+        #expect(!savedSpaces.contains("/tmp/old-"))
+        #expect(savedSpaces.contains("https:\\/\\/example.org\\/arch") || savedSpaces.contains("https://example.org/arch"))
+
+        let reopened = try #require(registry.restoreArchived(archID))
+        await settle()
+        let reopenedEntry = try #require(registry.entries.first { $0.id == reopened.id })
+        #expect(reopenedEntry.folder == "Refs")
+        #expect(reopenedEntry.spaceID == workID)
+        #expect(reopenedEntry.projectPath == nil)
     }
 }

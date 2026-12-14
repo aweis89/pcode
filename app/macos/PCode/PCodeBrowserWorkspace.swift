@@ -3,25 +3,15 @@ import SwiftUI
 
 @MainActor
 extension PCodeBrowserRegistry {
-    /// Copy the browsing context, not the session connection or pin. In the Browser window
-    /// the active space's profile and project win over the opener's, and tabs from another
-    /// space never leak their folder or project into this space.
+    /// Session tabs use the session default. Standalone tabs prefer the active space profile.
     @discardableResult
     func newTab(in destination: PCodeInspectorBrowserStore, inheritingFrom source: PCodeInspectorBrowserStore)
         -> PCodeBrowserTab {
         let opener = source.activeTab
         let entry = entries.first { $0.id == opener.id }
         let sameSpace = !isGlobal(destination) || entry?.belongs(to: activeSpaceID) == true
-        // A newly opened tab may not be indexed yet. An explicit nil assignment,
-        // on the other hand, must stay unrelated even inside a session.
-        var project = sameSpace ? (entry.map { $0.projectPath } ?? source.projectPath) : nil
-        var profile = source.profile(for: opener).id
-        if isGlobal(destination) {
-            profile = activeSpaceProfileID ?? profile
-            project = activeSpace.projectPath ?? project
-        }
+        let profile = isGlobal(destination) ? (activeSpaceProfileID ?? source.profile(for: opener).id) : nil
         let tab = destination.newTab(profileID: profile)
-        assign(tab.id, projectPath: project)
         // A favourite's tab is no folder's member, and neither are its children.
         let folder = sameSpace && entry?.favoriteID == nil ? entry?.folder : nil
         move(tab.id, toFolder: folder)
@@ -88,9 +78,18 @@ extension PCodeWorkspace {
         if let entry = browserRegistry.mostRecentTab(inSpace: id) {
             showBrowserTab(entry.id)
         } else {
-            newContextualBrowserTab()
+            openEmptyBrowserSpace()
         }
     }
+
+    /// A space switch has no opener: don't borrow a login or folder from the previous space.
+    func openEmptyBrowserSpace() {
+        globalBrowserStore.newTab(profileID: emptySpaceProfileID)
+        browserFocusStore = nil
+        openGlobalBrowser()
+    }
+
+    var emptySpaceProfileID: UUID? { browserRegistry.activeSpaceProfileID ?? browserProfileID }
 
     /// A closed pinned tab reopens in place.
     func reopenPinnedBrowserTab(_ id: UUID) {
@@ -116,7 +115,7 @@ extension PCodeWorkspace {
         popOutGlobalBrowser()
     }
 
-    /// A new tab in the context's profile, project and folder, loading `url` as a user load.
+    /// A new tab in the context's profile and folder, loading `url` as a user load.
     func newContextualBrowserTab(beside pane: PCodeSessionPane? = nil, url: URL? = nil) {
         if let pane {
             // A borrowed preview must not bring another session's profile into this pane.
@@ -132,12 +131,10 @@ extension PCodeWorkspace {
         }
     }
 
-    func newBrowserTab(projectPath: String?, url: URL? = nil) {
-        let profile = projectPath.map { globalBrowserStore.settings.defaultProfile(forProject: $0).id }
-            ?? browserProfileID
+    func newBrowserTab(forProject projectPath: String, url: URL?) {
+        let profile = globalBrowserStore.settings.defaultProfile(forProject: projectPath).id
         let tab = globalBrowserStore.newTab(profileID: profile)
         if let url { tab.open(url) }
-        browserRegistry.assign(tab.id, projectPath: projectPath)
         browserFocusStore = nil
         openGlobalBrowser()
     }
@@ -172,8 +169,7 @@ extension PCodeWorkspace {
                     globalBrowserStore.selectTab(stay.id)
                     browserRegistry.touch(stay.id)
                 } else {
-                    let blank = browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: globalBrowserStore)
-                    globalBrowserStore.selectTab(blank.id)
+                    globalBrowserStore.newTab(profileID: emptySpaceProfileID)
                     if browserVisible { showBrowserPalette() }
                 }
                 return
@@ -194,24 +190,9 @@ extension PCodeWorkspace {
         let url = URL(string: entry.tab.currentURLString).flatMap(PCodeBrowserHistory.key(for:))
             .flatMap { URL(string: $0) }
         let copy = globalBrowserStore.newTab(url: url, profileID: profileID)
-        browserRegistry.assign(copy.id, projectPath: entry.projectPath)
         browserRegistry.move(copy.id, toFolder: entry.folder)
         browserFocusStore = nil
         openGlobalBrowser()
-    }
-
-    func assignBrowserTab(_ id: UUID, projectPath: String?) {
-        guard let entry = browserRegistry.entries.first(where: { $0.id == id }) else { return }
-        browserRegistry.assign(id, projectPath: projectPath)
-        guard let projectPath else { return }
-        let profile = entry.store.settings.defaultProfile(forProject: projectPath)
-        guard profile.id != entry.store.profile(for: entry.tab).id else { return }
-        let alert = NSAlert()
-        alert.messageText = "Keep browsing as \(entry.profileName)?"
-        alert.informativeText = "This project uses \(profile.name). You can open a separate copy there without changing the original tab."
-        alert.addButton(withTitle: "Keep Current Profile")
-        alert.addButton(withTitle: "Open Copy as \(profile.name)")
-        if alert.runModal() == .alertSecondButtonReturn { reopenBrowserTab(id, profileID: profile.id) }
     }
 
     // MARK: `/browser`: share a tab with a session
@@ -325,7 +306,6 @@ extension PCodeWorkspace {
             NSSound.beep()
             return
         }
-        browserRegistry.assign(id, projectPath: entry.projectPath)
         browserRegistry.sync(workspace: self)
         if full {
             browserFocusStore = destination

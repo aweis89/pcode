@@ -214,7 +214,8 @@ struct PCodeGlobalBrowserTitleContent: View {
 private struct PCodeGlobalBrowserWindowView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
-    @AppStorage("browser.followActiveProject") private var followsProject = false
+    @AppStorage("browser.followActiveSession") private var followsSession =
+        UserDefaults.standard.bool(forKey: "browser.followActiveProject")
 
     private var colorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
@@ -226,11 +227,11 @@ private struct PCodeGlobalBrowserWindowView: View {
             PCodeBrowserSidebar(workspace: workspace, store: store).frame(width: 224)
             Divider()
             PCodeGlobalBrowserContent(workspace: workspace, store: store) {
-                Toggle(isOn: $followsProject) {
-                    Label("Follow active project", systemImage: "scope").labelStyle(.iconOnly)
+                Toggle(isOn: $followsSession) {
+                    Label("Follow active session", systemImage: "scope").labelStyle(.iconOnly)
                 }
                 .toggleStyle(.button)
-                .help("Follow active project")
+                .help("Follow active session")
                 Button { workspace.dockGlobalBrowser() } label: {
                     Image(systemName: "dock.rectangle").frame(width: 22, height: 22)
                 }
@@ -239,8 +240,8 @@ private struct PCodeGlobalBrowserWindowView: View {
                 .accessibilityLabel("Dock in main window")
             }
         }
-        .onChange(of: followsProject ? workspace.browserCurrentProjectPath : nil) { _, path in
-            if let path, workspace.isGlobalBrowserPoppedOut { workspace.revealBrowserProject(path) }
+        .onChange(of: followsSession ? workspace.selectedPane?.id : nil) { _, id in
+            if let id, workspace.isGlobalBrowserPoppedOut { workspace.revealBrowserSession(id) }
         }
         .background(Button("") { workspace.showBrowserPalette(.tabs) }
             .keyboardShortcut("g", modifiers: [.command, .control]).hidden())

@@ -258,7 +258,7 @@ extension PCodeWorkspace {
         browserRegistry.touch(id)
     }
 
-    /// A fresh tab for the split, inheriting the focused tab's profile and project like ⌘T.
+    /// A fresh tab for the split, using the same profile and folder rules as ⌘T.
     func newBrowserSplitTab(beside id: UUID) -> UUID {
         let source = browserSplitTab(id)?.store ?? displayedBrowserStore
         let before = Set(globalBrowserStore.tabs.map(\.id))

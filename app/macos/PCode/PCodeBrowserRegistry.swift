@@ -13,7 +13,7 @@ struct PCodeBrowserEntry: Identifiable {
     let sessionID: UUID?
     let sessionName: String?
     let pinned: Bool
-    /// A user-made folder in the Tabs view. Unlike projects, folders never pick a profile.
+    /// A user-made folder in the Tabs view. Folders never pick a profile.
     var folder: String? = nil
     /// Stable opening order for the Tabs view; recency only orders `entries`.
     var order = 0
@@ -41,8 +41,8 @@ struct PCodeBrowserEntry: Identifiable {
     }
 }
 
-/// A tab's store determines who can drive it, not which project it belongs to.
 /// Only live object references link tabs to sessions; those links never reach disk.
+/// A tab's `projectPath` comes solely from its connected session store.
 @MainActor
 final class PCodeBrowserRegistry: ObservableObject {
     @Published private(set) var entries: [PCodeBrowserEntry] = []
@@ -57,7 +57,6 @@ final class PCodeBrowserRegistry: ObservableObject {
     var activeSpace: PCodeBrowserSpace { state.spaces.first { $0.id == activeSpaceID } ?? state.spaces[0] }
 
     private struct Metadata {
-        var projectPath: String?
         var pinned = false
         var recency: Int
         var folder: String?
@@ -76,7 +75,6 @@ final class PCodeBrowserRegistry: ObservableObject {
     private struct SavedTab: Codable, Equatable {
         let profileID: UUID
         let url: String?
-        let projectPath: String?
         let pinned: Bool
         var folder: String? = nil
         var order: Int? = nil
@@ -193,7 +191,6 @@ final class PCodeBrowserRegistry: ObservableObject {
         for store in [global] + sessions.map(\.store) {
             store.openedChildTab.sink { [weak self] pair in
                 guard let self, let opener = self.metadata[pair.opener] else { return }
-                self.assign(pair.child, projectPath: opener.projectPath)
                 self.move(pair.child, toFolder: opener.folder)
                 self.metadata[pair.child]?.spaceID = opener.spaceID
                 self.refresh()
@@ -210,10 +207,10 @@ final class PCodeBrowserRegistry: ObservableObject {
         refresh()
     }
 
-    /// Selection and moves can arrive in the same run loop as a project switch.
-    func mostRecentTab(in projectPath: String) -> PCodeBrowserEntry? {
+    /// Selection and moves can arrive in the same run loop as a session switch.
+    func mostRecentTab(sessionID: UUID) -> PCodeBrowserEntry? {
         if refreshPending { refresh() }
-        return entries.first { $0.projectPath == projectPath }
+        return entries.first { $0.sessionID == sessionID }
     }
 
     func togglePin(_ id: UUID) {
@@ -225,16 +222,6 @@ final class PCodeBrowserRegistry: ObservableObject {
     func setPinned(_ ids: [UUID], _ pinned: Bool) {
         if refreshPending { refresh() }
         for id in ids { metadata[id]?.pinned = pinned }
-        refresh()
-    }
-
-    func assign(_ id: UUID, projectPath: String?) {
-        assign([id], projectPath: projectPath)
-    }
-
-    func assign(_ ids: [UUID], projectPath: String?) {
-        if refreshPending { refresh() }
-        for id in ids { metadata[id]?.projectPath = projectPath }
         refresh()
     }
 
@@ -357,11 +344,11 @@ final class PCodeBrowserRegistry: ObservableObject {
                         // A tab counted as closed came back (a slow transfer): it keeps its pin.
                         let old = dormant.remove(at: revived)
                         metadata[tab.id] = Metadata(
-                            projectPath: old.projectPath, pinned: true, recency: rank, folder: old.folder,
+                            pinned: true, recency: rank, folder: old.folder,
                             order: old.order, spaceID: old.spaceID, customTitle: old.customTitle, lastActive: time)
                     } else {
                         opened += 1
-                        metadata[tab.id] = Metadata(projectPath: store.projectPath, recency: rank, order: opened,
+                        metadata[tab.id] = Metadata(recency: rank, order: opened,
                                                     spaceID: activeSpaceID, lastActive: time)
                     }
                 }
@@ -380,7 +367,8 @@ final class PCodeBrowserRegistry: ObservableObject {
                 guard let info = metadata[tab.id] else { continue }
                 result.append(PCodeBrowserEntry(
                     id: tab.id, tab: tab, store: store, title: info.customTitle ?? tab.displayTitle,
-                    url: tab.currentURLString, profileName: store.profile(for: tab).name, projectPath: info.projectPath,
+                    url: tab.currentURLString, profileName: store.profile(for: tab).name,
+                    projectPath: sessionID != nil ? store.projectPath : nil,
                     sessionID: sessionID, sessionName: sessionName, pinned: info.pinned,
                     folder: info.folder, order: info.order, spaceID: info.spaceID, customTitle: info.customTitle,
                     favoriteID: info.favoriteID))
@@ -413,7 +401,7 @@ final class PCodeBrowserRegistry: ObservableObject {
             guard let url = info.lastURL else { continue }
             nextDormant.append(PCodeBrowserDormantTab(
                 id: id, url: url, profileID: info.profileID, spaceID: info.spaceID, customTitle: info.customTitle,
-                pageTitle: info.lastTitle, folder: info.folder, order: info.order, projectPath: info.projectPath))
+                pageTitle: info.lastTitle, folder: info.folder, order: info.order))
         }
         let spaceIDs = Set(state.spaces.map(\.id))
         nextDormant.removeAll { global.settings.profile(id: $0.profileID) == nil }
@@ -445,12 +433,12 @@ final class PCodeBrowserRegistry: ObservableObject {
         guard file != nil else { return }
         let liveTabs = result.map { entry in
             SavedTab(profileID: entry.tab.historyProfileID, url: Self.safeURL(entry.url),
-                     projectPath: entry.projectPath, pinned: entry.pinned, folder: entry.folder, order: entry.order,
+                     pinned: entry.pinned, folder: entry.folder, order: entry.order,
                      spaceID: entry.spaceID, customTitle: entry.customTitle, favoriteID: entry.favoriteID,
                      lastActive: metadata[entry.id]?.lastActive)
         }
         let closedPins = dormant.map {
-            SavedTab(profileID: $0.profileID, url: $0.url, projectPath: $0.projectPath, pinned: true,
+            SavedTab(profileID: $0.profileID, url: $0.url, pinned: true,
                      folder: $0.folder, order: $0.order, spaceID: $0.spaceID, customTitle: $0.customTitle,
                      dormant: true)
         }
@@ -507,14 +495,13 @@ final class PCodeBrowserRegistry: ObservableObject {
                 guard record.pinned, let url else { continue }
                 closedPins.append(PCodeBrowserDormantTab(
                     id: UUID(), url: url, profileID: record.profileID, spaceID: space(record.spaceID),
-                    customTitle: customTitle, pageTitle: nil, folder: Self.folderName(record.folder), order: order,
-                    projectPath: record.projectPath))
+                    customTitle: customTitle, pageTitle: nil, folder: Self.folderName(record.folder), order: order))
                 continue
             }
             let tab = global.newTab(profileID: record.profileID)
             clock += 1
             metadata[tab.id] = Metadata(
-                projectPath: record.projectPath, pinned: record.pinned, recency: clock,
+                pinned: record.pinned, recency: clock,
                 folder: Self.folderName(record.folder), order: order, spaceID: space(record.spaceID),
                 customTitle: customTitle, favoriteID: record.favoriteID.flatMap { favoriteIDs.contains($0) ? $0 : nil },
                 // A file from before auto-archive must not archive everything at once.
@@ -589,13 +576,13 @@ final class PCodeBrowserRegistry: ObservableObject {
     /// Returns the new space, which becomes active.
     @discardableResult
     func addSpace(name: String, icon: String? = nil, color: PCodeBrowserSpaceColor? = nil,
-                  profileID: UUID? = nil, projectPath: String? = nil) -> PCodeBrowserSpace {
+                  profileID: UUID? = nil) -> PCodeBrowserSpace {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let used = Set(state.spaces.compactMap(\.color))
         let space = PCodeBrowserSpace(
             name: trimmed.isEmpty ? "Space \(state.spaces.count + 1)" : trimmed, icon: icon,
             color: color ?? PCodeBrowserSpaceColor.allCases.first { !used.contains($0) } ?? .gray,
-            profileID: profileID, projectPath: projectPath)
+            profileID: profileID)
         updateState {
             $0.spaces.append(space)
             $0.activeSpaceID = space.id
@@ -677,7 +664,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         tab.currentURLString = old.url
         clock += 1
         metadata[tab.id] = Metadata(
-            projectPath: old.projectPath, pinned: true, recency: clock, folder: old.folder, order: old.order,
+            pinned: true, recency: clock, folder: old.folder, order: old.order,
             spaceID: old.spaceID, customTitle: old.customTitle, lastActive: now(), lastURL: old.url,
             profileID: old.profileID)
         refresh()
@@ -779,7 +766,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         tab.currentURLString = url.absoluteString
         clock += 1
         opened += 1
-        metadata[tab.id] = Metadata(projectPath: activeSpace.projectPath, pinned: pinned, recency: -clock,
+        metadata[tab.id] = Metadata(pinned: pinned, recency: -clock,
                                     folder: Self.folderName(folder), order: opened, spaceID: activeSpaceID,
                                     lastActive: now(), lastURL: Self.safeURL(url.absoluteString),
                                     profileID: tab.historyProfileID)
@@ -812,7 +799,7 @@ final class PCodeBrowserRegistry: ObservableObject {
             archived.append(PCodeBrowserArchivedTab(
                 url: url, profileID: entry.tab.historyProfileID, spaceID: entry.spaceID,
                 customTitle: entry.customTitle, pageTitle: entry.tab.pageTitle.isEmpty ? nil : entry.tab.pageTitle,
-                projectPath: entry.projectPath, folder: entry.folder, archivedAt: time))
+                folder: entry.folder, archivedAt: time))
             // Not reopened as a closed pin or ⇧⌘T entry: archiving is a deliberate close.
             metadata[entry.id]?.pinned = false
             archivingTabIDs.insert(entry.id)
@@ -848,7 +835,7 @@ final class PCodeBrowserRegistry: ObservableObject {
         opened += 1
         let spaceIDs = Set(state.spaces.map(\.id))
         metadata[tab.id] = Metadata(
-            projectPath: item.projectPath, recency: clock, folder: item.folder, order: opened,
+            recency: clock, folder: item.folder, order: opened,
             spaceID: item.spaceID.flatMap { spaceIDs.contains($0) ? $0 : nil } ?? activeSpaceID,
             customTitle: item.customTitle, lastActive: now(), lastURL: item.url, profileID: item.profileID)
         updateState { $0.archive.removeAll { $0.id == id } }
@@ -873,6 +860,6 @@ extension PCodeBrowserDormantTab {
         PCodeBrowserDormantTab(
             id: id, url: url, profileID: profileID, spaceID: spaceID ?? self.spaceID,
             customTitle: customTitle ?? self.customTitle, pageTitle: pageTitle, folder: folder,
-            order: order ?? self.order, projectPath: projectPath)
+            order: order ?? self.order)
     }
 }

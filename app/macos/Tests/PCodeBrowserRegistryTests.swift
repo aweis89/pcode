@@ -10,7 +10,7 @@ struct PCodeBrowserRegistryTests {
         }
     }
 
-    @Test func contextualGlobalTabKeepsActualProfileAndProjectButNotSessionOrPin() throws {
+    @Test func contextualGlobalTabKeepsActualProfileButNotSessionProjectOrPin() throws {
         guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let profile = try #require(settings.addProfile(name: "Other"))
@@ -20,19 +20,19 @@ struct PCodeBrowserRegistryTests {
         let registry = PCodeBrowserRegistry(file: nil)
         registry.sync(global: global, sessions: [(UUID(), { "Research" }, session)])
         let opener = session.newTab(profileID: profile.id)
-        registry.assign(opener.id, projectPath: "/tmp/other")
         registry.togglePin(opener.id)
+        #expect(registry.entries.first { $0.id == opener.id }?.projectPath == "/tmp/demo")
 
         registry.newTab(in: global, inheritingFrom: session)
         let entry = try #require(registry.entries.first { $0.id == global.activeTabID })
-        #expect(entry.projectPath == "/tmp/other")
+        #expect(entry.projectPath == nil)
         #expect(entry.tab.profileID == profile.id)
         #expect(entry.sessionID == nil)
         #expect(!entry.pinned)
         #expect(session.activeTabID == opener.id)
     }
 
-    @Test func contextualSideTabRespectsExplicitlyUnassignedProject() throws {
+    @Test func contextualSideTabDerivesProjectFromConnectedSession() throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
         let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
@@ -41,16 +41,15 @@ struct PCodeBrowserRegistryTests {
         let paneID = UUID()
         registry.sync(global: global, sessions: [(paneID, { "Research" }, session)])
         let opener = session.newTab()
-        registry.assign(opener.id, projectPath: nil)
 
         registry.newTab(in: session, inheritingFrom: session)
         let entry = try #require(registry.entries.first { $0.id == session.activeTabID })
         #expect(entry.id != opener.id)
-        #expect(entry.projectPath == nil)
+        #expect(entry.projectPath == "/tmp/demo")
         #expect(entry.sessionID == paneID)
     }
 
-    @Test func tracksBackgroundTabsAndKeepsProjectAcrossTransfers() async throws {
+    @Test func tracksBackgroundTabsAndDerivesProjectFromConnectedSessionAcrossTransfers() async throws {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
         let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
@@ -75,18 +74,18 @@ struct PCodeBrowserRegistryTests {
         await settle()
         #expect(registry.entries.first?.id == first.id)
         registry.togglePin(first.id)
-        registry.assign(first.id, projectPath: "/tmp/other")
         #expect(session.transferTab(first.id, to: global) === first)
         await settle()
         let detached = try #require(registry.entries.first { $0.id == first.id })
         #expect(detached.sessionID == nil)
         #expect(detached.store === global)
-        #expect(detached.projectPath == "/tmp/other")
+        #expect(detached.projectPath == nil)
         #expect(detached.pinned)
-        registry.assign(first.id, projectPath: nil)
         #expect(global.transferTab(first.id, to: session) === first)
         await settle()
-        #expect(registry.entries.first?.projectPath == nil)
+        let reattached = try #require(registry.entries.first { $0.id == first.id })
+        #expect(reattached.sessionID == paneID)
+        #expect(reattached.projectPath == "/tmp/demo")
         registry.touch(second.id)
         #expect(registry.entries.first?.id == second.id)
         session.closeTab(first.id)
@@ -96,13 +95,15 @@ struct PCodeBrowserRegistryTests {
 
     @Test func shutdownDoesNotOverwriteTabsWithTeardownBlanks() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
         let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false,
                                                settings: PCodeBrowserProfileTrustTests.makeSettings())
         let registry = PCodeBrowserRegistry(file: file)
         registry.sync(global: global, sessions: [])
         let tab = global.newTab()
-        registry.assign(tab.id, projectPath: "/tmp/demo")
         registry.togglePin(tab.id)
         registry.stop()
         global.teardown()
@@ -112,14 +113,17 @@ struct PCodeBrowserRegistryTests {
         registry.restore()
         #expect(registry.entries.count == 1)
         #expect(registry.entries.first?.pinned == true)
-        #expect(registry.entries.first?.projectPath == "/tmp/demo")
+        #expect(registry.entries.first?.projectPath == nil)
         registry.stop()
         global.teardown()
     }
 
     @Test func flushScrubsURLsAndDoesNotSavePageOrSessionText() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
         let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
@@ -134,12 +138,17 @@ struct PCodeBrowserRegistryTests {
         registry.flush()
         let saved = try String(contentsOf: file, encoding: .utf8)
         #expect(!saved.contains("private"))
+        #expect(!saved.contains("projectPath"))
+        #expect(!saved.contains("/tmp/demo"))
         #expect(saved.contains("q=public"))
     }
 
     @Test func restoreOnlyOnceIntoHumanStoreWithoutMissingProfiles() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: PCodeBrowserRegistry.spacesFile(for: file))
+        }
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let profile = try #require(settings.addProfile(name: "Temporary"))
         let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
@@ -164,7 +173,7 @@ struct PCodeBrowserRegistryTests {
         let entry = try #require(registry.entries.first)
         #expect(global.activeTabID == entry.id)
         #expect(entry.pinned)
-        #expect(entry.projectPath == "/tmp/demo")
+        #expect(entry.projectPath == nil)
         #expect(entry.sessionID == nil)
         #expect(entry.store === global)
         #expect(!entry.store.supportsAgent)
@@ -243,8 +252,6 @@ struct PCodeBrowserRegistryTests {
         registry.setPinned([tabs[2].id, tabs[3].id], true)
         #expect(registry.entries.filter(\.pinned).count == 2)
         registry.setPinned([tabs[2].id, tabs[3].id], false)
-        registry.assign([tabs[0].id, tabs[1].id], projectPath: "/tmp/site")
-        #expect(registry.entries.filter { $0.projectPath == "/tmp/site" }.count == 2)
 
         registry.groupBySite(tabs.map(\.id))
         let list = PCodeBrowserTabList(registry.entries)
