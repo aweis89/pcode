@@ -2331,7 +2331,6 @@ final class PCodeWorkspace: ObservableObject {
     var globalBrowserSplitStoreIDs: Set<UUID> { globalBrowserSplitState.storeIDs }
     @MainActor lazy var browserRegistry = PCodeBrowserRegistry()
     @Published var browserFocusStore: PCodeInspectorBrowserStore?
-    @Published var browserRevealID = UUID()
 
     var browserCurrentProjectPath: String? {
         selectedPane.map { projectPath(for: $0) }
@@ -3410,7 +3409,6 @@ final class PCodeWorkspace: ObservableObject {
     func revealBrowserSession(_ id: UUID) {
         guard displayedBrowserStore.canAutomaticallySwitchTabs else { return }
         if let entry = browserRegistry.mostRecentTab(sessionID: id), entry.canAutomaticallySelect {
-            browserRevealID = UUID()
             browserFocusStore = entry.store
             entry.store.selectTab(entry.id)
             browserRegistry.touch(entry.id)
