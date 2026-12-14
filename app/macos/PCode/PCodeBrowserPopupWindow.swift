@@ -259,6 +259,8 @@ final class PCodeBrowserPopupWindow {
     ) {
         let screen = openerWindow?.screen ?? NSScreen.main
         let size = Self.resolvedSize(for: windowFeatures, visibleFrame: screen?.visibleFrame)
+        configuration.preferences.isElementFullscreenEnabled = true
+        PCodeBrowserTab.enablePictureInPicture(on: configuration.preferences)
         let webView = PCodeBrowserWebView(
             frame: NSRect(x: 0, y: 0, width: size.width, height: size.height),
             configuration: configuration
@@ -385,9 +387,7 @@ final class PCodeBrowserPopupWindow {
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
-        if webView.fullscreenState != .notInFullscreen {
-            webView.closeAllMediaPresentations(completionHandler: nil)
-        }
+        webView.closeAllMediaPresentations(completionHandler: nil)
         if closeWindow {
             window.close()
         }

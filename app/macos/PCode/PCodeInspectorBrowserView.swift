@@ -609,6 +609,16 @@ struct PCodeBrowserPageMenuItems: View {
         }
 
         Button {
+            Task { if !(await tab.togglePictureInPicture()) { NSSound.beep() } }
+        } label: {
+            Label(
+                tab.isPictureInPictureActive ? "Exit Picture in Picture" : "Picture in Picture",
+                systemImage: tab.isPictureInPictureActive ? "pip.exit" : "pip.enter"
+            )
+        }
+        .disabled(tab.pdfDocument != nil || (!tab.isPictureInPictureActive && tab.currentURLString.isEmpty))
+
+        Button {
             tab.openInDefaultBrowser()
         } label: {
             Label("Open in Default Browser", systemImage: "safari")
