@@ -75,10 +75,15 @@ enum PCodeBrowserSelection {
     }
 }
 
-/// The tab's web view: WebKit's own context menu plus "Ask Agent About Selection" for a text
-/// selection and "Peek Link" for a link.
-final class PCodeBrowserWebView: WKWebView {
+/// The browser's web view: WebKit's own context menu plus "Ask Agent About Selection" for a text
+/// selection, "Peek Link" for a link, and `NSTextContent` opt-in for macOS one-time-code AutoFill.
+final class PCodeBrowserWebView: WKWebView, NSTextContent {
     weak var browserTab: PCodeBrowserTab?
+
+    /// Opts browser pages into macOS's Messages/Mail Security Code AutoFill while
+    /// `Ghostty-Info.plist`'s `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac`
+    /// keeps those suggestions off the terminal and composer views.
+    var contentType: NSTextContentType? = .oneTimeCode
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)

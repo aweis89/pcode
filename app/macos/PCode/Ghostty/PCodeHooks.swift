@@ -56,6 +56,12 @@ protocol PCodeAppHooks: AnyObject {
     /// so Pcode.app can keep terminal typography aligned with its own settings.
     var configOverrideFilePath: String? { get }
 
+    /// Keep macOS's AutoFill heuristic controller enabled so browser web views can
+    /// receive Messages/Mail one-time-code AutoFill (while `Ghostty-Info.plist`'s
+    /// `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac` keeps it off
+    /// non-browser views).
+    var enablesAutoFillHeuristicController: Bool { get }
+
     // MARK: Window actions
 
     /// Cancel a native picker with the keyboard in `window`; false if none has it.
