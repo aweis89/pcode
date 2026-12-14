@@ -322,9 +322,22 @@ def test_real_conductor_extension_in_aside_intercepts_self_and_hints_on_own_host
 
             async def model(messages, info):
                 nonlocal step
+                visible = {t.name for t in info.function_tools}
+                if SEND_TO_HOST_TOOL not in visible:
+                    yield {
+                        0: DeltaToolCall(
+                            name="load_capability",
+                            json_args='{"id": "ext.conductor"}',
+                        )
+                    }
+                    return
                 step += 1
                 last = messages[-1].parts
-                returns.extend(str(p.content) for p in last if isinstance(p, ToolReturnPart))
+                returns.extend(
+                    str(p.content)
+                    for p in last
+                    if isinstance(p, ToolReturnPart) and p.tool_name == SEND_TO_HOST_TOOL
+                )
                 if step == 1:
                     # First try own host_id -> conductor hints to use target='self'.
                     yield {
@@ -557,13 +570,31 @@ def test_end_to_end_aside_two_way_send_to_host_wait_true_journals_side_source(
 
             async def model(messages, info):
                 last = messages[-1].parts
-                returns = [str(p.content) for p in last if isinstance(p, ToolReturnPart)]
-                asked = " ".join(str(p.content) for p in last if isinstance(p, UserPromptPart))
+                returns = [
+                    str(p.content)
+                    for p in last
+                    if isinstance(p, ToolReturnPart) and p.tool_name == SEND_TO_HOST_TOOL
+                ]
+                asked = " ".join(
+                    str(p.content)
+                    for m in messages
+                    for p in m.parts
+                    if isinstance(p, UserPromptPart)
+                )
                 if returns:
                     side_returns.extend(returns)
                     yield "Got main's reply."
                     return
                 if "[Side question]" in asked:
+                    visible = {t.name for t in info.function_tools}
+                    if SEND_TO_HOST_TOOL not in visible:
+                        yield {
+                            0: DeltaToolCall(
+                                name="load_capability",
+                                json_args='{"id": "ext.conductor"}',
+                            )
+                        }
+                        return
                     yield {
                         0: DeltaToolCall(
                             name=SEND_TO_HOST_TOOL,
