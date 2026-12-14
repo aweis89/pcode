@@ -10138,17 +10138,26 @@ private struct PCodeSidebarHostRoot: View {
 }
 
 private struct PCodeChromeToggleStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-    @State private var hovering = false
     let active: Bool
 
     func makeBody(configuration: Configuration) -> some View {
-        let highlight = enabled && (hovering || configuration.isPressed)
-        return configuration.label
+        configuration.label.modifier(PCodeChromeHighlight(active: active, pressed: configuration.isPressed))
+    }
+}
+
+private struct PCodeChromeHighlight: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+    let active: Bool
+    let pressed: Bool
+
+    func body(content: Content) -> some View {
+        let highlight = enabled && (hovering || pressed)
+        return content
             .background {
                 ZStack {
                     if active { Color.accentColor.opacity(0.16) }
-                    if highlight { Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07) }
+                    if highlight { Color.primary.opacity(pressed ? 0.14 : 0.07) }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .padding(1)
