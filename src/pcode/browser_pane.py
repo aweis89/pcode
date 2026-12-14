@@ -305,10 +305,10 @@ def page_tools(call: PageCall, error: Callable[[dict[str, Any]], str]) -> list[A
             except ValueError as error:
                 return f"Error: invalid screenshot data ({error})."
             url = sanitize_agent_url(str(result.get("url") or ""))
+            # The pane binds an empty tab id; the assistant names one of several tabs.
+            of_tab = f" of tab {result.get('tab_id') or tab_id}" if tab_id else ""
             return ToolReturn(
-                # The pane binds an empty tab id; the assistant names one of several tabs.
-                f"Screenshot captured{f' of tab {result.get("tab_id") or tab_id}' if tab_id else ''}"
-                f". URL: {url}",
+                f"Screenshot captured{of_tab}. URL: {url}",
                 content=[BinaryContent(data=png, media_type="image/png")],
             )
 
