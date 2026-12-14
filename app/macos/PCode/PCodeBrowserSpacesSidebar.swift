@@ -59,6 +59,14 @@ enum PCodeBrowserTabPresentation {
             .filter { !$0.isEmpty }
             .joined(separator: " · ")
     }
+
+    /// Secondary text under an archived tab's title.
+    static func archiveDetail(url: String, foreignProfileName: String?, age: String) -> String {
+        [PCodeBrowserRegistry.siteFolder(url), foreignProfileName, age]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
 }
 
 /// Cuts a small circular notch out of the bottom-trailing corner of a site icon so an
@@ -80,6 +88,8 @@ private struct SiteIconDotCutout: Shape {
 struct PCodeBrowserSiteIcon: View {
     let url: String
     var foreignProfile: PCodeBrowserProfile? = nil
+    /// Closed archive entries reuse cached icons without sending network probes on popover open.
+    var allowFetch: Bool = true
     @ObservedObject private var icons = PCodeBrowserFavicons.shared
 
     var body: some View {
@@ -93,12 +103,15 @@ struct PCodeBrowserSiteIcon: View {
             }
         }
         .frame(width: 18, height: 18)
+        .task(id: url) {
+            if allowFetch { icons.loadIfNeeded(forURL: url) }
+        }
     }
 
     @ViewBuilder
     private var iconContent: some View {
         let hasDot = foreignProfile != nil
-        if let image = icons.image(forURL: url) {
+        if let image = icons.cachedImage(forURL: url) {
             let icon = Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
@@ -244,7 +257,7 @@ private struct PCodeBrowserFavoriteTile: View {
     var body: some View {
         Button(action: open) {
             ZStack {
-                if let image = icons.image(forURL: favorite.url) {
+                if let image = icons.cachedImage(forURL: favorite.url) {
                     Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                         .frame(width: 18, height: 18)
                         .clipShape(RoundedRectangle(cornerRadius: 3))
@@ -268,6 +281,7 @@ private struct PCodeBrowserFavoriteTile: View {
         .buttonStyle(.plain)
         .help("\(title)\n\(favorite.url)")
         .onHover { hovered = $0 }
+        .task(id: favorite.url) { icons.loadIfNeeded(forURL: favorite.url) }
     }
 
     private var background: Color {
@@ -450,27 +464,30 @@ struct PCodeBrowserArchiveList: View {
     }
 
     private func row(_ item: PCodeBrowserArchivedTab) -> some View {
+        let profile = workspace.globalBrowserStore.settings.profile(id: item.profileID)
         let foreignProfile: PCodeBrowserProfile? = PCodeBrowserTabPresentation.isForeignProfile(
             item.profileID, spaceProfileID: registry.activeSpaceProfileID
-        ) ? workspace.globalBrowserStore.settings.profile(id: item.profileID) : nil
+        ) ? profile : nil
         return HStack(spacing: 6) {
             Button {
                 dismiss()
                 workspace.restoreArchivedBrowserTab(item.id)
             } label: {
                 HStack(spacing: 7) {
-                    PCodeBrowserSiteIcon(url: item.url, foreignProfile: foreignProfile)
+                    PCodeBrowserSiteIcon(url: item.url, foreignProfile: foreignProfile, allowFetch: false)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.displayTitle).font(.system(size: 12)).lineLimit(1)
-                        Text([PCodeBrowserRegistry.siteFolder(item.url), foreignProfile?.name, Self.age(item.archivedAt)]
-                            .compactMap { $0 }.joined(separator: " · "))
+                        Text(PCodeBrowserTabPresentation.archiveDetail(
+                            url: item.url, foreignProfileName: foreignProfile?.name, age: Self.age(item.archivedAt)
+                        ))
                             .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
             }
-            .help("Reopen \(item.url)")
+            .help([item.displayTitle, item.url, profile?.name, "Click to reopen."]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
             Button { registry.removeArchived([item.id]) } label: { Image(systemName: "xmark") }
                 .foregroundStyle(.secondary).help("Remove from Archive")
         }

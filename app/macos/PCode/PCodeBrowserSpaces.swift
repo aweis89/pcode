@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A tint for a space: its dot in the switcher and its wash behind the tab list.
 enum PCodeBrowserSpaceColor: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -231,24 +233,35 @@ enum PCodeBrowserAutoArchive: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
-/// Site icons for the Browser sidebar. Fetched without cookies (an ephemeral session, not
-/// any profile's website data), cached for the process, and replaced by a neutral fallback
-/// when unavailable.
+/// Site icons for the Browser sidebar. Fetched without cookies or credentials (an ephemeral
+/// session with storage disabled, never any profile's website data), decoded off the main
+/// thread, cached for the process, and replaced by a neutral fallback when unavailable.
 @MainActor
 final class PCodeBrowserFavicons: ObservableObject {
     static let shared = PCodeBrowserFavicons()
-    private static let maxImageBytes = 1_048_576
+    nonisolated static let maxImageBytes = 1_048_576
+    nonisolated static let maxDecodedPixelSize = 64
+    private static let maxCachedOrigins = 256
+    private static let transportRetryDelay: TimeInterval = 60
 
     @Published private(set) var images: [String: NSImage] = [:]
-    private var requested = Set<String>()
+    private var order: [String] = []
+    private var settled = Set<String>()
+    private var inFlight = Set<String>()
+    private var retryAfter: [String: Date] = [:]
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
         return URLSession(configuration: config)
     }()
 
-    /// Origin key (`scheme://host[:port]`) for an `http` or `https` URL.
+    /// Origin key (`scheme://host[:port]`) for an `http` or `https` URL, with default ports removed.
     nonisolated static func cacheKey(for urlString: String) -> String? {
         originComponents(for: urlString)?.url?.absoluteString
     }
@@ -260,11 +273,31 @@ final class PCodeBrowserFavicons: ObservableObject {
         return components.url
     }
 
-    /// Single uppercase letter/digit from the site's host (ignoring `www.`), or `nil` for blank/hostless URLs.
+    /// Single uppercase letter/digit from a web site's host (ignoring `www.`), or `nil` for non-web/blank URLs.
     nonisolated static func fallbackLetter(for urlString: String) -> String? {
-        guard let host = PCodeBrowserRegistry.siteFolder(urlString),
+        guard originComponents(for: urlString) != nil,
+              let host = PCodeBrowserRegistry.siteFolder(urlString),
               let first = host.first, first.isLetter || first.isNumber else { return nil }
         return String(first).uppercased()
+    }
+
+    /// Decodes a raster favicon off the main thread, rejecting PDFs/non-images and capping pixels.
+    nonisolated static func decodeImage(from data: Data) -> NSImage? {
+        guard !data.isEmpty, data.count <= maxImageBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let typeID = CGImageSourceGetType(source) as String?,
+              let utType = UTType(typeID),
+              utType.conforms(to: .image),
+              !utType.conforms(to: .pdf) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDecodedPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              cgImage.width > 0, cgImage.height > 0 else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
     private nonisolated static func originComponents(for urlString: String) -> URLComponents? {
@@ -275,6 +308,9 @@ final class PCodeBrowserFavicons: ObservableObject {
               !host.isEmpty else { return nil }
         components.scheme = scheme
         components.percentEncodedHost = host
+        if (scheme == "http" && components.port == 80) || (scheme == "https" && components.port == 443) {
+            components.port = nil
+        }
         components.user = nil
         components.password = nil
         components.path = ""
@@ -283,34 +319,56 @@ final class PCodeBrowserFavicons: ObservableObject {
         return components
     }
 
-    func image(forURL urlString: String) -> NSImage? {
+    /// Pure cache lookup safe to call inside `View.body`.
+    func cachedImage(forURL urlString: String) -> NSImage? {
         guard let key = Self.cacheKey(for: urlString) else { return nil }
-        if !requested.contains(key), let faviconURL = Self.faviconURL(for: urlString) {
-            load(key: key, url: faviconURL)
-        }
         return images[key]
     }
 
-    func image(for host: String) -> NSImage? {
-        guard !host.isEmpty else { return nil }
-        return image(forURL: "https://\(host)")
-    }
-
-    private func load(key: String, url: URL) {
-        requested.insert(key)
+    /// Triggers an ephemeral fetch if this origin isn't cached, settled, or backing off from a transport error.
+    func loadIfNeeded(forURL urlString: String) {
+        guard let key = Self.cacheKey(for: urlString),
+              !settled.contains(key),
+              !inFlight.contains(key),
+              let faviconURL = Self.faviconURL(for: urlString) else { return }
+        if let retry = retryAfter[key], Date() < retry { return }
+        retryAfter.removeValue(forKey: key)
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
-        session.dataTask(with: url) { data, response, _ in
-            guard let data, data.count <= Self.maxImageBytes,
-                  let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode) else { return }
+        inFlight.insert(key)
+        session.dataTask(with: faviconURL) { [weak self] data, response, error in
+            let httpStatus = (response as? HTTPURLResponse)?.statusCode
+            let decoded: NSImage? = if error == nil, let data, let httpStatus, (200..<300).contains(httpStatus) {
+                Self.decodeImage(from: data)
+            } else {
+                nil
+            }
+            let isTransientError = error != nil || (httpStatus.map { $0 >= 500 } ?? true)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let image = NSImage(data: data),
-                          image.isValid,
-                          image.size.width > 0, image.size.height > 0 else { return }
-                    PCodeBrowserFavicons.shared.images[key] = image
+                    guard let self else { return }
+                    self.inFlight.remove(key)
+                    if let decoded {
+                        self.store(decoded, for: key)
+                        self.settled.insert(key)
+                    } else if isTransientError {
+                        self.retryAfter[key] = Date().addingTimeInterval(Self.transportRetryDelay)
+                    } else {
+                        self.settled.insert(key)
+                    }
                 }
             }
         }.resume()
+    }
+
+    private func store(_ image: NSImage, for key: String) {
+        if images[key] == nil {
+            order.append(key)
+            if order.count > Self.maxCachedOrigins {
+                let evicted = order.removeFirst()
+                images.removeValue(forKey: evicted)
+                settled.remove(evicted)
+            }
+        }
+        images[key] = image
     }
 }
