@@ -934,3 +934,39 @@ struct PCodeProjectSettingsSheet: View {
         }
     }
 }
+
+/// Overlay gradients for a scrolled sidebar section: fades partly visible rows smoothly
+/// into the solid `sidebarBackground` without forcing an offscreen `.mask` pass in WindowServer.
+private struct PCodeSidebarEdgeFade: View {
+    static let fadeHeight: CGFloat = 14
+    var color: Color
+    var top: Bool
+    var bottom: Bool
+
+    var body: some View {
+        if top || bottom {
+            VStack(spacing: 0) {
+                if top {
+                    LinearGradient(colors: [color, color.opacity(0)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fadeHeight)
+                }
+                Spacer(minLength: 0)
+                if bottom {
+                    LinearGradient(colors: [color.opacity(0), color], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fadeHeight)
+                }
+            }
+        }
+    }
+}
+
+/// A folder section's last scrolled content frame; a class so writing it redraws nothing.
+private final class PCodeScrollContentFrame {
+    var frame: CGRect = .zero
+}
+
+/// The scrolled folder content's frame in its ScrollView's coordinate space.
+private struct PCodeFolderScrollFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+}

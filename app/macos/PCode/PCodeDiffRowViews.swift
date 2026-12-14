@@ -4,6 +4,8 @@ import Foundation
 import QuartzCore
 import SwiftUI
 
+// MARK: - Pooled AppKit Row Views
+
 @MainActor
 protocol PCodeDiffReusableRowView: NSView {
     var rowKind: PCodeDiffRowKind { get }
@@ -1098,5 +1100,3 @@ final class PCodeDiffSideBySideRowView: NSView, PCodeDiffReusableRowView {
         return entry.width
     }
 }
-
-// MARK: - Virtualized Document View

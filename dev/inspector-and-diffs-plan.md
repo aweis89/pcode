@@ -188,7 +188,7 @@ Once Tracks A–D are merged:
 - Wire into `PCodeWorkspace.swift`:
   - Per-session `PCodeInspectorState` and `PCodeSessionChangesStore` attached to each open pane's host observer.
   - Nested file changes under open sessions in the left sidebar (5–6 file cap + `+ K more…` + View toggle).
-  - Click-to-inspector links on edit, sub-agent, and command cards in `PCodeTranscriptBlocks.swift` / `PCodeLiveTranscriptPane.swift`.
+  - Click-to-inspector links on edit, sub-agent, and command cards in `PCodeToolCardView.swift` / `PCodeLiveTranscriptPane.swift`.
 
 ### Phase 3 — Verification & Polish
 

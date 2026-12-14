@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
+// MARK: - Diff Card Row (`EditPreview` / `EditCompleted`)
+
 final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     let itemKind: PCodeTranscriptItem.Kind = .diff
     let scrollView = PCodeHorizontalBlockScrollView()

@@ -796,65 +796,6 @@ struct PCodeWorkspaceDestinations: View {
     }
 }
 
-/// Back-to-Sessions header shown at the top of the left sidebar while viewing the full Browser.
-struct PCodeBrowserSidebarHeader: View {
-    @ObservedObject var workspace: PCodeWorkspace
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
-
-    private var accessibilityText: String {
-        workspace.unreadCount > 0
-            ? "Back to Sessions, \(PCodeUnread.countDescription(workspace.unreadCount))"
-            : "Back to Sessions"
-    }
-
-    var body: some View {
-        Button { workspace.dismissGlobalBrowser() } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(hovering ? Color.primary : Color.secondary)
-                    .offset(x: (!reduceMotion && hovering) ? -1.5 : 0)
-                Text("Sessions")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(hovering ? Color.primary : Color.primary.opacity(0.84))
-                Spacer(minLength: 4)
-                if let badge = PCodeUnread.badgeLabel(workspace.unreadCount) {
-                    Text(badge)
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Color.accentColor.opacity(0.15), in: Capsule())
-                }
-            }
-            .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(BackRowButtonStyle(hovering: $hovering, reduceMotion: reduceMotion))
-        .help(PCodeShortcutAction.toggleGlobalBrowser.help("Back to Sessions"))
-        .accessibilityLabel(accessibilityText)
-    }
-
-    private struct BackRowButtonStyle: ButtonStyle {
-        @Binding var hovering: Bool
-        let reduceMotion: Bool
-
-        func makeBody(configuration: Configuration) -> some View {
-            let active = hovering || configuration.isPressed
-            return configuration.label
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.primary.opacity(configuration.isPressed ? 0.13 : (hovering ? 0.07 : 0)))
-                )
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
-                .onHover { hovering = $0 }
-                .onDisappear { hovering = false }
-        }
-    }
-}
-
 /// The pane's boot cover. A resumed session's is sized like the dock card, from
 /// the same cell height and rows the transcript reserves room for, so the two
 /// always agree and the card's arrival moves nothing.

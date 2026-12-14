@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
+// MARK: - Native Swift Running Spinner (CoreAnimation GPU Arc)
+
 /// Crisp 12x12pt CoreAnimation spinning arc indicator for running tool calls and
 /// live edit previews. Animates smoothly on the GPU without timers or Kitty spinners.
 final class PCodeRunningSpinnerView: NSView {
@@ -1583,5 +1585,3 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         onToggle?()
     }
 }
-
-// MARK: - System / Housekeeping Note Row

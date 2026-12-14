@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
+// MARK: - Turn Row Action Payloads
+
 /// Callbacks and state for turn-level hover actions on prompt rows and assistant answers.
 struct PCodeTurnRowActions {
     let turnID: String
@@ -749,5 +751,3 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         }
     }
 }
-
-// MARK: - Prose Row (TextKit 2 Markdown + Quote Copy / Turn-End Inline Action Row)

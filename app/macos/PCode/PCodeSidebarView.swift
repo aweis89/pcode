@@ -924,31 +924,6 @@ struct PCodeSidebarRowView<RowMenu: View>: View, Equatable {
     }
 }
 
-/// Overlay gradients for a scrolled sidebar section: fades partly visible rows smoothly
-/// into the solid `sidebarBackground` without forcing an offscreen `.mask` pass in WindowServer.
-struct PCodeSidebarEdgeFade: View {
-    static let fadeHeight: CGFloat = 14
-    var color: Color
-    var top: Bool
-    var bottom: Bool
-
-    var body: some View {
-        if top || bottom {
-            VStack(spacing: 0) {
-                if top {
-                    LinearGradient(colors: [color, color.opacity(0)], startPoint: .top, endPoint: .bottom)
-                        .frame(height: Self.fadeHeight)
-                }
-                Spacer(minLength: 0)
-                if bottom {
-                    LinearGradient(colors: [color.opacity(0), color], startPoint: .top, endPoint: .bottom)
-                        .frame(height: Self.fadeHeight)
-                }
-            }
-        }
-    }
-}
-
 /// Refreshes relative sidebar ages every 30s only while the sidebar is visible,
 /// avoiding a permanent `TimelineView` in the root SwiftUI graph.
 private struct PCodeSidebarAgeClock<Content: View>: View {
@@ -970,13 +945,61 @@ private struct PCodeSidebarAgeClock<Content: View>: View {
     }
 }
 
-/// A folder section's last scrolled content frame; a class so writing it redraws nothing.
-final class PCodeScrollContentFrame {
-    var frame: CGRect = .zero
-}
+/// Back-to-Sessions header shown at the top of the left sidebar while viewing the full Browser.
+private struct PCodeBrowserSidebarHeader: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
 
-/// The scrolled folder content's frame in its ScrollView's coordinate space.
-struct PCodeFolderScrollFrameKey: PreferenceKey {
-    static let defaultValue: CGRect = .zero
-    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+    private var accessibilityText: String {
+        workspace.unreadCount > 0
+            ? "Back to Sessions, \(PCodeUnread.countDescription(workspace.unreadCount))"
+            : "Back to Sessions"
+    }
+
+    var body: some View {
+        Button { workspace.dismissGlobalBrowser() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(hovering ? Color.primary : Color.secondary)
+                    .offset(x: (!reduceMotion && hovering) ? -1.5 : 0)
+                Text("Sessions")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(hovering ? Color.primary : Color.primary.opacity(0.84))
+                Spacer(minLength: 4)
+                if let badge = PCodeUnread.badgeLabel(workspace.unreadCount) {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.15), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BackRowButtonStyle(hovering: $hovering, reduceMotion: reduceMotion))
+        .help(PCodeShortcutAction.toggleGlobalBrowser.help("Back to Sessions"))
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private struct BackRowButtonStyle: ButtonStyle {
+        @Binding var hovering: Bool
+        let reduceMotion: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            let active = hovering || configuration.isPressed
+            return configuration.label
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.13 : (hovering ? 0.07 : 0)))
+                )
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: active)
+                .onHover { hovering = $0 }
+                .onDisappear { hovering = false }
+        }
+    }
 }

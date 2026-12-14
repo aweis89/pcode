@@ -4,6 +4,8 @@ import Foundation
 import QuartzCore
 import SwiftUI
 
+// MARK: - Shared Keys & Theme
+
 struct PCodeDiffExpandedGapKey: Hashable, Sendable {
     let fileID: String
     let gapID: String
@@ -874,5 +876,3 @@ final class PCodeDiffCTLineCache {
         return entry
     }
 }
-
-// MARK: - Weak CADisplayLink Proxy

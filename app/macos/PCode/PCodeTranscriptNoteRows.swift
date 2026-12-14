@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
+// MARK: - System / Housekeeping Note Row
+
 /// Visual severity for system and housekeeping notes emitted by the host
 /// (e.g. loaded repo instructions, skill commands, warnings, errors).
 enum PCodeNoteTone: String, Equatable {
@@ -345,5 +347,3 @@ final class PCodeStatusRowView: NSView, PCodeTranscriptRowHosting {
         return textH + 6
     }
 }
-
-// MARK: - Diff Card Row (`EditPreview` / `EditCompleted`)

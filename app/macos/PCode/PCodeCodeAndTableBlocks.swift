@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
+// MARK: - Code Block Row (Header + Copy + Horizontal Scroll + Async Prism Highlighting)
+
 final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
     let itemKind: PCodeTranscriptItem.Kind = .codeBlock
     let scrollView = PCodeHorizontalBlockScrollView()
@@ -1015,5 +1017,3 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         return ceil(text.boundingRect(with: size, options: [.usesLineFragmentOrigin, .usesFontLeading]).width) + 1
     }
 }
-
-// MARK: - Native Swift Running Spinner (CoreAnimation GPU Arc)

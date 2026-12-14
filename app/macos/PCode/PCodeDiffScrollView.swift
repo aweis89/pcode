@@ -4,7 +4,7 @@ import Foundation
 import QuartzCore
 import SwiftUI
 
-// MARK: - Shared Keys & Theme
+// MARK: - Weak CADisplayLink Proxy
 
 private final class PCodeDiffDisplayLinkProxy: NSObject {
     weak var target: PCodeDiffDocumentView?
@@ -16,7 +16,7 @@ private final class PCodeDiffDisplayLinkProxy: NSObject {
     }
 }
 
-// MARK: - Pooled AppKit Row Views
+// MARK: - Virtualized Document View
 
 /// Native AppKit virtualized diff document view with responsive scrolling (`prepareContent(in:)`),
 /// view pooling, targeted syntax-highlight redraws, and 120Hz `CADisplayLink` follow glide.

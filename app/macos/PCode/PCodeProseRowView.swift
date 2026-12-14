@@ -2,6 +2,8 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
+// MARK: - Prose Row (TextKit 2 Markdown + Quote Copy / Turn-End Inline Action Row)
+
 final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
     /// Horizontal inset of the text view in the row (quote bars of split code cards match it).
     static let textInsetX: CGFloat = 4
@@ -772,5 +774,3 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
         isButtonHovered = (hoveredButton != nil)
     }
 }
-
-// MARK: - Code Block Row (Header + Copy + Horizontal Scroll + Async Prism Highlighting)

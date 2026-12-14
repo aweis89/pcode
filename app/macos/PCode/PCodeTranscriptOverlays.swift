@@ -346,3 +346,22 @@ struct PCodeHostConnectionCard: View {
         )
     }
 }
+
+/// Confines content to the transcript's centred prose column (`width`, the reading
+/// measure), as `PCodeTranscriptDocumentView.columnMetrics` lays out its rows.
+private struct PCodeTranscriptColumn: ViewModifier {
+    let alignment: Alignment
+    let width: CGFloat
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .frame(maxWidth: width, alignment: alignment)
+                .padding(.horizontal, PCodeTranscriptDocumentView.horizontalPadding)
+                .frame(maxWidth: .infinity, alignment: .center)
+        } else {
+            content
+        }
+    }
+}
