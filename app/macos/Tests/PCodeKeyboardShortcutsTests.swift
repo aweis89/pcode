@@ -90,7 +90,7 @@ struct PCodeKeyboardShortcutsTests {
         #expect(item.keyEquivalent == "")
     }
 
-    @Test func foreignMenuItemsAreReportedButOwnOnesAreNot() {
+    @MainActor @Test func foreignMenuItemsAreReportedButOwnOnesAreNot() {
         let store = PCodeShortcutStore(defaults: freshDefaults())
         let menu = NSMenu()
         let foreign = NSMenuItem(title: "New Window", action: nil, keyEquivalent: "n")

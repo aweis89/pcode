@@ -396,6 +396,7 @@ struct PCodeBrowserNavigator: View {
                     organizeItems([entry.id])
                     Divider()
                     Button("Copy URL") { copyURLs([entry.id]) }.disabled(entry.url.isEmpty)
+                    PCodeBrowserMuteMenuItem(tab: entry.tab)
                     if entry.sessionID == nil && !entry.pinned {
                         Button("Archive Tab") { registry.archive([entry.id]) }
                     }
@@ -610,6 +611,7 @@ private struct PCodeBrowserListRow: View {
             }
             .help([entry.title, entry.url.isEmpty ? nil : entry.url, entry.profileName, entry.sessionName]
                 .compactMap { $0 }.joined(separator: "\n"))
+            PCodeBrowserAudioButton(tab: entry.tab)
             if let pin, hovered || entry.pinned {
                 Button(action: pin) { Image(systemName: entry.pinned ? "pin.fill" : "pin") }
                     .help(entry.pinned ? "Unpin tab" : "Pin tab")

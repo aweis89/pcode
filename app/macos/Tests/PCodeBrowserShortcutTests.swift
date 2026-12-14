@@ -23,6 +23,8 @@ struct PCodeBrowserShortcutTests {
         #expect(match("T", [.command, .shift]) == .reopenClosedTab)
         #expect(match("c", [.command, .shift]) == .copyURL)
         #expect(match("f", .command) == .find)
+        #expect(match("p", .command) == .print)
+        #expect(match("P", .command) == .print)
         #expect(match("1", .command) == .selectTab(1))
         #expect(match("9", .command) == .selectTab(9))
         #expect(match("=", .command) == .zoom(.increase))
@@ -39,6 +41,27 @@ struct PCodeBrowserShortcutTests {
         #expect(match("f", [.command, .control]) == nil)
         #expect(match("t", [.command, .shift, .option]) == nil)
         #expect(match("f", []) == nil)
+        #expect(match("p", [.command, .shift]) == nil)
+        #expect(match("p", [.command, .option]) == nil)
+        #expect(match("p", []) == nil)
+    }
+
+    @Test func focusedBrowserTabTracksWebViewHierarchyOnly() {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+
+        let webView = tab.webView
+        let child = NSView()
+        webView.addSubview(child)
+        #expect(PCodeBrowserKeyFocus.focusedBrowserTab(for: webView) === tab)
+        #expect(PCodeBrowserKeyFocus.focusedBrowserTab(for: child) === tab)
+
+        let unrelated = NSTextView()
+        #expect(PCodeBrowserKeyFocus.focusedBrowserTab(for: unrelated) == nil)
+        #expect(PCodeBrowserKeyFocus.focusedBrowserTab(for: nil) == nil)
+
+        tab.teardown()
+        #expect(PCodeBrowserKeyFocus.focusedBrowserTab(for: child) == nil)
     }
 
     @Test func digitsPickSidebarRowsAndNineIsTheLast() {

@@ -19,6 +19,8 @@ struct PCodeBrowserSettingsPane: View {
     @State private var customRulesDraft: String?
     /// Parsed rule/skipped counts for the custom-rules editor, updated off the main thread.
     @State private var customRulesSummary: (ruleCount: Int, skipped: Int) = (0, 0)
+    /// Detected browser bookmark files, loaded once off the main thread.
+    @State private var bookmarkLocations: [PCodeBrowserBookmarkLocation] = []
 
     var body: some View {
         Form {
@@ -137,11 +139,47 @@ struct PCodeBrowserSettingsPane: View {
 
             searchSection
 
+            bookmarksSection
+
             Section("Extensions") {
                 PCodeBrowserExtensionsSettingsView(store: store)
             }
         }
         .formStyle(.grouped)
+        .task {
+            bookmarkLocations = await Task.detached(priority: .utility) {
+                PCodeBrowserBookmarkLocation.detected()
+            }.value
+        }
+    }
+
+    // MARK: Bookmarks
+
+    private var bookmarksSection: some View {
+        Section("Bookmarks") {
+            LabeledContent {
+                Menu("Import From") {
+                    ForEach(Array(bookmarkLocations.enumerated()), id: \.offset) { _, location in
+                        Button(location.displayName) { PCodeBrowserBookmarksController.importBookmarks(from: location) }
+                    }
+                    if !bookmarkLocations.isEmpty { Divider() }
+                    Button("Bookmarks HTML File\u{2026}") { PCodeBrowserBookmarksController.importHTMLFile() }
+                }
+                .fixedSize()
+            } label: {
+                PCodeSettingLabel(
+                    "Import bookmarks",
+                    detail: "Bookmarks become pinned tabs in a new \u{201C}Imported from\u{201D} space, filed by their "
+                        + "folders; Arc\u{2019}s favourites join your favourites. Pages you already pinned are skipped.")
+            }
+            LabeledContent {
+                Button("Export\u{2026}") { PCodeBrowserBookmarksController.exportBookmarks() }
+            } label: {
+                PCodeSettingLabel(
+                    "Export bookmarks",
+                    detail: "Saves favourites and every space\u{2019}s pinned tabs as a bookmarks HTML file any browser can import.")
+            }
+        }
     }
 
     // MARK: Content blocking

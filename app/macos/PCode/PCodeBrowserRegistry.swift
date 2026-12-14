@@ -707,6 +707,64 @@ final class PCodeBrowserRegistry: ObservableObject {
         refresh()
     }
 
+    // MARK: - Imported bookmarks
+
+    struct ImportSummary: Equatable {
+        var pinned = 0
+        var favorites = 0
+        var duplicates = 0
+        /// The space the pinned tabs went to, which is now active.
+        var spaceName: String?
+    }
+
+    /// Files another browser's bookmarks as closed pinned tabs in a space named
+    /// "Imported from `sourceName`" (made if missing, then made active), each keeping its
+    /// source folder path as its folder; Arc's favourites join the favourites grid. URLs
+    /// already pinned in any space or saved as favourites are skipped.
+    @discardableResult
+    func importBookmarks(_ imported: PCodeBrowserBookmarkImport, sourceName: String, profileID: UUID) -> ImportSummary {
+        if refreshPending { refresh() }
+        let pinnedKeys = Set(entries.filter(\.pinned).compactMap { Self.safeURL($0.url) } + dormant.map(\.url))
+        let fresh = PCodeBrowserBookmarkDedupe.newItems(
+            imported, existingPinned: pinnedKeys, existingFavorites: Set(favorites.map(\.url)))
+        var summary = ImportSummary(pinned: fresh.bookmarks.count, favorites: fresh.favorites.count,
+                                    duplicates: fresh.duplicates)
+        if !fresh.favorites.isEmpty {
+            updateState { state in
+                for mark in fresh.favorites {
+                    state.favorites.append(PCodeBrowserFavorite(
+                        url: mark.url, profileID: profileID,
+                        customTitle: PCodeBrowserArchivedTab.sanitizedTitle(mark.title)))
+                }
+            }
+        }
+        guard !fresh.bookmarks.isEmpty else {
+            refresh()
+            return summary
+        }
+        let name = "Imported from \(sourceName)"
+        let space: PCodeBrowserSpace
+        if let existing = state.spaces.first(where: { $0.name == name }) {
+            space = existing
+            selectSpace(existing.id)
+        } else {
+            space = addSpace(name: name, icon: "square.and.arrow.down")
+        }
+        summary.spaceName = space.name
+        // The sidebar lists pins newest-opened first: the source's first bookmark goes on top.
+        var added: [PCodeBrowserDormantTab] = []
+        for mark in fresh.bookmarks.reversed() {
+            opened += 1
+            added.append(PCodeBrowserDormantTab(
+                id: UUID(), url: mark.url, profileID: profileID, spaceID: space.id,
+                customTitle: PCodeBrowserArchivedTab.sanitizedTitle(mark.title), pageTitle: nil,
+                folder: Self.folderName(mark.folderName), order: opened))
+        }
+        dormant = added.reversed() + dormant
+        refresh()
+        return summary
+    }
+
     // MARK: - Favourites
 
     /// Favourites keep the tab's scrubbed address and profile; the tab joins the grid.

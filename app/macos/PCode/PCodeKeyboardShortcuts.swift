@@ -127,6 +127,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
     case toggleBoard
     case toggleGlobalBrowser
     case findBrowserTab
+    case browserHistory
     case toggleConductor
     case usage
     // Unread
@@ -153,7 +154,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
             .composer
         case .toggleShell, .toggleSidebarAutoHide, .toggleInspector, .expandInspector, .inspectorFiles,
              .inspectorActivity, .conversationTree, .inspectorBrowser, .toggleBoard, .toggleGlobalBrowser,
-             .findBrowserTab, .toggleConductor, .usage:
+             .findBrowserTab, .browserHistory, .toggleConductor, .usage:
             .panels
         case .nextUnread, .previousUnread, .toggleUnread:
             .unread
@@ -186,6 +187,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .toggleBoard: "Task board"
         case .toggleGlobalBrowser: "Browser"
         case .findBrowserTab: "Find browser tab"
+        case .browserHistory: "Browser history"
         case .toggleConductor: "Conductor"
         case .usage: "Plan usage"
         case .nextUnread: "Next unread session"
@@ -220,6 +222,7 @@ enum PCodeShortcutAction: String, CaseIterable, Identifiable {
         case .toggleBoard: PCodeShortcut("b", [.command, .option])
         case .toggleGlobalBrowser: PCodeShortcut("g", [.command, .option])
         case .findBrowserTab: PCodeShortcut("g", [.command, .control])
+        case .browserHistory: PCodeShortcut("y", .command)
         case .toggleConductor: PCodeShortcut("k", [.command, .option])
         case .usage: PCodeShortcut("u", [.command, .shift])
         case .nextUnread: PCodeShortcut("u", [.command, .control])

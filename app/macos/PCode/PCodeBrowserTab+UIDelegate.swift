@@ -67,6 +67,16 @@ extension PCodeBrowserTab: WKUIDelegate {
                 onOpenInBrowser: { [weak self] url in
                     _ = self?.externalURLOpener(url)
                 },
+                onOpenInSafari: { [weak self] url in
+                    self?.safariURLOpener(url) ?? PCodeBrowserPasskey.openInSafari(url)
+                },
+                onPrint: { [weak self] popupWebView in
+                    self?.printWebView(popupWebView, frame: nil, initiatedByPage: false) ?? false
+                },
+                isPasskeySuppressed: { [weak self] isAgentAssociated in
+                    guard let self else { return true }
+                    return self.isClosed || self.isAuthBlocked || (isAgentAssociated && self.agentIsActing)
+                },
                 onClose: { [weak self] popup in
                     self?.removePopup(popup, closeWindow: false)
                 }
@@ -93,6 +103,37 @@ extension PCodeBrowserTab: WKUIDelegate {
         Task { @MainActor [weak self] in
             guard let self, webView === self._webView, self.isPictureInPictureActive != hasVideo else { return }
             self.isPictureInPictureActive = hasVideo
+        }
+    }
+
+    /// WebKit private `WKUIDelegatePrivate` callback invoked by a page's `window.print()`.
+    /// WebKit waits on `completionHandler` before resuming script execution.
+    @objc(_webView:printFrame:pdfFirstPageSize:completionHandler:)
+    nonisolated func _webView(
+        _ webView: WKWebView,
+        printFrame frame: AnyObject,
+        pdfFirstPageSize: CGSize,
+        completionHandler: @escaping () -> Void
+    ) {
+        MainActor.assumeIsolated {
+            var completed = false
+            let finish = {
+                guard !completed else { return }
+                completed = true
+                completionHandler()
+            }
+            _ = self.printWebView(webView, frame: frame, initiatedByPage: true) { _ in
+                finish()
+            }
+        }
+    }
+
+    /// Legacy 2-argument `WKUIDelegatePrivate` print callback for WebKit builds that invoke it
+    /// instead of `_webView:printFrame:pdfFirstPageSize:completionHandler:`.
+    @objc(_webView:printFrame:)
+    nonisolated func _webView(_ webView: WKWebView, printFrame frame: AnyObject) {
+        MainActor.assumeIsolated {
+            _ = self.printWebView(webView, frame: frame, initiatedByPage: true)
         }
     }
 
@@ -349,7 +390,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
     ) {
         let viewID = ObjectIdentifier(webView)
-        let key = "\(isMainFrame ? "main" : "sub")|\(origin ?? "")|\(request?.key ?? "")"
+        let key = Self.mediaRequestKey(origin: origin, request: request, isMainFrame: isMainFrame)
         let permissions = settings.mediaPermissions
         let profile = historyProfileID
         let isAgentView = webView === _webView
@@ -472,10 +513,10 @@ extension PCodeBrowserTab: WKUIDelegate {
             let source = PCodeBrowserSitePermissionItems.display(origin)
             let alert = NSAlert()
             if isMainFrame {
-                alert.messageText = "\(source) wants to use your \(request.label)"
+                alert.messageText = "\(source) wants to \(request.action)"
             } else {
                 let top = webView.url?.host ?? "this page"
-                alert.messageText = "\(source), embedded in \(top), wants to use your \(request.label)"
+                alert.messageText = "\(source), embedded in \(top), wants to \(request.action)"
             }
             alert.informativeText = canAlwaysAllow
                 ? "Always Allow remembers this for the site in this profile. Revoke it from the page menu while you're on the site."
@@ -514,6 +555,10 @@ extension PCodeBrowserTab: WKUIDelegate {
     /// any capture running on that site in this tab or its popups.
     func revokeMediaPermissions(origin: String) {
         settings.mediaPermissions.revoke(origin: origin, profileID: historyProfileID)
+        if notificationsAllowedOnPage == origin {
+            notificationsAllowedOnPage = nil
+        }
+        syncNotificationPermission(for: origin)
         let views = ([_webView].compactMap { $0 } + popups.map(\.webView)).filter { view in
             guard let url = view.url, let scheme = url.scheme, let host = url.host else { return false }
             return Self.originString(scheme: scheme, host: host, port: url.port ?? 0) == origin
@@ -521,6 +566,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         for view in views {
             if view.cameraCaptureState != .none { view.setCameraCaptureState(.none, completionHandler: nil) }
             if view.microphoneCaptureState != .none { view.setMicrophoneCaptureState(.none, completionHandler: nil) }
+            Self.stopDisplayCapture(in: view)
         }
     }
 
@@ -783,6 +829,14 @@ extension PCodeBrowserTab: WKUIDelegate {
         for dialog in openDialogs where key == nil || dialog.webView == key {
             dialog.parent.endSheet(dialog.sheet, returnCode: .abort)
         }
+        let printTargets = activePrintWindows.filter { targetKey, _ in
+            key == nil || targetKey == key
+        }
+        for (_, window) in printTargets {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet, returnCode: .abort)
+            }
+        }
     }
 
     var openDialogCount: Int { openDialogs.count }
@@ -793,8 +847,10 @@ extension PCodeBrowserTab: WKUIDelegate {
     }
 
     func clearSuppressedDialogs(for webView: WKWebView) {
-        suppressedDialogViews.remove(ObjectIdentifier(webView))
-        deniedMediaRequests[ObjectIdentifier(webView)] = nil
+        let key = ObjectIdentifier(webView)
+        suppressedDialogViews.remove(key)
+        deniedMediaRequests[key] = nil
+        pagePrintGuards[key] = nil
     }
 
     private func removePopup(_ popup: PCodeBrowserPopupWindow, closeWindow: Bool) {
