@@ -47,6 +47,11 @@ extension PCodeInspectorBrowserStore {
                 return ["ok": false, "error": "Browser observation interrupted."]
             }
             let sample = await probe(tab, conditions)
+            guard !Task.isCancelled, !tab.isClosed, !tab.isAgentBlocked, agentBlockedError(for: tab) == nil else {
+                return tab.isAgentBlocked
+                    ? tab.agentBlockedResult(for: "observe")
+                    : ["ok": false, "error": "Browser observation interrupted."]
+            }
             var matched = sample["matched"] as? Bool == true
             if conditions["download"] as? Bool == true {
                 let status = await tab.transferAction("downloads", params: [:])
@@ -67,6 +72,7 @@ extension PCodeInspectorBrowserStore {
                 }
                 if includeSnapshot {
                     let page = await tab.performAgentAction("snapshot", params: [:])
+                    guard page["ok"] as? Bool == true else { return page }
                     if let elements = page["elements"] as? String { lines.append(String(elements.prefix(8000))) }
                 }
                 output["message"] = lines.filter { !$0.isEmpty }.joined(separator: "\n")

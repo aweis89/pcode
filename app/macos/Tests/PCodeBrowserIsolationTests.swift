@@ -777,4 +777,99 @@ struct PCodeBrowserIsolationTests {
         let ok = try await pageJS(tab, "return document.querySelector('#signin').dataset.ok;") as? String
         #expect(ok == "1")
     }
+
+    @Test func reviewHardeningTransientBlockScrollDriftSameElementRewriteAndFirstPartyUI() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <style>
+          html,body{margin:0;padding:0;height:2000px;}
+          .eye::before { content: "👁"; }
+        </style>
+        <form>
+          <input id="pw" type="password" value="dummy-pw"
+                 style="position:fixed;left:20px;top:20px;width:200px;height:36px;">
+          <span id="eye" role="button" tabindex="0" aria-label="Show password" class="eye"
+                style="position:fixed;left:230px;top:20px;width:24px;height:24px;"></span>
+          <div id="remember" role="checkbox" tabindex="0" aria-label="Remember me"
+               style="position:fixed;left:20px;top:70px;width:20px;height:20px;border:1px solid #000;"></div>
+          <div id="spacer" style="position:fixed;left:20px;top:100px;width:200px;height:8px;"></div>
+          <label>Search <input id="search" type="text" style="position:fixed;left:20px;top:140px;width:200px;height:30px;"></label>
+        </form>
+        <script>
+        document.querySelector('#search').addEventListener('input', function onSearch(e) {
+          if (e.target.dataset.rewritten) return;
+          e.target.dataset.rewritten = '1';
+          // Simulate a listener synchronously rewriting the SAME element with a synthetic event.
+          e.target.value = 'dummy-same-element-rewrite-999';
+          e.target.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        </script>
+        """)
+
+        // 1. First-party ::before icon button, role=checkbox, and plain spacer are NOT falsely stripped/masked.
+        let snap = await store.performRPCAction("snapshot", params: [:])
+        let elements = (snap["elements"] as? String) ?? ""
+        #expect(elements.contains("Show password"), "first-party ::before icon button was falsely stripped: \(elements)")
+        #expect(elements.contains("Remember me"), "first-party role=checkbox was falsely stripped: \(elements)")
+        let masked = try await tab.webView.callAsyncJavaScript(
+            "return window.__pcodeBrowser.maskTargets().map(el => el.id).sort().join(',');",
+            contentWorld: PCodeInspectorBrowserStore.agentWorld
+        ) as? String
+        #expect(masked == "pw", "decorative/first-party elements were falsely masked: \(masked ?? "nil")")
+
+        // 2. Synchronous same-element synthetic rewrite during agent type taints #search.
+        let searchRef = try #require(
+            elements.split(separator: "\n").first { $0.contains("\"Search\"") }
+                .flatMap { $0.split(separator: " ").first }.map(String.init)
+        )
+        let typed = await store.performRPCAction("type", params: ["ref": searchRef, "text": "hello"])
+        #expect(typed["ok"] as? Bool == true)
+        let afterType = "\(await store.performRPCAction("snapshot", params: [:]))"
+        #expect(!afterType.contains("dummy-same-element-rewrite-999"), "same-element synthetic rewrite leaked: \(afterType)")
+
+        // 3. Transient block that begins AND ends mid-screenshot still discards the image (blockEpoch).
+        tab.screenshotCapturer = { [weak tab] view, config in
+            let img = try await view.takeSnapshot(configuration: config)
+            if let token = tab?.beginAgentBlock(.extensionPopover) {
+                tab?.endAgentBlock(token)
+            }
+            return img
+        }
+        let transient = await store.performRPCAction("screenshot", params: [:])
+        #expect(transient["ok"] as? Bool == false)
+        #expect(transient["discarded"] as? Bool == true)
+        #expect(transient["png_base64"] == nil)
+
+        // 4. Mid-capture scroll drift discards the screenshot.
+        tab.screenshotCapturer = { [weak tab] view, config in
+            let img = try await view.takeSnapshot(configuration: config)
+            if let tab {
+                _ = try? await tab.webView.callAsyncJavaScript("window.scrollTo(0, 120);", contentWorld: .page)
+            }
+            return img
+        }
+        let scrolled = await store.performRPCAction("screenshot", params: [:])
+        #expect(scrolled["ok"] as? Bool == false)
+        #expect(scrolled["discarded"] as? Bool == true)
+        #expect(scrolled["png_base64"] == nil)
+        tab.screenshotCapturer = nil
+
+        // 5. Acronym query names, nested redirect URLs, and malformed embedded URLs are redacted.
+        let scrubbedURL = PCodeInspectorBrowserStore.agentFacingURL(
+            "https://app.test/cb?OTPToken=a1&MFACode=b2&code_verifier=c3&SAMLResponse=d4&next=https%3A%2F%2Fapp.test%2Fin%3Ftoken%3De5%26ok%3D1&page=2"
+        )
+        for leaked in ["a1", "b2", "c3", "d4", "e5"] {
+            #expect(!scrubbedURL.contains(leaked), "agentFacingURL leaked \(leaked): \(scrubbedURL)")
+        }
+        #expect(scrubbedURL.contains("page=2"))
+
+        let malformed = PCodeInspectorBrowserStore.sanitizeAgentText(
+            "Error at https://user:pw@app.test/{bad}?token=s9&page=1#secretFrag"
+        )
+        for leaked in ["user:pw", "s9", "secretFrag"] {
+            #expect(!malformed.contains(leaked), "malformed URL leaked \(leaked): \(malformed)")
+        }
+    }
 }
