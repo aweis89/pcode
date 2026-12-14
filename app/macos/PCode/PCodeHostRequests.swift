@@ -127,6 +127,16 @@ enum PCodeHostRequests {
             handler(action, params) { result in
                 client.reply(id: id, result: result)
             }
+        case "gui_action":
+            let action = (args.first as? String) ?? (kwargs["action"] as? String) ?? ""
+            let params = (args.count > 1 ? args[1] as? [String: Any] : nil) ?? (kwargs["params"] as? [String: Any]) ?? [:]
+            guard let handler = session.onGUIAction else {
+                client.reply(id: id, result: ["ok": false, "code": "disabled", "error": "This session can't use the GUI Sandbox."])
+                return
+            }
+            handler(action, params) { result in
+                client.reply(id: id, result: result)
+            }
         case "workspace_action":
             let action = (args.first as? String) ?? (kwargs["action"] as? String) ?? ""
             let params = (args.count > 1 ? args[1] as? [String: Any] : nil) ?? (kwargs["params"] as? [String: Any]) ?? [:]

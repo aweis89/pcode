@@ -915,6 +915,35 @@ class HostView:
                 return result
         return {"ok": False, "error": last_error}
 
+    async def gui_action(self, action: str, params: dict | None = None) -> dict | None:
+        """Send a GUI Sandbox action (`dev/gui-sandbox.md`) to an attached Pcode.app."""
+        from pcode.gui_sandbox import gui_unavailable
+        from pcode.rpc import RemoteError
+
+        candidates: list[_Client] = []
+        for client in (
+            self._host.running_command,
+            self._host.latest_client(),
+            *self._host.clients.values(),
+        ):
+            if client is not None and not client.headless and client not in candidates:
+                candidates.append(client)
+        error = gui_unavailable()
+        if not candidates:
+            return error
+        # The first launch may wait on the user's inline approval.
+        wait_ctx = self._host.awaiting_user() if action == "launch" else contextlib.nullcontext()
+        with wait_ctx:
+            for client in candidates:
+                try:
+                    result = await client.peer.request("gui_action", action, params or {})
+                except (ConnectionError, RemoteError) as exc:
+                    error["error"] = str(exc)
+                    continue
+                if isinstance(result, dict):
+                    return result
+        return error
+
     async def workspace_action(self, action: str, params: dict | None = None) -> dict | None:
         from pcode.rpc import RemoteError
 

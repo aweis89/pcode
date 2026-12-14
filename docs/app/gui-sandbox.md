@@ -1,0 +1,92 @@
+# GUI Sandbox
+
+The GUI Sandbox lets an agent test a native macOS app (a SwiftUI or AppKit dev
+build, an Electron app, iOS Simulator) without taking over your screen. Pcode
+puts the app on a hidden virtual display, and the agent looks at it with
+screenshots and an accessibility tree, then clicks and types into it there.
+Your pointer, keyboard focus and windows stay where they are.
+
+```text
+gui_launch("build/Debug/MyApp.app")   → Launched MyApp (pid 4312); 1 window(s) on the GUI Sandbox.
+gui_tree()                            → @g1 AXWindow "MyApp" [0,0 1440x810]
+                                          @g2 AXButton "Sign up" [620,380 200x44]
+gui_click(ref="@g2")                  → Pressed @g2.
+gui_screenshot()                      → (a 1440x810 PNG of the virtual display)
+```
+
+## Turning it on
+
+It's off until you turn it on, and each session asks before its first launch.
+
+1. Open **Settings > Agents > GUI Sandbox** and turn on **Let agents use the
+   GUI Sandbox**.
+2. Grant the two permissions it lists, from the **Grant…** buttons:
+    - **Accessibility** lets Pcode move the agent's windows onto the display and
+      read and drive their controls.
+    - **Screen Recording** is for screenshots and the Inspector preview. Only
+      the virtual display is ever captured, never your own screens.
+3. The first time an agent calls `gui_launch` in a session, the composer asks
+   **Let the agent use the GUI Sandbox?** Allow it for that session, or don't.
+
+If you build Pcode.app yourself, macOS ties these permissions to the app's
+signature, so a locally signed build may need them granted again after a
+rebuild. If a tool reports a missing permission you've already granted, remove
+Pcode from the list in System Settings > Privacy & Security and add it again.
+
+## What the agent can touch
+
+- **Only apps it launched in this session** (and their child processes, so
+  `npm start` or an Electron CLI works). It can't see or drive any app you
+  already had open, other sessions' apps, or Pcode itself. Password managers,
+  Keychain Access and System Settings are refused outright.
+- **Only the virtual display.** Clicks and scrolls outside it are refused, and
+  a click lands only if the frontmost window at that point belongs to one of
+  the session's apps.
+- **No passwords.** Password fields show as `[REDACTED]` in the tree, and typing
+  into one is refused; the agent asks you to type it yourself.
+- **iOS Simulator** is shared by every session, so it's off unless you turn on
+  **Allow iOS Simulator** in the same settings section. Then an agent can call
+  `gui_launch("simulator")`.
+
+## Watching and taking over
+
+While a session has apps on the display, its Inspector gets a **GUI** tab with a
+live preview. The preview streams only while the tab is showing.
+
+| Control | What it does |
+| --- | --- |
+| **Pause Agent** | Refuses the agent's clicks, typing and screenshots until you turn it off. |
+| **Take Over** | Brings the session's apps to your main display and pauses the agent, so you can use them yourself. **Hand Back** returns them. |
+| **Rescue Windows** | Brings every GUI Sandbox window to your main display. Also in Settings. |
+
+When a session closes, Pcode quits the apps it launched. The virtual display
+goes away once no session has apps on it, and when Pcode quits. Any window still
+on it is moved back to your main display first, so nothing gets stranded.
+
+## Limitations
+
+- A new app's first window can flash on your main display for a moment before
+  it's moved over.
+- Input goes straight to the app's process without activating it. Most apps
+  accept that; a few ignore events while in the background, and then a click
+  may do nothing.
+- Apps that don't publish an accessibility tree (some games, custom-drawn
+  canvases) show few or no refs. The agent can still use screenshots and
+  coordinates.
+- `gui_launch` with a bundle id always starts a new copy. It never takes over
+  one you already have running.
+- macOS shows the virtual display in **System Settings > Displays** while it
+  exists, as "Pcode GUI Sandbox".
+
+## Pcode's own UI tests
+
+Pcode's Swift test suite uses the same virtual display, so test windows don't
+pop up over your work while `make app-test` runs. Set `PCODE_TESTS_VISIBLE=1`
+to show them on your main screen instead, for example to watch a failing test:
+
+```sh
+PCODE_TESTS_VISIBLE=1 make app-test ONLY=PCodeBrowserTabTests
+```
+
+New UI tests should show windows with `PCodeTestDisplay.show(window)` rather
+than `orderFrontRegardless()`.

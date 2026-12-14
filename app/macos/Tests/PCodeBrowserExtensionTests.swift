@@ -182,7 +182,7 @@ struct PCodeBrowserExtensionTests {
         let panel = NSPanel(contentRect: panelRect,
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = first.webView
-        panel.orderFront(nil)
+        PCodeTestDisplay.show(panel)
         defer { panel.orderOut(nil) }
         let controller = try #require(first.webView.configuration.webExtensionController)
         let context = try await host.load(Self.makeFakeVault(), into: controller)
@@ -268,7 +268,7 @@ struct PCodeBrowserExtensionTests {
         let panel = NSPanel(contentRect: panelRect,
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = tab.webView
-        panel.orderFront(nil)
+        PCodeTestDisplay.show(panel)
         defer { panel.orderOut(nil) }
         let controller = try #require(tab.webView.configuration.webExtensionController)
 
@@ -702,7 +702,7 @@ struct PCodeBrowserExtensionTests {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = tab.webView
-        panel.orderFront(nil)
+        PCodeTestDisplay.show(panel)
         defer { panel.orderOut(nil) }
         let controller = try #require(tab.webView.configuration.webExtensionController)
         log("loading \(copy.path)")

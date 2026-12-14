@@ -1026,6 +1026,11 @@ class PreviewApp:
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
 
+    async def gui_action(self, action: str, params: dict | None = None) -> dict:
+        from pcode.gui_sandbox import gui_unavailable
+
+        return gui_unavailable()
+
     async def workspace_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "detached": True, "error": "Workspace control requires Pcode.app."}
 

@@ -5675,7 +5675,7 @@ struct PCodeTranscriptTests {
             defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = scrollView
-        window.orderFrontRegardless()
+        PCodeTestDisplay.show(window)
         defer { window.close() }
         scrollView.layoutSubtreeIfNeeded()
 
@@ -5784,7 +5784,7 @@ struct PCodeTranscriptTests {
             defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = container
-        window.orderFrontRegardless()
+        PCodeTestDisplay.show(window)
         defer { window.close() }
 
         // Hidden view is off screen regardless of policy.

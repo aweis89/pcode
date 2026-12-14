@@ -1,0 +1,228 @@
+"""The GUI Sandbox's agent tools: dev apps on Pcode.app's virtual display, driven over RPC.
+
+Every tool sends one `gui_action` to the attached Pcode.app, which owns the
+display, the per-session allowlist and the user's approval. The protocol
+(actions, params, replies, error codes) is `dev/gui-sandbox.md`.
+"""
+
+from __future__ import annotations
+
+import base64
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
+
+from pcode.browser_redact import sanitize_agent_text
+from pcode.images import unsendable
+
+DESCRIPTION = (
+    "Launch and drive macOS dev apps on a private virtual display owned by Pcode.app "
+    "(screenshots, accessibility tree, clicks, typing)."
+)
+
+INSTRUCTIONS = """\
+The GUI Sandbox runs macOS apps you launch on a private virtual display owned by \
+Pcode.app, so you can test them without touching the user's screen. Start an app \
+with `gui_launch`, then loop: `gui_screenshot` to see it, `gui_tree` to get \
+element refs (`@gN`), and act with `gui_click`, `gui_type`, `gui_press` or \
+`gui_scroll`. Prefer refs over coordinates, and fetch a fresh tree after the UI \
+changes. Coordinates and tree bounds are pixels in the 1440x810 screenshot. Only \
+apps you launched in this session can be targeted; never try to reach other apps. \
+Close your apps with `gui_close` when you are done."""
+
+GUI_SANDBOX_NEEDS_APP = "The GUI Sandbox requires an attached Pcode.app window."
+
+Button = Literal["left", "right", "middle"]
+Modifier = Literal["cmd", "shift", "option", "control", "fn"]
+MaxNodes = Annotated[int, Field(ge=1, le=400)]
+Clicks = Annotated[int, Field(ge=1, le=3)]
+
+_PERMISSION_NAMES = {"accessibility": "Accessibility", "screen_recording": "Screen Recording"}
+
+
+def gui_unavailable(error: str = GUI_SANDBOX_NEEDS_APP) -> dict[str, Any]:
+    """The reply when no Pcode.app can take the action (a Python-only `code`)."""
+    return {"ok": False, "code": "unavailable", "error": error}
+
+
+def format_gui_error(result: dict[str, Any]) -> str:
+    """Word a failed reply for the model: the app's sentence plus what to do next."""
+    err = sanitize_agent_text(str(result.get("error") or "")) or "GUI Sandbox action failed."
+    code = result.get("code")
+    if code == "permission":
+        name = _PERMISSION_NAMES.get(
+            str(result.get("permission")), "Accessibility and Screen Recording"
+        )
+        hint = (
+            f"Pcode is missing the {name} permission. Ask the user to grant it to Pcode in "
+            "System Settings > Privacy & Security, then retry."
+        )
+    else:
+        hint = {
+            "disabled": "Ask the user to turn on Settings > Agents > GUI Sandbox in Pcode.app.",
+            "declined": "The user declined the GUI Sandbox for this session; don't retry.",
+            "not_allowed": "Only apps launched with `gui_launch` in this session can be targeted.",
+            "stale_ref": "Call `gui_tree` again for fresh refs.",
+            "paused": "The user paused you or took over the app; stop and wait for them.",
+            "secure_field": (
+                "Never type into password fields; ask the user to enter it themselves."
+            ),
+            "no_app": "Call `gui_launch` first.",
+        }.get(str(code), "")
+    return f"Error: {err} {hint}".rstrip()
+
+
+def gui_sandbox_capability(pcode: Any):
+    """Capability with the `gui_*` tools, sending each action through `pcode.ui.gui_action`."""
+    from pydantic_ai import BinaryContent, ToolReturn
+    from pydantic_ai.capabilities import Capability
+
+    async def _call(action: str, **params: Any) -> dict[str, Any] | str:
+        """Send an action with unset params dropped; a failure comes back worded."""
+        sent = {k: v for k, v in params.items() if v is not None}
+        result = await pcode.ui.gui_action(action, sent)
+        return result if result.get("ok") else format_gui_error(result)
+
+    async def _message(action: str, default: str, **params: Any) -> str:
+        result = await _call(action, **params)
+        if isinstance(result, str):
+            return result
+        return sanitize_agent_text(str(result.get("message") or "")) or default
+
+    async def gui_launch(app_path_or_bundle: str, args: list[str] | None = None) -> str:
+        """Launch an app on the GUI Sandbox's virtual display (always a new instance).
+
+        Args:
+            app_path_or_bundle: An `.app` path, an executable path, a bundle id, or
+                `simulator` (iOS Simulator, when the user allows it).
+            args: Command-line arguments for the app.
+        """
+        result = await _call("launch", target=app_path_or_bundle, args=args or [])
+        if isinstance(result, str):
+            return result
+        name = sanitize_agent_text(str(result.get("name") or app_path_or_bundle))
+        message = sanitize_agent_text(str(result.get("message") or ""))
+        line = (
+            f"Launched {name} (pid {result.get('pid', '?')}, {result.get('windows', 0)} windows)."
+        )
+        return f"{line} {message}".rstrip()
+
+    async def gui_screenshot() -> Any:
+        """Capture the virtual display as a 1440x810 PNG, the space all coordinates use."""
+        result = await _call("screenshot")
+        if isinstance(result, str):
+            return result
+        encoded = result.get("png_base64")
+        if not isinstance(encoded, str) or not encoded:
+            return "Error: the GUI Sandbox returned an empty screenshot."
+        try:
+            png = base64.b64decode(encoded, validate=True)
+        except ValueError as error:
+            return f"Error: invalid screenshot data ({error})."
+        if why := unsendable(png):
+            return f"Error: the screenshot is too large to send ({why})."
+        size = f"{result.get('width', 1440)}x{result.get('height', 810)}"
+        message = sanitize_agent_text(str(result.get("message") or ""))
+        return ToolReturn(
+            f"Screenshot captured ({size}). {message}".rstrip(),
+            content=[BinaryContent(data=png, media_type="image/png")],
+        )
+
+    async def gui_tree(query: str | None = None, max_nodes: MaxNodes = 120) -> str:
+        """List the launched apps' accessibility elements with `@gN` refs.
+
+        Bounds are `[x,y wxh]` in the 1440x810 screenshot's pixels. Refs are valid
+        until the next `gui_tree` call.
+
+        Args:
+            query: Text to filter elements by.
+            max_nodes: Maximum number of elements to return.
+        """
+        result = await _call("tree", query=query, max_nodes=max_nodes)
+        if isinstance(result, str):
+            return result
+        tree = sanitize_agent_text(str(result.get("tree") or "")) or "(no elements)"
+        if result.get("truncated"):
+            tree += f"\n(truncated at {result.get('count', max_nodes)} elements; narrow with query)"
+        return tree
+
+    async def gui_click(
+        ref: str | None = None,
+        x: int | None = None,
+        y: int | None = None,
+        button: Button = "left",
+        clicks: Clicks = 1,
+    ) -> str:
+        """Click an element by `@gN` ref from the latest `gui_tree`, or at x, y.
+
+        Give either ref or both x and y (pixels in the 1440x810 screenshot).
+
+        Args:
+            ref: Element ref such as `@g3`.
+            x: Horizontal pixel in the screenshot.
+            y: Vertical pixel in the screenshot.
+            button: Mouse button.
+            clicks: 1 for a click, 2 for a double click, 3 for a triple click.
+        """
+        point = x is not None or y is not None
+        if ref is not None and point:
+            return "Error: give either ref or x and y, not both."
+        if ref is None and (x is None or y is None):
+            return "Error: give a ref from `gui_tree`, or both x and y."
+        return await _message("click", "Clicked.", ref=ref, x=x, y=y, button=button, clicks=clicks)
+
+    async def gui_type(text: str, ref: str | None = None, submit: bool = False) -> str:
+        """Type text into the focused element, or into the `@gN` ref given.
+
+        Args:
+            text: The text to type.
+            ref: Element ref from the latest `gui_tree` to focus first.
+            submit: Press Return afterwards.
+        """
+        return await _message("type", "Typed.", text=text, ref=ref, submit=submit)
+
+    async def gui_press(key: str, modifiers: list[Modifier] | None = None) -> str:
+        """Press a key, optionally with modifiers (e.g. key `s` with `["cmd"]`).
+
+        Args:
+            key: A key name such as `return`, `escape`, `tab`, `left`, `f5`, or a character.
+            modifiers: Modifier keys held during the press.
+        """
+        return await _message("press", "Pressed.", key=key, modifiers=modifiers or [])
+
+    async def gui_scroll(x: int, y: int, dx: int = 0, dy: int = 0) -> str:
+        """Scroll at x, y (pixels in the 1440x810 screenshot); positive dy scrolls down.
+
+        Args:
+            x: Horizontal pixel to scroll at.
+            y: Vertical pixel to scroll at.
+            dx: Horizontal scroll amount in pixels.
+            dy: Vertical scroll amount in pixels.
+        """
+        return await _message("scroll", "Scrolled.", x=x, y=y, dx=dx, dy=dy)
+
+    async def gui_close(pid: int | None = None) -> str:
+        """Quit an app you launched, or all of this session's apps when pid is omitted."""
+        result = await _call("close", pid=pid)
+        if isinstance(result, str):
+            return result
+        message = sanitize_agent_text(str(result.get("message") or ""))
+        closed = ", ".join(str(p) for p in result.get("closed") or []) or "none"
+        return message or f"Closed: {closed}."
+
+    return Capability(
+        id=pcode.id,
+        tools=[
+            gui_launch,
+            gui_screenshot,
+            gui_tree,
+            gui_click,
+            gui_type,
+            gui_press,
+            gui_scroll,
+            gui_close,
+        ],
+        instructions=INSTRUCTIONS,
+        description=DESCRIPTION,
+        defer_loading=True,
+    )

@@ -599,6 +599,12 @@ if [ "$mode" = "test" ]; then
     if [ "$#" -eq 0 ]; then
         set -- -skip-testing:GhosttyUITests
     fi
+    # xcodebuild passes only TEST_RUNNER_-prefixed variables (prefix stripped) to
+    # the test host. PCODE_TESTS_VISIBLE=1 shows test windows on the main screen
+    # instead of the virtual display (Tests/PCodeTestDisplay.swift).
+    if [ -n "${PCODE_TESTS_VISIBLE:-}" ]; then
+        export TEST_RUNNER_PCODE_TESTS_VISIBLE="$PCODE_TESTS_VISIBLE"
+    fi
     # shellcheck disable=SC2086
     (cd "$real_src/macos" && run_xcodebuild test \
         -scheme Ghostty \

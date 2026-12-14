@@ -23,7 +23,7 @@ struct PCodeBrowserAgentReachTests {
         let terminal = NSTextView(frame: NSRect(x: 0, y: 0, width: 4, height: 4))
         container.addSubview(terminal)
         window.contentView = container
-        window.orderFrontRegardless()
+        PCodeTestDisplay.show(window)
         window.makeFirstResponder(terminal)
         return (window, terminal)
     }

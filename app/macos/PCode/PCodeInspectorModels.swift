@@ -11,6 +11,8 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
     case files
     case activity
     case browser
+    /// The GUI Sandbox's live preview; its tab shows only while the session has apps there.
+    case gui
 
     var id: String { rawValue }
 
@@ -19,6 +21,7 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
         case .files: return "Files"
         case .activity: return "Activity"
         case .browser: return "Browser"
+        case .gui: return "GUI"
         }
     }
 
@@ -27,6 +30,7 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
         case .files: return "doc.text"
         case .activity: return "bolt.horizontal"
         case .browser: return "globe"
+        case .gui: return "macwindow.on.rectangle"
         }
     }
 }
@@ -195,6 +199,8 @@ struct PCodeInspectorTabMigration: Equatable, Sendable {
             return .init(tab: .activity)
         case "browser":
             return .init(tab: .browser)
+        case "gui":
+            return .init(tab: .gui)
         default:
             // `tree` left the inspector (it is a popup now), and an unknown name gets the
             // default tab as it stands.

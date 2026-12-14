@@ -1,0 +1,69 @@
+import CoreGraphics
+
+/// The pure arithmetic behind the GUI Sandbox: where the display goes, how agent
+/// coordinates map onto it, and where windows land. All rects are in global display
+/// space (top-left origin, y down), as `CGEvent`, `CGDisplayBounds` and AX use.
+enum PCodeVirtualDisplayGeometry {
+    /// The fixed space agents see: every screenshot is this size, and tree bounds and
+    /// click coordinates are in it.
+    static let agentSize = CGSize(width: 1440, height: 810)
+
+    /// Top-left corner for the virtual display: diagonally off the bottom-right corner
+    /// of all the physical displays, so it touches them at a single point and the
+    /// pointer can't drift onto it across a shared edge.
+    static func diagonalOrigin(beside displays: [CGRect]) -> CGPoint {
+        guard let first = displays.first else { return .zero }
+        let union = displays.dropFirst().reduce(first) { $0.union($1) }
+        return CGPoint(x: union.maxX, y: union.maxY)
+    }
+
+    /// An agent-space point as a global point on `display`, or nil when it lies outside
+    /// the agent space. The result is always strictly inside the display.
+    static func global(fromAgent point: CGPoint, display: CGRect, agentSize: CGSize = agentSize) -> CGPoint? {
+        guard point.x.isFinite, point.y.isFinite,
+              point.x >= 0, point.y >= 0,
+              point.x < agentSize.width, point.y < agentSize.height,
+              display.width > 0, display.height > 0 else { return nil }
+        let x = display.minX + point.x * display.width / agentSize.width
+        let y = display.minY + point.y * display.height / agentSize.height
+        return clamp(CGPoint(x: x, y: y), to: display)
+    }
+
+    /// `point` pulled inside `display` (at least half a point in from every edge).
+    static func clamp(_ point: CGPoint, to display: CGRect) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x, display.minX + 0.5), display.maxX - 0.5),
+            y: min(max(point.y, display.minY + 0.5), display.maxY - 0.5)
+        )
+    }
+
+    /// A global rect in agent space, rounded to whole pixels.
+    static func agentRect(fromGlobal rect: CGRect, display: CGRect, agentSize: CGSize = agentSize) -> CGRect {
+        guard display.width > 0, display.height > 0 else { return .zero }
+        let sx = agentSize.width / display.width, sy = agentSize.height / display.height
+        return CGRect(
+            x: ((rect.minX - display.minX) * sx).rounded(),
+            y: ((rect.minY - display.minY) * sy).rounded(),
+            width: (rect.width * sx).rounded(),
+            height: (rect.height * sy).rounded()
+        )
+    }
+
+    /// Where a window of `frame` should sit on `display`: kept if already fully on it,
+    /// else cascaded from the top-left by `index` and shrunk to fit.
+    static func placement(for frame: CGRect, on display: CGRect, index: Int = 0) -> CGRect {
+        if display.contains(frame) { return frame }
+        let inset: CGFloat = 24
+        let step = CGFloat(index % 8) * 28
+        let width = min(max(frame.width, 200), display.width - inset * 2)
+        let height = min(max(frame.height, 150), display.height - inset * 2)
+        let x = min(display.minX + inset + step, display.maxX - width)
+        let y = min(display.minY + inset + step, display.maxY - height)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    /// Whether `frame` lies at least partly on `display`.
+    static func overlaps(_ frame: CGRect, _ display: CGRect) -> Bool {
+        frame.intersects(display) && !frame.intersection(display).isEmpty
+    }
+}

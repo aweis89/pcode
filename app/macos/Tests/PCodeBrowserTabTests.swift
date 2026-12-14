@@ -61,7 +61,7 @@ struct PCodeBrowserTabTests {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = tab.webView
-        window.orderFrontRegardless()
+        PCodeTestDisplay.show(window)
         tab.webView.loadHTMLString("<p>hi</p>", baseURL: nil)
         for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -345,7 +345,7 @@ struct PCodeBrowserTabTests {
         )
         window.isReleasedWhenClosed = false
         window.contentView = tab.webView
-        window.orderFrontRegardless()
+        PCodeTestDisplay.show(window)
         tab.webView.load(URLRequest(url: URL(string: "http://localhost:\(port)/top")!))
         for _ in 0..<100 {
             try await Task.sleep(nanoseconds: 50_000_000)

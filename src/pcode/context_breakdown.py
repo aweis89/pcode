@@ -38,6 +38,7 @@ SOURCE_LABELS = {
     "sub_agents": "Sub-agents",
     "tool_output_limits": "Tool output limits",
     "ext.conductor": "Session orchestration",
+    "ext.gui_sandbox": "GUI Sandbox",
     "ext.manager": "Delegation review",
     "ext.notify": "User notifications",
     "ext.schedules": "Scheduled prompts",

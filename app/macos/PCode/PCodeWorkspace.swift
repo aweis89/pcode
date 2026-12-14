@@ -1078,6 +1078,20 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         transcriptScrollView ?? surface?.pcodeTranscriptScrollView
     }
     let directory: String
+
+    /// This pane's slice of the GUI Sandbox (`PCodeGUISandbox`); one per pane, so a
+    /// relaunched pane starts with a clean allowlist.
+    var guiSandboxKey: String { id.uuidString }
+
+    /// The pane is going away: stop answering its host's browser and GUI requests, and
+    /// quit (or rescue) the apps it launched on the GUI Sandbox.
+    func detachAgentHandlers() {
+        composer?.onBrowserAction = nil
+        composer?.onGUIAction = nil
+        let key = guiSandboxKey
+        MainActor.assumeIsolated { PCodeGUISandbox.shared.endSession(key) }
+    }
+
     /// The project folder this pane is grouped under (main checkout for worktrees).
     let projectPath: String
     /// Whether this pane was opened to resume an existing saved session.
@@ -1574,6 +1588,26 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     }
                     let result = await self.browserStore.performRPCAction(action, params: params)
                     completion(result)
+                }
+            }
+            composer.onGUIAction = { [weak self, weak composer] action, params, completion in
+                Task { @MainActor in
+                    guard let self, let composer else {
+                        completion(["ok": false, "code": "no_app", "error": "Session closed"])
+                        return
+                    }
+                    let sandbox = PCodeGUISandbox.shared.session(self.guiSandboxKey, directory: self.directory)
+                    sandbox.requestActivation = { [weak composer] decide in
+                        guard let composer else { return decide(false) }
+                        composer.resolveApproval(.cancel)
+                        composer.pendingApproval = PCodePendingApproval(
+                            title: "Let the agent use the GUI Sandbox?",
+                            message: "It can launch apps on Pcode's hidden virtual display and click, type and take screenshots in the apps it launches. It can't see or touch anything else.",
+                            detail: "Settings > Agents > GUI Sandbox turns this off.",
+                            allowLabel: "Allow for This Session", denyLabel: "Don't Allow"
+                        ) { decide($0 == .accept) }
+                    }
+                    completion(await PCodeGUISandbox.shared.perform(action, params: params, session: sandbox))
                 }
             }
             observeComposer(composer)
@@ -3057,7 +3091,7 @@ final class PCodeWorkspace: ObservableObject {
             // As `close` lets go of a pane, but leaving its host to `release`.
             // Out of `panes` first: a terminal's close notification finds no pane.
             if let surface = pane.surface { PCode.retire(surface) }
-            pane.composer?.onBrowserAction = nil
+            pane.detachAgentHandlers()
             pane.composer?.stop()
             self.saveOpen()
         }
@@ -8949,7 +8983,7 @@ final class PCodeWorkspace: ObservableObject {
         let wasSelected = (selected == pane.id)
         panes[index] = fresh
         if let surface = pane.surface { PCode.retire(surface) }
-        pane.composer?.onBrowserAction = nil
+        pane.detachAgentHandlers()
         pane.composer?.stop()
         schedulePresize()
         if wasSelected {
@@ -9016,7 +9050,7 @@ final class PCodeWorkspace: ObservableObject {
         let sessionID = pane.sessionID
         if let shell = pane.shell { PCode.retire(shell) }
         if let surface = pane.surface { PCode.retire(surface) }
-        pane.composer?.onBrowserAction = nil
+        pane.detachAgentHandlers()
         pane.composer?.stop()
         if shouldStopHost, Self.stopHost(hostID: hostID, sessionID: sessionID).isEmpty,
            let launchHostID = pane.launchHostID {
