@@ -541,14 +541,25 @@ private final class PCodeBrowserEdgeHighlightView: NSView {
 
 // MARK: - Downloads
 
-/// Every Browser download this run, for the toolbar's downloads popover. App-wide and in
-/// memory only; the per-tab agent ledger (`PCodeBrowserDownloads.status`) keeps no names.
+/// Every Browser download across runs, for the toolbar's downloads popover. Persisted to
+/// `browser-downloads.json` in Application Support alongside other browser state; the per-tab
+/// agent ledger (`PCodeBrowserDownloads.status`) keeps no names or paths.
 @MainActor
 final class PCodeBrowserDownloadList: ObservableObject {
-    static let shared = PCodeBrowserDownloadList()
-    static let limit = 20
+    static let shared = PCodeBrowserDownloadList(file: PCodeBrowserDownloadList.defaultFile)
+    static let limit = 100
 
-    enum State: Equatable { case waiting, downloading, completed, cancelled, failed }
+    nonisolated static var defaultFile: URL? {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
+        return PCodeBrowserHistory.defaultDirectory.deletingLastPathComponent()
+            .appendingPathComponent("browser-downloads.json")
+    }
+
+    enum State: String, Codable, Equatable, Sendable {
+        case waiting, downloading, completed, cancelled, failed, interrupted
+
+        var isActive: Bool { self == .waiting || self == .downloading }
+    }
 
     struct Item: Identifiable, Equatable {
         let id: String
@@ -556,21 +567,107 @@ final class PCodeBrowserDownloadList: ObservableObject {
         var state: State
         var fraction: Double?
         var destination: URL?
+        var byteCount: Int64?
+        var date: Date
+
+        init(
+            id: String,
+            name: String,
+            state: State,
+            fraction: Double? = nil,
+            destination: URL? = nil,
+            byteCount: Int64? = nil,
+            date: Date = Date()
+        ) {
+            self.id = id
+            self.name = name
+            self.state = state
+            self.fraction = fraction
+            self.destination = destination
+            self.byteCount = byteCount
+            self.date = date
+        }
+    }
+
+    private struct SavedFile: Codable {
+        var version = 1
+        var items: [SavedItem]
+    }
+
+    private struct LossySavedFile: Decodable {
+        var items: [Lossy<SavedItem>] = []
+
+        private enum CodingKeys: String, CodingKey { case items }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            items = (try? container.decodeIfPresent([Lossy<SavedItem>].self, forKey: .items)) ?? []
+        }
+
+        struct Lossy<Value: Decodable>: Decodable {
+            let value: Value?
+            init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+        }
+    }
+
+    private struct SavedItem: Codable {
+        let id: String
+        let name: String
+        let destinationPath: String?
+        let byteCount: Int64?
+        let date: Date
+        let state: State
+
+        init?(item: Item) {
+            // Skip unanswered save-panel prompts so quitting mid-sheet doesn't leave a ghost row.
+            if item.state == .waiting && item.destination == nil && item.name == "Download" {
+                return nil
+            }
+            self.id = item.id
+            self.name = item.name
+            self.destinationPath = item.state == .completed ? item.destination?.path : nil
+            self.byteCount = item.byteCount
+            self.date = item.date
+            self.state = item.state
+        }
     }
 
     @Published private(set) var items: [Item] = []
+    /// Completed item IDs whose destination file was not found on disk.
+    @Published private(set) var missingFileIDs: Set<String> = []
     private var progress: [String: Progress] = [:]
     private var cancel: [String: () -> Void] = [:]
     private var timer: Timer?
+    private let file: URL?
+    private let now: () -> Date
+    private var terminateObserver: NSObjectProtocol?
 
-    var hasActive: Bool { items.contains { $0.state == .waiting || $0.state == .downloading } }
+    /// Test hooks for Reveal in Finder and existence checks.
+    var fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    var revealURLs: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+
+    init(file: URL? = nil, now: @escaping () -> Date = Date.init) {
+        self.file = file
+        self.now = now
+        if file != nil {
+            load()
+            terminateObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.save() }
+            }
+        }
+    }
+
+    deinit {
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
+    }
+
+    var hasActive: Bool { items.contains { $0.state.isActive } }
 
     func started(id: String, progress: Progress, cancel: @escaping () -> Void) {
-        items.insert(Item(id: id, name: "Download", state: .waiting), at: 0)
-        while items.count > Self.limit,
-              let oldest = items.lastIndex(where: { $0.state != .waiting && $0.state != .downloading }) {
-            items.remove(at: oldest)
-        }
+        items.insert(Item(id: id, name: "Download", state: .waiting, date: now()), at: 0)
+        trimToLimit()
         self.progress[id] = progress
         self.cancel[id] = cancel
         startPolling()
@@ -582,24 +679,165 @@ final class PCodeBrowserDownloadList: ObservableObject {
             $0.destination = destination
             $0.state = .downloading
         }
+        missingFileIDs.remove(id)
+        save()
     }
 
-    func finished(id: String, state: State) {
-        progress[id] = nil
+    func finished(id: String, state: State, destination: URL? = nil, byteCount: Int64? = nil) {
+        let trackedProgress = progress.removeValue(forKey: id)
         cancel[id] = nil
+        let wasWaiting = items.first { $0.id == id }?.state == .waiting
         update(id) {
             $0.state = state
-            if state == .completed { $0.fraction = 1 }
-            if state != .completed { $0.destination = nil }
+            $0.date = now()
+            if state == .completed {
+                $0.fraction = 1
+                if let destination {
+                    $0.destination = destination
+                    $0.name = destination.lastPathComponent
+                }
+                if let byteCount {
+                    $0.byteCount = byteCount
+                } else if let path = $0.destination?.path,
+                          let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value {
+                    $0.byteCount = size
+                } else if let trackedProgress {
+                    let count = trackedProgress.completedUnitCount > 0
+                        ? trackedProgress.completedUnitCount
+                        : trackedProgress.totalUnitCount
+                    if count > 0 { $0.byteCount = count }
+                }
+            } else {
+                $0.fraction = nil
+                $0.destination = nil
+                if let byteCount {
+                    $0.byteCount = byteCount
+                } else if let trackedProgress, trackedProgress.totalUnitCount > 0 {
+                    $0.byteCount = trackedProgress.totalUnitCount
+                }
+            }
         }
         // A save panel the user cancelled leaves nothing worth listing.
-        items.removeAll { $0.id == id && state == .cancelled && $0.name == "Download" }
+        if state == .cancelled && wasWaiting {
+            items.removeAll { $0.id == id }
+        }
+        missingFileIDs.remove(id)
+        trimToLimit()
+        save()
     }
 
     func cancelDownload(_ id: String) { cancel[id]?() }
 
+    func remove(_ id: String) {
+        if let cancelAction = cancel[id] {
+            cancelAction()
+        }
+        progress[id] = nil
+        cancel[id] = nil
+        missingFileIDs.remove(id)
+        let before = items.count
+        items.removeAll { $0.id == id }
+        if items.count != before { save() }
+    }
+
     func clearFinished() {
-        items.removeAll { $0.state != .waiting && $0.state != .downloading }
+        let before = items.count
+        items.removeAll { !$0.state.isActive }
+        missingFileIDs.formIntersection(Set(items.map(\.id)))
+        if items.count != before { save() }
+    }
+
+    /// Refreshes which completed downloads are missing from disk (called when the popover opens).
+    func refreshMissingFiles() {
+        var missing = Set<String>()
+        for item in items where item.state == .completed {
+            if let path = item.destination?.path {
+                if !fileExists(path) { missing.insert(item.id) }
+            } else {
+                missing.insert(item.id)
+            }
+        }
+        if missing != missingFileIDs { missingFileIDs = missing }
+    }
+
+    /// Reveals a completed download in Finder if its file still exists; otherwise marks it missing.
+    @discardableResult
+    func revealInFinder(_ id: String) -> Bool {
+        guard let item = items.first(where: { $0.id == id }),
+              item.state == .completed,
+              let destination = item.destination else {
+            missingFileIDs.insert(id)
+            return false
+        }
+        guard fileExists(destination.path) else {
+            missingFileIDs.insert(id)
+            return false
+        }
+        missingFileIDs.remove(id)
+        revealURLs([destination])
+        return true
+    }
+
+    private func trimToLimit() {
+        while items.count > Self.limit,
+              let oldest = items.lastIndex(where: { !$0.state.isActive }) {
+            let removed = items.remove(at: oldest)
+            missingFileIDs.remove(removed.id)
+        }
+    }
+
+    private func load() {
+        guard let file, let data = try? Data(contentsOf: file),
+              let decoded = try? JSONDecoder().decode(LossySavedFile.self, from: data) else { return }
+        var loaded: [Item] = []
+        var needsRewrite = false
+        for saved in decoded.items.compactMap(\.value) {
+            if saved.state.isActive {
+                needsRewrite = true
+                if saved.state == .waiting && saved.destinationPath == nil && saved.name == "Download" {
+                    continue
+                }
+                loaded.append(Item(
+                    id: saved.id,
+                    name: saved.name,
+                    state: .interrupted,
+                    fraction: nil,
+                    destination: nil,
+                    byteCount: saved.byteCount,
+                    date: saved.date
+                ))
+            } else {
+                let destination: URL? = saved.state == .completed
+                    ? saved.destinationPath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+                    : nil
+                loaded.append(Item(
+                    id: saved.id,
+                    name: saved.name,
+                    state: saved.state,
+                    fraction: saved.state == .completed ? 1 : nil,
+                    destination: destination,
+                    byteCount: saved.byteCount,
+                    date: saved.date
+                ))
+            }
+        }
+        if loaded.count > Self.limit {
+            loaded.removeLast(loaded.count - Self.limit)
+            needsRewrite = true
+        }
+        items = loaded
+        if needsRewrite { save() }
+    }
+
+    private func save() {
+        guard let file else { return }
+        let saved = items.compactMap(SavedItem.init(item:))
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(SavedFile(items: saved)).write(to: file, options: .atomic)
+        } catch {
+            NSLog("Could not save browser downloads: %@", error.localizedDescription)
+        }
     }
 
     private func update(_ id: String, _ change: (inout Item) -> Void) {
@@ -617,7 +855,11 @@ final class PCodeBrowserDownloadList: ObservableObject {
     private func poll() {
         for (id, progress) in progress {
             let fraction = progress.totalUnitCount > 0 ? progress.fractionCompleted : nil
-            update(id) { if $0.fraction != fraction { $0.fraction = fraction } }
+            let total = progress.totalUnitCount > 0 ? progress.totalUnitCount : nil
+            update(id) {
+                if $0.fraction != fraction { $0.fraction = fraction }
+                if let total, $0.byteCount != total { $0.byteCount = total }
+            }
         }
         if progress.isEmpty {
             timer?.invalidate()
@@ -626,7 +868,7 @@ final class PCodeBrowserDownloadList: ObservableObject {
     }
 }
 
-/// Toolbar icon for the downloads popover. Hidden until something has downloaded this run.
+/// Toolbar icon for the downloads popover. Hidden when the downloads list is empty.
 struct PCodeBrowserDownloadsButton: View {
     @ObservedObject var list = PCodeBrowserDownloadList.shared
     @State private var showing = false
@@ -660,18 +902,29 @@ private struct PCodeBrowserDownloadsPopover: View {
                 Spacer()
                 Button("Clear") { list.clearFinished() }
                     .controlSize(.small)
-                    .disabled(!list.items.contains { $0.state != .waiting && $0.state != .downloading })
+                    .disabled(!list.items.contains { !$0.state.isActive })
             }
-            ForEach(list.items) { item in row(item) }
+            if list.items.count > 7 {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(list.items) { item in row(item) }
+                    }
+                }
+                .frame(height: 300)
+            } else {
+                ForEach(list.items) { item in row(item) }
+            }
         }
         .padding(12)
-        .frame(width: 300)
+        .frame(width: 320)
+        .onAppear { list.refreshMissingFiles() }
     }
 
     private func row(_ item: PCodeBrowserDownloadList.Item) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon(item.state))
-                .foregroundStyle(item.state == .failed ? Color.red : Color.secondary)
+        let isMissing = item.state == .completed && list.missingFileIDs.contains(item.id)
+        return HStack(spacing: 8) {
+            Image(systemName: icon(item.state, missing: isMissing))
+                .foregroundStyle(item.state == .failed || item.state == .interrupted ? Color.red : Color.secondary)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
@@ -683,38 +936,70 @@ private struct PCodeBrowserDownloadsPopover: View {
                         ProgressView().progressViewStyle(.linear).controlSize(.small)
                     }
                 default:
-                    Text(status(item.state)).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Text(subtitle(item, missing: isMissing))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
-            if item.state == .waiting || item.state == .downloading {
+            if item.state.isActive {
                 Button { list.cancelDownload(item.id) } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain).foregroundStyle(.secondary).help("Cancel download")
-            } else if item.state == .completed, let destination = item.destination {
-                Button { NSWorkspace.shared.activateFileViewerSelecting([destination]) } label: {
-                    Image(systemName: "magnifyingglass.circle")
+            } else {
+                if item.state == .completed, item.destination != nil, !isMissing {
+                    Button { list.revealInFinder(item.id) } label: {
+                        Image(systemName: "magnifyingglass.circle")
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Show in Finder")
                 }
-                .buttonStyle(.plain).foregroundStyle(.secondary).help("Show in Finder")
+                Button { list.remove(item.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .medium))
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary).help("Remove from list")
             }
         }
     }
 
-    private func icon(_ state: PCodeBrowserDownloadList.State) -> String {
+    private func icon(_ state: PCodeBrowserDownloadList.State, missing: Bool) -> String {
         switch state {
         case .waiting, .downloading: return "arrow.down.circle"
-        case .completed: return "checkmark.circle"
+        case .completed: return missing ? "questionmark.circle" : "checkmark.circle"
         case .cancelled: return "minus.circle"
         case .failed: return "exclamationmark.triangle"
+        case .interrupted: return "exclamationmark.circle"
         }
     }
 
-    private func status(_ state: PCodeBrowserDownloadList.State) -> String {
-        switch state {
-        case .waiting: return "Choosing where to save…"
-        case .downloading: return "Downloading"
-        case .completed: return "Done"
-        case .cancelled: return "Cancelled"
-        case .failed: return "Failed"
+    private func subtitle(_ item: PCodeBrowserDownloadList.Item, missing: Bool) -> String {
+        var parts: [String] = []
+        switch item.state {
+        case .waiting:
+            return "Choosing where to save…"
+        case .downloading:
+            return "Downloading"
+        case .completed:
+            if missing { parts.append("File not found") }
+            if let byteCount = item.byteCount {
+                parts.append(ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file))
+            } else if !missing {
+                parts.append("Done")
+            }
+        case .cancelled:
+            parts.append("Cancelled")
+        case .failed:
+            parts.append("Failed")
+        case .interrupted:
+            parts.append("Interrupted")
         }
+        parts.append(Self.relativeDate(item.date))
+        return parts.joined(separator: " · ")
+    }
+
+    private static func relativeDate(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 }

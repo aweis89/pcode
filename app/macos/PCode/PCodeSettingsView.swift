@@ -3441,6 +3441,8 @@ private struct PCodeBrowserSettingsPane: View {
             Divider()
             PCodeSettingRow(label: "Archive Tabs") { autoArchive }
             Divider()
+            PCodeSettingRow(label: "Downloads") { downloads }
+            Divider()
             PCodeSettingRow(label: "Agent Sites") { trust }
             Divider()
             PCodeSettingRow(label: "Search") { search }
@@ -3481,6 +3483,25 @@ private struct PCodeBrowserSettingsPane: View {
             Text(store.autoArchive == .never
                 ? "Browser tabs stay open until you close them."
                 : "Unpinned Browser tabs you haven't used for this long close into the Archive. Favourites, pinned tabs and tabs a session or agent is using are never archived.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: Downloads
+
+    private var downloads: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(
+                "Save downloads automatically to Downloads folder",
+                isOn: Binding(get: { store.autoSaveDownloads }, set: { store.setAutoSaveDownloads($0) })
+            )
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            Text(store.autoSaveDownloads
+                ? "Your downloads save straight to Downloads with unique filenames. Agent-triggered downloads still ask where to save."
+                : "Ask where to save every download.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

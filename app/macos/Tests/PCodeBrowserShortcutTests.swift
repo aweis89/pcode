@@ -266,4 +266,92 @@ struct PCodeBrowserShortcutTests {
         #expect(list.items.first?.id == "live")
         #expect(list.items.last?.destination == nil)
     }
+
+    @Test func downloadListPersistsReloadsMarksInFlightInterruptedAndHandlesMissingFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("browser-downloads.json")
+        let savedFile = dir.appendingPathComponent("report.pdf")
+        try Data("pdf-bytes".utf8).write(to: savedFile)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_750_000_000)
+        let list = PCodeBrowserDownloadList(file: file, now: { fixedDate })
+
+        // Completed download
+        list.started(id: "done", progress: Progress(totalUnitCount: 9)) {}
+        list.destinationChosen(id: "done", destination: savedFile)
+        list.finished(id: "done", state: .completed, destination: savedFile, byteCount: 9)
+
+        // Failed download
+        list.started(id: "fail", progress: Progress(totalUnitCount: 50)) {}
+        list.destinationChosen(id: "fail", destination: dir.appendingPathComponent("broken.zip"))
+        list.finished(id: "fail", state: .failed)
+
+        // Cancelled mid-transfer (keeps row)
+        list.started(id: "cancel", progress: Progress(totalUnitCount: 20)) {}
+        list.destinationChosen(id: "cancel", destination: dir.appendingPathComponent("aborted.tar"))
+        list.finished(id: "cancel", state: .cancelled)
+
+        // In-flight download (simulates quit/crash before completion)
+        list.started(id: "inflight", progress: Progress(totalUnitCount: 100)) {}
+        list.destinationChosen(id: "inflight", destination: dir.appendingPathComponent("partial.dmg"))
+
+        // Reload in a fresh list: in-flight becomes interrupted, completed/failed/cancelled survive.
+        let reloaded = PCodeBrowserDownloadList(file: file)
+        #expect(reloaded.items.map(\.id) == ["inflight", "cancel", "fail", "done"])
+        #expect(reloaded.items[0].state == .interrupted)
+        #expect(reloaded.items[0].name == "partial.dmg")
+        #expect(reloaded.items[0].destination == nil)
+        #expect(reloaded.items[1].state == .cancelled)
+        #expect(reloaded.items[1].name == "aborted.tar")
+        #expect(reloaded.items[2].state == .failed)
+        #expect(reloaded.items[3].state == .completed)
+        #expect(reloaded.items[3].name == "report.pdf")
+        #expect(reloaded.items[3].destination == savedFile)
+        #expect(reloaded.items[3].byteCount == 9)
+        #expect(reloaded.items[3].date == fixedDate)
+
+        // Reveal in Finder works when the file exists, and marks missing once deleted.
+        var revealed: [URL] = []
+        reloaded.revealURLs = { revealed.append(contentsOf: $0) }
+        #expect(reloaded.revealInFinder("done") == true)
+        #expect(revealed == [savedFile])
+        #expect(!reloaded.missingFileIDs.contains("done"))
+
+        try FileManager.default.removeItem(at: savedFile)
+        #expect(reloaded.revealInFinder("done") == false)
+        #expect(revealed == [savedFile])
+        #expect(reloaded.missingFileIDs.contains("done"))
+
+        // Per-item remove persists.
+        reloaded.remove("fail")
+        #expect(PCodeBrowserDownloadList(file: file).items.map(\.id) == ["inflight", "cancel", "done"])
+
+        // Clear removes finished/failed/cancelled/interrupted entries and persists empty list.
+        reloaded.clearFinished()
+        #expect(reloaded.items.isEmpty)
+        #expect(PCodeBrowserDownloadList(file: file).items.isEmpty)
+    }
+
+    @Test func downloadListDecodesLenientlyAndCapsAtLimit() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("browser-downloads.json")
+
+        let json = """
+        {"version":1,"items":[
+          {"bad":true},
+          {"id":"ok-1","name":"a.pdf","destinationPath":"/tmp/a.pdf","byteCount":12,"date":1000,"state":"completed"},
+          {"id":"waiting-1","name":"pending.zip","destinationPath":null,"byteCount":null,"date":1000,"state":"waiting"}
+        ]}
+        """
+        try Data(json.utf8).write(to: file)
+        let list = PCodeBrowserDownloadList(file: file)
+        #expect(PCodeBrowserDownloadList.limit == 100)
+        #expect(list.items.map(\.id) == ["ok-1", "waiting-1"])
+        #expect(list.items[0].state == .completed)
+        #expect(list.items[1].state == .interrupted)
+    }
 }
