@@ -10,7 +10,9 @@ import WebKit
 /// each browser profile gets one `WKWebExtensionController` bound to that profile's website
 /// data store, and every unpacked extension (a folder or ZIP with a `manifest.json`) under
 /// `~/Library/Application Support/<bundle id>/browser-extensions/<profile id>/` loads into it.
-/// Settings installs copies there; nothing is bundled or downloaded.
+/// Settings installs copies there, unpacking a `.zip` or `.crx` into a folder
+/// (`PCodeBrowserExtensionArchive`); ZIPs left there by older installs still load in place.
+/// Nothing is bundled or downloaded.
 ///
 /// Permissions: nothing is granted until the user approves it (`PCodeBrowserExtensionDecisions`).
 /// An extension asks once, on install or first load, for everything its manifest requires;
@@ -486,17 +488,34 @@ extension PCodeBrowserExtensionHost {
         return result
     }
 
-    /// Copies a folder or ZIP into the profile's managed folder after asking for its
-    /// permissions. Returns the new extension's id, or nil if the user refused (nothing is kept).
+    /// Copies a folder, or unpacks a `.zip` or `.crx` into a new folder, in the profile's managed
+    /// folder after asking for its permissions. Archives are unpacked so `PCodeBrowserExtensionCompat`
+    /// can patch them; ZIPs installed before this still load in place. Returns the new
+    /// extension's id, or nil if the user refused (nothing is kept).
     @discardableResult
     func install(from source: URL, profileID: UUID, window: NSWindow?) async throws -> String? {
         guard let folder = profileFolder(profileID) else { throw CocoaError(.fileNoSuchFile) }
-        // Reject anything WebKit can't read before copying it.
-        let extensionValue = try await WKWebExtension(resourceBaseURL: source)
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let destination = Self.uniqueDestination(in: folder, for: source.lastPathComponent)
-        try fileManager.copyItem(at: source, to: destination)
+        let extensionValue: WKWebExtension
+        let destination: URL
+        if PCodeBrowserExtensionArchive.isArchive(source) {
+            // Unpack into scratch space so a half-extracted or unreadable archive never shows up
+            // in the managed folder.
+            let work = try fileManager.url(
+                for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true
+            )
+            defer { try? fileManager.removeItem(at: work) }
+            let root = try await Task.detached { try PCodeBrowserExtensionArchive.unpack(source, in: work) }.value
+            extensionValue = try await WKWebExtension(resourceBaseURL: root)
+            destination = Self.uniqueDestination(in: folder, for: source.deletingPathExtension().lastPathComponent)
+            try fileManager.moveItem(at: root, to: destination)
+        } else {
+            // Reject anything WebKit can't read before copying it.
+            extensionValue = try await WKWebExtension(resourceBaseURL: source)
+            destination = Self.uniqueDestination(in: folder, for: source.lastPathComponent)
+            try fileManager.copyItem(at: source, to: destination)
+        }
         let id = destination.lastPathComponent
         decisions.forget(id, profileID: profileID)
         let record = await consent(to: extensionValue, id: id, profileID: profileID, window: window)
