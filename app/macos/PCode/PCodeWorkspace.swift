@@ -1269,9 +1269,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         }
         changesStore.setDefersHunkParsing(!inspectorState.isOpen)
         changesStore.apply(event)
-        if inspectorState.fileListIsAutomatic, !changesStore.sessionFiles.isEmpty {
-            inspectorState.sessionEditsBegan(hasOpenFile: filesStore.activeBuffer != nil)
-        }
+        noteSessionEditsIfAny()
         if inspectorState.isOpen {
             flushDeferredInspectorEvents()
             filesStore.apply(event)
@@ -1281,6 +1279,27 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             applyOrDeferClosedInspectorEvent(event)
         }
         treeStore.apply(event)
+    }
+
+    @MainActor
+    private func noteSessionEditsIfAny() {
+        if inspectorState.fileListIsAutomatic, !changesStore.sessionFiles.isEmpty {
+            inspectorState.sessionEditsBegan(hasOpenFile: filesStore.activeBuffer != nil)
+        }
+    }
+
+    /// Apply a burst of host events (a connect's catch-up) with each Inspector store
+    /// rebuilding its lists once at the end; per event, each rebuild re-sorted everything
+    /// and a long busy turn held the main thread for seconds.
+    @MainActor
+    func coalescingInspectorRebuilds(_ body: () -> Void) {
+        changesStore.coalescingRebuilds {
+            agentsStore.coalescingRebuilds {
+                commandsStore.coalescingRebuilds(body)
+            }
+        }
+        // `sessionFiles` was stale during the batch.
+        noteSessionEditsIfAny()
     }
 
     @MainActor

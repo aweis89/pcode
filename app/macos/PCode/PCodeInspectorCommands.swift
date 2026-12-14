@@ -157,6 +157,23 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
     // MARK: - Event Ingestion
 
+    private var rebuildBatchDepth = 0
+    private var rebuildPending = false
+
+    /// Apply a burst of live events (a host's catch-up on connect) with one rebuild of
+    /// `commands` at the end instead of a full re-sort per event.
+    func coalescingRebuilds(_ body: () -> Void) {
+        rebuildBatchDepth += 1
+        defer {
+            rebuildBatchDepth -= 1
+            if rebuildBatchDepth == 0, rebuildPending {
+                rebuildPending = false
+                rebuildCommands()
+            }
+        }
+        body()
+    }
+
     func apply(_ event: PCodeHostEvent, now: Date = Date()) {
         applyInternal(event, now: now, replayingHistory: false)
     }
@@ -640,6 +657,10 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     }
 
     private func rebuildCommands() {
+        guard rebuildBatchDepth == 0 else {
+            rebuildPending = true
+            return
+        }
         let sorted = recordsByID.values.sorted { lhs, rhs in
             let lhsRunning = lhs.status == .running
             let rhsRunning = rhs.status == .running

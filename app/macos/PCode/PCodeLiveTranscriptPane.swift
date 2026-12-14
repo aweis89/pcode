@@ -80,6 +80,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Forwarded every decoded host event (including initial history and catch-up calls)
     /// so the pane's Session Inspector stores stay in sync with the transcript.
     var onHostEvent: ((PCodeHostEvent) -> Void)?
+    /// Runs a burst of `onHostEvent` calls (a connect's catch-up) so their receivers can
+    /// rebuild once at the end; nil runs them as they come.
+    var coalescingHostEvents: ((() -> Void) -> Void)?
     /// Called when `preloadJournal` recovers a settled plan from `transcript.jsonl`
     /// before the session host has attached.
     var onPlanPreloaded: (([PCodePlanItem]) -> Void)?
@@ -655,11 +658,22 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     self.onHostEvent?(.sessionContext(welcome.sessionContext))
                 }
                 var state = PCodeHostSessionState(welcome: welcome)
-                for event in welcome.catchUpCalls {
-                    state.apply(event)
-                    self.consumeEcho(event)
-                    reducer.apply(event, reveal: false, isLive: true)
-                    self.onHostEvent?(event)
+                // Catch-up replays the whole unsettled turn (thousands of calls in a long busy
+                // one): project its rows once rather than once per call.
+                let replayCatchUp = {
+                    documentView.coalescingProjection {
+                        for event in welcome.catchUpCalls {
+                            state.apply(event)
+                            self.consumeEcho(event)
+                            reducer.apply(event, reveal: false, isLive: true)
+                            self.onHostEvent?(event)
+                        }
+                    }
+                }
+                if let coalesce = self.coalescingHostEvents {
+                    coalesce(replayCatchUp)
+                } else {
+                    replayCatchUp()
                 }
                 if (self.attachedSessionID ?? "").isEmpty, !state.sessionID.isEmpty {
                     self.attachedSessionID = state.sessionID
@@ -1594,6 +1608,16 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             wireSurfaceRecovery(composer: composer)
         }
         paneFor()?.startDebugActivityFeed()
+        controller.coalescingHostEvents = { body in
+            // Catch-up is applied on the main queue (`connectToHost`).
+            MainActor.assumeIsolated {
+                if let pane = paneFor() {
+                    pane.coalescingInspectorRebuilds(body)
+                } else {
+                    body()
+                }
+            }
+        }
         controller.onHostEvent = { event in
             let forward: @MainActor () -> Void = {
                 guard let pane = paneFor() else { return }

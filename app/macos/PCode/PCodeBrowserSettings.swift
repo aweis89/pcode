@@ -587,6 +587,9 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     private let profileStore: PCodeProfileStore?
     private let profileDeleted: @MainActor (UUID) -> Void
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
+    /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
+    /// Type-erased because a stored property can't carry newer availability.
+    lazy var extensionHost: AnyObject? = PCodeBrowserExtensions.makeHost(defaults: defaults)
     private var cancellables: Set<AnyCancellable> = []
 
     /// - Parameter profileStore: When provided (as in `.shared`), profiles and
@@ -617,7 +620,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
                         object: self,
                         userInfo: ["profileID": id]
                     )
-                    self.dataStores[id] = nil
+                    self.forgetProfile(id)
                     self.profileDeleted(id)
                 }
                 .store(in: &cancellables)
@@ -706,8 +709,17 @@ final class PCodeBrowserSettingsStore: ObservableObject {
             settings.profiles.removeAll { $0.id == id }
             settings.projectDefaults = settings.projectDefaults.filter { $0.value != id }
         }
-        dataStores[id] = nil
+        forgetProfile(id)
         profileDeleted(id)
+    }
+
+    /// Drops what this store holds for a deleted profile, so its website data store is no
+    /// longer in use when `profileDeleted` removes it.
+    private func forgetProfile(_ id: UUID) {
+        dataStores[id] = nil
+        if #available(macOS 15.4, *), let host = extensionHost as? PCodeBrowserExtensionHost {
+            host.removeController(for: id)
+        }
     }
 
     func setAllowAgent(_ allow: Bool, forProfile id: UUID) {

@@ -186,6 +186,23 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     // MARK: - Event Ingestion
 
+    private var rebuildBatchDepth = 0
+    private var rebuildPending = false
+
+    /// Apply a burst of live events (a host's catch-up on connect) with one rebuild of
+    /// `agents` at the end instead of a full re-sort per event.
+    func coalescingRebuilds(_ body: () -> Void) {
+        rebuildBatchDepth += 1
+        defer {
+            rebuildBatchDepth -= 1
+            if rebuildBatchDepth == 0, rebuildPending {
+                rebuildPending = false
+                rebuildAgents()
+            }
+        }
+        body()
+    }
+
     func apply(_ event: PCodeHostEvent, now: Date = Date()) {
         applyInternal(event, now: now, replayingHistory: false)
     }
@@ -1162,6 +1179,10 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     }
 
     private func rebuildAgents() {
+        guard rebuildBatchDepth == 0 else {
+            rebuildPending = true
+            return
+        }
         // Chronological oldest → newest with active agents at the bottom,
         // matching the main transcript. (The Activity tab re-sorts across agents and commands.)
         let sorted = recordsByID.values.sorted { lhs, rhs in

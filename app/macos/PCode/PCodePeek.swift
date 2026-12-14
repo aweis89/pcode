@@ -159,7 +159,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     let name: String
     let detail: String
     let failed: Bool
-    let elapsedSeconds: Double?
+    private(set) var elapsedSeconds: Double?
     let command: String
     let output: String
     let isRunning: Bool
@@ -176,12 +176,12 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// Host Activity classification (`"shell"`, `"mcp"`, `"other"`, or `""`).
     let toolKind: String
     /// Projected summary of a sub-agent's nested calls (populated by `PCodeToolGrouper`).
-    let nestedSummary: PCodeDelegateNestedSummary?
+    private(set) var nestedSummary: PCodeDelegateNestedSummary?
     var workerIdentity: PCodeWorkerIdentity?
     /// A background job's row whose `output` is a folded-in `wait_for_job`'s live stream
     /// rather than the launch call's own result, so its newest line is worth showing under
     /// the header while the model waits on it.
-    let streamsOutput: Bool
+    private(set) var streamsOutput: Bool
     /// The background job id this row refers to (`"j7"`), parsed once at construction so
     /// layout does not re-run regexes or scan `output`. Nil for non-job calls.
     let jobID: String?
@@ -232,72 +232,28 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         self.outputLineCount = outputLineCount
     }
 
+    // The `with…` copies change one field of `self` rather than calling `init`: a
+    // background call with no job marker has a nil `jobID`, and `init` would rescan its
+    // whole `output` for one on every copy. Projection copies every delegate row on
+    // every re-projection, and that rescan once held the main thread for seconds.
     func withNestedSummary(_ summary: PCodeDelegateNestedSummary?) -> PCodePeekToolCall {
-        PCodePeekToolCall(
-            id: id,
-            name: name,
-            detail: detail,
-            failed: failed,
-            elapsedSeconds: elapsedSeconds,
-            command: command,
-            output: output,
-            isRunning: isRunning,
-            startedAt: startedAt,
-            isBackgroundJob: isBackgroundJob,
-            isJobFinished: isJobFinished,
-            exitCode: exitCode,
-            purpose: purpose,
-            toolKind: toolKind,
-            nestedSummary: summary,
-            streamsOutput: streamsOutput,
-            jobID: jobID,
-            outputLineCount: outputLineCount, workerIdentity: workerIdentity)
+        var copy = self
+        copy.nestedSummary = summary
+        return copy
     }
 
     func withStreamsOutput(_ streams: Bool) -> PCodePeekToolCall {
-        PCodePeekToolCall(
-            id: id,
-            name: name,
-            detail: detail,
-            failed: failed,
-            elapsedSeconds: elapsedSeconds,
-            command: command,
-            output: output,
-            isRunning: isRunning,
-            startedAt: startedAt,
-            isBackgroundJob: isBackgroundJob,
-            isJobFinished: isJobFinished,
-            exitCode: exitCode,
-            purpose: purpose,
-            toolKind: toolKind,
-            nestedSummary: nestedSummary,
-            streamsOutput: streams,
-            jobID: jobID,
-            outputLineCount: outputLineCount, workerIdentity: workerIdentity)
+        var copy = self
+        copy.streamsOutput = streams
+        return copy
     }
 
     /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
     /// already settled is drawn while its running look is held (`isClockFrozen`).
     func withFrozenClock(elapsedSeconds: Double) -> PCodePeekToolCall {
-        PCodePeekToolCall(
-            id: id,
-            name: name,
-            detail: detail,
-            failed: failed,
-            elapsedSeconds: elapsedSeconds,
-            command: command,
-            output: output,
-            isRunning: isRunning,
-            startedAt: startedAt,
-            isBackgroundJob: isBackgroundJob,
-            isJobFinished: isJobFinished,
-            exitCode: exitCode,
-            purpose: purpose,
-            toolKind: toolKind,
-            nestedSummary: nestedSummary,
-            streamsOutput: streamsOutput,
-            jobID: jobID,
-            outputLineCount: outputLineCount, workerIdentity: workerIdentity)
+        var copy = self
+        copy.elapsedSeconds = elapsedSeconds
+        return copy
     }
 
     /// A running call that already has its final duration: it finished, and is only still

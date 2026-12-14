@@ -213,6 +213,75 @@ extension PCodeTranscriptTests {
         }
     }
 
+    /// A connect's catch-up (the unsettled turn, applied live) projects once at the end
+    /// under `coalescingProjection`, and must land on the same rows as projecting per call.
+    @Test @MainActor func coalescedCatchUpMatchesPerEventProjection() {
+        // The last turn stays open, as a catch-up's does: its calls are still running.
+        var events = Self.nestedHistory(parents: 3, childrenPerParent: 4)
+        events.append(.turnStarted(prompt: "live", isSide: false, runID: "live"))
+        events.append(.toolStarted(
+            callID: "live-d", parentCallID: "", name: "delegate_task", detail: "agent live",
+            command: "", purpose: ""))
+        events.append(.toolStarted(
+            callID: "live-c", parentCallID: "live-d", name: "shell", detail: "make test",
+            command: "make test", purpose: ""))
+        events.append(.textDelta("Working on it"))
+        // Ends on an upsert, so the batch's own closing flush is what projects it.
+        events.append(.toolStarted(
+            callID: "live-c2", parentCallID: "live-d", name: "read_file", detail: "a.swift",
+            command: "", purpose: ""))
+
+        let perEvent = Self.makeDoc()
+        let perEventReducer = PCodeTranscriptEventReducer(documentView: perEvent)
+        for event in events {
+            perEventReducer.apply(event, reveal: false, isLive: true)
+        }
+
+        let coalesced = Self.makeDoc()
+        let coalescedReducer = PCodeTranscriptEventReducer(documentView: coalesced)
+        coalesced.coalescingProjection {
+            for event in events {
+                coalescedReducer.apply(event, reveal: false, isLive: true)
+            }
+        }
+
+        #expect(coalesced.rawItems.map(\.id) == perEvent.rawItems.map(\.id))
+        #expect(coalesced.items.map(\.id) == perEvent.items.map(\.id))
+        for (idx, item) in coalesced.items.enumerated() {
+            #expect(coalesced.indexOfItem(id: item.id) == idx, "stale index for \(item.id)")
+        }
+
+        // Live events after the catch-up apply on current rows.
+        let next: PCodeHostEvent = .toolSummary(
+            callID: "live-c", parentCallID: "live-d", name: "shell", detail: "make test",
+            command: "make test", failed: false, elapsedSeconds: 1, error: "", result: "ok",
+            isBackgroundJob: false)
+        perEventReducer.apply(next, reveal: false, isLive: true)
+        coalescedReducer.apply(next, reveal: false, isLive: true)
+        #expect(coalesced.items.map(\.id) == perEvent.items.map(\.id))
+    }
+
+    /// Projection copies every delegate row; a background call without a job marker has a
+    /// nil `jobID`, and the copies must not rescan its output for one each time.
+    @Test func toolCallCopiesKeepJobIDWithoutRescanningOutput() {
+        let output = String(repeating: "worker report line\n", count: 200_000)
+        let call = PCodePeekToolCall(
+            id: 1, name: "delegate_task", detail: "agent", failed: false, elapsedSeconds: nil,
+            command: "", output: output, isRunning: true, isBackgroundJob: true)
+        #expect(call.jobID == nil)
+        let started = Date()
+        var copy = call
+        for _ in 0..<200 {
+            copy = copy.withNestedSummary(nil).withStreamsOutput(false).withFrozenClock(elapsedSeconds: 1)
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(copy.jobID == nil)
+        #expect(copy.output == output)
+        #expect(copy.elapsedSeconds == 1)
+        // Rescanning ~3.8 MB 600 times takes seconds; plain copies take microseconds.
+        #expect(elapsed < 0.5, "copies took \(elapsed)s")
+    }
+
     // MARK: - Job marker scanning
 
     private static func referenceLastJobMarker(_ result: String?) -> (id: String, outcome: String)? {
@@ -367,6 +436,64 @@ extension PCodeTranscriptTests {
             if case .prompt(_, let text, _) = item.payload { return text == "Follow-up" }
             return false
         })
+    }
+
+    /// A connect's catch-up applies to the Inspector stores under `coalescingRebuilds`,
+    /// which must publish the same lists as rebuilding after every event.
+    @Test @MainActor func coalescedInspectorRebuildsMatchPerEvent() {
+        let events: [PCodeHostEvent] = [
+            .turnStarted(prompt: "Go", isSide: false, runID: "r1"),
+            .toolStarted(callID: "s1", parentCallID: "", name: "shell", detail: "make", command: "make", purpose: ""),
+            .toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "sub-agent", command: "", purpose: ""),
+            .toolStarted(callID: "c1", parentCallID: "d1", name: "grep", detail: "foo", command: "", purpose: ""),
+            .toolSummary(callID: "c1", parentCallID: "d1", name: "grep", detail: "foo", command: "", failed: false, elapsedSeconds: 0.2, error: "", result: "hit", isBackgroundJob: false),
+            .toolSummary(callID: "s1", parentCallID: "", name: "shell", detail: "make", command: "make", failed: true, elapsedSeconds: 1, error: "", result: "boom", isBackgroundJob: false),
+            .editCompleted(callID: "e1", parentCallID: "", path: "/tmp/project/a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, truncated: false),
+            .editCompleted(callID: "e2", parentCallID: "d1", path: "/tmp/project/b.swift", operation: "edit", patch: "@@ -1 +1,2 @@\n-x\n+y\n+z\n", added: 2, removed: 1, truncated: false),
+            .toolStarted(callID: "s2", parentCallID: "", name: "shell", detail: "ls", command: "ls", purpose: ""),
+        ]
+        let start = Date(timeIntervalSince1970: 1_000_000)
+
+        func run(coalesced: Bool) -> (PCodeInspectorCommandsStore, PCodeInspectorAgentsStore, PCodeSessionChangesStore) {
+            let commands = PCodeInspectorCommandsStore()
+            let agents = PCodeInspectorAgentsStore()
+            let changes = PCodeSessionChangesStore(sessionDirectory: "/tmp/project")
+            let applyAll = {
+                for (offset, event) in events.enumerated() {
+                    let now = start.addingTimeInterval(Double(offset))
+                    commands.apply(event, now: now)
+                    agents.apply(event, now: now)
+                    changes.apply(event, now: now)
+                }
+            }
+            if coalesced {
+                changes.coalescingRebuilds {
+                    agents.coalescingRebuilds {
+                        commands.coalescingRebuilds {
+                            applyAll()
+                            // Deferred: nothing is published until the batch ends.
+                            #expect(commands.commands.isEmpty)
+                            #expect(agents.agents.isEmpty)
+                            #expect(changes.sessionFiles.isEmpty)
+                        }
+                    }
+                }
+            } else {
+                applyAll()
+            }
+            return (commands, agents, changes)
+        }
+
+        let perEvent = run(coalesced: false)
+        let batched = run(coalesced: true)
+        #expect(!perEvent.0.commands.isEmpty)
+        #expect(batched.0.commands == perEvent.0.commands)
+        #expect(!perEvent.1.agents.isEmpty)
+        #expect(batched.1.agents.map(\.id) == perEvent.1.agents.map(\.id))
+        #expect(batched.1.agents.map(\.status) == perEvent.1.agents.map(\.status))
+        #expect(perEvent.2.sessionFiles.count == 2)
+        #expect(batched.2.sessionFiles.map(\.path) == perEvent.2.sessionFiles.map(\.path))
+        #expect(batched.2.sessionStats.added == perEvent.2.sessionStats.added)
     }
 
     // MARK: - Deferred changes-store hunk parsing

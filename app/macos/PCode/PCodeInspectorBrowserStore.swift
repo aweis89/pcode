@@ -258,8 +258,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard supportsAgent, !retired, self.tab(withID: tab.id) === tab, !tab.isClosed else { return }
         if allowed {
             guard profile(for: tab).allowAgent else { return }
-            if (isFetchingCredentials || pendingFill?.tabID == tab.id) && !tab.isPausedOrWaiting {
-                takeControl(tabID: tab.id, reason: "Finish filling credentials before resuming agent control.")
+            if isFetchingCredentials || pendingFill?.tabID == tab.id {
+                tab.beginAuthControl(
+                    reason: "Finish filling credentials before resuming agent control.",
+                    preserveHandoff: true
+                )
             }
             tab.markUsed()
             tabConsent[tab.id] = true
@@ -641,6 +644,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tab.onDocumentCommitted = { [weak self] url in
             self?.handleDocumentCommitted(tabID: tabID, url: url)
         }
+        tab.validateAgentAccess = { [weak self, weak tab] in
+            guard let self, let tab else { return false }
+            return self.isAgentAllowed(tab)
+        }
     }
 
     func describe(_ tab: PCodeBrowserTab) -> [String: Any] {
@@ -656,29 +663,156 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 "active": tab.id == activeTabID,
             ]
         }
-        return [
+        var info: [String: Any] = [
             "id": tab.id.uuidString,
-            "title": tab.pageTitle,
+            "title": Self.sanitizeAgentText(tab.pageTitle),
             "url": Self.agentFacingURL(tab.currentURLString),
             "profile": profile.name,
             "profile_id": profile.id.uuidString,
             "agent_allowed": profile.allowAgent,
             "active": tab.id == activeTabID,
-            "status": tab.isWaitingForHuman ? "waiting_for_human" : (tab.isPausedByUser ? "paused" : "ready"),
+            "status": tab.isWaitingForHuman ? "waiting_for_human" : (tab.isAgentBlocked ? "paused" : "ready"),
             "handoff_kind": (tab.handoff?.kind.rawValue as Any?) ?? NSNull(),
         ]
+        if tab.isAgentBlocked {
+            info["block_reasons"] = tab.activeAgentBlockReasons.map(\.rawValue).sorted()
+        }
+        return info
     }
 
-    /// A tab's URL as tab listings show it to the agent: without a fragment, `user:password@`,
-    /// or credential-like query parameters, the way history stores it.
+    /// A tab's URL as agent tools see it: without a fragment, `user:password@`, or
+    /// credential/token/OTP-like query parameters.
     nonisolated static func agentFacingURL(_ raw: String) -> String {
-        guard let url = URL(string: raw) else { return "" }
+        guard !raw.isEmpty, let url = URL(string: raw) else { return "" }
         if let key = PCodeBrowserHistory.key(for: url) { return key }
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "" }
         components.fragment = nil
         components.user = nil
         components.password = nil
+        if let query = components.percentEncodedQuery {
+            let pairs = query.split(separator: "&", omittingEmptySubsequences: false)
+            let kept = pairs.filter { pair in
+                !PCodeBrowserHistory.isSensitiveQueryName(String(pair.prefix { $0 != "=" }))
+            }
+            components.percentEncodedQuery = nil
+            guard let base = components.string else { return "" }
+            return kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")
+        }
         return components.string ?? ""
+    }
+
+    private nonisolated static let agentSecretTokenRegex = try! NSRegularExpression(
+        pattern: #"\b(?:Bearer\s+[A-Za-z0-9._\-~+/]+=*|Basic\s+[A-Za-z0-9+/]+=*|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]+)"#,
+        options: [.caseInsensitive]
+    )
+    private nonisolated static let agentEmbeddedURLRegex = try! NSRegularExpression(
+        pattern: #"https?://[^\s"'<>)\]]+"#,
+        options: [.caseInsensitive]
+    )
+    private nonisolated static let agentQueryParamRegex = try! NSRegularExpression(
+        pattern: #"([?&])([A-Za-z0-9_.\-%]+)=([^&#\s"'<>)\]]*)"#,
+        options: []
+    )
+    private nonisolated static let agentSensitivePairRegex = try! NSRegularExpression(
+        pattern: #"(\b(?:password|passwd|pwd|passcode|access_token|id_token|refresh_token|reset_token|auth_token|api_token|api_key|apikey|client_secret|session_id|totp|otp|auth_code|verification_code|security_code)\b)(\s*[=:]\s*)(?:"([^"]*)"|'([^']*)'|([^\s,;'"&)}\]]+))"#,
+        options: [.caseInsensitive]
+    )
+    private nonisolated static let agentSensitiveJSONRegex = try! NSRegularExpression(
+        pattern: #"("(?:password|passwd|pwd|passcode|token|access_token|id_token|refresh_token|reset_token|auth_token|api_token|api_key|apikey|secret|client_secret|session_id|totp|otp|auth_code|verification_code|security_code)"\s*:\s*)(?:"([^"]*)"|(-?\d+(?:\.\d+)?))"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Redacts secret tokens, embedded URL sensitive query parameters / fragments / userinfo,
+    /// and inline credential/OTP assignments from agent-facing console output, titles, and errors.
+    nonisolated static func sanitizeAgentText(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        var text = raw
+
+        // 1. Scrub embedded http(s) URLs through `agentFacingURL` (preserving trailing punctuation).
+        // If `URL(string:)` rejects a malformed URL (e.g. unescaped `{` or `|`), fail closed by
+        // stripping userinfo and fragments directly; step 3 then redacts sensitive query pairs.
+        let urlMatches = agentEmbeddedURLRegex.matches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text)
+        )
+        for match in urlMatches.reversed() {
+            guard let range = Range(match.range, in: text) else { continue }
+            var candidate = String(text[range])
+            var suffix = ""
+            while let last = candidate.last, ".,;:!?".contains(last) {
+                suffix.insert(last, at: suffix.startIndex)
+                candidate.removeLast()
+            }
+            let sanitized = agentFacingURL(candidate)
+            if !sanitized.isEmpty {
+                text.replaceSubrange(range, with: sanitized + suffix)
+            } else {
+                var fallback = candidate.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? candidate
+                if let schemeEnd = fallback.range(of: "://") {
+                    let afterScheme = fallback[schemeEnd.upperBound...]
+                    let pathStart = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" }) ?? afterScheme.endIndex
+                    let authority = afterScheme[..<pathStart]
+                    if let atIdx = authority.lastIndex(of: "@") {
+                        fallback = String(fallback[..<schemeEnd.upperBound]) + String(afterScheme[afterScheme.index(after: atIdx)...])
+                    }
+                }
+                text.replaceSubrange(range, with: fallback + suffix)
+            }
+        }
+
+        // 2. Scrub Bearer/Basic/API secret tokens.
+        text = agentSecretTokenRegex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: "[REDACTED_TOKEN]"
+        )
+
+        // 3. Scrub bare query-string fragments like `?otp=123456&code=abc` in logs/errors.
+        let queryMatches = agentQueryParamRegex.matches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text)
+        )
+        for match in queryMatches.reversed() {
+            guard let fullRange = Range(match.range, in: text),
+                  let sepRange = Range(match.range(at: 1), in: text),
+                  let keyRange = Range(match.range(at: 2), in: text)
+            else { continue }
+            let key = String(text[keyRange])
+            if PCodeBrowserHistory.isSensitiveQueryName(key) {
+                let sep = String(text[sepRange])
+                text.replaceSubrange(fullRange, with: "\(sep)\(key)=[REDACTED]")
+            }
+        }
+
+        // 4. Scrub JSON `"password": "..."` and inline `password=...` / `otp=...` pairs.
+        text = agentSensitiveJSONRegex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: "$1\"[REDACTED]\""
+        )
+        let pairMatches = agentSensitivePairRegex.matches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text)
+        )
+        for match in pairMatches.reversed() {
+            guard let fullRange = Range(match.range, in: text),
+                  let keyRange = Range(match.range(at: 1), in: text),
+                  let sepRange = Range(match.range(at: 2), in: text)
+            else { continue }
+            let key = String(text[keyRange])
+            let sep = String(text[sepRange])
+            let replacement: String
+            if match.range(at: 3).location != NSNotFound {
+                replacement = "\(key)\(sep)\"[REDACTED]\""
+            } else if match.range(at: 4).location != NSNotFound {
+                replacement = "\(key)\(sep)'[REDACTED]'"
+            } else {
+                replacement = "\(key)\(sep)[REDACTED]"
+            }
+            text.replaceSubrange(fullRange, with: replacement)
+        }
+
+        return text
     }
 
     // MARK: - User Chrome Controls
@@ -728,10 +862,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 // Don't reveal what the user has open in a profile the agent may not use.
                 return ["ok": true, "tab_id": tab.id.uuidString, "agent_allowed": false]
             }
+            if tab.isAgentBlocked {
+                return tab.agentBlockedResult(for: action)
+            }
             return [
                 "ok": true,
-                "url": tab.currentURLString,
-                "title": tab.pageTitle,
+                "url": Self.agentFacingURL(tab.currentURLString),
+                "title": Self.sanitizeAgentText(tab.pageTitle),
                 "tab_id": tab.id.uuidString,
             ]
         }
@@ -804,8 +941,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
             }
             let version = tab.agentAccessVersion
-            // Never let an agent close a tab while the user has paused it or is in a handoff.
-            if tab.isPausedOrWaiting {
+            // Never let an agent close a tab while any access-gate block is active.
+            while tab.isAgentBlocked {
+                if tab.shouldRefuseImmediately(
+                    for: currentAgentOwnerID,
+                    action: action,
+                    isSecondarySession: Self.assistantGrant != nil
+                ) {
+                    return tab.agentBlockedResult(for: action)
+                }
                 let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
                 if !resumed || tab.isClosed || self.tab(withID: tab.id) == nil {
                     return ["ok": false, "error": "Cancelled by user while browser was paused."]
@@ -838,11 +982,27 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
 
         let version = tab.agentAccessVersion
-        // Hold incoming agent actions on THIS tab while the user has control or a handoff is active.
-        // Also hold `request_human` when `isPausedByUser` is already set so an agent cannot spoof
-        // the banner during user credential entry.
-        let blockedByPause = (action == "request_human") ? tab.isPausedByUser : tab.isPausedOrWaiting
-        if blockedByPause {
+        // Enforce the per-tab access gate across all overlapping block reasons (human control,
+        // authentication, extension popover, permission prompt). Refuse immediately during auth,
+        // extension popover, permission prompt, or when a second session touches a paused tab;
+        // hold same-session human-control pauses until every active block clears.
+        while tab.isAgentBlocked {
+            if action == "request_human" && !tab.isPausedByUser
+                && !tab.shouldRefuseImmediately(
+                    for: currentAgentOwnerID,
+                    action: action,
+                    isSecondarySession: Self.assistantGrant != nil
+                )
+            {
+                break
+            }
+            if tab.shouldRefuseImmediately(
+                for: currentAgentOwnerID,
+                action: action,
+                isSecondarySession: Self.assistantGrant != nil
+            ) {
+                return tab.agentBlockedResult(for: action)
+            }
             let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
             if !resumed || tab.isClosed || self.tab(withID: tab.id) == nil {
                 return ["ok": false, "error": "Cancelled by user while browser was paused."]
@@ -992,6 +1152,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             guard version == tab.agentAccessVersion, isAgentAllowed(tab) else {
                 return ["ok": false, "error": "The browser tab was closed."]
             }
+            // Refuse before starting a scope, dismissing open sheets (e.g. permission prompts),
+            // or evaluating page JS if a block became active while waiting for the action lock.
+            guard !tab.isAgentBlocked else {
+                return tab.agentBlockedResult(for: action)
+            }
             activeAgentActions += 1
             isAgentDriving = true
             defer {
@@ -1012,6 +1177,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 endAgentScope(tab.id)
                 return Self.accessDenied
             }
+            guard !tab.isAgentBlocked else {
+                endAgentScope(tab.id)
+                return tab.agentBlockedResult(for: action)
+            }
+            await tab.awaitPendingBridgeStateReset()
+            guard !tab.isAgentBlocked, !tab.isClosed, agentBlockedError(for: tab) == nil else {
+                endAgentScope(tab.id)
+                return tab.isAgentBlocked ? tab.agentBlockedResult(for: action) : Self.accessDenied
+            }
             let observing = Self.observedActions.contains(action)
             var conditions = action == "wait_for" ? params : (params["wait_for"] as? [String: Any] ?? [:])
             conditions.removeValue(forKey: "tab_id")
@@ -1022,9 +1196,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             let before = observing ? await probe(tab)["summary"] as? String : nil
             let transfers = tab.downloads.status()
             let completed = transfers["completed"] as? Int ?? 0
-            guard !tab.isPausedOrWaiting, !tab.isClosed, agentBlockedError(for: tab) == nil else {
+            guard !tab.isAgentBlocked, !tab.isClosed, agentBlockedError(for: tab) == nil else {
                 endAgentScope(tab.id)
-                return ["ok": false, "error": "Tab is no longer available for agent control."]
+                return tab.isAgentBlocked ? tab.agentBlockedResult(for: action) : ["ok": false, "error": "Tab is no longer available for agent control."]
             }
             var result: [String: Any]
             if action == "wait_for" {
@@ -1056,7 +1230,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 result["error"] = Self.blockedNavigationMessage(host)
                 result["blocked_host"] = host
                 tab.syncNavigationState()
-                result["url"] = tab.currentURLString
+                result["url"] = Self.agentFacingURL(tab.currentURLString)
                 return result
             }
             // The action ended on a site the user allowed once in it (the agent's navigate, or a
@@ -1240,6 +1414,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let promptKey = TrustPromptKey(ownerID: currentAgentOwnerID, host: key)
         if let existing = trustPromptsByHost[promptKey] {
             trustPromptsByHost[promptKey]?.waiters.insert(tabID)
+            let joinBlock = tab(withID: tabID)?.beginAgentBlock(.permissionPrompt, ownerID: currentAgentOwnerID)
+            defer {
+                if let joinBlock { tab(withID: tabID)?.endAgentBlock(joinBlock) }
+            }
             return await existing.task.value
         }
         let previous = lastTrustPrompt
@@ -1251,6 +1429,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             if Task.isCancelled || Self.assistantGrant?.isRevoked == true { return .block }
             // An earlier prompt may have trusted this host (Always Allow) while this one waited.
             if self.settings.trust.decision(for: url, isMainFrame: true) == .allowed { return .alwaysAllow }
+            let promptOwner = self.currentAgentOwnerID
+            let promptBlock = self.tab(withID: tabID)?.beginAgentBlock(.permissionPrompt, ownerID: promptOwner)
+            defer {
+                if let promptBlock {
+                    self.tab(withID: tabID)?.endAgentBlock(promptBlock)
+                }
+            }
             let choice = await self.trustPrompt(key, window)
             // Withdrawn while showing: the sheet ended as Block, and a closed tab's or
             // cancelled request's answer never trusts a site.
@@ -1407,12 +1592,16 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard self.tab(withID: tab.id) != nil, !tab.isClosed else {
             return ["ok": false, "status": "cancelled", "error": "The browser tab was closed or detached."]
         }
+        await tab.awaitPendingBridgeStateReset()
+        if tab.isAgentBlocked {
+            return tab.agentBlockedResult(for: "request_human")
+        }
         tab.syncNavigationState()
         return [
             "ok": status == "resumed",
             "status": status,
-            "url": tab.currentURLString,
-            "title": tab.pageTitle,
+            "url": Self.agentFacingURL(tab.currentURLString),
+            "title": Self.sanitizeAgentText(tab.pageTitle),
             "error": status == "resumed" ? NSNull() : "Human handoff \(status).",
         ]
     }
@@ -1457,9 +1646,21 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
         let host = url.host ?? "this page"
         let status: String
-        if tab.isPausedOrWaiting {
-            // The user already has this tab (Take Control, Fill, or another handoff): wait for
-            // that pause to end instead of replacing its banner.
+        if tab.isAgentBlocked {
+            // If an independent block (extension popover, permission prompt, auth, or another
+            // session's pause) became active while describing the form, refuse instead of waiting
+            // on a waiter that won't be resumed by that owner.
+            if tab.shouldRefuseImmediately(
+                for: currentAgentOwnerID,
+                action: action,
+                isSecondarySession: Self.assistantGrant != nil
+            ) {
+                return tab.agentBlockedResult(for: action)
+            }
+            // The user already has this tab (Take Control, Fill, or another handoff): upgrade to
+            // an authentication block so console capture is suppressed and post-auth cleanup runs
+            // on resume, without replacing their banner.
+            tab.ensureAuthBlock()
             let resumed = await tab.waitForResume(ownerID: currentAgentOwnerID)
             status = resumed ? "resumed" : "cancelled"
         } else {
@@ -1468,6 +1669,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent.",
                 tab: tab, kind: .login
             )
+            if handoff["blocked"] as? Bool == true {
+                return handoff
+            }
             status = (handoff["status"] as? String) ?? "cancelled"
         }
         // A tab closed or detached during handoff must not run post-handoff JS or leak its URL/title.
@@ -1478,6 +1682,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             detached["error"] = "The browser tab was closed or detached during sign-in."
             return detached
         }
+        if tab.isAgentBlocked {
+            return tab.agentBlockedResult(for: action)
+        }
         // Only a completed handoff counts; after a cancel the agent is paused again next time.
         if status == "resumed" {
             authWallHandledPages.insert(key)
@@ -1485,8 +1692,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tab.syncNavigationState()
         var merged = result
         merged["auth_wall"] = ["status": status, "host": host]
-        merged["url"] = tab.currentURLString
-        merged["title"] = tab.pageTitle
+        merged["url"] = Self.agentFacingURL(tab.currentURLString)
+        merged["title"] = Self.sanitizeAgentText(tab.pageTitle)
         if status == "resumed", !tab.isPausedOrWaiting, handoffPageAllowed(tab) {
             merged["has_password_field"] = await tab.describeLoginForm().isAuthWall
         }
@@ -1510,11 +1717,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard canFill else { return }
         let tab = activeTab
         let expectedCommittedURL = tab.committedURL
-        if isAgentAllowed(tab) && !tab.isPausedOrWaiting {
-            takeControl(
-                tabID: tab.id,
-                reason: "Agent paused while you fill credentials. Submit the form, then click Resume Agent."
+        if isAgentAllowed(tab) {
+            tab.beginAuthControl(
+                reason: "Agent paused while you fill credentials. Submit the form, then click Resume Agent.",
+                preserveHandoff: true
             )
+            objectWillChange.send()
         }
         credentialChoices = []
         isFetchingCredentials = true
@@ -1982,8 +2190,82 @@ extension PCodeInspectorBrowserStore {
       if (window.__pcodeConsoleHooked) return;
       window.__pcodeConsoleHooked = true;
       var secretTokenRe = /\b(?:Bearer\s+[A-Za-z0-9._\-~+/]+=*|Basic\s+[A-Za-z0-9+/]+=*|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]+)/gi;
+      var sensitiveNames = {
+        code:1, token:1, access_token:1, id_token:1, refresh_token:1, auth:1, key:1,
+        sig:1, signature:1, password:1, passwd:1, pwd:1, pass:1, passcode:1, secret:1,
+        reset:1, reset_token:1, otp:1, totp:1, mfa:1, '2fa':1, pin:1, jwt:1, session:1,
+        sessionid:1, sid:1, jsessionid:1, phpsessid:1, code_verifier:1, magic:1,
+        magic_link:1, credential:1, credentials:1, apikey:1, bearer:1, cookie:1,
+        nonce:1, assertion:1, saml:1, ticket:1, grant:1, cvv:1, cvc:1
+      };
+      var sensitiveWords = {
+        token:1, secret:1, password:1, passwd:1, pwd:1, passcode:1, otp:1, totp:1,
+        mfa:1, '2fa':1, apikey:1, jwt:1, bearer:1, credential:1, credentials:1,
+        signature:1, cookie:1, magic:1, reset:1, saml:1, jsessionid:1, phpsessid:1, verifier:1
+      };
+      var codePrefixes = {
+        auth:1, authorization:1, verify:1, verification:1, security:1, otp:1, totp:1,
+        mfa:1, '2fa':1, pass:1, login:1, confirm:1, confirmation:1, reset:1, access:1,
+        secret:1, recovery:1, backup:1, challenge:1, invite:1, device:1, user:1,
+        one:1, time:1, pin:1, email:1, sms:1
+      };
+      var keyPrefixes = {
+        api:1, access:1, auth:1, secret:1, private:1, session:1, client:1, signing:1,
+        master:1, encryption:1
+      };
+      function isSensitiveQueryKey(raw) {
+        var decoded = String(raw || '');
+        try { decoded = decodeURIComponent(decoded); } catch (_) {}
+        var lower = decoded.toLowerCase();
+        if (sensitiveNames[lower] || /_token$/.test(lower)) return true;
+        var split = decoded.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+        var words = split.toLowerCase().split(/[_\-.\[\]]+/).filter(Boolean);
+        if (!words.length) return false;
+        for (var i = 0; i < words.length; i++) if (sensitiveWords[words[i]]) return true;
+        var last = words[words.length - 1];
+        if (last === 'code') {
+          for (var j = 0; j < words.length - 1; j++) if (codePrefixes[words[j]]) return true;
+        }
+        if (last === 'key') {
+          for (var k = 0; k < words.length - 1; k++) if (keyPrefixes[words[k]]) return true;
+        }
+        if (last === 'id') {
+          for (var m = 0; m < words.length - 1; m++) if (words[m] === 'session') return true;
+        }
+        return false;
+      }
+      function stripUrlFallback(raw) {
+        var base = String(raw || '').split(/[?#]/)[0];
+        base = base.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
+        return base.replace(/^[^/?#:]+:[^/?#@]*@/, '');
+      }
+      function scrubUrlParams(raw, depth) {
+        if ((depth || 0) > 2) return stripUrlFallback(raw);
+        try {
+          var u = new URL(String(raw || ''), window.location.href);
+          u.username = '';
+          u.password = '';
+          u.hash = '';
+          var kept = [];
+          u.searchParams.forEach(function(val, key) {
+            if (isSensitiveQueryKey(key)) return;
+            var outVal = /^https?:\/\//i.test(val) ? scrubUrlParams(val, (depth || 0) + 1) : val;
+            kept.push(encodeURIComponent(key) + '=' + encodeURIComponent(outVal));
+          });
+          return u.origin + u.pathname + (kept.length ? '?' + kept.join('&') : '');
+        } catch (_) {
+          return stripUrlFallback(raw);
+        }
+      }
       function scrubText(s) {
-        return String(s || '').replace(secretTokenRe, '[REDACTED_TOKEN]');
+        var text = String(s || '').replace(/https?:\/\/[^\s"'<>)\]]+/gi, function(m) {
+          return scrubUrlParams(m);
+        });
+        text = text.replace(secretTokenRe, '[REDACTED_TOKEN]');
+        text = text.replace(/([?&])([A-Za-z0-9_.\-%]+)=([^&#\s"'<>)\]]*)/g, function(m, sep, key) {
+          return isSensitiveQueryKey(key) ? (sep + key + '=[REDACTED]') : m;
+        });
+        return text;
       }
       function scrubUrl(raw) {
         try {
@@ -2132,8 +2414,206 @@ extension PCodeInspectorBrowserStore {
         }
         tainted = window.top.__pcodeTainted;
       } catch (_) { /* Cross-origin frames keep their own set. */ }
+      // Track exact agent-dispatched Event instances per target element (never a global flag),
+      // so neither an autofill on another field nor a page/extension listener dispatching a nested
+      // synthetic input/change back onto the same element can bypass tainting.
+      var agentEvents = new WeakMap();
+      try {
+        if (!window.top.__pcodeAgentEvents) {
+          Object.defineProperty(window.top, '__pcodeAgentEvents', { value: agentEvents });
+        }
+        agentEvents = window.top.__pcodeAgentEvents;
+      } catch (_) { /* Cross-origin frames keep their own map. */ }
+      function dispatchAgentEvent(el, event) {
+        if (el && el.nodeType === 1 && event) agentEvents.set(event, el);
+        try {
+          return el.dispatchEvent(event);
+        } finally {
+          if (event) agentEvents.delete(event);
+        }
+      }
+      // Private-values mode, for tabs that run web extensions: an extension can write a login
+      // into any field without firing an event, so an editable value is private unless it is
+      // exactly what the agent typed there. Shared across frames like taint.
+      var privateValues = window.__pcodePrivateValues === true;
+      var agentValues = new WeakMap();
+      try {
+        if (!window.top.__pcodeAgentValues) {
+          Object.defineProperty(window.top, '__pcodeAgentValues', { value: agentValues });
+        }
+        agentValues = window.top.__pcodeAgentValues;
+      } catch (_) { /* Cross-origin frames keep their own map. */ }
       var savedMasks = [];
+      var maskedState = null;
       var sensitiveRe = /(passw|passcode|otp|totp|2fa|mfa|pin|cvv|cvc|card.?num|secret|token|verification.?code|security.?code|auth.?code)/i;
+      var extensionSchemeStartRe = /^\s*(?:safari-web-extension|webkit-extension|chrome-extension):/i;
+      var extensionSchemeRe = /(?:safari-web-extension|webkit-extension|chrome-extension):/i;
+      var shadowHostTags = {
+        div: 1, span: 1, aside: 1, section: 1, header: 1, footer: 1,
+        nav: 1, main: 1, article: 1, blockquote: 1
+      };
+      var nonExtensionRoles = {
+        checkbox: 1, radio: 1, 'switch': 1, slider: 1, progressbar: 1,
+        separator: 1, status: 1, alert: 1
+      };
+      var loginAnchorCache = null;
+
+      function hasExtensionOrigin(el, computedStyle) {
+        if (!el || el.nodeType !== 1) return false;
+        try {
+          if (el.ownerDocument && extensionSchemeStartRe.test(String(el.ownerDocument.URL || ''))) return true;
+        } catch (_) {}
+        var attrs = ['src', 'href', 'data', 'action', 'formaction'];
+        for (var i = 0; i < attrs.length; i++) {
+          var val = el.getAttribute(attrs[i]);
+          if (val && extensionSchemeStartRe.test(val)) return true;
+        }
+        try {
+          var style = computedStyle;
+          if (!style) {
+            var inlineBg = el.style && el.style.backgroundImage;
+            if (inlineBg && extensionSchemeRe.test(inlineBg)) return true;
+            var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            style = view.getComputedStyle(el);
+          }
+          if (style && style.backgroundImage && style.backgroundImage !== 'none' &&
+              extensionSchemeRe.test(style.backgroundImage)) {
+            return true;
+          }
+        } catch (_) {}
+        return false;
+      }
+
+      function collectLoginAnchorsInDoc(doc, anchors) {
+        var extra = queryAllDeep(
+          doc,
+          'input[type="password"], input[autocomplete*="password"], input[autocomplete*="one-time-code"], input[autocomplete*="username"]'
+        );
+        for (var j = 0; j < extra.length; j++) {
+          if (isVisible(extra[j]) && anchors.indexOf(extra[j]) === -1) anchors.push(extra[j]);
+        }
+        var frames = queryAllDeep(doc, 'iframe, frame');
+        for (var f = 0; f < frames.length; f++) {
+          try {
+            var childDoc = frames[f].contentDocument;
+            if (childDoc) collectLoginAnchorsInDoc(childDoc, anchors);
+          } catch (_) {}
+        }
+      }
+
+      function loginAnchors() {
+        if (loginAnchorCache) return loginAnchorCache;
+        var anchors = [];
+        try {
+          var f = findLoginFields();
+          if (f.username) anchors.push(f.username);
+          if (f.password) anchors.push(f.password);
+          if (f.otp) anchors.push(f.otp);
+          for (var i = 0; i < f.otpBoxes.length; i++) {
+            if (anchors.indexOf(f.otpBoxes[i]) === -1) anchors.push(f.otpBoxes[i]);
+          }
+        } catch (_) {}
+        collectLoginAnchorsInDoc(document, anchors);
+        var out = [];
+        for (var k = 0; k < anchors.length; k++) {
+          var box = viewportBox(anchors[k]);
+          if (box && box.width > 0 && box.height > 0) {
+            out.push({ el: anchors[k], box: box });
+          }
+        }
+        loginAnchorCache = out;
+        queueMicrotask(function() { loginAnchorCache = null; });
+        return out;
+      }
+
+      function nearLoginGeometry(el, box, margin) {
+        var anchors = loginAnchors();
+        if (!anchors.length || !box) return { near: false, overlaps: false };
+        var near = false, overlaps = false;
+        for (var i = 0; i < anchors.length; i++) {
+          var a = anchors[i];
+          if (a.el === el) continue;
+          var ab = a.box;
+          if (box.left < ab.left + ab.width && box.left + box.width > ab.left &&
+              box.top < ab.top + ab.height && box.top + box.height > ab.top) {
+            overlaps = true;
+            near = true;
+            break;
+          }
+          var horiz = box.left <= ab.left + ab.width + margin && box.left + box.width >= ab.left - margin;
+          var vert = box.top <= ab.top + ab.height + margin && box.top + box.height >= ab.top - margin;
+          if (horiz && vert) near = true;
+        }
+        return { near: near, overlaps: overlaps };
+      }
+
+      function hasPseudoContent(view, el) {
+        try {
+          var before = view.getComputedStyle(el, '::before').content;
+          if (before && before !== 'none' && before !== 'normal' && before !== '""' && before !== "''") return true;
+          var after = view.getComputedStyle(el, '::after').content;
+          if (after && after !== 'none' && after !== 'normal' && after !== '""' && after !== "''") return true;
+        } catch (_) {}
+        return false;
+      }
+
+      // Best-effort stripping of extension-injected UI (known extension schemes and closed/unknown
+      // shadow hosts next to login fields).
+      // Limits: WebKit's agent content world shares the DOM with content scripts and cannot
+      // distinguish plain first-party light DOM from light DOM injected without extension URLs;
+      // similarly, `el.shadowRoot` is null for both closed shadow hosts and shadow-less elements,
+      // so closed-shadow detection relies on valid shadow-host tags / custom elements with empty
+      // light DOM and overlay/interactive signals adjacent to login fields. Hard isolation still
+      // rests on the per-tab access gate, private-values mode, narrow tainting, and screenshot
+      // revalidation/masking.
+      function isClosedShadowHostNearLogin(el, computedStyle) {
+        if (!el || el.nodeType !== 1 || el.shadowRoot || el.isContentEditable) return false;
+        var tag = el.localName || '';
+        var isCustom = tag.indexOf('-') !== -1;
+        if (!isCustom && !shadowHostTags[tag]) return false;
+        if (el.childNodes.length !== 0) return false;
+        if (!loginAnchors().length) return false;
+        var role = (el.getAttribute('role') || '').toLowerCase();
+        if (role && nonExtensionRoles[role]) return false;
+        var box = viewportBox(el);
+        if (!box || box.width <= 0 || box.height <= 0) return false;
+        var geom = nearLoginGeometry(el, box, isCustom ? 64 : 40);
+        if (!geom.near) return false;
+        if (isCustom) return true;
+        var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        if (hasPseudoContent(view, el)) return false;
+        var style = computedStyle || view.getComputedStyle(el);
+        if (!style) return false;
+        // Never treat viewport-sized modal backdrops, non-interactive decorative overlays, or
+        // first-party CSS-icon buttons (background/mask image without an extension scheme) as
+        // closed shadow hosts.
+        var vw = Math.max(window.innerWidth || 0, 1);
+        var vh = Math.max(window.innerHeight || 0, 1);
+        if ((box.width >= vw * 0.6 && box.height >= vh * 0.6) || (box.width > 520 && box.height > 520)) return false;
+        if (style.pointerEvents === 'none') return false;
+        if ((style.backgroundImage && style.backgroundImage !== 'none') ||
+            (style.maskImage && style.maskImage !== 'none') ||
+            (style.webkitMaskImage && style.webkitMaskImage !== 'none')) return false;
+        var positioned = style.position === 'fixed' || style.position === 'absolute';
+        var z = parseInt(style.zIndex, 10);
+        if (positioned && (geom.overlaps || (Number.isFinite(z) && z > 0))) return true;
+        if (el.matches(semanticSelector) || el.hasAttribute('aria-label')) return true;
+        return false;
+      }
+
+      function isExtensionElement(el, computedStyle) {
+        if (!el || el.nodeType !== 1) return false;
+        if (el === document.body || el === document.documentElement || el === annotations) return false;
+        if (hasExtensionOrigin(el, computedStyle)) return true;
+        return isClosedShadowHostNearLogin(el, computedStyle);
+      }
+
+      function isInsideExtensionUI(el) {
+        for (var node = el; node; node = node.parentElement || (node.getRootNode && node.getRootNode().host)) {
+          if (isExtensionElement(node)) return true;
+        }
+        return false;
+      }
 
       function isSensitive(el) {
         if (!el || el.nodeType !== 1) return false;
@@ -2172,21 +2652,197 @@ extension PCodeInspectorBrowserStore {
           tainted.add(el);
           return true;
         }
+        if (isSplitOTPInput(el)) {
+          return true;
+        }
         return false;
       }
 
-      // Unconditionally taint any element the user types into directly (e.isTrusted),
-      // surviving page navigations and "Show password" type toggles.
-      function onTrustedEdit(e) {
-        if (!e.isTrusted) return;
-        var target = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
-        // Native checkbox activation can fire trusted input/change even for a synthetic click.
-        if (target && target.nodeType === 1 && !target.__pcodeChecking) {
-          tainted.add(target);
+      function isSplitOTPInput(el) {
+        if (!el || (el.tagName || '').toLowerCase() !== 'input') return false;
+        if (!isTextLike(el) || el.maxLength !== 1) return false;
+        var scope = el.form;
+        if (!scope) {
+          var cur = el;
+          for (var depth = 0; depth < 3; depth++) {
+            var next = cur.parentElement || (cur.getRootNode && cur.getRootNode().host);
+            if (!next || next === document.body || next === document.documentElement) break;
+            cur = next;
+          }
+          scope = cur === el ? el.getRootNode() : cur;
+        }
+        if (!scope) return false;
+        var siblings = queryAllDeep(scope, 'input').filter(function(node) {
+          return isTextLike(node) && node.maxLength === 1 && isVisible(node);
+        });
+        if (siblings.length >= 4 && siblings.length <= 8 && siblings.indexOf(el) !== -1) {
+          for (var i = 0; i < siblings.length; i++) tainted.add(siblings[i]);
+          return true;
+        }
+        return false;
+      }
+
+      function editableValue(el) {
+        return String((el.isContentEditable ? el.textContent : el.value) || '');
+      }
+
+      function hasPrivateValue(el) {
+        if (!privateValues || !el || el.nodeType !== 1) return false;
+        // A select an extension changed (card expiry, country) is private too; its untouched
+        // default isn't anyone's fill.
+        if (el.tagName === 'SELECT') {
+          var changed = Array.prototype.some.call(el.options, function(o) { return o.selected !== o.defaultSelected; });
+          return changed && agentValues.get(el) !== el.value;
+        }
+        if (!el.matches('input,textarea') && !el.isContentEditable) return false;
+        if (el.matches('input[type=checkbox],input[type=radio],input[type=file],input[type=submit],' +
+            'input[type=button],input[type=reset],input[type=image],input[type=range],input[type=color]')) return false;
+        var value = editableValue(el);
+        return value !== '' && agentValues.get(el) !== value;
+      }
+
+      // Taint editable controls on trusted AND synthetic input/change events unless this exact
+      // element has an in-flight agent edit. Survives password show/hide type toggles, textareas,
+      // contenteditable, open shadow roots, and same-origin frames.
+      function isEditableControl(el) {
+        if (!el || el.nodeType !== 1) return false;
+        var tag = (el.tagName || '').toLowerCase();
+        return tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable;
+      }
+      function taintEditable(el) {
+        if (!el || el.nodeType !== 1) return;
+        tainted.add(el);
+        if (el.isContentEditable) {
+          for (var cur = el.parentElement; cur && cur.isContentEditable; cur = cur.parentElement) {
+            tainted.add(cur);
+          }
         }
       }
-      document.addEventListener('input', onTrustedEdit, true);
-      document.addEventListener('change', onTrustedEdit, true);
+      // Note: open shadow roots created via `attachShadow({ mode: 'open' })` on an existing node
+      // after `load` do not fire `MutationObserver` `childList`; we attach listeners via `focusin`,
+      // `onEdit` composedPath traversal, and DOM walks (`readPage` / `queryAllDeep`).
+      function onEdit(e) {
+        if (typeof e.composedPath === 'function') {
+          var path = e.composedPath();
+          for (var p = 0; p < path.length; p++) {
+            if (path[p] && path[p].host && path[p].nodeType === 11) watchRoot(path[p]);
+          }
+        }
+        var target = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
+        if (target && target.nodeType === 3) target = target.parentElement;
+        if (!target || target.nodeType !== 1) return;
+        if (e.isTrusted) {
+          // Native checkbox activation can fire trusted input/change even for a synthetic click.
+          if (target.__pcodeChecking) return;
+          taintEditable(target);
+          return;
+        }
+        if (!isEditableControl(target)) return;
+        // Exempt only the exact Event instance dispatched by our own agent operation on this element.
+        if (agentEvents.get(e) === target || target.__pcodeChecking) return;
+        taintEditable(target);
+      }
+      var watchedRoots = new WeakSet();
+      function scanTreeForTaintAndShadows(node) {
+        if (!node) return;
+        if (node.nodeType === 1) {
+          if ((node.tagName || '').toLowerCase() === 'input' &&
+              (node.getAttribute('type') || '').toLowerCase() === 'password') {
+            tainted.add(node);
+          }
+          if (node.shadowRoot) {
+            watchRoot(node.shadowRoot);
+            scanTreeForTaintAndShadows(node.shadowRoot);
+          }
+        }
+        if (typeof node.querySelectorAll === 'function') {
+          var pws = node.querySelectorAll('input[type="password"]');
+          for (var i = 0; i < pws.length; i++) tainted.add(pws[i]);
+          var all = node.querySelectorAll('*');
+          for (var j = 0; j < all.length; j++) {
+            if (all[j].shadowRoot) {
+              watchRoot(all[j].shadowRoot);
+              scanTreeForTaintAndShadows(all[j].shadowRoot);
+            }
+          }
+        }
+      }
+      function watchRoot(root) {
+        if (!root || watchedRoots.has(root)) return;
+        watchedRoots.add(root);
+        root.addEventListener('input', onEdit, true);
+        root.addEventListener('change', onEdit, true);
+        if (typeof MutationObserver === 'function') {
+          try {
+            var mo = new MutationObserver(function(records) {
+              for (var i = 0; i < records.length; i++) {
+                var r = records[i];
+                if (r.type === 'attributes' && r.attributeName === 'type') {
+                  var target = r.target;
+                  if (target && target.nodeType === 1) {
+                    if ((r.oldValue || '').toLowerCase() === 'password' ||
+                        (target.getAttribute('type') || '').toLowerCase() === 'password') {
+                      tainted.add(target);
+                    }
+                  }
+                } else if (r.type === 'childList') {
+                  for (var j = 0; j < r.addedNodes.length; j++) {
+                    scanTreeForTaintAndShadows(r.addedNodes[j]);
+                  }
+                }
+              }
+            });
+            mo.observe(root, {
+              subtree: true,
+              childList: true,
+              attributes: true,
+              attributeFilter: ['type'],
+              attributeOldValue: true
+            });
+          } catch (_) {}
+        }
+      }
+      watchRoot(document);
+      document.addEventListener('DOMContentLoaded', function() { scanTreeForTaintAndShadows(document); }, { once: true });
+      window.addEventListener('load', function() { scanTreeForTaintAndShadows(document); }, { once: true });
+      document.addEventListener('focusin', function(e) {
+        if (typeof e.composedPath !== 'function') return;
+        var path = e.composedPath();
+        for (var i = 0; i < path.length; i++) {
+          if (path[i] && path[i].host && path[i].nodeType === 11) {
+            watchRoot(path[i]);
+            scanTreeForTaintAndShadows(path[i]);
+          }
+        }
+      }, true);
+
+      // Current private text values here and in same-origin frames, so a copy the page made of
+      // one (a "Continue as ..." chip, the title, an error) is scrubbed too. A value copied and
+      // then cleared from its field can't be caught. Cached for one synchronous pass.
+      var privateCache = null;
+      function privateCopies() {
+        if (!privateValues) return [];
+        if (privateCache) return privateCache;
+        var out = [];
+        var all = queryAllDeep(document, editableSelector);
+        for (var i = 0; i < all.length; i++) {
+          var el = all[i];
+          if (el.tagName === 'IFRAME') {
+            try {
+              var child = el.contentWindow && el.contentWindow.__pcodeBrowser;
+              if (child && child.privateCopies) out = out.concat(child.privateCopies());
+            } catch (_) {}
+          } else if (el.tagName !== 'SELECT' && hasPrivateValue(el)) {
+            var v = editableValue(el);
+            if (v.length >= 3) out.push(v);
+          }
+        }
+        privateCache = out;
+        queueMicrotask(function() { privateCache = null; });
+        return out;
+      }
+
+      var editableSelector = 'input, textarea, select, [contenteditable]:not([contenteditable=false]), iframe';
 
       function queryAllDeep(root, selector) {
         var out = [];
@@ -2198,6 +2854,7 @@ extension PCodeInspectorBrowserStore {
         var all = root.querySelectorAll('*');
         for (var j = 0; j < all.length; j++) {
           if (all[j].shadowRoot) {
+            watchRoot(all[j].shadowRoot);
             var inner = queryAllDeep(all[j].shadowRoot, selector);
             for (var k = 0; k < inner.length; k++) out.push(inner[k]);
           }
@@ -2219,7 +2876,7 @@ extension PCodeInspectorBrowserStore {
       function redact(value) {
         var text = String(value || '');
         // Scrub before clipping or quoting. A truncation boundary can bisect a password.
-        filledValues().forEach(function(v) { text = text.split(v).join('[REDACTED]'); });
+        filledValues().concat(privateCopies()).forEach(function(v) { text = text.split(v).join('[REDACTED]'); });
         return text;
       }
 
@@ -2246,6 +2903,7 @@ extension PCodeInspectorBrowserStore {
       var nodeRefs = new WeakMap();
       var nextRef = 1;
       function refFor(el) {
+        if (isInsideExtensionUI(el)) return null;
         var key = nodeRefs.get(el);
         if (!key) {
           key = '@e' + nextRef++;
@@ -2259,6 +2917,10 @@ extension PCodeInspectorBrowserStore {
         var key = String(raw || '').trim();
         if (!key.startsWith('@')) key = '@' + key;
         var el = refs.get(key);
+        if (el && isInsideExtensionUI(el)) {
+          refs.delete(key);
+          return null;
+        }
         try {
           // isConnected stays true in a detached frame's old document.
           for (var node = el; node && node.isConnected;) {
@@ -2299,7 +2961,7 @@ extension PCodeInspectorBrowserStore {
         var line = '[' + redact(role).replace(/\s+/g, ' ').slice(0, 40) + '] ' + JSON.stringify(labelFor(el));
         if (disabled(el)) line += ' disabled';
         if (el.required) line += ' required';
-        if (!isSensitive(el) && el.matches('input,textarea,select') && el.matches(':user-invalid')) line += ' invalid';
+        if (!isSensitive(el) && !hasPrivateValue(el) && el.matches('input,textarea,select') && el.matches(':user-invalid')) line += ' invalid';
         if (el.tagName === 'SELECT' && !isSensitive(el)) {
           line += ' options=' + JSON.stringify(Array.from(el.options).slice(0, 12).map(o => redact(o.value).slice(0, 40)));
         }
@@ -2310,7 +2972,7 @@ extension PCodeInspectorBrowserStore {
           if (state) line += ' ' + name + '=' + redact(state).replace(/\s+/g, ' ').slice(0, 24);
         });
         if (el.matches('input,textarea,select') || el.isContentEditable) {
-          if (isSensitive(el)) line += ' value=[REDACTED]';
+          if (isSensitive(el) || hasPrivateValue(el)) line += ' value=[REDACTED]';
           else if (el.matches('input[type=checkbox],input[type=radio]')) line += el.checked ? ' checked' : ' unchecked';
           else if (el.value && el.type !== 'file') line += ' value=' + JSON.stringify(redact(el.value).slice(0, 60));
         }
@@ -2338,6 +3000,7 @@ extension PCodeInspectorBrowserStore {
             continue;
           }
           if (el.nodeType !== 1 || el.matches('script,style,noscript,template,[aria-hidden=true]')) continue;
+          if (isExtensionElement(el)) continue;
           var style = el.ownerDocument.defaultView.getComputedStyle(el);
           if (style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden') continue;
           var visible = style.visibility === 'visible' && (scope !== 'viewport' || inViewport(el));
@@ -2350,7 +3013,8 @@ extension PCodeInspectorBrowserStore {
             if (el.localName === 'br' || !style.display.startsWith('inline')) text.push('\n');
             if (el.matches(semanticSelector) && isVisible(el)) controls.push(el);
           }
-          if (el.matches('input,textarea,select') || isSensitive(el)) continue;
+          if (el.matches('input,textarea,select') || isSensitive(el) || hasPrivateValue(el)) continue;
+          if (el.shadowRoot) watchRoot(el.shadowRoot);
           var children = (el.shadowRoot || el).childNodes;
           if (el.localName === 'slot' && el.assignedNodes) {
             var assigned = el.assignedNodes({ flatten: true });
@@ -2375,14 +3039,86 @@ extension PCodeInspectorBrowserStore {
         return haystack.toLowerCase().includes(String(needle).toLowerCase());
       }
 
+      var agentSensitiveNames = {
+        code:1, token:1, access_token:1, id_token:1, refresh_token:1, auth:1, key:1,
+        sig:1, signature:1, password:1, passwd:1, pwd:1, pass:1, passcode:1, secret:1,
+        reset:1, reset_token:1, otp:1, totp:1, mfa:1, '2fa':1, pin:1, jwt:1, session:1,
+        sessionid:1, sid:1, jsessionid:1, phpsessid:1, code_verifier:1, magic:1,
+        magic_link:1, credential:1, credentials:1, apikey:1, bearer:1, cookie:1,
+        nonce:1, assertion:1, saml:1, ticket:1, grant:1, cvv:1, cvc:1
+      };
+      var agentSensitiveWords = {
+        token:1, secret:1, password:1, passwd:1, pwd:1, passcode:1, otp:1, totp:1,
+        mfa:1, '2fa':1, apikey:1, jwt:1, bearer:1, credential:1, credentials:1,
+        signature:1, cookie:1, magic:1, reset:1, saml:1, jsessionid:1, phpsessid:1, verifier:1
+      };
+      var agentCodePrefixes = {
+        auth:1, authorization:1, verify:1, verification:1, security:1, otp:1, totp:1,
+        mfa:1, '2fa':1, pass:1, login:1, confirm:1, confirmation:1, reset:1, access:1,
+        secret:1, recovery:1, backup:1, challenge:1, invite:1, device:1, user:1,
+        one:1, time:1, pin:1, email:1, sms:1
+      };
+      var agentKeyPrefixes = {
+        api:1, access:1, auth:1, secret:1, private:1, session:1, client:1, signing:1,
+        master:1, encryption:1
+      };
+      function isAgentSensitiveQueryKey(raw) {
+        var decoded = String(raw || '');
+        try { decoded = decodeURIComponent(decoded); } catch (_) {}
+        var lower = decoded.toLowerCase();
+        if (agentSensitiveNames[lower] || /_token$/.test(lower)) return true;
+        var split = decoded.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2');
+        var words = split.toLowerCase().split(/[_\-.\[\]]+/).filter(Boolean);
+        if (!words.length) return false;
+        for (var i = 0; i < words.length; i++) if (agentSensitiveWords[words[i]]) return true;
+        var last = words[words.length - 1];
+        if (last === 'code') {
+          for (var j = 0; j < words.length - 1; j++) if (agentCodePrefixes[words[j]]) return true;
+        }
+        if (last === 'key') {
+          for (var k = 0; k < words.length - 1; k++) if (agentKeyPrefixes[words[k]]) return true;
+        }
+        if (last === 'id') {
+          for (var m = 0; m < words.length - 1; m++) if (words[m] === 'session') return true;
+        }
+        return false;
+      }
+      function stripAgentUrlFallback(raw) {
+        var base = String(raw || '').split(/[?#]/)[0];
+        base = base.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1');
+        return base.replace(/^[^/?#:]+:[^/?#@]*@/, '');
+      }
+      function scrubAgentUrl(raw, depth) {
+        if ((depth || 0) > 2) return stripAgentUrlFallback(raw);
+        try {
+          var u = new URL(String(raw || ''));
+          if (u.protocol === 'http:' || u.protocol === 'https:') {
+            u.username = '';
+            u.password = '';
+            u.hash = '';
+            var kept = [];
+            u.searchParams.forEach(function(val, key) {
+              if (isAgentSensitiveQueryKey(key)) return;
+              var outVal = /^https?:\/\//i.test(val) ? scrubAgentUrl(val, (depth || 0) + 1) : val;
+              kept.push(encodeURIComponent(key) + '=' + encodeURIComponent(outVal));
+            });
+            return u.origin + u.pathname + (kept.length ? '?' + kept.join('&') : '');
+          }
+          return u.origin !== 'null' ? (u.origin + u.pathname) : stripAgentUrlFallback(raw);
+        } catch (_) {
+          return stripAgentUrlFallback(raw);
+        }
+      }
+
       // Polls must not allocate refs or consume a changes_only baseline.
       function probe(params = {}) {
         var page = readPage('page', null);
         var lines = page.controls.map(describe);
         var content = lines.join('\n') + '\n' + page.text;
+        var safeUrl = scrubAgentUrl(location.href);
         var matched = (!params.text || containsText(content, params.text)) &&
           (!params.gone || !containsText(content, params.gone)) &&
-          (!params.url_contains || location.href.includes(params.url_contains)) &&
+          (!params.url_contains || safeUrl.includes(params.url_contains)) &&
           (typeof params.dialog !== 'boolean' || page.dialog === params.dialog);
         if (params.ref) {
           var el = resolveRef(params.ref);
@@ -2405,7 +3141,10 @@ extension PCodeInspectorBrowserStore {
         var rows = new Map();
         page.controls.forEach(function(el) {
           var line = describe(el);
-          if (!query || containsText(line, query)) rows.set(refFor(el), line);
+          if (!query || containsText(line, query)) {
+            var ref = refFor(el);
+            if (ref) rows.set(ref, line);
+          }
         });
         var text = page.text;
         if (query) text = text.split('\n').filter(function(s) { return containsText(s, query); }).join('\n');
@@ -2432,7 +3171,7 @@ extension PCodeInspectorBrowserStore {
         var end = offset + 120, result = lines.slice(offset, end);
         if (lines.length > end) result.push('[truncated: ' + lines.length + ' rows; next offset=' + end + ']');
         if (text.length > 4000) text = text.slice(0, 4000) + '\n[truncated: narrow the scope or query]';
-        var pageResult = { ok: true, url: location.href, title: redact(document.title), elements: result.join('\n'), text: text };
+        var pageResult = { ok: true, url: scrubAgentUrl(location.href), title: redact(document.title), elements: result.join('\n'), text: text };
         if (params.workflow) {
           pageResult.destinations = {};
           for (var ref of Array.from(rows.keys()).slice(offset, end)) {
@@ -2444,7 +3183,7 @@ extension PCodeInspectorBrowserStore {
         return pageResult;
       }
 
-      function setNativeValue(el, value, composed = false) {
+      function setNativeValue(el, value, composed = false, isAgent = false) {
         var view = el.ownerDocument.defaultView;
         var proto = el.tagName === 'TEXTAREA'
           ? view.HTMLTextAreaElement.prototype
@@ -2455,13 +3194,27 @@ extension PCodeInspectorBrowserStore {
         } else {
           el.value = value;
         }
-        el.dispatchEvent(new Event('input', { bubbles: true, composed: composed }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
+        var inputEvt = new Event('input', { bubbles: true, composed: composed });
+        var changeEvt = new Event('change', { bubbles: true });
+        if (isAgent) {
+          dispatchAgentEvent(el, inputEvt);
+          dispatchAgentEvent(el, changeEvt);
+        } else {
+          el.dispatchEvent(inputEvt);
+          el.dispatchEvent(changeEvt);
+        }
       }
 
       function collectMaskTargets(doc) {
         var targets = [];
-        var all = queryAllDeep(doc, 'input, textarea, [contenteditable="true"], iframe');
+        var seen = new Set();
+        function addTarget(node) {
+          if (!seen.has(node)) {
+            seen.add(node);
+            targets.push(node);
+          }
+        }
+        var all = queryAllDeep(doc, editableSelector);
         for (var i = 0; i < all.length; i++) {
           var el = all[i];
           if (!isVisible(el)) continue;
@@ -2471,7 +3224,7 @@ extension PCodeInspectorBrowserStore {
             var childDoc = null;
             try { childDoc = el.contentDocument; } catch (_) { childDoc = null; }
             if (!childDoc) {
-              targets.push(el);
+              addTarget(el);
               continue;
             }
             // Same-origin frame: mask its sensitive fields too, asking its own bridge first since
@@ -2481,12 +3234,27 @@ extension PCodeInspectorBrowserStore {
               var inner = childBridge && childBridge.maskTargets
                 ? childBridge.maskTargets()
                 : collectMaskTargets(childDoc);
-              for (var j = 0; j < inner.length; j++) targets.push(inner[j]);
+              for (var j = 0; j < inner.length; j++) addTarget(inner[j]);
             } catch (_) {
-              targets.push(el);
+              addTarget(el);
             }
-          } else if (isSensitive(el)) {
-            targets.push(el);
+          } else if (isSensitive(el) || hasPrivateValue(el)) {
+            addTarget(el);
+          }
+        }
+        // Also mask visible extension-injected overlays/shadow hosts so inline vault popups
+        // never appear unmasked in screenshots.
+        var allEls = queryAllDeep(doc, '*');
+        for (var e = 0; e < allEls.length; e++) {
+          var node = allEls[e];
+          if (seen.has(node)) continue;
+          var view = (node.ownerDocument && node.ownerDocument.defaultView) || window;
+          var style = view.getComputedStyle(node);
+          if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+          var r = node.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          if (isExtensionElement(node, style)) {
+            addTarget(node);
           }
         }
         return targets;
@@ -2690,9 +3458,9 @@ extension PCodeInspectorBrowserStore {
 
       function protectedTarget(el) {
         for (var node = el; node; node = node.parentElement || node.getRootNode().host) {
-          if (isSensitive(node) || node.type === 'file') return true;
+          if (isSensitive(node) || isExtensionElement(node) || node.type === 'file') return true;
           if (node.tagName === 'LABEL' && node.control &&
-              (isSensitive(node.control) || node.control.type === 'file')) return true;
+              (isSensitive(node.control) || isExtensionElement(node.control) || node.control.type === 'file')) return true;
         }
         return false;
       }
@@ -2757,6 +3525,7 @@ extension PCodeInspectorBrowserStore {
           var before = capture.boxes.get(el), now = el.getBoundingClientRect();
           if (!before || before.left !== now.left || before.top !== now.top ||
               before.width !== now.width || before.height !== now.height) return failure(stalePoint);
+          if (isInsideExtensionUI(el)) return failure('Refused to interact with browser extension UI.');
           if (protectedTarget(el)) return failure(privateField);
           if (el.tagName === 'IFRAME') {
             if (!el.contentDocument) return failure('Cannot click inside a cross-origin frame.');
@@ -2920,10 +3689,12 @@ extension PCodeInspectorBrowserStore {
         if (el.matches(':disabled') || el.readOnly) return failure('Control is not editable.');
         if (el.isContentEditable) {
           el.textContent = text;
-          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          dispatchAgentEvent(el, new Event('input', { bubbles: true, composed: true }));
         } else {
-          setNativeValue(el, text, true);
+          setNativeValue(el, text, true, true);
         }
+        // Only an exact echo counts as the agent's: a page that rewrote it may have put anything there.
+        if (editableValue(el) === text) agentValues.set(el, text);
         return success('Updated text.');
       }
 
@@ -2960,8 +3731,9 @@ extension PCodeInspectorBrowserStore {
           if (!validateOnly) {
             center(el);
             el.selectedIndex = option.index;
-            el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
+            dispatchAgentEvent(el, new Event('input', { bubbles: true, composed: true }));
+            dispatchAgentEvent(el, new Event('change', { bubbles: true }));
+            if (el.value === option.value) agentValues.set(el, el.value);
           }
         } else {
           if (typeof value !== 'string' || !(el.isContentEditable || el.tagName === 'TEXTAREA' ||
@@ -3063,6 +3835,9 @@ extension PCodeInspectorBrowserStore {
         maskTargets: function() {
           return collectMaskTargets(document);
         },
+        privateCopies: function() {
+          return privateCopies();
+        },
         filledValues: function() {
           return filledValues();
         },
@@ -3119,8 +3894,23 @@ extension PCodeInspectorBrowserStore {
         setSensitiveMask: function(mask) {
           if (mask) {
             var targets = collectMaskTargets(document);
+            var targetBoxes = new Map();
+            var rects = [];
+            var unresolved = 0;
             for (var i = 0; i < targets.length; i++) {
               var el = targets[i];
+              var box = viewportBox(el);
+              if (!box || !Number.isFinite(box.left) || !Number.isFinite(box.top) ||
+                  !Number.isFinite(box.width) || !Number.isFinite(box.height)) {
+                unresolved++;
+              } else {
+                targetBoxes.set(el, box);
+                if (box.width > 0 && box.height > 0 &&
+                    box.left + box.width > 0 && box.top + box.height > 0 &&
+                    box.left < window.innerWidth && box.top < window.innerHeight) {
+                  rects.push({ x: box.left, y: box.top, width: box.width, height: box.height });
+                }
+              }
               var alreadyMasked = false;
               for (var k = 0; k < savedMasks.length; k++) {
                 if (savedMasks[k].el === el) { alreadyMasked = true; break; }
@@ -3138,8 +3928,51 @@ extension PCodeInspectorBrowserStore {
               el.style.setProperty('-webkit-text-fill-color', 'transparent', 'important');
               el.style.setProperty('text-shadow', 'none', 'important');
             }
+            maskedState = {
+              scrollX: window.scrollX,
+              scrollY: window.scrollY,
+              innerWidth: window.innerWidth,
+              innerHeight: window.innerHeight,
+              boxes: targetBoxes
+            };
             if (isTopFrame) rememberLayout();
+            return {
+              ok: true,
+              viewport_width: window.innerWidth,
+              viewport_height: window.innerHeight,
+              rects: rects,
+              unresolved_target_count: unresolved
+            };
           } else {
+            var newUnmasked = 0;
+            var layoutChanged = !maskedState ||
+              maskedState.scrollX !== window.scrollX ||
+              maskedState.scrollY !== window.scrollY ||
+              maskedState.innerWidth !== window.innerWidth ||
+              maskedState.innerHeight !== window.innerHeight;
+            try {
+              var currentTargets = collectMaskTargets(document);
+              for (var c = 0; c < currentTargets.length; c++) {
+                var curEl = currentTargets[c];
+                var prevBox = maskedState && maskedState.boxes.get(curEl);
+                if (!prevBox) {
+                  newUnmasked++;
+                  layoutChanged = true;
+                  continue;
+                }
+                var nowBox = viewportBox(curEl);
+                if (!nowBox ||
+                    Math.abs(nowBox.left - prevBox.left) > 1 ||
+                    Math.abs(nowBox.top - prevBox.top) > 1 ||
+                    Math.abs(nowBox.width - prevBox.width) > 1 ||
+                    Math.abs(nowBox.height - prevBox.height) > 1) {
+                  layoutChanged = true;
+                }
+              }
+            } catch (_) {
+              newUnmasked = 1;
+              layoutChanged = true;
+            }
             for (var j = 0; j < savedMasks.length; j++) {
               var item = savedMasks[j];
               item.el.style.setProperty('filter', item.filter[0], item.filter[1]);
@@ -3148,12 +3981,22 @@ extension PCodeInspectorBrowserStore {
               item.el.style.setProperty('text-shadow', item.shadow[0], item.shadow[1]);
             }
             savedMasks = [];
+            maskedState = null;
             if (capture) capture.observer.takeRecords(); // Ignore our own mask restoration.
+            return { ok: true, new_unmasked_targets: newUnmasked, layout_or_masks_changed: layoutChanged };
           }
-          return { ok: true };
         },
         isSensitive: function(el) {
           return el.ownerDocument !== bridgeDocument || isSensitive(el);
+        },
+        // Drops stale refs, snapshot diff baselines, and click_at layout state after an auth
+        // handoff resumes. Never clears taint, filledRefs, or agentValues.
+        resetAgentState: function() {
+          refs.clear();
+          nodeRefs = new WeakMap();
+          baselines.clear();
+          forgetLayout();
+          return { ok: true };
         },
         snapshot: snapshot,
         probe: probe,

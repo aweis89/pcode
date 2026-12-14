@@ -677,3 +677,45 @@ async def test_load_cancels_running_turn_and_its_late_finish_cannot_overwrite():
     await assistant.turn
     assert seen_lengths == [1, 3]
     assert [m for m in emitted if m["type"] == "error"] == []
+
+
+async def test_assistant_tools_redact_sensitive_urls_console_and_errors():
+    replies = iter(
+        [
+            {
+                "ok": True,
+                "tab_id": "tab-1",
+                "url": "https://u:p@app.test/cb?code=c1&otp=123456&page=2#token=frag",
+                "title": "Login https://auth.test/?password=pw9&mode=1",
+                "text": "ok",
+            },
+            {
+                "ok": True,
+                "tab_id": "tab-1",
+                "entries": [
+                    {"level": "warn", "message": "url https://app.test/?access_token=at7&q=cats"}
+                ],
+            },
+            {
+                "ok": False,
+                "tab_id": "tab-1",
+                "error": "Blocked https://app.test/?client_secret=cs8&ok=true",
+            },
+        ]
+    )
+    _, request = _recorder(lambda action, params: next(replies))
+    tools = _tools(scoped_browser_capability(request, TabScope(["tab-1"])))
+
+    snap = await tools["browser_snapshot"]("tab-1")
+    assert "https://app.test/cb?page=2" in snap
+    for leaked in ("u:p", "c1", "123456", "frag", "pw9"):
+        assert leaked not in snap
+    assert "mode=1" in snap
+
+    logs = await tools["browser_console_logs"]("tab-1")
+    assert "at7" not in logs
+    assert "q=cats" in logs
+
+    err = await tools["browser_navigate"]("tab-1", "https://app.test/?client_secret=cs8")
+    assert "cs8" not in err
+    assert "ok=true" in err

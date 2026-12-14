@@ -1365,14 +1365,18 @@ final class PCodeBrowserAssistant: ObservableObject {
     /// What the backend's `tabs` sees: only shared tabs, with credential-free URLs.
     private func describe(_ id: UUID) -> [String: Any]? {
         guard let store = locate(id), let tab = store.tab(withID: id), store.profile(for: tab).allowAgent else { return nil }
-        return [
+        var info: [String: Any] = [
             "id": id.uuidString,
-            "title": tab.pageTitle,
+            "title": PCodeInspectorBrowserStore.sanitizeAgentText(tab.pageTitle),
             "url": PCodeInspectorBrowserStore.agentFacingURL(tab.currentURLString),
             "profile": store.profile(for: tab).name,
             "active": source.currentTabID() == id,
-            "status": tab.isWaitingForHuman ? "waiting_for_human" : (tab.isPausedByUser ? "paused" : "ready"),
+            "status": tab.isWaitingForHuman ? "waiting_for_human" : (tab.isAgentBlocked ? "paused" : "ready"),
         ]
+        if tab.isAgentBlocked {
+            info["block_reasons"] = tab.activeAgentBlockReasons.map(\.rawValue).sorted()
+        }
+        return info
     }
 
     private func updateTurn(_ id: String, onlyRunning: Bool = false, _ change: (inout Turn) -> Void) {
