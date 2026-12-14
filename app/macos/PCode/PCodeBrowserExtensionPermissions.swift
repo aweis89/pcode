@@ -15,7 +15,10 @@ final class PCodeBrowserExtensionDecisions: ObservableObject {
         /// What that answer was. A refused extension stays installed but off.
         var allowed = false
         var enabled = true
-        /// Permission raw value → granted (true) or denied (false).
+        /// `PCodeBrowserExtensionHost.fingerprint` of the extension as the user saw it.
+        var fingerprint: String?
+        /// Permission raw value → granted (true) or denied (false). Runtime refusals aren't
+        /// stored (they last the session), so a later request can ask again.
         var permissions: [String: Bool] = [:]
         /// Match pattern string → granted (true) or denied (false).
         var patterns: [String: Bool] = [:]

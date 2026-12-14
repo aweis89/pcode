@@ -35,7 +35,12 @@ struct PCodeBrowserExtensionsSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task(id: store.extensionsEnabled) { await refresh() }
+        .task(id: TaskKey(enabled: store.extensionsEnabled, profiles: store.profiles.map(\.id))) { await refresh() }
+    }
+
+    private struct TaskKey: Equatable {
+        let enabled: Bool
+        let profiles: [UUID]
     }
 
     private func refresh() async {
@@ -77,6 +82,8 @@ struct PCodeBrowserExtensionsSettingsView: View {
             }
         }
         .padding(.top, 4)
+        // Answers given from the browser (a launch or runtime prompt) show up here too.
+        .onReceive(host.decisions.$records.dropFirst()) { _ in Task { await refresh() } }
     }
 
     @available(macOS 15.4, *)

@@ -557,6 +557,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Set while a restored page waits for its profile's extensions (`holdForExtensions`).
     private(set) var extensionWait: Task<Void, Never>?
 
+    /// A new page replaced the held one, or the tab closed.
+    private func cancelExtensionWait() {
+        extensionWait?.cancel()
+        extensionWait = nil
+    }
+
     /// Content scripts only reach pages loaded after their extension is, so the first page of
     /// a restored tab waits for the profile's extensions, at most `loadTimeout`. Returns whether
     /// the load was held; it starts by itself afterwards (unless a new page replaced it).
@@ -770,8 +776,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         screenshotCapturer = nil
         pendingUserLoad = nil
         deferredURL = nil
-        extensionWait?.cancel()
-        extensionWait = nil
+        cancelExtensionWait()
         recordedURL = nil
         onAskAgent = nil
         pendingMainFrameResponse = nil
@@ -999,6 +1004,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard !isClosed else { return }
         markUsed()
         deferredURL = nil
+        cancelExtensionWait()
         addressBarText = url.absoluteString
         pendingUserLoad = .load(url)
         _ = webView.load(URLRequest(url: url))
@@ -1723,6 +1729,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         // A restored tab's saved page is replaced, not loaded first; kept if this load fails.
         let replacedURL = deferredURL
         deferredURL = nil
+        cancelExtensionWait()
         let view = webView
         resolveNavigation(.failure(BrowserError.superseded))
 

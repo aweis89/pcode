@@ -738,6 +738,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         mediaPermissions.forgetProfile(id)
         if #available(macOS 15.4, *), let host = extensionHost as? PCodeBrowserExtensionHost {
             host.removeController(for: id)
+            host.removeInstalled(profileID: id)
+        } else {
+            PCodeBrowserExtensionDecisions(defaults: defaults).forgetProfile(id)
+            PCodeBrowserExtensions.removeInstalled(in: PCodeBrowserExtensions.defaultDirectory, profileID: id)
         }
     }
 
