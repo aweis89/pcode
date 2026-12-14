@@ -590,6 +590,22 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
     /// Type-erased because a stored property can't carry newer availability.
     lazy var extensionHost: AnyObject? = PCodeBrowserExtensions.makeHost(defaults: defaults)
+
+    /// Settings > Browser > Extensions. Falls back to the spike's hidden default until set.
+    var extensionsEnabled: Bool { PCodeBrowserExtensions.isEnabled(defaults: defaults) }
+
+    /// Tabs opened from now on get extensions (or none); turning them off also unloads them
+    /// from tabs already open.
+    func setExtensionsEnabled(_ enabled: Bool) {
+        objectWillChange.send()
+        defaults.set(enabled, forKey: PCodeBrowserExtensions.enabledKey)
+        guard #available(macOS 15.4, *) else { return }
+        if let host = extensionHost as? PCodeBrowserExtensionHost {
+            enabled ? host.activate() : host.deactivate()
+        } else if enabled {
+            extensionHost = PCodeBrowserExtensions.makeHost(defaults: defaults)
+        }
+    }
     /// Remembered camera/microphone grants ("Always Allow"), by profile and origin.
     lazy var mediaPermissions = PCodeBrowserMediaPermissionStore(defaults: defaults)
     private var cancellables: Set<AnyCancellable> = []

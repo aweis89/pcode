@@ -516,11 +516,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             return WKWebView(frame: .zero, configuration: config)
         }
         let view = makeWebView(WKWebViewConfiguration())
-        if let url = deferredURL {
-            deferredURL = nil
-            pendingUserLoad = .load(url)
-            _ = view.load(URLRequest(url: url))
-        }
+        if deferredURL != nil { hydrate() }
         return view
     }
 
@@ -542,14 +538,42 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Starts a restored tab's saved page loading, building its web view if needed. No-op otherwise.
     func hydrate() {
-        guard let url = deferredURL else { return }
-        guard let view = _webView else {
-            _ = webView  // builds it and loads `deferredURL`
+        guard deferredURL != nil else { return }
+        guard _webView != nil else {
+            _ = webView  // builds it and hydrates
             return
         }
+        guard !holdForExtensions() else { return }
+        loadDeferredURL()
+    }
+
+    private func loadDeferredURL() {
+        guard let url = deferredURL, let view = _webView, !isClosed else { return }
         deferredURL = nil
         pendingUserLoad = .load(url)
         _ = view.load(URLRequest(url: url))
+    }
+
+    /// Set while a restored page waits for its profile's extensions (`holdForExtensions`).
+    private(set) var extensionWait: Task<Void, Never>?
+
+    /// Content scripts only reach pages loaded after their extension is, so the first page of
+    /// a restored tab waits for the profile's extensions, at most `loadTimeout`. Returns whether
+    /// the load was held; it starts by itself afterwards (unless a new page replaced it).
+    private func holdForExtensions() -> Bool {
+        if extensionWait != nil { return true }
+        guard #available(macOS 15.4, *),
+              _webView?.configuration.webExtensionController != nil,
+              let host = settings.extensionHost as? PCodeBrowserExtensionHost,
+              host.isLoading(historyProfileID) else { return false }
+        let profileID = historyProfileID
+        extensionWait = Task { @MainActor [weak self, weak host] in
+            await host?.waitUntilLoaded(profileID)
+            guard let self, !Task.isCancelled else { return }
+            self.extensionWait = nil
+            self.loadDeferredURL()
+        }
+        return true
     }
 
     /// Builds this tab's web view from the configuration WebKit handed to an opener's
@@ -746,6 +770,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         screenshotCapturer = nil
         pendingUserLoad = nil
         deferredURL = nil
+        extensionWait?.cancel()
+        extensionWait = nil
         recordedURL = nil
         onAskAgent = nil
         pendingMainFrameResponse = nil
@@ -2126,6 +2152,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// A trusted-sites prompt the navigation raised is waited out first (the user may take a
     /// while), and so is the load the user allowed, including redirects that prompt again.
     func waitForPageToSettle() async {
+        // A restored page held for extensions hasn't started yet (bounded by its timeout).
+        while !isClosed, let wait = extensionWait { await wait.value }
         try? await Task.sleep(nanoseconds: 300_000_000)
         var rounds = 0
         repeat {
