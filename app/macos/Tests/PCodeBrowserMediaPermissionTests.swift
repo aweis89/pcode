@@ -332,5 +332,40 @@ struct PCodeBrowserMediaPermissionTests {
             in: userPopup.webView, decisionHandler: decisions.handler())
         #expect(decisions.values == [.deny, .grant, .grant])
         #expect(prompts == 1)
+
+        // 4. An unrecognized/closed popup web view fails closed.
+        let orphan = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        tab.handleMediaCaptureRequest(
+            origin: Self.meet, request: Self.mic, isMainFrame: true,
+            in: orphan, decisionHandler: decisions.handler())
+        #expect(decisions.values == [.deny, .grant, .grant, .deny])
+        #expect(prompts == 1)
+    }
+
+    @Test @MainActor func newTabOpenedByAgentCommittedPageDoesNotUseRememberedGrants() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let opener = store.activeTab
+        settings.mediaPermissions.grant([.camera, .microphone], origin: Self.meet, profileID: opener.historyProfileID)
+        opener.committedPageByAgent = true
+
+        let openedView = try #require(opener.openInNewTab?(WKWebViewConfiguration()))
+        let childTab = try #require(store.tabs.first { $0.id != opener.id })
+        #expect(childTab.openedByAgent)
+        #expect(childTab.committedPageByAgent)
+
+        var prompts = 0
+        childTab.mediaPermissionPrompt = { _, _, _ in
+            prompts += 1
+            return .allow
+        }
+        let decisions = Decisions()
+        childTab.handleMediaCaptureRequest(
+            origin: Self.meet, request: Self.both, isMainFrame: true,
+            in: openedView, decisionHandler: decisions.handler())
+        try await waitUntil { decisions.values.count == 1 }
+        #expect(decisions.values == [.grant])
+        #expect(prompts == 1)
     }
 }

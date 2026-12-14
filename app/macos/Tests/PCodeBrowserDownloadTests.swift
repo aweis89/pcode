@@ -469,4 +469,25 @@ struct PCodeBrowserDownloadTests {
         #expect(item.errorMessage?.contains("Downloads folder") == true)
         #expect(reportedErrors.count == 1)
     }
+
+    @Test
+    func autoSaveRateLimiterUsesInitiatingPageHostAcrossSubdomainRotation() {
+        let limiter = PCodeBrowserAutoSaveRateLimiter(maxCount: 3, window: 10)
+        let pageURL = URL(string: "https://evil.example/landing")!
+        let base = Date()
+        for index in 1...3 {
+            let key = PCodeBrowserAutoSaveRateLimiter.siteKey(
+                responseURL: URL(string: "https://dl\(index).cdn.example/file.bin"),
+                pageURL: pageURL
+            )
+            #expect(key == "evil.example")
+            #expect(limiter.recordIfAllowed(site: key, now: base.addingTimeInterval(Double(index) * 0.1)))
+        }
+        let fourthKey = PCodeBrowserAutoSaveRateLimiter.siteKey(
+            responseURL: URL(string: "https://dl4.cdn.example/file.bin"),
+            pageURL: pageURL
+        )
+        #expect(fourthKey == "evil.example")
+        #expect(!limiter.recordIfAllowed(site: fourthKey, now: base.addingTimeInterval(0.4)))
+    }
 }

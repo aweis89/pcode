@@ -318,15 +318,18 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
         return await _action("hover", tab_id, "Done.", ref=ref)
 
     async def browser_drag(tab_id: str, ref: str, target: str) -> str:
-        """Drag an element from its ref to a target ref."""
+        """Drag an element from its ref to a target ref (same frame for `@fN:eM` refs)."""
         return await _action("drag", tab_id, "Done.", ref=ref, target=target)
 
     async def browser_scroll_to(tab_id: str, ref: str) -> str:
-        """Scroll a referenced element into view."""
+        """Scroll a referenced element (`@eN` or `@fN:eM`) into view."""
         return await _action("scroll_to", tab_id, "Done.", ref=ref)
 
     async def browser_fill_form(tab_id: str, fields: list[_FormField]) -> str:
-        """Fill 1–30 nonsensitive fields by ref. Use booleans for checks, strings otherwise."""
+        """Fill 1–30 nonsensitive fields by ref (same frame for `@fN:eM` refs).
+
+        Use booleans for checks, strings otherwise.
+        """
         return await _action("fill_form", tab_id, "Done.", fields=fields)
 
     async def browser_click_at(tab_id: str, x: float, y: float) -> str:

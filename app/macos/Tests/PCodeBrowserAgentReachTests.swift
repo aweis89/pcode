@@ -360,11 +360,88 @@ struct PCodeBrowserAgentReachTests {
         #expect(window.firstResponder === terminal)
         #expect(!PCodeBrowserFocusGuard.shared.isGuarding(webViewB))
 
-        // Starting a fresh guard when a PCodeBrowserWebView is already first responder never saves it.
-        window.makeFirstResponder(webViewA)
-        let webViewSession = PCodeBrowserFocusGuard.shared.begin(for: webViewB)
-        #expect(webViewSession == nil)
+        // Starting a fresh guard when the same webView is already first responder returns nil.
+        window.makeFirstResponder(webViewB)
+        let sameViewSession = PCodeBrowserFocusGuard.shared.begin(for: webViewB)
+        #expect(sameViewSession == nil)
         #expect(!PCodeBrowserFocusGuard.shared.isGuarding(webViewB))
+
+        // In split view, if the user is typing in unguarded webViewA while webViewB starts an
+        // agent action, webViewB guards webViewA; if webViewA also becomes guarded concurrently,
+        // savedResponder returns nil so input is never routed into a guarded web view.
+        window.makeFirstResponder(webViewA)
+        let splitSessionB = PCodeBrowserFocusGuard.shared.begin(for: webViewB)
+        #expect(splitSessionB != nil)
+        #expect(PCodeBrowserFocusGuard.shared.savedResponder(for: webViewB) === webViewA)
+        let splitSessionA = PCodeBrowserFocusGuard.shared.begin(for: webViewA)
+        #expect(splitSessionA != nil)
+        #expect(PCodeBrowserFocusGuard.shared.savedResponder(for: webViewB) == nil)
+        #expect(PCodeBrowserFocusGuard.shared.savedResponder(for: webViewA) == nil)
+        PCodeBrowserFocusGuard.shared.end(splitSessionA)
+        PCodeBrowserFocusGuard.shared.end(splitSessionB)
+        #expect(!PCodeBrowserFocusGuard.shared.isGuarding(webViewB))
+    }
+
+    @Test func performKeyEquivalentDoesNotRecurseWhenSavedResponderIsAncestorView() throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let (window, _) = host(tab)
+        defer { window.close() }
+        let webView = try #require(tab.webView as? PCodeBrowserWebView)
+        let contentView = try #require(window.contentView)
+
+        // Focus an ancestor view of the webView (e.g. contentView/NSHostingView/NSSplitView).
+        window.makeFirstResponder(contentView)
+        let session = PCodeBrowserFocusGuard.shared.begin(for: webView)
+        defer { PCodeBrowserFocusGuard.shared.end(session) }
+        #expect(session != nil)
+
+        window.makeFirstResponder(webView)
+        let cmdV = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "v",
+            charactersIgnoringModifiers: "v",
+            isARepeat: false,
+            keyCode: 0x09
+        )!
+        // Must not recurse into contentView.performKeyEquivalent -> webView.performKeyEquivalent.
+        let handled = webView.performKeyEquivalent(with: cmdV)
+        #expect(!handled)
+        #expect(window.firstResponder !== webView)
+    }
+
+    @Test func focusGuardFailsClosedWhenSavedResponderDeallocates() throws {
+        final class EphemeralResponderView: NSView {
+            override var acceptsFirstResponder: Bool { true }
+        }
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let (window, _) = host(tab)
+        defer { window.close() }
+        let webView = try #require(tab.webView as? PCodeBrowserWebView)
+
+        var session: PCodeBrowserFocusGuard.Session?
+        autoreleasepool {
+            let ephemeral = EphemeralResponderView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+            window.contentView?.addSubview(ephemeral)
+            window.makeFirstResponder(ephemeral)
+            session = PCodeBrowserFocusGuard.shared.begin(for: webView)
+            window.makeFirstResponder(webView)
+            ephemeral.removeFromSuperview()
+        }
+        defer { PCodeBrowserFocusGuard.shared.end(session) }
+        #expect(session != nil)
+
+        #expect(PCodeBrowserFocusGuard.shared.isGuarding(webView))
+        #expect(PCodeBrowserFocusGuard.shared.savedResponder(for: webView) == nil)
+        #expect(PCodeBrowserFocusGuard.shared.actionTarget(for: Selector(("paste:")), sender: nil, from: webView) == nil)
     }
 
     @Test func blockedCrossOriginFrameShowsPlaceholderAndRefusesActions() async throws {

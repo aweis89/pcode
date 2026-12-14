@@ -354,13 +354,15 @@ enum PCodeBrowserAgentReach {
       };
 
       // Ends native ownership. With `expected`, records the value as the agent's only when it
-      // is an exact echo; any mismatch (reformatted text, stray paste, etc.) marks the field
-      // private so the agent cannot read unexpected content back out.
-      api.nativeFinish = function(expected) {
+      // is an exact echo; any mismatch (or `forceTaint` on failure) marks the field private so
+      // the agent cannot read unexpected content back out.
+      api.nativeFinish = function(expected, forceTaint) {
         var done = disarm();
         if (!done) return { ok: true, armed: false };
         var result = { ok: true, armed: true, seen: Object.keys(done.seen), connected: done.el.isConnected };
-        if (typeof expected === 'string') {
+        if (forceTaint) {
+          kit.taintEditable(done.el);
+        } else if (typeof expected === 'string') {
           result.matches = kit.editableValue(done.el) === expected;
           if (result.matches) {
             kit.agentValues.set(done.el, expected);
@@ -520,13 +522,32 @@ final class PCodeBrowserFocusGuard {
         return false
     }
 
-    /// Begins guarding `view` in its window. Returns nil when there is no non-browser user
-    /// responder to protect (the user was already interacting with a web view or no window).
+    private static func unwrappedResponder(_ responder: NSResponder) -> NSResponder {
+        // A text field's editor stands in for the field; give focus back to the field.
+        if let editor = responder as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder {
+            return field
+        }
+        return responder
+    }
+
+    /// Begins guarding `view` in its window. Returns nil only when the user was already
+    /// interacting with `view` itself (or `view` has no window / first responder).
     func begin(for view: WKWebView) -> Session? {
         guard let window = view.window else { return nil }
         let windowID = ObjectIdentifier(window)
         let viewID = ObjectIdentifier(view)
         if let state = windows[windowID] {
+            // If a prior click ended redirection for an earlier session, capture the user's new
+            // responder for this concurrent session unless the user clicked into a guarded view.
+            if state.userClicked, let current = window.firstResponder {
+                let candidate = Self.unwrappedResponder(current)
+                if !Self.isResponder(candidate, inside: view),
+                   !Self.isResponderInGuardedView(candidate, state: state)
+                {
+                    state.savedResponder = candidate
+                    state.userClicked = false
+                }
+            }
             state.refCount += 1
             state.guardedViews[viewID, default: 0] += 1
             state.weakViews[viewID] = WeakWebView(view)
@@ -534,13 +555,11 @@ final class PCodeBrowserFocusGuard {
         }
 
         guard let keyTarget = window.firstResponder else { return nil }
-        var saved: NSResponder = keyTarget
-        // A text field's editor stands in for the field; give focus back to the field.
-        if let editor = keyTarget as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder {
-            saved = field
-        }
-        // Never save a browser web view (or any descendant of one) as the user's responder.
-        guard !Self.isInsideBrowserWebView(saved) else { return nil }
+        let saved = Self.unwrappedResponder(keyTarget)
+        // Only skip guarding if the user was already focused inside `view` itself; if they were
+        // typing in another unguarded web view (e.g. split view), guard `view` so we don't steal
+        // their focus into `view`.
+        guard !Self.isResponder(saved, inside: view) else { return nil }
 
         let state = WindowState(window: window, savedResponder: saved)
         state.refCount = 1
@@ -560,15 +579,16 @@ final class PCodeBrowserFocusGuard {
                 guard Self.isResponderInGuardedView(window.firstResponder, state: state) else {
                     return event
                 }
-                // L3/H2: restore first responder to the user's saved responder and let AppKit
-                // dispatch the event (including Cmd-key equivalents and IME) natively.
-                if let saved = state.savedResponder, !Self.isInsideBrowserWebView(saved) {
+                // L3/H2: restore first responder to the user's saved responder (only if it is not
+                // currently guarded) and let AppKit dispatch the event natively.
+                if let saved = state.savedResponder, !Self.isResponderInGuardedView(saved, state: state) {
                     window.makeFirstResponder(saved)
                 }
                 if !Self.isResponderInGuardedView(window.firstResponder, state: state) {
                     return event
                 }
-                // Restoration failed: swallow so the keystroke never lands in the web view.
+                // Restoration failed (or saved responder is gone/guarded): swallow so the
+                // keystroke never lands in a guarded web view.
                 return nil
             }
         }
@@ -590,7 +610,7 @@ final class PCodeBrowserFocusGuard {
         }
         state.refCount = max(0, state.refCount - 1)
         if !state.userClicked, let window = state.window,
-           let saved = state.savedResponder, !Self.isInsideBrowserWebView(saved),
+           let saved = state.savedResponder, !Self.isResponderInGuardedView(saved, state: state),
            let view = session.view,
            Self.isResponder(window.firstResponder, inside: view)
         {
@@ -602,32 +622,47 @@ final class PCodeBrowserFocusGuard {
                 state.monitor = nil
             }
             if !state.userClicked, let window = state.window,
-               let saved = state.savedResponder, !Self.isInsideBrowserWebView(saved),
-               Self.isInsideBrowserWebView(window.firstResponder)
+               let saved = state.savedResponder,
+               let current = window.firstResponder,
+               current !== saved,
+               Self.isInsideBrowserWebView(current)
             {
-                window.makeFirstResponder(saved)
+                let inSaved = (saved as? NSView).map { Self.isResponder(current, inside: $0) } ?? false
+                if !inSaved {
+                    window.makeFirstResponder(saved)
+                }
             }
             windows.removeValue(forKey: session.windowID)
         }
     }
 
     /// True while `view` is actively guarded against receiving user keyboard/menu input.
+    /// Remains true even if `savedResponder` was deallocated so guarded views fail closed.
     func isGuarding(_ view: WKWebView) -> Bool {
         guard let window = view.window,
               let state = windows[ObjectIdentifier(window)],
               !state.userClicked,
-              (state.guardedViews[ObjectIdentifier(view)] ?? 0) > 0,
-              let saved = state.savedResponder,
-              !Self.isInsideBrowserWebView(saved)
+              (state.guardedViews[ObjectIdentifier(view)] ?? 0) > 0
         else { return false }
         return true
     }
 
-    /// The user's saved non-browser responder for `view`'s window, when `view` is guarded.
+    /// True when `window`'s current first responder lives inside any currently guarded web view.
+    func isFirstResponderGuarded(in window: NSWindow?) -> Bool {
+        guard let window,
+              let state = windows[ObjectIdentifier(window)],
+              !state.userClicked
+        else { return false }
+        return Self.isResponderInGuardedView(window.firstResponder, state: state)
+    }
+
+    /// The user's saved responder for `view`'s window, when `view` is guarded and the saved
+    /// responder is still alive and not itself guarded.
     func savedResponder(for view: WKWebView) -> NSResponder? {
         guard isGuarding(view), let window = view.window,
-              let saved = windows[ObjectIdentifier(window)]?.savedResponder,
-              !Self.isInsideBrowserWebView(saved)
+              let state = windows[ObjectIdentifier(window)],
+              let saved = state.savedResponder,
+              !Self.isResponderInGuardedView(saved, state: state)
         else { return nil }
         return saved
     }
@@ -640,44 +675,56 @@ final class PCodeBrowserFocusGuard {
               let state = windows[ObjectIdentifier(window)],
               !state.userClicked
         else { return true }
-        if let saved = state.savedResponder, !Self.isInsideBrowserWebView(saved) {
+        if let saved = state.savedResponder, !Self.isResponderInGuardedView(saved, state: state) {
             window.makeFirstResponder(saved)
         }
         return !Self.isResponderInGuardedView(window.firstResponder, state: state)
     }
 
-    /// Resolves a safe non-browser target for an Edit-menu action while `view` is guarded.
+    /// Resolves a safe non-guarded target for an Edit-menu action while `view` is guarded.
     /// When `restoreFocus` is true (action dispatch), restores first responder first so field
     /// editors (e.g. for an `NSTextField`) are active; menu validation passes `false` to stay read-only.
     func actionTarget(for action: Selector, sender: Any?, from view: WKWebView, restoreFocus: Bool = true) -> AnyObject? {
-        guard isGuarding(view), let window = view.window else { return nil }
+        guard isGuarding(view), let window = view.window,
+              let state = windows[ObjectIdentifier(window)]
+        else { return nil }
         if restoreFocus {
             _ = restoreFirstResponder(from: view)
         }
-        var candidates: [NSResponder] = []
-        if let current = window.firstResponder, !Self.isInsideBrowserWebView(current) {
-            candidates.append(current)
+        var roots: [NSResponder] = []
+        if let current = window.firstResponder, !Self.isResponderInGuardedView(current, state: state) {
+            roots.append(current)
         }
         if let saved = savedResponder(for: view) {
             if let field = saved as? NSTextField, let editor = field.currentEditor(),
-               !Self.isInsideBrowserWebView(editor),
-               !candidates.contains(where: { $0 === editor })
+               !Self.isResponderInGuardedView(editor, state: state),
+               !roots.contains(where: { $0 === editor })
             {
-                candidates.append(editor)
+                roots.append(editor)
             }
-            if !candidates.contains(where: { $0 === saved }) {
-                candidates.append(saved)
+            if !roots.contains(where: { $0 === saved }) {
+                roots.append(saved)
             }
         }
-        for responder in candidates {
-            if responder.responds(to: action) {
-                return responder
-            }
-            if let supplemental = responder.supplementalTarget(forAction: action, sender: sender) as AnyObject?,
-               !(supplemental is WKWebView),
-               !Self.isInsideBrowserWebView(supplemental as? NSResponder)
-            {
-                return supplemental
+        var visited: Set<ObjectIdentifier> = []
+        for root in roots {
+            var current: NSResponder? = root
+            while let responder = current {
+                let id = ObjectIdentifier(responder)
+                guard visited.insert(id).inserted else { break }
+                if Self.isResponderInGuardedView(responder, state: state) {
+                    current = responder.nextResponder
+                    continue
+                }
+                if responder.responds(to: action) {
+                    return responder
+                }
+                if let supplemental = responder.supplementalTarget(forAction: action, sender: sender) as AnyObject?,
+                   !Self.isResponderInGuardedView(supplemental as? NSResponder, state: state)
+                {
+                    return supplemental
+                }
+                current = responder.nextResponder
             }
         }
         return nil
@@ -918,7 +965,7 @@ extension PCodeBrowserTab {
                 let note = matches ? "" : " The field shows different text now (the page may reformat input)."
                 return ["ok": true, "input": "native", "message": done + " with native input." + note]
             case .failed(let error):
-                _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)
+                _ = await evalAgent(target, "api.nativeFinish(null, true)", timeoutSeconds: 2)
                 return ["ok": false, "input": "native", "error": error]
             case .fallback(let why):
                 _ = await evalAgent(target, "api.nativeFinish()", timeoutSeconds: 2)

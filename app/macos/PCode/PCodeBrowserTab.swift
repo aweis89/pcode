@@ -357,6 +357,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// there (the page asks the human instead), so the agent can't reach the camera by
     /// navigating to an always-allowed site and letting the page ask after its action ends.
     var committedPageByAgent = false
+    /// Whether this tab was opened from an agent-committed page or during recent agent activity
+    /// (e.g. unsized `window.open` / `target="_blank"`). Stays true until the user explicitly
+    /// navigates the tab from chrome, keeping `committedPageByAgent` across initial loads.
+    var openedByAgent = false
     /// `origin|devices` the user said Don't Allow to, per web view, until its next page commits.
     var deniedMediaRequests: [ObjectIdentifier: Set<String>] = [:]
     /// Optional test hook overriding the native camera/microphone sheet.
@@ -691,7 +695,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                self.needsContentBlockingHold(for: self.deferredURL)
             {
                 _ = await self.contentBlocker.waitUntilReady(timeout: blockerTimeout)
-                if !Task.isCancelled, !self.isClosed {
+                if !Task.isCancelled, !self.isClosed,
+                   self.contentBlocker.compiledRuleList != nil || self.contentBlocker.isLoading
+                {
                     self.syncContentBlocking(for: self.deferredURL, reloadIfChanged: false)
                 }
             }
@@ -917,6 +923,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         agentLastActionEnd = nil
         lastAgentActivityEndedAt = nil
         lastNativeAgentInputAt = nil
+        openedByAgent = false
         isFrameOriginApproved = nil
         agentControl = .none
         agentMark = nil

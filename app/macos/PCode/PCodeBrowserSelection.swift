@@ -99,13 +99,13 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if PCodeBrowserFocusGuard.shared.isGuarding(self) {
-            let restored = PCodeBrowserFocusGuard.shared.restoreFirstResponder(from: self)
-            guard restored else { return true }
-            if let savedView = PCodeBrowserFocusGuard.shared.savedResponder(for: self) as? NSView,
-               savedView.performKeyEquivalent(with: event)
-            {
-                return true
+            if PCodeBrowserFocusGuard.shared.isFirstResponderGuarded(in: window) {
+                let restored = PCodeBrowserFocusGuard.shared.restoreFirstResponder(from: self)
+                guard restored else { return true }
             }
+            // Return false without calling super (so WebKit never consumes the shortcut) and
+            // without calling savedView.performKeyEquivalent (which would recurse if savedView
+            // is an ancestor view like NSHostingView/NSSplitView/contentView).
             return false
         }
         return super.performKeyEquivalent(with: event)
@@ -135,6 +135,11 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
             }
             if let validator = target as? NSUserInterfaceValidations {
                 return validator.validateUserInterfaceItem(item)
+            }
+            if let menuItem = item as? NSMenuItem,
+               let validator = target as? NSMenuItemValidation
+            {
+                return validator.validateMenuItem(menuItem)
             }
             return true
         }

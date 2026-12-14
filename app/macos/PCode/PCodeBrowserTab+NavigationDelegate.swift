@@ -59,6 +59,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                     // The user's own load from the chrome (or its server redirect): never gated,
                     // kept in history. External app links (slack://, okta-verify://, etc.) still
                     // hand off to macOS instead of failing inside WebKit with -1002.
+                    self.openedByAgent = false
                     self.mainFrameNavigationByAgent = false
                     if isExternal, let url {
                         self.userLoadInFlight = false
@@ -82,7 +83,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                     return
                 }
                 self.userLoadInFlight = false
-                self.mainFrameNavigationByAgent = self.agentIsActing
+                self.mainFrameNavigationByAgent = self.agentIsActing || self.openedByAgent
             }
             self.decideNavigation(navigationAction, in: webView, popup: nil, decisionHandler: decisionHandler)
         }

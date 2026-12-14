@@ -672,6 +672,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             let profileID = tab.profileID ?? PCodeBrowserProfile.defaultID
             guard self.profileForNewTab(profileID).id == profileID else { return nil }
             let newTab = self.newTab(profileID: profileID, activate: self.activeTabID == tab.id)
+            if tab.committedPageByAgent || tab.hasRecentAgentActivity() {
+                newTab.openedByAgent = true
+                newTab.committedPageByAgent = true
+            }
             guard let view = newTab.makeOpenedWebView(configuration) else {
                 self.closeTab(newTab.id)
                 return nil

@@ -683,4 +683,48 @@ struct PCodeBrowserContentBlockingTests {
         #expect(!tab.isContentBlockingActive)
         #expect(tab.popupAttachedRuleLists[ObjectIdentifier(popup.webView)] != nil)
     }
+
+    @Test @MainActor
+    func waitUntilReadyEnforcesTimeoutWhileCompileRemainsBlocked() async throws {
+        let scratch = PCodeScratchDefaults("content-blocking-timeout")
+        defer { scratch.remove() }
+        let (ruleStore, dir) = try Self.makeTempRuleStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
+        let blocker = PCodeBrowserContentBlocker(
+            store: ruleStore,
+            identifier: "test.wait-timeout.v1",
+            cleanupPrefix: nil,
+            rulesJSONProvider: {
+                _ = gate.wait(timeout: .now() + 15)
+                return PCodeBrowserContentBlockingRules.json
+            }
+        )
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings, contentBlocker: blocker)
+        tab.contentBlockingHoldTimeout = 0.15
+        defer { tab.teardown() }
+
+        let restoredURL = try #require(URL(string: "https://example.com/timeout"))
+        let started = Date()
+        tab.openDeferred(restoredURL)
+        tab.hydrate()
+        if let wait = tab.extensionWait { await wait.value }
+        let elapsed = Date().timeIntervalSince(started)
+
+        // Timeout must fire while the compile gate (15s) is still blocked.
+        #expect(elapsed < 10.0, "waitUntilReady took \(elapsed)s instead of timing out before the 15s gate")
+        #expect(tab.deferredURL == nil)
+        #expect(tab.extensionWait == nil)
+        #expect(blocker.compiledRuleList == nil)
+        #expect(blocker.isLoading)
+
+        // Underlying compile stays alive and attaches once unblocked.
+        gate.signal()
+        let compiled = await blocker.loadRuleList()
+        #expect(compiled != nil)
+        #expect(tab.isContentBlockingActive)
+    }
 }

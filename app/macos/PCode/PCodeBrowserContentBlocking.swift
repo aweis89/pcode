@@ -214,8 +214,17 @@ final class PCodeBrowserContentBlocker {
     /// Number of times this instance compiled rules (exposed for cache tests).
     private(set) var compileCount = 0
 
+    private struct ReadyWaiter {
+        let id: UUID
+        let resume: @MainActor (WKContentRuleList?) -> Void
+    }
+
     private var loadTask: Task<WKContentRuleList?, Never>?
     private var registrations: [Registration] = []
+    private var readyWaiters: [ReadyWaiter] = []
+
+    /// True while rule lookup or compilation is currently in flight.
+    var isLoading: Bool { loadTask != nil }
 
     init(
         store: WKContentRuleListStore? = nil,
@@ -269,26 +278,49 @@ final class PCodeBrowserContentBlocker {
     }
 
     /// Waits up to `timeout` seconds for the compiled rule list to become ready, without
-    /// cancelling the underlying load task if the timeout expires (M5).
+    /// cancelling the underlying load task if the timeout expires (M5). Respects task cancellation.
     @discardableResult
     func waitUntilReady(timeout: TimeInterval = 1.0) async -> WKContentRuleList? {
         if let existing = compiledRuleList {
             return existing
         }
         prepareIfNeeded()
-        guard let inFlight = loadTask else { return compiledRuleList }
-        guard timeout > 0 else { return compiledRuleList }
-        return await withTaskGroup(of: WKContentRuleList?.self) { group in
-            group.addTask { @MainActor in
-                await inFlight.value
+        guard loadTask != nil, timeout > 0 else { return compiledRuleList }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<WKContentRuleList?, Never>) in
+                if let existing = self.compiledRuleList {
+                    continuation.resume(returning: existing)
+                    return
+                }
+                if Task.isCancelled || self.loadTask == nil {
+                    continuation.resume(returning: self.compiledRuleList)
+                    return
+                }
+                var resumed = false
+                var timeoutTask: Task<Void, Never>?
+                let finish: @MainActor (WKContentRuleList?) -> Void = { [weak self] list in
+                    guard !resumed else { return }
+                    resumed = true
+                    timeoutTask?.cancel()
+                    timeoutTask = nil
+                    self?.readyWaiters.removeAll { $0.id == waiterID }
+                    continuation.resume(returning: list)
+                }
+                self.readyWaiters.append(ReadyWaiter(id: waiterID, resume: finish))
+                timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                    finish(self?.compiledRuleList)
+                }
             }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                return nil
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let index = self.readyWaiters.firstIndex(where: { $0.id == waiterID })
+                else { return }
+                let waiter = self.readyWaiters.remove(at: index)
+                waiter.resume(self.compiledRuleList)
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? compiledRuleList
         }
     }
 
@@ -318,7 +350,7 @@ final class PCodeBrowserContentBlocker {
                 return compiled
             } catch {
                 NSLog("PCodeBrowserContentBlocker: failed to compile %@: %@", identifier, "\(error)")
-                self?.loadTask = nil
+                self?.finishLoadingFailed()
                 return nil
             }
         }
@@ -333,6 +365,20 @@ final class PCodeBrowserContentBlocker {
         registrations.removeAll()
         for entry in pending where entry.owner != nil {
             entry.onReady(ruleList)
+        }
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(ruleList)
+        }
+    }
+
+    private func finishLoadingFailed() {
+        loadTask = nil
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(nil)
         }
     }
 

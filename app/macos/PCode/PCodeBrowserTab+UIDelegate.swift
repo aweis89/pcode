@@ -53,7 +53,7 @@ extension PCodeBrowserTab: WKUIDelegate {
             // opener tab and popup stay independent.
             configuration.userContentController = WKUserContentController()
             let openerPopup = webView === self._webView ? nil : self.popups.first { $0.webView === webView }
-            let openerByAgent = self.agentIsActing
+            let openerByAgent = self.hasRecentAgentActivity()
                 || (openerPopup?.isAgentAssociated ?? self.committedPageByAgent)
             let popup = PCodeBrowserPopupWindow(
                 configuration: configuration,
@@ -354,14 +354,25 @@ extension PCodeBrowserTab: WKUIDelegate {
         let profile = historyProfileID
         let isAgentView = webView === _webView
         let popup = isAgentView ? nil : popups.first { $0.webView === webView }
-        let isAgentOriginView = isAgentView ? committedPageByAgent : (popup?.isAgentAssociated ?? false)
+        // Fail closed for an unrecognized or already-closed popup web view.
+        if !isAgentView, popup == nil {
+            decisionHandler(.deny)
+            return
+        }
         let agentActingForView = (isAgentView || (popup?.isAgentAssociated ?? false)) && agentIsActing
         // A grant is for the site as the page the user is on. Embedded, the same origin asks
         // again (otherwise any page could iframe an always-allowed site and get the camera),
-        // and so does a page (or popup) the agent navigated to or opened.
-        let usesGrants = isMainFrame && !isAgentOriginView
-        let granted: @MainActor () -> Set<PCodeBrowserMediaDevice> = {
-            guard usesGrants, let origin else { return [] }
+        // and so does a page (or popup) the agent navigated to or opened. Evaluated dynamically so
+        // queued prompts see any agent association acquired while waiting.
+        let granted: @MainActor () -> Set<PCodeBrowserMediaDevice> = { [weak self, weak webView] in
+            guard let self, let webView, isMainFrame, let origin else { return [] }
+            let currentIsAgentView = webView === self._webView
+            let currentPopup = currentIsAgentView ? nil : self.popups.first { $0.webView === webView }
+            if !currentIsAgentView, currentPopup == nil { return [] }
+            let currentAgentOriginView = currentIsAgentView
+                ? self.committedPageByAgent
+                : (currentPopup?.isAgentAssociated ?? true)
+            guard !currentAgentOriginView else { return [] }
             return permissions.granted(origin: origin, profileID: profile)
         }
         let decision = PCodeBrowserMediaDecision.decide(
@@ -414,8 +425,10 @@ extension PCodeBrowserTab: WKUIDelegate {
             }
             if let previous { _ = await previous.value }
             guard let self, !self.isClosed, !Task.isCancelled, let webView else { return }
-            let stillAgentView = webView === self._webView
-                || (self.popups.first { $0.webView === webView }?.isAgentAssociated ?? false)
+            let isMainWebView = webView === self._webView
+            let currentPopup = isMainWebView ? nil : self.popups.first { $0.webView === webView }
+            if !isMainWebView, currentPopup == nil { return }
+            let stillAgentView = isMainWebView || (currentPopup?.isAgentAssociated ?? false)
             if stillAgentView, self.agentIsActing { return }
             if request.devices.isSubset(of: granted()) {
                 choice = .allow // An earlier queued prompt chose Always Allow.

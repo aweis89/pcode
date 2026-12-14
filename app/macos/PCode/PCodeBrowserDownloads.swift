@@ -14,8 +14,21 @@ final class PCodeBrowserHumanInputTracker {
     }
 
     private var entries: [ObjectIdentifier: Entry] = [:]
-    private var monitor: Any?
+    nonisolated(unsafe) private var monitor: Any?
     var now: () -> Date = Date.init
+
+    deinit {
+        if let monitor {
+            if Thread.isMainThread {
+                NSEvent.removeMonitor(monitor)
+            } else {
+                nonisolated(unsafe) let detached = monitor
+                DispatchQueue.main.async {
+                    NSEvent.removeMonitor(detached)
+                }
+            }
+        }
+    }
 
     func installIfNeeded() {
         guard monitor == nil else { return }
@@ -106,9 +119,11 @@ final class PCodeBrowserAutoSaveRateLimiter {
         return true
     }
 
-    /// Normalized site key for rate-limiting (resolving `blob:` origins, falling back to page URL).
+    /// Normalized site key for rate-limiting. Prefers the initiating `pageURL` host so a page
+    /// cannot bypass the per-site auto-save cap by rotating download subdomains or CDN hosts,
+    /// falling back to `responseURL` when `pageURL` has no host.
     nonisolated static func siteKey(responseURL: URL?, pageURL: URL?) -> String {
-        for candidate in [responseURL, pageURL].compactMap({ $0 }) {
+        for candidate in [pageURL, responseURL].compactMap({ $0 }) {
             let resolved = PCodeBrowserTrust.trustURL(for: candidate)
             if let host = resolved.host, !host.isEmpty {
                 return PCodeBrowserTrust.normalizedHost(host)
