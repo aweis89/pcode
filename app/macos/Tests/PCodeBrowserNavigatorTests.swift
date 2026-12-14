@@ -4,59 +4,6 @@ import Testing
 
 struct PCodeBrowserNavigatorTests {
     @Test
-    func foldersUseSessionsOrderNamesAndInactiveTags() throws {
-        let json = """
-        {"id":"s","workspace":"/live","updated":"2026-01-01T00:00:00+00:00","title":"s","turns":1}
-        """
-        let info = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
-        let home = PCodeWorkspace.normalizePath(NSHomeDirectory())
-        let groups = [
-            PCodeProjectGroup(path: "/tagged", openPanes: [], recentSessions: []),
-            PCodeProjectGroup(path: "/live", openPanes: [], dormantSessions: [info], recentSessions: []),
-            PCodeProjectGroup(path: home, openPanes: [], recentSessions: []),
-        ]
-        let tree = PCodeBrowserProjectTree(groups: groups, assigned: ["/extra"], current: nil,
-                                           populated: [], showAll: true, searching: false,
-                                           tag: { $0 == "/tagged" ? "Work" : nil })
-        #expect(tree.active == ["/live"])
-        #expect(tree.inactive == [.init(tag: nil, paths: [home, "/extra"]), .init(tag: "Work", paths: ["/tagged"])])
-        #expect(tree.targets == ["/live", home, "/extra", "/tagged"])
-        #expect(tree.name(home) == "~")
-        #expect(tree.name(nil) == "Unsorted")
-    }
-
-    @Test
-    func currentSurvivesEmptyFilteringButSearchOnlyShowsMatches() {
-        let empty = PCodeProjectGroup(path: "/empty", openPanes: [], recentSessions: [])
-        func tree(searching: Bool) -> PCodeBrowserProjectTree {
-            PCodeBrowserProjectTree(groups: [empty], assigned: ["/hit"], current: "/current",
-                                    populated: ["/hit"], showAll: searching, searching: searching, tag: { _ in nil })
-        }
-        #expect(tree(searching: false).inactive.flatMap(\.paths) == ["/hit", "/current"])
-        #expect(tree(searching: true).inactive.flatMap(\.paths) == ["/hit"])
-        #expect(tree(searching: true).targets == ["/empty", "/hit", "/current"])
-    }
-
-    @Test
-    func revealOpensOnlyTheSelectedBranchAndFollowsAnEmptyProjectOnRequest() {
-        let tree = PCodeBrowserProjectTree(groups: [], assigned: ["/old"], current: "/current",
-                                           populated: ["/old"], showAll: false, searching: false, tag: { _ in nil })
-        var state = PCodeBrowserProjectTree.Disclosure(collapsed: [nil, "/old", "/current"], inactiveCollapsed: true)
-        state.reveal(nil, in: tree)
-        #expect(state.inactiveCollapsed)
-        #expect(!state.collapsed.contains(nil))
-        state.reveal("/current", in: tree)
-        #expect(!state.inactiveCollapsed)
-        #expect(state.collapsed == ["/old"])
-
-        let old = PCodeBrowserProjectTree.Selection(id: UUID(), path: "/old", pinned: false, revealID: UUID())
-        let follow = PCodeBrowserProjectTree.Selection(id: old.id, path: old.path, pinned: false, revealID: UUID())
-        #expect(old.folderToFollow(from: old, current: "/current") == nil)
-        #expect(follow.folderToFollow(from: old, current: "/current") == "/current")
-        #expect(follow.folderToFollow(from: old, current: "/old") == nil)
-    }
-
-    @Test
     func switcherPrioritizesSessionThenProjectWithoutPromotingUnassignedTabs() {
         let session = UUID()
         let order = PCodeBrowserTabOrder(sessionID: session, projectPath: "/project")
@@ -68,9 +15,60 @@ struct PCodeBrowserNavigatorTests {
         #expect(order.priority(sessionID: nil, projectPath: nil) == other)
     }
 
+    @MainActor
     @Test
-    func projectTargetsKeepEmptyProjectsAndAppendUnknownAssignmentsOnce() {
-        let paths = PCodeBrowserTabOrder.projects(["/empty", "/second"], including: ["/third", "/second", "/third"])
-        #expect(paths == ["/empty", "/second", "/third"])
+    func tabListOrdersLooseFoldersAndSessionsAndSkipsCollapsedGroups() {
+        let store = PCodeInspectorBrowserStore(supportsAgent: false, settings: PCodeBrowserProfileTrustTests.makeSettings())
+        defer { store.teardown() }
+        let tab = store.activeTab
+        func makeEntry(
+            title: String,
+            sessionID: UUID? = nil,
+            sessionName: String? = nil,
+            projectPath: String? = nil,
+            folder: String? = nil,
+            order: Int
+        ) -> PCodeBrowserEntry {
+            PCodeBrowserEntry(
+                id: UUID(), tab: tab, store: store, title: title, url: "https://example.com",
+                profileName: "Default", projectPath: projectPath, sessionID: sessionID,
+                sessionName: sessionName, pinned: false, folder: folder, order: order)
+        }
+
+        let sessionA = UUID()
+        let sessionB = UUID()
+        let looseOld = makeEntry(title: "Old", order: 1)
+        let looseNew = makeEntry(title: "New", order: 5)
+        let folderB = makeEntry(title: "Beta", folder: "Beta", order: 2)
+        let folderA = makeEntry(title: "Alpha", sessionID: sessionA, sessionName: "Research",
+                                projectPath: "/repo", folder: "Alpha", order: 4)
+        let sessionATab = makeEntry(title: "Session A", sessionID: sessionA, sessionName: "Research",
+                                    projectPath: "/repo", order: 3)
+        let sessionBTab = makeEntry(title: "Session B", sessionID: sessionB, sessionName: "Deploy",
+                                    projectPath: "/ops", order: 6)
+
+        let list = PCodeBrowserTabList([looseOld, folderB, sessionATab, folderA, looseNew, sessionBTab])
+        #expect(list.loose.map(\.id) == [looseNew.id, looseOld.id])
+        #expect(list.folders.map(\.name) == ["Alpha", "Beta"])
+        #expect(list.folders[0].entries.map(\.id) == [folderA.id])
+        #expect(list.folders[1].entries.map(\.id) == [folderB.id])
+        #expect(list.sessions.map(\.name) == ["Deploy", "Research"])
+        #expect(list.sessions[0].entries.map(\.id) == [sessionBTab.id])
+        #expect(list.sessions[1].entries.map(\.id) == [sessionATab.id])
+
+        #expect(PCodeBrowserTabList.key(for: looseNew) == nil)
+        #expect(PCodeBrowserTabList.key(for: folderA) == "folder:Alpha")
+        #expect(PCodeBrowserTabList.key(for: sessionATab) == "session:\(sessionA.uuidString)")
+        #expect(list.groupKeys == [
+            "folder:Alpha", "folder:Beta",
+            "session:\(sessionB.uuidString)", "session:\(sessionA.uuidString)",
+        ])
+
+        #expect(list.visibleIDs(collapsed: []) == [
+            looseNew.id, looseOld.id, folderA.id, folderB.id, sessionBTab.id, sessionATab.id,
+        ])
+        #expect(list.visibleIDs(collapsed: ["folder:Alpha", "session:\(sessionB.uuidString)"]) == [
+            looseNew.id, looseOld.id, folderB.id, sessionATab.id,
+        ])
     }
 }

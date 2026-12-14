@@ -47,7 +47,6 @@ struct PCodeBrowserArchivedTab: Codable, Equatable, Identifiable, Sendable {
     var customTitle: String?
     /// The page title while this process runs; stripped before saving.
     var pageTitle: String?
-    var projectPath: String?
     var folder: String?
     var archivedAt: Date
 
@@ -58,7 +57,7 @@ struct PCodeBrowserArchivedTab: Codable, Equatable, Identifiable, Sendable {
     }
 
     func matches(_ query: String) -> Bool {
-        let fields = [customTitle ?? "", pageTitle ?? "", url, folder ?? "", projectPath ?? ""]
+        let fields = [customTitle ?? "", pageTitle ?? "", url, folder ?? ""]
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
             fields.contains { $0.localizedCaseInsensitiveContains(String(term)) }
         }
@@ -77,7 +76,6 @@ struct PCodeBrowserDormantTab: Identifiable, Equatable {
     let pageTitle: String?
     let folder: String?
     let order: Int
-    let projectPath: String?
 
     var title: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
@@ -86,7 +84,7 @@ struct PCodeBrowserDormantTab: Identifiable, Equatable {
     }
 
     func matches(_ query: String) -> Bool {
-        let fields = [title, url, folder ?? "", projectPath ?? ""]
+        let fields = [title, url, folder ?? ""]
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
             fields.contains { $0.localizedCaseInsensitiveContains(String(term)) }
         }
@@ -94,7 +92,7 @@ struct PCodeBrowserDormantTab: Identifiable, Equatable {
 }
 
 /// Arc-style space: its own pinned tabs, tabs and Archive. A space may browse as one
-/// profile and may name a coding project, but needs neither.
+/// profile, but needs none.
 struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var name: String
@@ -103,17 +101,14 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
     var color: PCodeBrowserSpaceColor?
     /// New tabs in this space use this profile.
     var profileID: UUID?
-    /// New tabs in this space are filed under this project.
-    var projectPath: String?
 
     init(id: UUID = UUID(), name: String, icon: String? = nil, color: PCodeBrowserSpaceColor? = nil,
-         profileID: UUID? = nil, projectPath: String? = nil) {
+         profileID: UUID? = nil) {
         self.id = id
         self.name = name
         self.icon = icon
         self.color = color
         self.profileID = profileID
-        self.projectPath = projectPath
     }
 
     static func personal() -> PCodeBrowserSpace {
@@ -129,7 +124,7 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, icon, color, profileID, projectPath
+        case id, name, icon, color, profileID
     }
 
     /// Lenient: an unknown colour never loses the space.
@@ -141,7 +136,6 @@ struct PCodeBrowserSpace: Codable, Equatable, Identifiable, Sendable {
         color = ((try? container.decodeIfPresent(String.self, forKey: .color)) ?? nil)
             .flatMap(PCodeBrowserSpaceColor.init(rawValue:))
         profileID = (try? container.decodeIfPresent(UUID.self, forKey: .profileID)) ?? nil
-        projectPath = (try? container.decodeIfPresent(String.self, forKey: .projectPath)) ?? nil
     }
 }
 
