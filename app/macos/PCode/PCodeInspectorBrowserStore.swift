@@ -2385,7 +2385,14 @@ extension PCodeInspectorBrowserStore {
           /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
       }
       var localDevPage = /^https?:$/.test(location.protocol) && isLoopbackHost(location.hostname);
-      var bodyLimit = 2048;
+      // Several times Swift's 2 KB cap: Swift scrubs secrets before cutting.
+      var bodyLimit = 8192;
+      function excerptOf(text) {
+        if (text.length <= bodyLimit) return text;
+        var end = bodyLimit, code = text.charCodeAt(end - 1);
+        if (code >= 0xD800 && code <= 0xDBFF) end -= 1; // don't split a surrogate pair
+        return text.slice(0, end);
+      }
       function localTarget(input) {
         if (!localDevPage || input === undefined || input === null) return '';
         try {
@@ -2430,11 +2437,11 @@ extension PCodeInspectorBrowserStore {
               reader.read().then(function(chunk) {
                 if (chunk.done) {
                   text += decoder.decode();
-                  return finish({text: text.slice(0, bodyLimit), truncated: text.length > bodyLimit});
+                  return finish({text: excerptOf(text), truncated: text.length > bodyLimit});
                 }
                 bytes += chunk.value.byteLength;
                 text += decoder.decode(chunk.value, {stream: true});
-                if (bytes > bodyLimit * 2) return finish({text: text.slice(0, bodyLimit), truncated: true});
+                if (bytes > bodyLimit * 2) return finish({text: excerptOf(text), truncated: true});
                 pump();
               }, function() { finish(null); });
             };
@@ -2444,6 +2451,10 @@ extension PCodeInspectorBrowserStore {
       }
       function xhrExtra(xhr, meta) {
         if (!meta.full) return null;
+        try {
+          // Redirected to a remote host: keep the strict metadata-only report.
+          if (xhr.responseURL && !isLoopbackHost(new URL(xhr.responseURL).hostname)) return null;
+        } catch (_) { return null; }
         var extra = {full: meta.full, reqHeaders: meta.reqHeaders || []};
         if (!xhr.status) return extra;
         try {
@@ -2456,10 +2467,12 @@ extension PCodeInspectorBrowserStore {
           extra.contentType = type;
           if (wantsBody(xhr.status, type)) {
             var kind = xhr.responseType, text = null;
+            var length = parseInt(xhr.getResponseHeader('content-length') || '0', 10) || 0;
             if (kind === '' || kind === 'text') text = xhr.responseText;
-            else if (kind === 'json' && xhr.response != null) text = JSON.stringify(xhr.response);
+            // Re-serializing is the page's main-thread time: skip large payloads.
+            else if (kind === 'json' && xhr.response != null && length <= 262144) text = JSON.stringify(xhr.response);
             if (typeof text === 'string' && text) {
-              extra.body = text.slice(0, bodyLimit);
+              extra.body = excerptOf(text);
               extra.bodyTruncated = text.length > bodyLimit;
             }
           }
@@ -2491,7 +2504,12 @@ extension PCodeInspectorBrowserStore {
             if (target) reqHeaders = headerPairs((init && init.headers) || (input instanceof Request ? input.headers : undefined));
           } catch (_) {}
           return result.then(function(resp) {
-            if (!target || resp.status === 0) {
+            var landed = target;
+            if (target && resp.redirected) {
+              try { landed = isLoopbackHost(new URL(resp.url).hostname) ? target : ''; } catch (_) { landed = ''; }
+            }
+            // Remote redirect targets keep the strict metadata-only report.
+            if (!landed || resp.status === 0) {
               completed('fetch', method, resp.status, start, resp.status === 0, path, resp.redirected, false, url);
               return resp;
             }
@@ -2500,7 +2518,7 @@ extension PCodeInspectorBrowserStore {
             var extra = {full: target, reqHeaders: reqHeaders, resHeaders: headerPairs(resp.headers),
                          contentType: type, end: performance.now()};
             var report = function() {
-              completed('fetch', method, resp.status, start, false, path, resp.redirected, false, url, extra);
+              try { completed('fetch', method, resp.status, start, false, path, resp.redirected, false, url, extra); } catch (_) {}
             };
             if (method === 'HEAD' || !wantsBody(resp.status, type)) {
               report();
@@ -2536,12 +2554,15 @@ extension PCodeInspectorBrowserStore {
                               full:localTarget(arguments[1]), reqHeaders:[]});
           return result;
         };
-        var origSetRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
-        XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
-          var meta = xhrState.get(this);
-          if (meta && meta.full && meta.reqHeaders.length < 30) meta.reqHeaders.push([String(name), String(value)]);
-          return origSetRequestHeader.apply(this, arguments);
-        };
+        if (localDevPage) {
+          var origSetRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
+          XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+            var result = origSetRequestHeader.apply(this, arguments);
+            var meta = xhrState.get(this);
+            if (meta && meta.full && meta.reqHeaders.length < 30) meta.reqHeaders.push([String(name), String(value)]);
+            return result;
+          };
+        }
         XMLHttpRequest.prototype.send = function() {
           var xhr = this, meta = xhrState.get(xhr) || {method:'OTHER'}, start = performance.now();
           if (meta.cleanup) meta.cleanup();

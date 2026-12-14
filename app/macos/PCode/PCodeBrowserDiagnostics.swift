@@ -187,6 +187,8 @@ struct PCodeBrowserDiagnostics {
     struct LocalDetails {
         static let maxPathBytes = 512
         static let maxBodyBytes = 2_048
+        /// What the page script sends and Swift scrubs before cutting to `maxBodyBytes`.
+        static let maxBodyInputCharacters = 8_192
         static let maxHeaders = 30
         static let maxHeaderValueBytes = 256
         static let redacted = "[redacted]"
@@ -225,7 +227,9 @@ struct PCodeBrowserDiagnostics {
             lines = out.isEmpty ? nil : out.joined(separator: "\n")
         }
 
-        static func isSensitiveName(_ raw: String) -> Bool {
+        /// `bodyKey`: a bare `code` (`{"code": "NOT_FOUND"}`) is an error code in a response
+        /// body, not a secret; `authCode` and friends still count.
+        static func isSensitiveName(_ raw: String, bodyKey: Bool = false) -> Bool {
             let name = (raw.removingPercentEncoding ?? raw)
             let lower = name.lowercased()
             for needle in ["token", "secret", "password", "passwd", "apikey", "api_key", "api-key",
@@ -236,7 +240,42 @@ struct PCodeBrowserDiagnostics {
             let words = split.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             let sensitive: Set<Substring> = ["key", "auth", "code", "sig", "sid", "pwd", "pass", "otp", "totp",
                                              "jwt", "pin", "nonce", "bearer", "csrf", "xsrf"]
+            if bodyKey, words == ["code"] { return false }
             return words.contains(where: sensitive.contains)
+        }
+
+        private static let jsonPairRegex = try! NSRegularExpression(
+            pattern: #""((?:[^"\\\n]|\\.){1,64})"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|-?[0-9][0-9.eE+-]*)"#
+        )
+
+        /// Redacts JSON string/number values whose key looks secret (`accessToken`, `csrfToken`,
+        /// `privateKey`, ...), including a value cut off at the end of the excerpt.
+        static func redactedJSONValues(_ text: String) -> String {
+            let ns = text as NSString
+            var out = text
+            for match in jsonPairRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+                let key = ns.substring(with: match.range(at: 1))
+                guard isSensitiveName(key, bodyKey: true),
+                      let range = Range(match.range(at: 3), in: out) else { continue }
+                out.replaceSubrange(range, with: "\"\(redacted)\"")
+            }
+            return out
+        }
+
+        /// Drops control, line/paragraph separator and bidi override characters (keeping `\n` and
+        /// tab only when `newlines`), so nothing can start an unindented line or reorder text.
+        static func printable(_ text: String, newlines: Bool) -> String {
+            String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
+                if newlines, scalar == "\n" || scalar == "\t" { return true }
+                switch scalar.properties.generalCategory {
+                case .control, .lineSeparator, .paragraphSeparator: return false
+                default: break
+                }
+                switch scalar.value {
+                case 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: return false
+                default: return true
+                }
+            }))
         }
 
         static func redactedQuery(_ query: String) -> String {
@@ -257,8 +296,7 @@ struct PCodeBrowserDiagnostics {
                 if isSensitiveName(lower) || lower == "proxy-authorization" || lower == "x-api-key" {
                     return "\(lower): \(redacted)"
                 }
-                let clean = String(String.UnicodeScalarView(raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }))
-                let value = PCodeInspectorBrowserStore.sanitizeAgentText(clean)
+                let value = PCodeInspectorBrowserStore.sanitizeAgentText(printable(raw, newlines: false))
                 return "\(lower): " + truncated(value, bytes: maxHeaderValueBytes)
             }
         }
@@ -290,16 +328,17 @@ struct PCodeBrowserDiagnostics {
             }
             let sample = body.unicodeScalars.prefix(maxBodyBytes)
             let control = sample.filter { $0.value < 0x20 && !["\n", "\r", "\t"].contains($0) }.count
-            guard !sample.contains("\0"), control * 10 <= sample.count, !sample.contains("\u{FFFD}") else { return nil }
-            let capped = truncated(body, bytes: maxBodyBytes)
-            let clean = PCodeInspectorBrowserStore.sanitizeAgentText(capped)
+            let invalid = sample.filter { $0 == "\u{FFFD}" }.count
+            guard !sample.contains("\0"), control * 10 <= sample.count, invalid * 100 <= sample.count else { return nil }
+            // Scrub the whole received excerpt (several times the cap) before cutting, so a
+            // secret straddling the cut is redacted rather than half shown.
+            let input = String(body.prefix(maxBodyInputCharacters))
+            let scrubbed = redactedJSONValues(PCodeInspectorBrowserStore.sanitizeAgentText(input))
                 .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-            let printable = String(String.UnicodeScalarView(clean.unicodeScalars.filter {
-                $0 == "\n" || $0 == "\t" || ($0.value >= 0x20 && $0.value != 0x7F)
-            }))
+            let clean = printable(scrubbed, newlines: true)
             // Every body line is indented, so a forged `#N ...` line can't pose as an event.
-            let text = truncated(printable, bytes: maxBodyBytes).replacingOccurrences(of: "\n", with: "\n    ")
-            return (text, capped.utf8.count < body.utf8.count)
+            let text = truncated(clean, bytes: maxBodyBytes).replacingOccurrences(of: "\n", with: "\n    ")
+            return (text, clean.utf8.count > maxBodyBytes || input.count < body.count)
         }
 
         static func truncated(_ text: String, bytes: Int) -> String {

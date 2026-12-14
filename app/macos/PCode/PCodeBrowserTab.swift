@@ -2421,11 +2421,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// the posting frame's security origin (as WebKit reports it) and this tab's committed URL
     /// must be loopback. Never decided from anything the page put in the message.
     func postsFromLocalDevPage(_ message: WKScriptMessage) -> Bool {
-        guard let view = _webView, message.webView === view,
-              PCodeBrowserFixBrief.isLocalDevPage(view.url) else { return false }
+        guard let view = _webView, message.webView === view else { return false }
         let origin = message.frameInfo.securityOrigin
-        let host = origin.host.contains(":") ? "[\(origin.host)]" : origin.host
-        return PCodeBrowserFixBrief.isLocalDevPage(URL(string: "\(origin.protocol)://\(host)/"))
+        return Self.isLocalDevOrigin(protocol: origin.protocol, host: origin.host, pageURL: view.url)
+    }
+
+    /// Both the frame's security origin (`protocol`, `host`) and the page URL are loopback.
+    static func isLocalDevOrigin(protocol scheme: String, host: String, pageURL: URL?) -> Bool {
+        guard PCodeBrowserFixBrief.isLocalDevPage(pageURL), !host.isEmpty,
+              !host.contains(where: { "/?#@[] ".contains($0) || $0.isNewline }) else { return false }
+        let bracketed = host.contains(":") ? "[\(host)]" : host
+        return PCodeBrowserFixBrief.isLocalDevPage(URL(string: "\(scheme)://\(bracketed)/"))
     }
 
     func diagnostics(_ action: String, params: [String: Any]) -> [String: Any] {

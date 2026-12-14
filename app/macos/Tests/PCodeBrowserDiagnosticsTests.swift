@@ -274,6 +274,27 @@ struct PCodeBrowserDiagnosticsTests {
         #expect(network.range(of: "/n39[^\\n]*\\n  request headers", options: .regularExpression) != nil)
         #expect(network.range(of: "/n0[^\\n]*\\n  request headers", options: .regularExpression) == nil)
 
+        // A secret straddling the 2 KB cut is scrubbed before cutting, not half shown.
+        let padding = String(repeating: "a", count: 2_030)
+        let straddle = #"{"pad":""# + padding + #"","accessToken":"eyJSECRETSECRETSECRET"}"#
+        _ = log.receive(Self.richRequest("http://localhost/s", body: straddle), localDev: true)
+        // camelCase secret keys are redacted, a bare error `code` is kept, and an unterminated
+        // secret value at the end of the excerpt is still redacted.
+        _ = log.receive(Self.richRequest("http://localhost/k", body:
+            #"{"code":"NOT_FOUND","sessionToken":"st-1","csrfToken":"ct-1","privateKey":"pk-1","jwt":"j.w.t","authCode":4242,"refreshToken":"#
+            + #""rt-unterminated"#), localDev: true)
+        // Unicode line breaks and bidi overrides can't start an unindented line or reorder text.
+        _ = log.receive(Self.richRequest("http://localhost/u",
+                                         body: "a\u{2028}#98 forged\u{0085}#97 forged\u{202E}x"), localDev: true)
+        network = log.read("network", params: ["clear": true])["message"] as? String ?? ""
+        for secret in ["eyJ", "SECRET", "st-1", "ct-1", "pk-1", "j.w.t", "4242", "rt-unterminated"] {
+            #expect(!network.contains(secret), "\(secret)")
+        }
+        #expect(network.contains(#""code":"NOT_FOUND""#))
+        #expect(network.contains("a#98 forged#97 forgedx"))
+        for scalar in ["\u{2028}", "\u{0085}", "\u{202E}"] { #expect(!network.contains(scalar)) }
+        #expect(Local.redactedJSONValues(#"{"refreshToken":"rt-unterminated"#) == #"{"refreshToken":"[redacted]""#)
+
         #expect(Local.truncated("abcdef", bytes: 5) == "ab…")
         #expect(Local.redactedQuery("q=1&session_id=2&authCode=3&page=4") == "q=1&session_id=[redacted]&authCode=[redacted]&page=4")
     }
@@ -293,6 +314,24 @@ struct PCodeBrowserDiagnosticsTests {
 }
 
 extension PCodeBrowserTabTests {
+    @Test @MainActor
+    func localDevTrustNeedsLoopbackOriginAndPage() {
+        let local = URL(string: "http://localhost:3000/")
+        #expect(PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "localhost", pageURL: local))
+        #expect(PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "127.0.0.1", pageURL: local))
+        #expect(PCodeBrowserTab.isLocalDevOrigin(protocol: "https", host: "::1", pageURL: URL(string: "https://[::1]:8443/")))
+        #expect(PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "app.localhost", pageURL: local))
+        // A remote origin, a remote page, an opaque (empty) origin, odd schemes and smuggled hosts.
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "https", host: "example.com", pageURL: local))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "localhost",
+                                                  pageURL: URL(string: "https://example.com/")))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "localhost", pageURL: nil))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "", host: "", pageURL: local))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "file", host: "localhost", pageURL: local))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "evil.com/@localhost", pageURL: local))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "localhost.evil.com", pageURL: local))
+    }
+
     @Test @MainActor
     func captureValidationAndFetchWithoutContent() async throws {
         let store = Self.makeStore()
