@@ -30,10 +30,11 @@ first use of the gesture.
 
 | Keys | Action |
 | --- | --- |
+| `⌘K` | Open the **command palette**: jump to any session, project, task, browser tab, setting, or action. Start with `>` for actions, `@` sessions, `#` tasks, or `/` browser tabs. `⌘Return` opens a session alongside the current one. |
 | `⌥⌘S` | Toggle sidebar auto-hide |
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
-| `⌥⌘1` / `⌥⌘2` / `⌥⌘4` | Open inspector to **Files**, **Activity**, or **Browser** |
+| `⌥⌘1` / `⌥⌘2` / `⌥⌘3` | Open inspector to **Files**, **Activity**, or **Browser** |
 | `⌘J` | Show or hide the built-in shell under the current session |
 | `⇧⌘U` | Open or close **Plan Usage** |
 | `⌥⌘K` | Show or hide **Conductor** |
@@ -72,7 +73,7 @@ live Peek card when focused.
 | `Ctrl+C` | Discard draft (undoable with `⌘Z`), or interrupt an active turn when empty |
 | `Ctrl+Q` | Open or close the `/side` drawer |
 | `Ctrl+\` | Cycle to the next `/side` thread |
-| `⌥⌘3` | Open the conversation tree (`/tree`) |
+| `⌥⌘T` | Open the conversation tree (`/tree`) |
 
 Only six terminal `Ctrl` chords carry over to the native composer (`Ctrl+J`,
 `Ctrl+C`, `Ctrl+S`, `Ctrl+Q`, `Ctrl+\`, and `Ctrl+Return`). Standard macOS
@@ -99,6 +100,6 @@ When focus is inside **Files**, `⌘L` and `⌘O` act on the open file or diff.
 
 | Layer | Customizable | How |
 | --- | --- | --- |
-| App shortcuts (`⌘I`, `⌥⌘1`–`4`, `⌥⌘K`, `⇧⌘O`, `⌘L`, composer keys) | No | Fixed in Pcode.app |
+| App shortcuts (`⌘K`, `⌘I`, `⌥⌘1`–`3`, `⌥⌘K`, `⇧⌘O`, `⌘L`, composer keys) | Yes | **Settings > Keyboard Shortcuts**: click a shortcut and press the new keys |
 | Composer vi leader shortcuts | Yes | `/bind` and `/unbind` in `~/.config/pcode/bindings.json` ([keybindings](../keybindings.md#vi-editing-in-pcodeapp)) |
 | Built-in shell (`⌘J`) and Ghostty-backed menus | Yes | **Settings > General > Open Ghostty Config…**, add `keybind = ...` lines, and press `⇧⌘,` |

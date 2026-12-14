@@ -87,7 +87,7 @@ Pcode.app is built natively with Swift, AppKit, and Ghostty (no Electron or web 
 
 - **Automatic git worktree isolation.** Give every session its own git worktree and branch (`--worktree` or `pcode config project set worktree on`), with setup hooks, optional isolated worker branches (`worker_isolation`), and conflict-safe `/worktree merge`.
 - **A shell built for long-running work.** Slow commands (tests, CI, dev servers) turn into tracked background jobs, wait on readiness lines, **survive restarts**, and wake the agent when they finish.
-- **Conversation tree (`/tree`, `⌥⌘3`).** Rewind to any earlier prompt, edit it, and branch without losing the path you left (inspired by [pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md)).
+- **Conversation tree (`/tree`, `⌥⌘T`).** Rewind to any earlier prompt, edit it, and branch without losing the path you left (inspired by [pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md)).
 - **Cross-session recall & schedules.** Ask *"what did we decide about the retry logic last week?"* across saved sessions and worktrees via local SQLite FTS, or run recurring prompts on a schedule.
 - **First-class terminal UI too.** On Linux or over SSH, `pcode` writes into real terminal scrollback with live retroactive toggles (`Ctrl+G`, `Ctrl+Z`, `Ctrl+]`), `/tools`, `/diffs`, background hosts (`pcode --attach`), and Gmail remote control (`pcode --email-listen`).
 - **Make it your own with Pydantic AI.** An extension is a single Python file in `~/.config/pcode/extensions/` (or `.pcode/extensions/`) that hot-reloads with `/reload` and has the full power of [Pydantic AI](https://ai.pydantic.dev/) and [Harness](https://pydantic.dev/docs/ai/harness/).

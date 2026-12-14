@@ -24,9 +24,12 @@ browser).
   projects by status (Inbox/waiting on top, running below, idle after that), and
   hovering any row floats a **Peek** card where you can read the latest reply
   and send a follow-up without switching sessions.
+- **One keystroke to anywhere:** the `⌘K` command palette jumps to any session,
+  project, task, browser tab, or Settings pane, and runs any app action with
+  its shortcut shown beside it.
 - **Side-by-side observability:** live diffs render in **Files** (`⌥⌘1`) as the
   agent writes them, sub-agent streams and command outputs run live in
-  **Activity** (`⌥⌘2`), and a docked **Browser** (`⌥⌘4`) handles localhost
+  **Activity** (`⌥⌘2`), and a docked **Browser** (`⌥⌘3`) handles localhost
   testing with private login handoff.
 - **Cross-provider orchestration:** run Claude, Antigravity, and ChatGPT
   subscriptions together with live title-bar usage meters (`⇧⌘U`), cross-provider
@@ -56,7 +59,7 @@ attaches the window to it.
 - **Conversation & composer:** native [transcript](transcript.md),
   [composer](composer.md) with model/effort/sandbox controls and inline
   `$provider:model` overrides, `/side` drawer (`Ctrl+Q`), and conversation tree
-  (`⌥⌘3`).
+  (`⌥⌘T`).
 - **Inspector (`⌘I`, expand with `⇧⌘F`):**
   - **Files (`⌥⌘1`, Quick Open `⌘P`):** pre-disk live diffs, branch review,
     native source editor with [language servers](../language-servers.md), and
@@ -64,7 +67,7 @@ attaches the window to it.
   - **Activity (`⌥⌘2`):** live plan progress, cross-provider sub-agents you can
     answer or steer directly, and full shell/job output. See
     [activity and sub-agents](activity.md).
-  - **Browser (`⌥⌘4`):** browse beside a session. Run `/browser` to share a tab
+  - **Browser (`⌥⌘3`):** browse beside a session. Run `/browser` to share a tab
     or stop sharing. See [the built-in browser](browser.md).
 - **Shell under the session (`⌘J`):** a per-session Ghostty shell opened in the
   session's worktree for running your own commands without leaving the window

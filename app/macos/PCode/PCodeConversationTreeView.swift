@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The conversation tree as a popup over the window (`/tree`, ⌥⌘3). It navigates the
+/// The conversation tree as a popup over the window (`/tree`, ⌥⌘T). It navigates the
 /// conversation rather than showing what the session touched, so it is a sheet like the
 /// app's other command popups and not a Session Inspector tab.
 enum PCodeConversationTreePopup {

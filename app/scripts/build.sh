@@ -16,6 +16,11 @@
 #   app/scripts/build.sh [--release | --debug] [--clean] [--no-wait]
 #       Build (ReleaseLocal by default) and install as builds/current (main
 #       checkout only).
+#   app/scripts/build.sh --dev [--release | --debug] [--clean] [--no-wait]
+#       Build (ReleaseLocal by default) and install a second app beside the
+#       real one, as ~/Applications/Pcode Dev.app (com.pcode.terminal.dev; any
+#       checkout, worktrees included). builds/current is left alone, and the
+#       app's own bundle ID keeps its defaults and sockets apart.
 #   app/scripts/build.sh --no-install [--debug | --release] [--clean] [--no-wait]
 #       Build only / compile check (incremental Debug by default).
 #   app/scripts/build.sh --out X.app [--debug | --release] [--clean] [--no-wait]
@@ -30,6 +35,8 @@
 # Env:
 #   APP_NAME, BUNDLE_ID      the bundle's name and ID (brand.sh): a test build
 #                            needs its own ID to stay apart from the real app
+#                            (--dev defaults them to "Pcode Dev" and
+#                            com.pcode.terminal.dev)
 #   APP_VERSION              the bundle's version, with --out
 #   CODESIGN_IDENTITY        signing identity forwarded to brand.sh (default "-")
 #   PCODE_HARDENED_RUNTIME   "1" to enable Hardened Runtime + entitlements in
@@ -70,6 +77,7 @@ usage() {
     cat >&2 <<'EOF'
 usage:
   build.sh [--release | --debug] [--clean] [--no-wait]
+  build.sh --dev [--release | --debug] [--clean] [--no-wait]
   build.sh --no-install [--debug | --release] [--clean] [--no-wait]
   build.sh --out <path>.app [--debug | --release] [--clean] [--no-wait]
   build.sh --test [--clean] [--no-wait] [-- <xcodebuild test args...>]
@@ -78,6 +86,7 @@ EOF
 }
 
 mode=""
+dev=0
 out=""
 config=""
 clean="${PCODE_CLEAN_BUILD:-0}"
@@ -86,6 +95,10 @@ no_pid_grace="${PCODE_LOCK_NOPID_GRACE:-30}"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --dev)
+            dev=1
+            shift
+            ;;
         --no-install)
             [ -z "$mode" ] || usage
             mode="no-install"
@@ -137,6 +150,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$mode" ] || mode="install"
+if [ "$dev" = 1 ] && [ "$mode" != "install" ]; then
+    usage
+fi
 if [ "$#" -gt 0 ] && [ "$mode" != "test" ]; then
     usage
 fi
@@ -168,7 +184,8 @@ fi
 
 # Installing from a worktree would ship that branch's Swift as builds/current,
 # which the next install from the main checkout silently replaces.
-if [ "$mode" = "install" ] && [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]; then
+# --dev installs elsewhere, so it is fine from any checkout.
+if [ "$mode" = "install" ] && [ "$dev" = 0 ] && [ "$(git rev-parse --git-dir)" != "$(git rev-parse --git-common-dir)" ]; then
     echo "error: install from the main checkout; in a worktree use --no-install or --out" >&2
     exit 1
 fi
@@ -664,6 +681,32 @@ if [ "$mode" = "out" ]; then
 fi
 [ "$mode" = "install" ] || exit 0
 
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
+if [ "$dev" = 1 ]; then
+    # One fixed bundle, replaced each time. A running copy is moved aside
+    # (to the Trash) rather than overwritten, which would get it killed when
+    # its code signature pages stop matching; an idle one is just deleted.
+    name="${APP_NAME:-Pcode Dev}"
+    dest="$HOME/Applications/${name}.app"
+    tmp="${dest}.tmp"
+    mkdir -p "$HOME/Applications"
+    rm -rf "$tmp"
+    cp -R "$built" "$tmp"
+    APP_NAME="$name" BUNDLE_ID="${BUNDLE_ID:-com.pcode.terminal.dev}" app/scripts/brand.sh "$tmp"
+    if [ -e "$dest" ]; then
+        if pgrep -a -f "$dest/Contents/MacOS/" >/dev/null 2>&1; then
+            mv "$dest" "$HOME/.Trash/${name}.app.$(date +%s)"
+        else
+            rm -rf "$dest"
+        fi
+    fi
+    mv "$tmp" "$dest"
+    "$lsregister" -f "$dest" || true
+    echo "installed $dest (builds/current untouched)"
+    exit 0
+fi
+
 # Install into a new versioned bundle: overwriting a running one makes macOS
 # kill it when its code signature pages stop matching.
 name="${APP_NAME:-pcode}"
@@ -692,7 +735,7 @@ trash "$dest"
 mv "$tmp" "$dest"
 ln -sfn "$(basename "$dest")" builds/current
 
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest" || true
+"$lsregister" -f "$dest" || true
 
 echo "installed $dest (builds/current -> $(basename "$dest"))"
 # Each install adds a ~300 MB bundle; drop the ones nothing is running.

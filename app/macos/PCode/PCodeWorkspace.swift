@@ -2346,6 +2346,10 @@ final class PCodeWorkspace: ObservableObject {
     }
     /// The Browser's ⌘T palette (⌃⌘G starts it in tab mode), and which window shows it.
     @Published var browserPalette: PCodeBrowserPaletteRequest?
+    /// The app-wide ⌘K palette, while it is up.
+    @Published var commandPalette: PCodeCommandPaletteRequest?
+    /// The palette's choice, run once its sheet has finished closing.
+    var pendingCommandPaletteAction: PCodeCommandPalette.Action?
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     /// The projectless browser assistant (`BrowserAssistantPanel`); its process starts on first use.
     @MainActor lazy var browserAssistant = PCodeBrowserAssistant(source: .init(
@@ -2353,6 +2357,9 @@ final class PCodeWorkspace: ObservableObject {
         currentTabID: { [weak self] in self?.displayedBrowserStore.activeTab.id }
     ))
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
+    /// File > New Browser Window windows, each with its own tabs (`PCodeBrowserWindows.swift`).
+    @MainActor var browserWindowControllers: [PCodeBrowserWindowController] = []
+    var browserWindowTerminateObserver: NSObjectProtocol?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
     @Published private(set) var conductorPane: PCodeSessionPane? {
         didSet { syncKeepAwake() }
@@ -9092,7 +9099,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// The conversation tree popup (`/tree`, ⌥⌘3) for the selected session.
+    /// The conversation tree popup (`/tree`, ⌥⌘T) for the selected session.
     func showConversationTree() {
         guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
@@ -9473,7 +9480,10 @@ final class PCodeWorkspace: ObservableObject {
     /// The sessions are marked as restarting, for the relaunched app to
     /// wait for their hosts (`PCodeSessionInfo.awaitRestarted`).
     func beginRestart() {
-        MainActor.assumeIsolated { browserRegistry.flush() }
+        MainActor.assumeIsolated {
+            closeBrowserWindows()
+            browserRegistry.flush()
+        }
         saveOpen()
         saveSelected()
         let defaults = UserDefaults.standard
@@ -9674,41 +9684,25 @@ private struct PCodeWorkspaceShortcutKeys: View {
     let boardEnabled: Bool
     @ObservedObject private var shortcuts = PCodeShortcutStore.shared
 
+    /// Back/Forward, Next/Previous Unread, Browser History and Insert File are caught by
+    /// the navigation monitor, their menu items, or the composer instead.
+    static let actions: [PCodeShortcutAction] = [
+        .commandPalette, .toggleShell, .openProject, .openInEditor, .findSession, .forkSession,
+        .toggleSidebarAutoHide, .toggleInspector, .inspectorFiles, .inspectorActivity, .conversationTree,
+        .inspectorBrowser, .findBrowserTab, .toggleGlobalBrowser, .toggleConductor, .quickOpenFile,
+        .expandInspector, .modelPicker, .effortUp, .effortDown, .togglePlan, .usage, .toggleUnread,
+    ]
+
     var body: some View {
-        Group {
-            key(.toggleShell) { workspace.toggleShell() }
-            key(.openProject) { workspace.openDirectoryPicker() }
-            key(.openInEditor) { workspace.openSelectedInEditor() }
-            key(.findSession) { workspace.beginSessionSearch() }
-            key(.forkSession) { workspace.presentForkSheetForSelectedPane() }
-            key(.toggleSidebarAutoHide) { workspace.toggleSidebarAutoHide() }
-            key(.toggleInspector) { workspace.toggleInspector() }
-            key(.inspectorFiles) { workspace.selectInspectorTab(.files) }
-            key(.inspectorActivity) { workspace.selectInspectorTab(.activity) }
-            key(.conversationTree) { workspace.showConversationTree() }
-            key(.inspectorBrowser) { workspace.selectInspectorTab(.browser) }
-            key(.findBrowserTab) { workspace.showBrowserPalette(.tabs) }
-            key(.toggleGlobalBrowser) { workspace.toggleGlobalBrowser() }
-            key(.toggleConductor) { workspace.toggleConductor() }
-            key(.quickOpenFile) { workspace.openQuickFilePicker() }
-            key(.expandInspector) { workspace.toggleInspectorExpanded() }
-        }
-        Group {
-            key(.modelPicker) { workspace.openModelPickerForActiveOrPeek() }
-            key(.effortUp) { workspace.adjustEffortForActiveOrPeek(1) }
-            key(.effortDown) { workspace.adjustEffortForActiveOrPeek(-1) }
-            key(.togglePlan) { workspace.togglePlanForActiveOrPeek() }
-            key(.usage) { workspace.toggleUsagePopover() }
-            key(.toggleUnread) { workspace.toggleSelectedUnread() }
-            if boardEnabled {
-                key(.toggleBoard) { workspace.toggleBoard() }
-                key(.quickAddTask) { workspace.openQuickAddTask() }
-            }
+        ForEach(Self.actions, id: \.self) { key($0) }
+        if boardEnabled {
+            key(.toggleBoard)
+            key(.quickAddTask)
         }
     }
 
-    private func key(_ action: PCodeShortcutAction, _ perform: @escaping () -> Void) -> some View {
-        Button("", action: perform)
+    private func key(_ action: PCodeShortcutAction) -> some View {
+        Button("") { MainActor.assumeIsolated { workspace.perform(action) } }
             .pcodeShortcut(action, store: shortcuts)
             .opacity(0)
             .allowsHitTesting(false)
@@ -9743,6 +9737,18 @@ struct PCodeWorkspaceView: View {
                             ? nil : workspace.browserCurrentProjectPath
                     ) {
                         workspace.browserPalette = nil
+                    }
+                }
+                .background {
+                    // Its own anchor: one view can't present two `.sheet(item:)`s.
+                    Color.clear.sheet(
+                        item: $workspace.commandPalette,
+                        onDismiss: { MainActor.assumeIsolated { workspace.runPendingCommandPaletteAction() } }
+                    ) { _ in
+                        PCodeCommandPaletteView(
+                            buildSources: { workspace.commandPaletteSources() },
+                            onAction: { workspace.performCommandPaletteAction($0) },
+                            dismiss: { workspace.commandPalette = nil })
                     }
                 }
                 .zIndex(10)
@@ -15174,6 +15180,8 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
         workspace.peek.dismiss(restoreFocus: false)
         MainActor.assumeIsolated {
+            // Before `stop()` saves the registry, so their tabs are kept.
+            workspace.closeBrowserWindows()
             workspace.browserRegistry.stop()
             workspace.browserFocusStore = nil
             // The controller can reopen with these same panes. Their RPC handlers
