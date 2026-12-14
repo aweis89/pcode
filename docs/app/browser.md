@@ -1,10 +1,10 @@
 # The built-in browser
 
-Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens it in a new tab.
+Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
 
 ## One field for tabs, history, the web, and the agent
 
-Press `⌘T` in Browser to open the command palette. Type to find an open or pinned tab, a favourite, a page from this profile's history, a URL, or a web search. Return switches to the tab, opens the favourite, or loads the page in the current tab. Command-Return opens it in a new tab instead. Shift-Return asks the browser agent about the current tab, with what you typed as the draft prompt. Esc closes the palette.
+Press `⌘T` in Browser to open the command palette. Type to find an open or pinned tab, a favourite, a page from this profile's history, a URL, or a web search. Return switches to an open tab or favourite, or opens a URL, search, or history page in a new tab (reusing the current tab if it is still blank). Command-Return flips that: it loads a page in the current tab, or opens a fresh copy of an open tab or favourite in a new tab. Shift-Return asks the browser agent about the current tab, with what you typed as the draft prompt. Esc closes the palette.
 
 The first row, **New Blank Tab**, keeps the old `⌘T`: press `⌘T` then Return for an empty tab. Closing your last Browser tab opens the palette instead of a blank page. `⌃⌘G` opens the same palette showing only tabs; switch between **All** and **Tabs** at the top.
 

@@ -678,6 +678,11 @@ final class PCodeBrowserAssistant: ObservableObject {
         return tab.id
     }
 
+    /// True when `id` is explicitly scoped for the next send or covered by an active turn grant.
+    func isTabScoped(_ id: UUID) -> Bool {
+        scopedTabIDs.contains(id) || grant?.allows(id) == true
+    }
+
     /// What the hidden panel is doing, for the toolbar toggle; `nil` when idle.
     var activityStatus: String? {
         if !humanWaits.isEmpty && isBusy { return "Waiting for sign-in" }
