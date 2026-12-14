@@ -54,7 +54,7 @@ enum PCodeNativeSheetPresenter {
             // No model pill to drop down from (`PCodeNativeCommandsLive`): a sheet.
             closeSheet(dismiss, with: picker)
             content = AnyView(PCodeNativePickerView(
-                picker: picker, title: "Model", icon: "cpu", shortcut: "⌘L",
+                picker: picker, title: "Model", icon: "cpu", shortcut: PCodeShortcutAction.modelPicker.hint,
                 placeholder: "Search, or provider:model-id", showsNote: false, sizing: .fill,
                 onClose: { picker.cancel() }, rowText: PCodeNativePickerView.modelText
             ).frame(minWidth: 420, minHeight: 300).background(Color(nsColor: .windowBackgroundColor)))

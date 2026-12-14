@@ -52,6 +52,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoForward: Bool = false
     /// True while a video in this tab's main web view is playing in Picture-in-Picture.
     @Published var isPictureInPictureActive: Bool = false
+    /// True while the page plays audio (WebKit's `_isPlayingAudio`); see `PCodeBrowserTab+Audio.swift`.
+    @Published var isPlayingAudio: Bool = false
+    /// The user muted this tab. Kept across web view rebuilds; never saved.
+    @Published var isAudioMuted: Bool = false
+    var audioObserver: PCodeBrowserAudioObserver?
     /// True while an agent action runs on this tab (drives the tab/sidebar dot).
     @Published var isAgentDriving: Bool = false
     /// Independent, overlapping reasons why agent access to this tab is blocked.
@@ -194,6 +199,20 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var committedMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
     var activity = PCodeBrowserDiagnostics()
     @Published var pageHasLoginForm = false
+    /// Active WebAuthn passkey Safari-handoff banner for the current page.
+    @Published var passkeyFallbackPrompt: PCodeBrowserPasskey.Prompt?
+    /// Page keys that already showed a passkey banner in this document, for per-page rate limiting.
+    var passkeyOfferedPageKeys: Set<String> = []
+    /// Active print targets keyed by `WKWebView` (or `self` for native PDF) so printing in a
+    /// tab and printing in an independent popup don't block each other.
+    var activePrintTargets: Set<ObjectIdentifier> = []
+    /// Windows currently presenting a print sheet for each target, so teardown / agent dismissal
+    /// can close attached print sheets cleanly.
+    var activePrintWindows: [ObjectIdentifier: NSWindow] = [:]
+    /// Per-webView rate limiter / loop guard for page-initiated `window.print()` calls.
+    var pagePrintGuards: [ObjectIdentifier: PCodeBrowserPrint.PagePrintGuard] = [:]
+    /// True while any print sheet is active for this tab or its popups.
+    var isPrinting: Bool { !activePrintTargets.isEmpty }
 
     var activeAgentBlockReasons: Set<AgentBlockReason> {
         var reasons = Set(agentBlocks.values.map(\.token.reason))
@@ -344,7 +363,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var hasWebView: Bool { _webView != nil }
     private var messageProxy: ScriptMessageProxy?
     private var frameMessageProxy: ScriptMessageProxy?
+    private var passkeyMessageProxy: ScriptMessageProxy?
     var contentBlockingSubscription: AnyCancellable?
+    /// Swaps in a recompiled rule list (filter-list update, custom rules edit).
+    var contentRuleListSubscription: AnyCancellable?
     var attachedContentRuleList: WKContentRuleList?
     var popupAttachedRuleLists: [ObjectIdentifier: WKContentRuleList] = [:]
     var popupPendingContentBlockingReload: Set<ObjectIdentifier> = []
@@ -378,6 +400,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var deniedMediaRequests: [ObjectIdentifier: Set<String>] = [:]
     /// Optional test hook overriding the native camera/microphone sheet.
     var mediaPermissionPrompt: (@MainActor (_ origin: String, _ request: PCodeBrowserMediaRequest, _ canAlwaysAllow: Bool) async -> PCodeBrowserMediaChoice)?
+    /// Whether macOS lets Pcode know the location, asked once a site may (test hook).
+    var locationAuthorization: @MainActor () async -> Bool = { await PCodeBrowserLocationAuthorization.shared.authorize() }
+    /// The origin the user allowed notifications for once, on the tab's current page.
+    var notificationsAllowedOnPage: String?
+    var notificationRateLimiter = PCodeBrowserNotificationRateLimiter()
+    /// Hands a page notification to macOS (test hook).
+    lazy var deliverWebNotification: @MainActor (PCodeBrowserNotificationContent, String) -> Void = { [weak self] content, origin in
+        guard let self else { return }
+        PCodeBrowserWebNotificationCenter.shared.post(content, origin: origin, from: self)
+    }
 
     struct PendingMediaPrompt: Hashable {
         let view: ObjectIdentifier
@@ -407,7 +439,29 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Resolves the macOS application that handles an external URL scheme (`slack://`, etc.).
     var externalURLAppResolver: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
     /// Opens an external app URL (or "Open in Default Browser" from a popup).
-    var externalURLOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    /// Web links skip Pcode when it's the default browser, so "Open in Default
+    /// Browser" doesn't reopen the page here under whichever session is selected.
+    var externalURLOpener: (URL) -> Bool = { url in
+        if PCodeBrowserLinkTarget.isWebLink(url), PCodeSystemURLHandler.isDefaultBrowser {
+            return PCodeSystemURLHandler.openInOtherBrowser(url)
+        }
+        return NSWorkspace.shared.open(url)
+    }
+    /// Opens a URL explicitly in Safari (used by the WebAuthn passkey fallback).
+    var safariURLOpener: (URL) -> Bool = { PCodeBrowserPasskey.openInSafari($0) }
+    /// Optional test hook overriding web-page print sheet presentation.
+    var printRequestHandler: (@MainActor (
+        _ webView: WKWebView,
+        _ frame: AnyObject?,
+        _ jobTitle: String?,
+        _ finish: @escaping @MainActor (Bool) -> Void
+    ) -> Void)?
+    /// Optional test hook overriding native-PDF print sheet presentation.
+    var printPDFRequestHandler: (@MainActor (
+        _ document: PDFDocument,
+        _ jobTitle: String?,
+        _ finish: @escaping @MainActor (Bool) -> Void
+    ) -> Void)?
     /// Optional test hook overriding the native external-app confirmation sheet.
     var externalAppPrompt: (@MainActor (_ url: URL, _ appName: String, _ source: String, _ window: NSWindow?) async -> ExternalAppChoice)?
     /// Resolves a client certificate credential for mTLS challenges (e.g. Okta Device Trust).
@@ -425,6 +479,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var activeAgentActions = 0
     var screenshotMaskDepth = 0
     private var titleObservation: NSKeyValueObservation?
+    private var urlObservation: NSKeyValueObservation?
     /// The last committed http(s) page recorded in `history`, for titles that arrive later.
     private var recordedURL: URL?
     /// Whether the latest main-frame navigation WebKit asked about was decided while the
@@ -805,6 +860,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         config.preferences.isElementFullscreenEnabled = true
         // Native `<video>` PiP controls, right-click "Enter Picture in Picture", and `requestPictureInPicture()`.
         Self.enablePictureInPicture(on: config.preferences)
+        // `getDisplayMedia` for screen sharing (Meet, Zoom, Loom).
+        Self.enableScreenCapture(on: config.preferences)
 
         // Extension-page views stay free of Pcode's console/frame handlers and agent bridge
         // scripts, matching extension popups so vault/onboarding pages can't leak console output
@@ -840,6 +897,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             self.frameMessageProxy = frameProxy
             controller.add(frameProxy, contentWorld: PCodeInspectorBrowserStore.agentWorld, name: Self.frameHandlerName)
 
+            let passkeyProxy = ScriptMessageProxy { [weak self] message in
+                MainActor.assumeIsolated {
+                    _ = self?.handlePasskeyScriptMessage(message)
+                }
+            }
+            self.passkeyMessageProxy = passkeyProxy
+            controller.add(passkeyProxy, name: PCodeBrowserPasskey.messageHandlerName)
+
             // Page-world hook: console output, uncaught errors, validation and fetch/XHR metadata.
             let consoleScript = WKUserScript(
                 source: PCodeInspectorBrowserStore.consoleHookJS,
@@ -848,6 +913,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 in: .page
             )
             controller.addUserScript(consoleScript)
+
+            // Page-world passkey fallback observer: watches `navigator.credentials.create/get`
+            // with `publicKey` without altering errors or breaking password fallbacks.
+            controller.addUserScript(WKUserScript(
+                source: PCodeBrowserPasskey.scriptJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false,
+                in: .page
+            ))
 
             // Extensions can write into fields without any event the bridge could see, so a tab
             // that runs them treats every editable value the agent didn't type as private.
@@ -891,11 +965,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 in: PCodeBrowserSelection.world
             ))
 
+            // `window.Notification`, which WKWebView doesn't provide on macOS.
+            installWebNotifications(in: controller)
+
             config.userContentController = controller
         } else {
             _ = attachWebExtensions(to: config)
         }
-
         let view = PCodeBrowserWebView(frame: .zero, configuration: config)
         humanInputTracker.installIfNeeded()
         view.browserTab = self
@@ -908,8 +984,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         titleObservation = view.observe(\.title, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.titleDidChange() }
         }
+        urlObservation = view.observe(\.url, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.dismissPasskeyFallbackIfRouteChanged() }
+        }
         self._webView = view
         if find.isVisible { find.webView = view }
+        startAudioTracking(view)
         if !isExtensionPageView {
             setupContentBlocking()
         }
@@ -960,10 +1040,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let mediaWaiters = Array(pendingMediaPrompts.values)
         pendingMediaPrompts.removeAll()
         deniedMediaRequests.removeAll()
+        notificationsAllowedOnPage = nil
         for waiters in mediaWaiters { waiters.answer(.deny) }
+        PCodeBrowserWebNotificationCenter.shared.cleanup(tabID: id)
         detachWebView()
         popupAttachedRuleLists.removeAll()
         popupPendingContentBlockingReload.removeAll()
+        activePrintTargets.removeAll()
+        activePrintWindows.removeAll()
+        pagePrintGuards.removeAll()
+        printRequestHandler = nil
+        printPDFRequestHandler = nil
         activeAgentActions = 0
         isAgentDriving = false
         agentControlTimer?.cancel()
@@ -1004,10 +1091,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         titleObservation?.invalidate()
         titleObservation = nil
+        urlObservation?.invalidate()
+        urlObservation = nil
+        stopAudioTracking()
         contentBlockingSubscription?.cancel()
         contentBlockingSubscription = nil
+        contentRuleListSubscription?.cancel()
+        contentRuleListSubscription = nil
         contentBlocker.unregister(owner: self)
         pendingContentBlockingReload = false
+        let wasExtensionView = isExtensionPageWebView
         if let view = _webView {
             dismissDialogs(from: view)
             suppressedDialogViews.remove(ObjectIdentifier(view))
@@ -1032,6 +1125,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                     contentWorld: PCodeInspectorBrowserStore.agentWorld
                 )
             }
+            if passkeyMessageProxy != nil {
+                view.configuration.userContentController.removeScriptMessageHandler(
+                    forName: PCodeBrowserPasskey.messageHandlerName
+                )
+            }
+            if !wasExtensionView {
+                view.configuration.userContentController.removeScriptMessageHandler(
+                    forName: Self.notificationHandlerName,
+                    contentWorld: .page
+                )
+            }
             view.removeFromSuperview()
             _webView = nil
         }
@@ -1052,6 +1156,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         isPictureInPictureActive = false
         messageProxy = nil
         frameMessageProxy = nil
+        passkeyMessageProxy = nil
         registeredFrames.removeAll()
     }
 
@@ -1199,6 +1304,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         isLoading = webView.isLoading
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+        dismissPasskeyFallbackIfRouteChanged()
     }
 
     func resolveNavigation(_ result: Result<Void, Error>, matching navigation: WKNavigation? = nil) {

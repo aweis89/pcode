@@ -296,7 +296,8 @@ struct PCodeSourceViewer: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary)
 
-            Text("Pick a file from the list, or press ⌘P to find one by name.")
+            Text(PCodeShortcutAction.quickOpenFile.hint.map { "Pick a file from the list, or press \($0) to find one by name." }
+                ?? "Pick a file from the list.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

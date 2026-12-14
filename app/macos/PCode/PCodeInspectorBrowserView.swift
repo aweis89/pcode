@@ -164,6 +164,11 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 Divider()
             }
 
+            if let passkeyPrompt = tab.passkeyFallbackPrompt {
+                passkeyFallbackBanner(passkeyPrompt)
+                Divider()
+            }
+
             ZStack {
                 PCodeBrowserWebViewContainer(webView: tab.webView)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -426,6 +431,40 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         .background(Color.primary.opacity(0.04))
     }
 
+    private func passkeyFallbackBanner(_ prompt: PCodeBrowserPasskey.Prompt) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "person.badge.key.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            Text(PCodeBrowserPasskey.bannerMessage)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Open in Safari") {
+                if !tab.openPasskeyPageInSafari() { NSSound.beep() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .fixedSize()
+            Button {
+                tab.dismissPasskeyFallback()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+            .accessibilityLabel("Dismiss passkey notice")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.05))
+    }
+
     private var fillLabel: String { PCodeBrowserFill.label(store) }
 
     private var fillButton: some View { PCodeBrowserFillButton(store: store) }
@@ -605,6 +644,13 @@ struct PCodeBrowserPageMenuItems: View {
             )
         }
         .disabled(tab.pdfDocument != nil || (!tab.isPictureInPictureActive && tab.currentURLString.isEmpty))
+
+        Button {
+            if !tab.printPage() { NSSound.beep() }
+        } label: {
+            Label("Print…", systemImage: "printer")
+        }
+        .disabled(!tab.canPrint)
 
         Button {
             tab.openInDefaultBrowser()

@@ -255,15 +255,15 @@ extension PCodeInspectorBrowserStore {
         visit(document);
         capture = { observer: observer, boxes: boxes, width: innerWidth, height: innerHeight, x: scrollX, y: scrollY };
       }
-      function clickAt(x, y) {
+      function resolveClickAt(x, y) {
         if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight)
           return failure('Expected viewport CSS pixel coordinates.');
         if (capture && capture.observer.takeRecords().length) forgetLayout();
         if (!capture || capture.width !== innerWidth || capture.height !== innerHeight ||
             capture.x !== scrollX || capture.y !== scrollY) return failure(stalePoint);
-        var root = document;
+        var root = document, lx = x, ly = y;
         while (root) {
-          var el = root.elementFromPoint(x, y);
+          var el = root.elementFromPoint(lx, ly);
           if (!el || el === root.host) return failure(stalePoint);
           var before = capture.boxes.get(el), now = el.getBoundingClientRect();
           if (!before || before.left !== now.left || before.top !== now.top ||
@@ -273,16 +273,21 @@ extension PCodeInspectorBrowserStore {
           if (el.tagName === 'IFRAME') {
             if (!el.contentDocument) return failure('Cannot click inside a cross-origin frame.');
             var f = frameBox(el);
-            x = (x - f.x) / f.sx; y = (y - f.y) / f.sy;
+            lx = (lx - f.x) / f.sx; ly = (ly - f.y) / f.sy;
             root = el.contentDocument;
           } else if (shadowOf(el)) {
             root = shadowOf(el);
           } else {
-            forgetLayout();
-            return activate(el, { clientX: x, clientY: y });
+            return { ok: true, el: el, localPoint: { clientX: lx, clientY: ly } };
           }
         }
         return failure(stalePoint);
+      }
+      function clickAt(x, y) {
+        var resolved = resolveClickAt(x, y);
+        if (!resolved.ok) return resolved;
+        forgetLayout();
+        return activate(resolved.el, resolved.localPoint);
       }
 
       var annotations = null;
@@ -845,7 +850,7 @@ extension PCodeInspectorBrowserStore {
         resolveRef: resolveRef, isVisible: isVisible, isSensitive: isSensitive, disabled: disabled,
         protectedTarget: protectedTarget, center: center, viewportBox: viewportBox, frameBox: frameBox,
         shadowOf: shadowOf, editableValue: editableValue, agentValues: agentValues,
-        taintEditable: taintEditable,
+        taintEditable: taintEditable, resolveClickAt: resolveClickAt, forgetLayout: forgetLayout,
         relativeFramePath: relativeFramePath, failure: failure, success: success, redact: redact,
         staleRef: staleRef, privateField: privateField,
         setNativeAgentEdit: function(el) { nativeAgentEdit = el || null; }

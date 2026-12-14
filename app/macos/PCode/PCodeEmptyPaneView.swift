@@ -21,6 +21,8 @@ extension EnvironmentValues {
 /// the same before and after the host connects.
 struct PCodeEmptyPaneView: View {
     @ObservedObject var workspace: PCodeWorkspace
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     let pane: PCodeSessionPane
     @ObservedObject var transcript: PCodeLiveTranscriptController
     let theme: PCodeTranscriptTheme
@@ -31,7 +33,10 @@ struct PCodeEmptyPaneView: View {
     static let columnWidth: CGFloat = 440
     /// The composer's keys, as `PCodeComposerTextView.action(for:)` and the workspace's
     /// shortcuts bind them.
-    static let keyHints = "/ commands  ·  @ files  ·  ⌘L model  ·  ⇧↩ newline"
+    static var keyHints: String {
+        ["/ commands", "@ files", PCodeShortcutAction.modelPicker.chip("model"), "⇧↩ newline"]
+            .compactMap { $0 }.joined(separator: "  ·  ")
+    }
 
     init(
         workspace: PCodeWorkspace,

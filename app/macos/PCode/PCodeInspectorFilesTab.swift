@@ -361,7 +361,7 @@ struct PCodeInspectorFilesTabView: View {
                 PCodeInspectorIconButton(
                     systemImage: "plus",
                     label: "Open file",
-                    help: "Open file in workspace (⌘P)"
+                    help: PCodeShortcutAction.quickOpenFile.help("Open file in workspace")
                 ) {
                     state.isQuickOpenPresented = true
                 }

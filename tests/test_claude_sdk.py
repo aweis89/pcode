@@ -566,9 +566,11 @@ def test_foreign_history_is_replayed_as_text(world):
     assert cli.options.resume is None
     [[block]] = cli.requests
     assert block["text"].startswith(claude.REPLAY_INTRO)
-    assert '[Called tool lookup (id call_1) with {"key": "a"}]' in block["text"]
+    assert '[Called tool mcp__pcode__lookup (id call_1) with {"key": "a"}]' in block["text"]
     assert "[Result of tool call call_1]\nvalue-a" in block["text"]
     assert block["text"].endswith("[User]\nwhat was a?\n</conversation>")
+    # System prompt also names the MCP prefix so fresh sessions don't emit bare names.
+    assert claude.TOOL_PREFIX in cli.system_prompt
 
 
 def test_missing_transcript_falls_back_to_replay(world):
@@ -823,7 +825,12 @@ def test_a_stray_call_poisons_no_fork_point_even_after_restart(world):
     original, stale, replayed = world.clients
     assert stale.options.resume == original.session_id  # the stray was not foreseeable
     assert replayed.options.resume is None  # but nothing before it is forked again
-    assert texts(replayed.requests[0])[0].startswith(claude.REPLAY_INTRO)
+    replayed_text = texts(replayed.requests[0])[0]
+    assert replayed_text.startswith(claude.REPLAY_INTRO)
+    # Replayed tool calls use the CLI's prefixed name so a stray call never
+    # reinforces bare names into a repeat-replay loop.
+    assert "[Called tool mcp__pcode__lookup (id " in replayed_text
+    assert "[Called tool lookup (id " not in replayed_text
 
     restart()  # the drop is persisted: no process forks the stray history
     result = run(lambda: agent.run("again", message_history=second.all_messages()))
@@ -1272,6 +1279,41 @@ def test_replay_keeps_open_results_structured_and_answers_missing_ones():
     assert content[1]["tool_use_id"] == "t2" and content[1]["is_error"]
     assert "[User]\nnote" in content[2]["text"] and "[Assistant]\nreply" in content[2]["text"]
     assert content[3]["type"] == "image"
+
+
+def test_replay_prefixes_only_unprefixed_non_excluded_tools_and_toolless_omits_note():
+    from pcode.claude_sdk.model import TOOL_PREFIX_NOTE, ClaudeModel
+    from pcode.claude_sdk.web import CLI_WEB_TOOLS
+
+    delta = [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "t1", "name": "shell", "input": {"command": "ls"}},
+                {
+                    "type": "tool_use",
+                    "id": "t2",
+                    "name": "mcp__pcode__read_file",
+                    "input": {"path": "a"},
+                },
+                {"type": "tool_use", "id": "t3", "name": "WebSearch", "input": {"query": "q"}},
+            ],
+        },
+        {"role": "user", "content": [{"type": "text", "text": "go"}]},
+    ]
+    [block] = claude.replay(delta, tool_prefix=claude.TOOL_PREFIX, excluded_tools=CLI_WEB_TOOLS)
+    assert "[Called tool mcp__pcode__shell (id t1)" in block["text"]
+    assert "[Called tool mcp__pcode__read_file (id t2)" in block["text"]
+    assert "mcp__pcode__mcp__pcode__" not in block["text"]
+    assert "[Called tool WebSearch (id t3)" in block["text"]
+
+    model = ClaudeModel("claude-opus-5-5", provider=claude.ClaudeProvider())
+    toolless = model.session_config("Be brief.", [], {})
+    with_tools = model.session_config(
+        "Be brief.", [{"name": "shell", "description": "Run", "input_schema": {}}], {}
+    )
+    assert TOOL_PREFIX_NOTE not in toolless.system_prompt
+    assert TOOL_PREFIX_NOTE in with_tools.system_prompt
 
 
 def test_resume_index_persists_and_prunes(tmp_path, monkeypatch):

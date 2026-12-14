@@ -10,7 +10,8 @@ from pydantic_ai import BinaryContent, ToolReturn
 from pydantic_ai.models.test import TestModel as BrowserTestModel
 
 import pcode.browser as browser_state
-from pcode.browser import BrowserState, pane_browser_capability
+from pcode.browser import BrowserState
+from pcode.browser_pane import PANE_BROWSER_INSTRUCTIONS, pane_browser_capability
 from pcode.ext import ExtensionUI, load_extensions
 
 
@@ -93,6 +94,13 @@ def test_browser_pane_command_enables_pane_tools_without_playwright(tmp_path, fr
         "browser_close_tab",
     }
     assert set(toolset.tools) == expected
+    # The pane picks the tab itself: only tab management names one.
+    takes_tab = {
+        name
+        for name, tool in toolset.tools.items()
+        if "tab_id" in tool.tool_def.parameters_json_schema.get("properties", {})
+    }
+    assert takes_tab == {"browser_switch_tab", "browser_close_tab"}
     assert len(loaded.subagents) == 1
     assert loaded.subagents[0].resolved_name == "browser"
     model = BrowserTestModel(call_tools=[])
@@ -606,7 +614,7 @@ def test_pane_browser_closed_pinned_tab_tells_the_agent_to_list_tabs():
 
 
 def test_pane_browser_instructions_cover_profiles_and_trust():
-    text = browser_state.PANE_BROWSER_INSTRUCTIONS
+    text = PANE_BROWSER_INSTRUCTIONS
     assert "agent control" in text
     assert "trusted" in text
     assert "don't retry" in text
@@ -864,16 +872,16 @@ def test_pane_browser_redacts_sensitive_urls_console_and_errors(fresh_state):
 
 
 def test_python_redaction_covers_schemeless_urls_acronyms_nested_and_json():
-    from pcode.browser import _sanitize_agent_text, _sanitize_agent_url
+    from pcode.browser_redact import sanitize_agent_text, sanitize_agent_url
 
     # Scheme-less URLs with userinfo, sensitive params, and fragments are still scrubbed.
-    bare = _sanitize_agent_url("user:pw@app.test/cb?OTPToken=a1&MFACode=b2&page=2#id_token=c3")
+    bare = sanitize_agent_url("user:pw@app.test/cb?OTPToken=a1&MFACode=b2&page=2#id_token=c3")
     for leaked in ("user:pw", "a1", "b2", "c3"):
         assert leaked not in bare
     assert "page=2" in bare
 
     # Nested redirect URLs and PKCE/SAML params are redacted.
-    nested = _sanitize_agent_url(
+    nested = sanitize_agent_url(
         "https://app.test/cb?code_verifier=v1&SAMLResponse=s2"
         "&next=https%3A%2F%2Fapp.test%2Fin%3Ftoken%3Dt3%26ok%3D1&tab=home"
     )
@@ -882,7 +890,7 @@ def test_python_redaction_covers_schemeless_urls_acronyms_nested_and_json():
     assert "tab=home" in nested
 
     # Inline JSON (string and numeric) and key=value secrets in console/errors are redacted.
-    scrubbed = _sanitize_agent_text(
+    scrubbed = sanitize_agent_text(
         '{"password": "pw1", "token": "tk2", "otp": 123456, "passcode": 987654} otp=654321 msg=ok'
     )
     for leaked in ("pw1", "tk2", "123456", "987654", "654321"):
@@ -890,11 +898,11 @@ def test_python_redaction_covers_schemeless_urls_acronyms_nested_and_json():
     assert "msg=ok" in scrubbed
 
     # Depth > 2 and malformed URL fallbacks strip userinfo as well as query/fragment.
-    deep = _sanitize_agent_url("https://alice:secret@app.test/cb?token=t1#frag", _depth=3)
+    deep = sanitize_agent_url("https://alice:secret@app.test/cb?token=t1#frag", _depth=3)
     for leaked in ("alice", "secret", "t1", "frag"):
         assert leaked not in deep
     assert deep == "https://app.test/cb"
 
-    malformed = _sanitize_agent_url("http://bob:hunter2@[bad-ipv6/path?code=999#sec")
+    malformed = sanitize_agent_url("http://bob:hunter2@[bad-ipv6/path?code=999#sec")
     for leaked in ("bob", "hunter2", "999", "sec"):
         assert leaked not in malformed

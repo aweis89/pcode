@@ -8,9 +8,11 @@ import Foundation
 /// Each link goes through `PCodeOpenURLServer.handleWorkspaceRequest`, the same
 /// routing `pcode open-url` uses, so it lands in its profile's space in the
 /// Global Browser. A link from another app has no session behind it and gets
-/// the Default profile. A link Pcode itself passed to `NSWorkspace` (an
-/// "open externally" path that now comes back here) gets the selected
-/// session's profile, as if clicked in it.
+/// the Default profile. Session link clicks don't come through here: while
+/// Pcode is the default they open in-app directly (`opensWebLinksInPcode`) so
+/// they keep their session's profile. If one still arrives from our own
+/// process (when LaunchServices reports our PID as the sender), it gets the
+/// selected session's profile.
 @MainActor
 final class PCodeSystemURLHandler: NSObject {
     static let shared = PCodeSystemURLHandler()
@@ -21,6 +23,7 @@ final class PCodeSystemURLHandler: NSObject {
     static let maxPending = 20
 
     /// Overridable for tests.
+    var workspaceModeEnabled: () -> Bool = { PCodeWorkspaceMode.enabled }
     var workspace: () -> PCodeWorkspace? = { PCodeWorkspaceController.existing?.workspace }
     var route: (PCodeOpenURLServer.Request, PCodeWorkspace) -> PCodeOpenURLServer.Response = { request, workspace in
         PCodeOpenURLServer.handleWorkspaceRequest(request, workspace: workspace)
@@ -49,8 +52,12 @@ final class PCodeSystemURLHandler: NSObject {
     func open(_ url: URL, fromSelf: Bool) {
         guard PCodeBrowserLinkTarget.isWebLink(url) else { return }
         guard let workspace = workspace() else {
-            if pending.count < Self.maxPending {
+            // Without workspace mode no window ever flushes the queue, and a
+            // full queue would drop links: give those to another browser now.
+            if workspaceModeEnabled(), pending.count < Self.maxPending {
                 pending.append(PCodeOpenURLServer.Request(url: url, fromSystem: true))
+            } else {
+                fallbackOpener(url)
             }
             return
         }
@@ -80,15 +87,33 @@ final class PCodeSystemURLHandler: NSObject {
         ["html", "htm", "xhtml", "shtml"].contains((path as NSString).pathExtension.lowercased())
     }
 
-    /// Opens `url` in the first other app registered for it. Never
+    private nonisolated static let probeURL = URL(string: "https://example.com")!
+
+    /// Whether macOS sends `https` links to this app (any build sharing its bundle ID).
+    nonisolated static var isDefaultBrowser: Bool {
+        guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: probeURL),
+              let ownID = Bundle.main.bundleIdentifier
+        else { return false }
+        return Bundle(url: appURL)?.bundleIdentifier == ownID
+    }
+
+    /// Opens `url` in the first other browser (an app that also handles
+    /// `https`, so an HTML file doesn't land in an editor). Never
     /// `NSWorkspace.open(url)`: with Pcode the default, that comes straight back.
     /// Dev builds share the release bundle ID, so match by ID, not path.
-    nonisolated static func openInOtherBrowser(_ url: URL) {
+    @discardableResult
+    nonisolated static func openInOtherBrowser(_ url: URL) -> Bool {
         let ownID = Bundle.main.bundleIdentifier
+        let browsers = Set(NSWorkspace.shared.urlsForApplications(toOpen: probeURL))
         let other = NSWorkspace.shared.urlsForApplications(toOpen: url).first { appURL in
-            Bundle(url: appURL)?.bundleIdentifier != ownID
+            browsers.contains(appURL) && Bundle(url: appURL)?.bundleIdentifier != ownID
         }
-        guard let other else { return }
+        guard let other else {
+            NSLog("pcode: no other browser to open %@", url.absoluteString)
+            NSSound.beep()
+            return false
+        }
         NSWorkspace.shared.open([url], withApplicationAt: other, configuration: NSWorkspace.OpenConfiguration())
+        return true
     }
 }

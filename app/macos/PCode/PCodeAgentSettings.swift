@@ -161,7 +161,7 @@ struct PCodeAgentSettings: Equatable, Sendable {
 
     static let defaultUsage: PCodeAgentUsageMode = .auto
     static let defaultModel: PCodeAgentWorkerModel = .same
-    static let defaultMaxConcurrent = 3
+    static let defaultMaxConcurrent = 10
     static let defaultTokenBudget = 0
     static let defaultAllowedModels: [String] = []
 

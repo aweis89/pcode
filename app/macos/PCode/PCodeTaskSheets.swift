@@ -1849,7 +1849,10 @@ struct PCodeTodoPickerSheet: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     if query.isEmpty {
-                        Text("Add one above, press ⌘⇧T anytime, or run `/todo <text>`.")
+                        // A key, not a String, so the backticks still render as code.
+                        Text(LocalizedStringKey(
+                            PCodeShortcutAction.quickAddTask.hint.map { "Add one above, press \($0) anytime, or run `/todo <text>`." }
+                                ?? "Add one above, or run `/todo <text>`."))
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }

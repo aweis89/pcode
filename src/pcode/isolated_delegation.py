@@ -830,14 +830,12 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         elif handle is not None and handle.worker_model is not None:
             handle.worker_model.retire()
             handle.worker_model = None
-        resumable = replace(sub_agent, agent=ResumableAgent(sub_agent.agent, model=override_model))
+        resumable_agent = ResumableAgent(sub_agent.agent, model=override_model)
+        resumable = replace(sub_agent, agent=resumable_agent)
         model_token = _worker_model.set(override_model or effective)
         try:
             return await super()._run_delegation(ctx, agent_name, resumable, **kwargs)
         finally:
-            if handle is not None and getattr(effective, "active_model", None) is not None:
-                if updated := _model_label(effective):
-                    handle.model = updated
             _worker_model.reset(model_token)
             if override_model is not None and handle is None:
                 override_model.retire()
@@ -858,7 +856,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         if callable(recorder):
             handle = current_worker()
             run_id = f"worker:{handle.id}" if handle is not None and handle.id else "worker"
-            model = _worker_model.get()
+            model = getattr(sub_agent.agent, "active_model", None) or _worker_model.get()
             if model is None:
                 model = (handle.model if handle is not None and handle.model else None) or (
                     sub_agent.agent.model

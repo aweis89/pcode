@@ -1441,7 +1441,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     @MainActor
     @discardableResult
     func openWebLink(_ url: URL, checkSetting: Bool = true) -> Bool {
-        guard !checkSetting || PCodeBrowserSettingsStore.shared.openLinksIn == .pcode,
+        guard !checkSetting || PCodeBrowserSettingsStore.shared.opensWebLinksInPcode,
               PCodeBrowserLinkTarget.isWebLink(url),
               let workspace = PCodeWorkspaceController.existing?.workspace,
               workspace.panes.contains(where: { $0 === self })
@@ -9666,6 +9666,56 @@ enum PCodeSidebarLayout {
     }
 }
 
+/// The workspace's app-wide shortcuts as hidden buttons, each on its `PCodeShortcutStore`
+/// chord. Several also back a menu item, whose key equivalent alone misses the chord once
+/// the composer has the keyboard.
+private struct PCodeWorkspaceShortcutKeys: View {
+    let workspace: PCodeWorkspace
+    let boardEnabled: Bool
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
+
+    var body: some View {
+        Group {
+            key(.toggleShell) { workspace.toggleShell() }
+            key(.openProject) { workspace.openDirectoryPicker() }
+            key(.openInEditor) { workspace.openSelectedInEditor() }
+            key(.findSession) { workspace.beginSessionSearch() }
+            key(.forkSession) { workspace.presentForkSheetForSelectedPane() }
+            key(.toggleSidebarAutoHide) { workspace.toggleSidebarAutoHide() }
+            key(.toggleInspector) { workspace.toggleInspector() }
+            key(.inspectorFiles) { workspace.selectInspectorTab(.files) }
+            key(.inspectorActivity) { workspace.selectInspectorTab(.activity) }
+            key(.conversationTree) { workspace.showConversationTree() }
+            key(.inspectorBrowser) { workspace.selectInspectorTab(.browser) }
+            key(.findBrowserTab) { workspace.showBrowserPalette(.tabs) }
+            key(.toggleGlobalBrowser) { workspace.toggleGlobalBrowser() }
+            key(.toggleConductor) { workspace.toggleConductor() }
+            key(.quickOpenFile) { workspace.openQuickFilePicker() }
+            key(.expandInspector) { workspace.toggleInspectorExpanded() }
+        }
+        Group {
+            key(.modelPicker) { workspace.openModelPickerForActiveOrPeek() }
+            key(.effortUp) { workspace.adjustEffortForActiveOrPeek(1) }
+            key(.effortDown) { workspace.adjustEffortForActiveOrPeek(-1) }
+            key(.togglePlan) { workspace.togglePlanForActiveOrPeek() }
+            key(.usage) { workspace.toggleUsagePopover() }
+            key(.toggleUnread) { workspace.toggleSelectedUnread() }
+            if boardEnabled {
+                key(.toggleBoard) { workspace.toggleBoard() }
+                key(.quickAddTask) { workspace.openQuickAddTask() }
+            }
+        }
+    }
+
+    private func key(_ action: PCodeShortcutAction, _ perform: @escaping () -> Void) -> some View {
+        Button("", action: perform)
+            .pcodeShortcut(action, store: shortcuts)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 struct PCodeWorkspaceView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
@@ -9849,75 +9899,7 @@ struct PCodeWorkspaceView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.
-        .background {
-            Group {
-                Button("") { workspace.toggleShell() }
-                    .keyboardShortcut("j", modifiers: .command)
-                Button("") { workspace.openDirectoryPicker() }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
-                Button("") { workspace.openSelectedInEditor() }
-                    .keyboardShortcut("o", modifiers: .command)
-                // Also File > Find Session…, whose key equivalent alone misses ⌘⇧O
-                // once the composer has the keyboard.
-                Button("") { workspace.beginSessionSearch() }
-                    .keyboardShortcut("o", modifiers: [.command, .shift])
-                // Also File > Fork Session… (⌘⇧B).
-                Button("") { workspace.presentForkSheetForSelectedPane() }
-                    .keyboardShortcut("b", modifiers: [.command, .shift])
-                Button("") { workspace.toggleSidebarAutoHide() }
-                    .keyboardShortcut("s", modifiers: [.command, .option])
-                Button("") { workspace.toggleInspector() }
-                    .keyboardShortcut("i", modifiers: .command)
-                Button("") { workspace.selectInspectorTab(.files) }
-                    .keyboardShortcut("1", modifiers: [.command, .option])
-                Button("") { workspace.selectInspectorTab(.activity) }
-                    .keyboardShortcut("2", modifiers: [.command, .option])
-                Button("") { workspace.showConversationTree() }
-                    .keyboardShortcut("3", modifiers: [.command, .option])
-                Button("") { workspace.selectInspectorTab(.browser) }
-                    .keyboardShortcut("4", modifiers: [.command, .option])
-                Button("") { workspace.showBrowserPalette(.tabs) }
-                    .keyboardShortcut("g", modifiers: [.command, .control])
-                Button("") { workspace.toggleGlobalBrowser() }
-                    .keyboardShortcut("g", modifiers: [.command, .option])
-                Button("") { workspace.toggleConductor() }
-                    .keyboardShortcut("k", modifiers: [.command, .option])
-                Button("") { workspace.openQuickFilePicker() }
-                    .keyboardShortcut("p", modifiers: .command)
-                Button("") { workspace.toggleInspectorExpanded() }
-                    .keyboardShortcut("f", modifiers: [.command, .shift])
-                Button("") {
-                    workspace.openModelPickerForActiveOrPeek()
-                }
-                    .keyboardShortcut("l", modifiers: .command)
-                Button("") {
-                    workspace.adjustEffortForActiveOrPeek(1)
-                }
-                    .keyboardShortcut("n", modifiers: [.command, .option])
-                Button("") {
-                    workspace.adjustEffortForActiveOrPeek(-1)
-                }
-                    .keyboardShortcut("p", modifiers: [.command, .option])
-                Button("") {
-                    workspace.togglePlanForActiveOrPeek()
-                }
-                    .keyboardShortcut("k", modifiers: [.command, .shift])
-                Button("") { workspace.toggleUsagePopover() }
-                    .keyboardShortcut("u", modifiers: [.command, .shift])
-                // Also Window > Mark as Unread / Mark as Read (⌥⌘U).
-                Button("") { workspace.toggleSelectedUnread() }
-                    .keyboardShortcut("u", modifiers: [.command, .option])
-                if taskBoard.enabled {
-                    Button("") { workspace.toggleBoard() }
-                        .keyboardShortcut("b", modifiers: [.command, .option])
-                    Button("") { workspace.openQuickAddTask() }
-                        .keyboardShortcut("t", modifiers: [.command, .shift])
-                }
-            }
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
+        .background { PCodeWorkspaceShortcutKeys(workspace: workspace, boardEnabled: taskBoard.enabled) }
         .onChange(of: taskBoard.enabled) { enabled in
             // Its entry points just disappeared, so don't leave the board up with no way out.
             if !enabled {
@@ -10236,17 +10218,17 @@ private struct PCodeWorkspaceDestinations: View {
             .compactMap { $0 }.joined(separator: ", ")
         HStack(spacing: compact ? 0 : 2) {
             destination("Browser", symbol: "globe", active: workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut,
-                        help: "Browse all tabs (⌥⌘G) · Find a tab (⌃⌘G)",
+                        help: PCodeShortcutAction.toggleGlobalBrowser.help("Browse all tabs") + " · " + PCodeShortcutAction.findBrowserTab.help("Find a tab"),
                         value: count == 0 ? "" : count == 1 ? "1 tab" : "\(count) tabs", count: count) {
                 workspace.toggleGlobalBrowser()
             }
             if boardEnabled {
                 destination("Board", symbol: "rectangle.split.3x1", active: workspace.showingBoard,
-                            help: "Toggle Task Board (⌥⌘B)") { workspace.toggleBoard() }
+                            help: PCodeShortcutAction.toggleBoard.help("Toggle Task Board")) { workspace.toggleBoard() }
             }
             destination("Conductor", symbol: PCodeConductor.systemImage,
                         active: workspace.showingConductor || workspace.isConductorPoppedOut,
-                        help: "Conductor (⌥⌘K): \(PCodeConductor.shortSummary)",
+                        help: PCodeShortcutAction.toggleConductor.help("Conductor") + ": \(PCodeConductor.shortSummary)",
                         value: status, running: running, unread: unread > 0) { workspace.toggleConductor() }
         }
     }
@@ -10349,7 +10331,7 @@ private struct PCodeBrowserSidebarHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(BackRowButtonStyle(hovering: $hovering, reduceMotion: reduceMotion))
-        .help("Back to Sessions (⌥⌘G)")
+        .help(PCodeShortcutAction.toggleGlobalBrowser.help("Back to Sessions"))
         .accessibilityLabel(accessibilityText)
     }
 
@@ -10374,6 +10356,8 @@ private struct PCodeBrowserSidebarHeader: View {
 private struct PCodeSidebarView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -10429,10 +10413,10 @@ private struct PCodeSidebarView: View {
                     .accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 4)
-            sidebarIconButton("magnifyingglass", help: "Search sessions and open tabs (⌘⇧O)") {
+            sidebarIconButton("magnifyingglass", help: PCodeShortcutAction.findSession.help("Search sessions and open tabs")) {
                 workspace.beginSessionSearch()
             }
-            sidebarIconButton("folder.badge.plus", help: "Open or add project… (⌘⇧N)") {
+            sidebarIconButton("folder.badge.plus", help: PCodeShortcutAction.openProject.help("Open or add project…")) {
                 workspace.openDirectoryPicker()
             }
             PCodeSidebarSortControl(
@@ -14159,6 +14143,8 @@ enum PCodeWindowTitleBarMetrics {
 private struct PCodeWindowTitleBar: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
     @Environment(\.controlActiveState) private var controlActiveState
     @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
@@ -14257,13 +14243,14 @@ private struct PCodeWindowTitleBar: View {
                     titleBarToggle(
                         "sidebar.left",
                         active: workspace.sidebarAutoHide,
-                        help: workspace.sidebarAutoHide ? "Keep sidebar visible (⌥⌘S)" : "Auto-hide sidebar (⌥⌘S)"
+                        help: PCodeShortcutAction.toggleSidebarAutoHide.help(
+                            workspace.sidebarAutoHide ? "Keep sidebar visible" : "Auto-hide sidebar")
                     ) { workspace.toggleSidebarAutoHide() }
                     // Browser supplies page history here; avoid two indistinguishable arrow pairs.
                     if !showingBrowserToolbar {
-                        titleBarToggle("chevron.left", help: "Back (⌘[)", action: { workspace.navigateBack() })
+                        titleBarToggle("chevron.left", help: PCodeShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
                             .disabled(!workspace.canNavigateBack)
-                        titleBarToggle("chevron.right", help: "Forward (⌘])", action: { workspace.navigateForward() })
+                        titleBarToggle("chevron.right", help: PCodeShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
                             .disabled(!workspace.canNavigateForward)
                     }
                 }
@@ -14326,12 +14313,12 @@ private struct PCodeWindowTitleBar: View {
     @ViewBuilder
     private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
         let conductorDocked = workspace.showingConductor && !workspace.isConductorPoppedOut
-        titleBarToggle("terminal", active: shellOpen, help: "Toggle the shell under this session (⌘J)") {
+        titleBarToggle("terminal", active: shellOpen, help: PCodeShortcutAction.toggleShell.help("Toggle the shell under this session")) {
             workspace.toggleShell()
         }
         .disabled(workspace.selectedPane == nil)
         titleBarToggle("sidebar.right", active: inspectorOpen && !conductorDocked,
-                       help: "Toggle Session Inspector (⌘I)") {
+                       help: PCodeShortcutAction.toggleInspector.help("Toggle Session Inspector")) {
             workspace.toggleInspector()
         }
         .disabled(workspace.selectedPane == nil)

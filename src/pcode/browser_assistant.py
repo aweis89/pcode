@@ -52,32 +52,16 @@ state on disk. Protocol 1 apps never send `load`.
 from __future__ import annotations
 
 import asyncio
-import base64
 import itertools
 import json
 import os
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from typing_extensions import TypedDict
-
-from pcode.browser import (
-    _auth_wall_note,
-    _format_console_logs,
-    _format_snapshot,
-    _format_tab,
-    _FormField,
-    _handoff_note,
-    _loaded_note,
-    _sanitize_agent_text,
-    _sanitize_agent_url,
-    _snapshot_params,
-    _SnapshotScope,
-    _WaitState,
-    _WaitTimeout,
-)
+from pcode.browser_pane import format_tab, page_tools
+from pcode.browser_redact import sanitize_agent_text
 
 # 2 added `load`. The app accepts 1 too, without resuming history.
 PROTOCOL_VERSION = 2
@@ -120,18 +104,6 @@ BROWSER_ASSISTANT_INSTRUCTIONS = (
 )
 
 
-class _WaitConditions(TypedDict, total=False, closed=True):
-    """`wait_for` on click: the pane's conditions minus downloads, which aren't per tab."""
-
-    text: str
-    gone: str
-    ref: str
-    state: _WaitState
-    url_contains: str
-    dialog: bool
-    timeout_ms: _WaitTimeout
-
-
 Emit = Callable[[dict[str, Any]], None]
 BrowserRequest = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
@@ -156,7 +128,7 @@ class TabScope:
 
 
 def _error(result: dict[str, Any]) -> str:
-    err = _sanitize_agent_text(str(result.get("error") or ""))
+    err = sanitize_agent_text(str(result.get("error") or ""))
     if result.get("tab_closed"):
         return (
             f"Error: {err or 'That tab was closed.'} "
@@ -165,35 +137,20 @@ def _error(result: dict[str, Any]) -> str:
     return f"Error: {err or 'Side-pane browser action failed.'}"
 
 
-def _result(result: dict[str, Any], message: str) -> str:
-    if not result.get("ok"):
-        return _error(result)
-    return message + _auth_wall_note(result)
-
-
 def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
     """The pane browser tools, each confined to an explicit tab in `tabs`."""
-    from pydantic_ai import BinaryContent, ToolReturn
     from pydantic_ai.capabilities import Capability
 
-    async def _call(action: str, tab_id: str, params: dict[str, Any] | None = None):
-        """A page action on `tab_id`: an error string, or the app's successful-or-not reply."""
+    async def _call(action: str, tab_id: str, params: dict[str, Any]) -> dict[str, Any] | str:
+        """A page action on `tab_id`: a refusal, or the app's successful-or-not reply."""
         canonical = tabs.resolve(tab_id)
         if canonical is None:
             return tabs.refusal(tab_id)
-        sent = {k: v for k, v in (params or {}).items() if v is not None}
-        sent["tab_id"] = canonical
-        result = await request(action, sent)
+        result = await request(action, {**params, "tab_id": canonical})
         answered = result.get("tab_id")
         if isinstance(answered, str) and answered.strip().lower() != canonical.lower():
             return f"Error: the browser answered for tab {answered!r} instead of {canonical!r}."
         return result
-
-    async def _action(action: str, tab_id: str, default: str, **params: Any) -> str:
-        result = await _call(action, tab_id, params)
-        if isinstance(result, str):
-            return result
-        return _result(result, str(result.get("message") or default))
 
     async def browser_tabs() -> str:
         """List the tabs shared with this message: ids, titles, URLs and profiles."""
@@ -206,253 +163,13 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
                 canonical = tabs.resolve(tab["id"])
                 if canonical is not None:
                     listed[canonical] = tab
-        lines = [_format_tab(listed[t]) if t in listed else f"{t}: (closed)" for t in tabs.ids]
+        lines = [format_tab(listed[t]) if t in listed else f"{t}: (closed)" for t in tabs.ids]
         return "\n".join(lines) or "No tabs were shared with this message."
-
-    async def browser_navigate(tab_id: str, url: str) -> str:
-        """Load a URL in a shared tab and wait for it to load.
-
-        Args:
-            tab_id: A tab id shared with this message.
-            url: Full URL (e.g. `https://example.com`).
-        """
-        result = await _call("navigate", tab_id, {"url": url})
-        if isinstance(result, str):
-            return result
-        if not result.get("ok") or result.get("auth_wall"):
-            return _result(result, f"Loaded {_sanitize_agent_url(url)}.")
-        return _loaded_note(result, url)
-
-    async def browser_snapshot(
-        tab_id: str,
-        scope: _SnapshotScope = "page",
-        ref: str | None = None,
-        query: str | None = None,
-        changes_only: bool = False,
-        offset: int = 0,
-    ) -> str:
-        """Return a compact interactive DOM snapshot (`@e1`, `@e2`, ...) and page text.
-
-        Sensitive fields are always `[REDACTED]`. Narrow by scope, subtree ref or text
-        query; use changes_only to compare with the last matching snapshot, offset to page.
-        """
-        params = _snapshot_params(scope, ref, query, changes_only, offset)
-        result = await _call("snapshot", tab_id, params)
-        if isinstance(result, str):
-            return result
-        if not result.get("ok"):
-            return _error(result)
-        return _format_snapshot(result)
-
-    async def browser_find(
-        tab_id: str,
-        query: str,
-        scope: _SnapshotScope = "page",
-        ref: str | None = None,
-        offset: int = 0,
-    ) -> str:
-        """Find matching interactive refs and visible text in a page, dialog or subtree."""
-        return await browser_snapshot(tab_id, scope=scope, ref=ref, query=query, offset=offset)
-
-    async def browser_screenshot(tab_id: str, annotate: bool = False) -> Any:
-        """Capture a PNG screenshot of a shared tab. Set annotate to overlay element refs."""
-        result = await _call("screenshot", tab_id, {"annotate": True if annotate else None})
-        if isinstance(result, str):
-            return result
-        if not result.get("ok"):
-            return _error(result)
-        encoded = result.get("png_base64")
-        if not isinstance(encoded, str) or not encoded:
-            return "Error: the browser returned an empty screenshot."
-        try:
-            png = base64.b64decode(encoded, validate=True)
-        except ValueError as error:
-            return f"Error: invalid screenshot data ({error})."
-        safe_url = _sanitize_agent_url(str(result.get("url") or ""))
-        return ToolReturn(
-            f"Screenshot of tab {tabs.resolve(tab_id)}. URL: {safe_url}",
-            content=[BinaryContent(data=png, media_type="image/png")],
-        )
-
-    async def browser_click(
-        tab_id: str,
-        ref: str,
-        wait_for: _WaitConditions | None = None,
-        return_snapshot: bool = False,
-    ) -> str:
-        """Click an element by its `@eN` (or framed `@fN:eM`) ref.
-
-        Uses real, trusted input when it can and says when it fell back to synthetic
-        JS events. A wait_for timeout does not undo the click.
-        """
-        waits = {k: v for k, v in (wait_for or {}).items() if v is not None} or None
-        return await _action(
-            "click",
-            tab_id,
-            f"Clicked {ref}.",
-            ref=ref,
-            wait_for=waits,
-            return_snapshot=True if return_snapshot else None,
-        )
-
-    async def browser_type(tab_id: str, ref: str, text: str, submit: bool = False) -> str:
-        """Type into an input by ref; refuses password/OTP fields. submit presses Enter."""
-        return await _action(
-            "type", tab_id, f"Typed into {ref}.", ref=ref, text=text, submit=submit
-        )
-
-    async def browser_press(tab_id: str, ref: str, key: str) -> str:
-        """Send a key (e.g. Enter, ArrowDown or Shift+Tab) to a nonsensitive control."""
-        return await _action("press", tab_id, "Done.", ref=ref, key=key)
-
-    async def browser_select(tab_id: str, ref: str, value: str) -> str:
-        """Select an option by value or visible label."""
-        return await _action("select", tab_id, "Done.", ref=ref, value=value)
-
-    async def browser_check(tab_id: str, ref: str, checked: bool) -> str:
-        """Set the checked state of a checkbox or radio button."""
-        return await _action("check", tab_id, "Done.", ref=ref, checked=checked)
-
-    async def browser_hover(tab_id: str, ref: str) -> str:
-        """Hover over an element by ref."""
-        return await _action("hover", tab_id, "Done.", ref=ref)
-
-    async def browser_drag(tab_id: str, ref: str, target: str) -> str:
-        """Drag an element from its ref to a target ref (same frame for `@fN:eM` refs)."""
-        return await _action("drag", tab_id, "Done.", ref=ref, target=target)
-
-    async def browser_scroll_to(tab_id: str, ref: str) -> str:
-        """Scroll a referenced element (`@eN` or `@fN:eM`) into view."""
-        return await _action("scroll_to", tab_id, "Done.", ref=ref)
-
-    async def browser_fill_form(tab_id: str, fields: list[_FormField]) -> str:
-        """Fill 1–30 nonsensitive fields by ref (same frame for `@fN:eM` refs).
-
-        Use booleans for checks, strings otherwise.
-        """
-        return await _action("fill_form", tab_id, "Done.", fields=fields)
-
-    async def browser_click_at(tab_id: str, x: float, y: float) -> str:
-        """Click at viewport CSS pixels from the top left. Prefer browser_click by ref."""
-        return await _action("click_at", tab_id, "Done.", x=x, y=y)
-
-    async def browser_history(tab_id: str, direction: Literal["back", "forward", "reload"]) -> str:
-        """Go back, go forward or reload a shared tab."""
-        return await _action("history", tab_id, "Done.", direction=direction)
-
-    async def browser_wait_for(
-        tab_id: str,
-        text: str | None = None,
-        gone: str | None = None,
-        ref: str | None = None,
-        state: _WaitState | None = None,
-        url_contains: str | None = None,
-        dialog: bool | None = None,
-        timeout_ms: _WaitTimeout = 5000,
-    ) -> str:
-        """Wait for all supplied conditions (at least one, up to 20000 ms).
-
-        Text to appear, gone text to disappear, a main-frame `@eN` ref's state (default
-        visible), a URL substring, or dialog presence/absence. Checks the main frame
-        only; cross-origin `@fN:eM` refs are not supported.
-        """
-        return await _action(
-            "wait_for",
-            tab_id,
-            "Done.",
-            text=text,
-            gone=gone,
-            ref=ref,
-            state=state,
-            url_contains=url_contains,
-            dialog=dialog,
-            timeout_ms=timeout_ms,
-        )
-
-    async def browser_scroll(
-        tab_id: str, direction: Literal["down", "up", "top", "bottom"] = "down", amount: int = 500
-    ) -> str:
-        """Scroll a shared tab's viewport; amount is pixels for up or down."""
-        return await _action(
-            "scroll", tab_id, f"Scrolled {direction}.", direction=direction, amount=amount
-        )
-
-    async def browser_console_logs(tab_id: str, clear: bool = False) -> str:
-        """Read buffered console messages, JS errors and failed requests of a shared tab."""
-        result = await _call("console_logs", tab_id, {"clear": clear})
-        if isinstance(result, str):
-            return result
-        if not result.get("ok"):
-            return _error(result)
-        return _format_console_logs(result)
-
-    async def browser_network(
-        tab_id: str, failed_only: bool = False, clear: bool = False, preview: bool = False
-    ) -> str:
-        """Inspect a shared tab's buffered requests; filter failures, preview or clear.
-
-        On a localhost/loopback dev page, loopback requests also show the full path, redacted
-        query and headers, and a short response body excerpt (failures and JSON/text).
-        """
-        return await _action(
-            "network", tab_id, "Done.", failed_only=failed_only, clear=clear, preview=preview
-        )
-
-    async def browser_timeline(tab_id: str, clear: bool = False) -> str:
-        """Read a shared tab's event timeline, optionally clearing it after reading."""
-        return await _action("timeline", tab_id, "Done.", clear=clear)
-
-    async def browser_request_human(
-        tab_id: str,
-        reason: str,
-        kind: Literal["manual", "login", "approval"] = "manual",
-        ref: str | None = None,
-        next_step: str | None = None,
-    ) -> str:
-        """Hand a shared tab to the user (sign-in, 2FA, CAPTCHA, confirmation) until resumed."""
-        result = await _call(
-            "request_human",
-            tab_id,
-            {
-                "reason": reason,
-                "kind": kind if kind != "manual" else None,
-                "ref": ref or None,
-                "next_step": next_step or None,
-            },
-        )
-        if isinstance(result, str):
-            return result
-        if not result.get("ok"):
-            return _error(result)
-        return _handoff_note(result)
 
     shared = ", ".join(f"`{t}`" for t in tabs.ids)
     return Capability(
         id="browser",
-        tools=[
-            browser_tabs,
-            browser_navigate,
-            browser_snapshot,
-            browser_find,
-            browser_screenshot,
-            browser_click,
-            browser_type,
-            browser_press,
-            browser_select,
-            browser_check,
-            browser_hover,
-            browser_drag,
-            browser_scroll_to,
-            browser_fill_form,
-            browser_click_at,
-            browser_history,
-            browser_wait_for,
-            browser_scroll,
-            browser_console_logs,
-            browser_network,
-            browser_timeline,
-            browser_request_human,
-        ],
+        tools=[browser_tabs, *page_tools(_call, _error)],
         instructions=f"{BROWSER_ASSISTANT_INSTRUCTIONS}\nShared tab ids: {shared}.",
     )
 

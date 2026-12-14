@@ -11,7 +11,8 @@ from pcode.claude_sdk import idle_ledger
 from pcode.claude_sdk.errors import ClaudeProcessError, ClaudeStartError
 from pcode.claude_sdk.messages import _blocks, _result_ids, _tool_use_ids, replay
 from pcode.claude_sdk.resume import ForkPoint, ResumeIndex
-from pcode.claude_sdk.session import ClaudeSession, SessionConfig, _Diverged
+from pcode.claude_sdk.session import TOOL_PREFIX, ClaudeSession, SessionConfig, _Diverged
+from pcode.claude_sdk.web import CLI_WEB_TOOLS
 from pcode.memory_pressure import CHECK_SECONDS, memory_low
 
 logger = logging.getLogger(__name__)
@@ -93,7 +94,14 @@ class SessionPool:
                 if single and _result_ids(delta[0]) == set(open_ids):
                     await session.start(_blocks(delta[0]))
                 else:
-                    await session.start(replay(delta, open_ids))
+                    await session.start(
+                        replay(
+                            delta,
+                            open_ids,
+                            tool_prefix=TOOL_PREFIX if session._tool_names else "",
+                            excluded_tools=CLI_WEB_TOOLS,
+                        )
+                    )
         except _Diverged as error:
             error.live = route == "live"
             self.release(session, ok=False)

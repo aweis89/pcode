@@ -1773,6 +1773,7 @@ def load_conductor_extensions(
             off=set(),
             on={name},
             session_dir=session_dir,
+            is_conductor=True,
         )
         loaded.extensions.append(ext)
     ws_ext = Extension("conductor_workspace", Path(__file__), "bundled")

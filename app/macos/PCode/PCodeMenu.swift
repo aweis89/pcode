@@ -78,6 +78,10 @@ enum PCodeMenu {
             ])
         }
 
+        if let editMenu = submenu(named: "Edit", in: menu) {
+            installCut(in: editMenu)
+        }
+
         if replacesTerminalWindows {
             if let fileMenu = submenu(named: "File", in: menu) {
                 // One "New Session" item, on New Window's ⌘N (⇧⌘N opens a project).
@@ -89,6 +93,7 @@ enum PCodeMenu {
                 PCodeSessionSearchMenu.shared.install(in: fileMenu)
                 PCodeForkMenu.shared.install(in: fileMenu)
                 PCodeBoardMenu.shared.installInFileMenu(fileMenu)
+                PCodeBrowserPrintMenu.shared.installInFileMenu(fileMenu)
                 // After the installs above, which anchor on New Tab.
                 removeItems(in: fileMenu, actions: ["newTab:"])
             }
@@ -161,6 +166,18 @@ enum PCodeMenu {
     }
 
     // MARK: - Helpers
+
+    /// Ghostty's Edit menu has no Cut (a terminal has nothing to cut), and AppKit text
+    /// views only get ⌘X from a menu item sending `cut:`, so the composer, sheets'
+    /// fields and web pages could not cut. Validation disables it over a terminal.
+    private static func installCut(in editMenu: NSMenu) {
+        let cut = #selector(NSText.cut(_:))
+        guard editMenu.items.allSatisfy({ $0.action != cut }) else { return }
+        let item = NSMenuItem(title: "Cut", action: cut, keyEquivalent: "x")
+        item.keyEquivalentModifierMask = .command
+        let copyIndex = editMenu.items.firstIndex { $0.action == #selector(NSText.copy(_:)) }
+        editMenu.insertItem(item, at: copyIndex ?? editMenu.numberOfItems)
+    }
 
     private static func submenu(named title: String, in menu: NSMenu) -> NSMenu? {
         for item in menu.items {

@@ -102,6 +102,18 @@ class _Events:
 # evict the conversation's warm one under `claude_idle_processes`.
 KEEP_WARM_SETTING = "pcode_claude_keep_warm"
 
+# The CLI exposes pcode's tools as MCP tools prefixed with `mcp__pcode__`, while
+# pcode's shared prompt text refers to tools by their bare names (`shell`,
+# `write_plan`, `read_file`). Without this static note, Claude occasionally
+# calls bare names, which the CLI refuses (`stray_call`) and forces a fresh
+# process + replay instead of continuing the warm cached session.
+TOOL_PREFIX_NOTE = (
+    "All pcode tools are exposed under the `mcp__pcode__` prefix "
+    "(for example `mcp__pcode__shell`, `mcp__pcode__write_plan`, `mcp__pcode__read_file`). "
+    "Always invoke pcode tools using their exact declared `mcp__pcode__<name>` names, "
+    "not the bare names mentioned in instructions."
+)
+
 
 class ClaudeModel(AnthropicModel):
     @cached_property
@@ -139,6 +151,8 @@ class ClaudeModel(AnthropicModel):
             for tool in tools
             if "input_schema" in tool
         ]
+        if wire_tools:
+            prompt = f"{prompt}\n\n{TOOL_PREFIX_NOTE}" if prompt else TOOL_PREFIX_NOTE
         effort = settings.get("anthropic_effort")
         thinking = settings.get("anthropic_thinking")
         max_tokens = settings.get("max_tokens")

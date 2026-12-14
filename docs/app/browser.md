@@ -179,6 +179,6 @@ You can also open any web URL in Pcode Browser from any terminal with `pcode ope
 
 ### Use Pcode as your default browser
 
-Pcode appears under **System Settings > Desktop & Dock > Default web browser**. Once you pick it, links from other apps open in the Global Browser with the Default profile, in the space matched to that profile. Links Pcode itself sends to the default browser use the selected session's profile. A link that launches Pcode opens as soon as the window is up. HTML files go to your next registered browser, since Pcode Browser doesn't open local files.
+Pcode appears under **System Settings > Desktop & Dock > Default web browser**. Once you pick it, links from other apps open in the Global Browser with the Default profile, in the space matched to that profile. Links clicked in a session open in Pcode Browser with that session's profile, whatever **Open Links In** says, and **Open in Default Browser** sends the page to your next registered browser. A link that launches Pcode opens as soon as the window is up. HTML files also go to your next registered browser, since Pcode Browser doesn't open local files.
 
 See [keyboard shortcuts](shortcuts.md) for browser shortcuts.

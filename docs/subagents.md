@@ -64,7 +64,7 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 {
   "usage": "auto",
   "model": "same",
-  "max_concurrent": 3,
+  "max_concurrent": 10,
   "token_budget": 0,
   "allowed_models": []
 }
@@ -72,7 +72,7 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 
 - `usage`: `"off"`, `"auto"`, or `"prefer"`.
 - `model`: `"same"`, `"auto"`, or a `provider:model` spec.
-- `max_concurrent`: maximum concurrent workers per session (default `3`; `0` means unlimited).
+- `max_concurrent`: maximum concurrent workers per session (default `10`; `0` means unlimited).
 - `token_budget`: optional worker token cap per session (default `0`, unlimited). When reached, the agent stops launching new workers and finishes with what it has.
 - `allowed_models`: optional list of exact `provider:model` specs that restricts which models delegated workers may run on. This controls worker model selection only; it does not change what tools, MCP servers, or main-session providers can see.
 

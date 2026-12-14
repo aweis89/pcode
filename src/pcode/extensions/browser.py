@@ -25,12 +25,8 @@ import asyncio
 from pathlib import Path
 
 from pcode import sandbox
-from pcode.browser import (
-    STATE,
-    TAB_MARK,
-    pane_browser_capability,
-    show_remote_debugging_toggle,
-)
+from pcode.browser import STATE, TAB_MARK, show_remote_debugging_toggle
+from pcode.browser_pane import pane_browser_capability
 
 DELEGATE_INSTRUCTIONS = (
     "A `browser` sub-agent shares the same browser window and login. Delegate to it "

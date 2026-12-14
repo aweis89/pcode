@@ -37,6 +37,12 @@ SOURCE_LABELS = {
     "planning": "Planning tool",
     "sub_agents": "Sub-agents",
     "tool_output_limits": "Tool output limits",
+    "ext.conductor": "Session orchestration",
+    "ext.manager": "Delegation review",
+    "ext.notify": "User notifications",
+    "ext.schedules": "Scheduled prompts",
+    "ext.session_history": "Session history",
+    "ext.tasks": "Kanban tasks",
     "ext.web_research": "Web research",
 }
 AGENT_LABEL = "Terminal instructions"
@@ -133,7 +139,8 @@ def instruction_rows(parts: Sequence) -> list[Row]:
 
 
 def tool_rows(parameters) -> list[Row]:
-    """Size each tool the way `compaction.schema_tokens` sizes them in aggregate."""
+    """Size each active tool the way `compaction.schema_tokens` sizes them in aggregate."""
+    revealed = getattr(parameters, "revealed_tool_names", frozenset()) or frozenset()
     return sorted(
         (
             Row(
@@ -141,6 +148,7 @@ def tool_rows(parameters) -> list[Row]:
                 estimate_tokens(json.dumps(tool.parameters_json_schema) + (tool.description or "")),
             )
             for tool in [*parameters.function_tools, *parameters.output_tools]
+            if not getattr(tool, "defer_loading", False) or tool.name in revealed
         ),
         key=lambda row: -row.tokens,
     )
