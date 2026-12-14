@@ -92,8 +92,8 @@ enum PCodeAgentWorkerModel: Equatable, Hashable, Sendable {
 
     var shortLabel: String {
         switch self {
-        case .same: "Same"
-        case .auto: "Auto"
+        case .same: return "Same"
+        case .auto: return "Auto"
         case .fixed(let spec):
             let short = PCodeWorkerIdentity.shortName(spec)
             return short.isEmpty ? spec : short

@@ -287,8 +287,8 @@ extension PCodeComposerTests {
         #expect(unrestricted == [
             "google:gemini-2.5-pro",
             "antigravity:gemini-4-neon",
-            "chain:fast",
             "claude:claude-sonnet-5",
+            "chain:fast",
             "openai:gpt-5.4",
         ])
 
