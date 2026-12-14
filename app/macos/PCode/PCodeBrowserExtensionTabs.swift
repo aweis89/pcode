@@ -283,7 +283,7 @@ extension PCodeBrowserTab {
         _ = try checkedWindow(context)
         guard let view = extensionView, zoomFactor.isFinite else { return }
         let normalized = zoomFactor == 0 ? 1.0 : min(max(zoomFactor, 0.25), 5.0)
-        view.pageZoom = CGFloat(normalized)
+        setPageZoom(CGFloat(normalized), on: view)
     }
 
     func isSelected(for context: WKWebExtensionContext) -> Bool {

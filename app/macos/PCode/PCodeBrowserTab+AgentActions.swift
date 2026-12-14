@@ -49,7 +49,39 @@ extension PCodeBrowserTab {
             return await takeDOMSnapshot(params)
 
         case "screenshot":
-            return await takeScreenshot(annotate: params["annotate"] as? Bool == true)
+            // An optional `viewport` resizes first and stays applied (said so in the result),
+            // so a later screenshot or snapshot sees the same layout.
+            var viewportFields: [String: Any]?
+            switch PCodeBrowserViewport.parseScreenshotParam(params["viewport"]) {
+            case .unchanged: break
+            case .invalid(let message): return ["ok": false, "error": message]
+            case .set(let next):
+                let resized = await setViewportAndSettle(next)
+                guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+                guard !isAgentBlocked else { return agentBlockedResult(for: action) }
+                viewportFields = resized
+            }
+            var shot = await takeScreenshot(annotate: params["annotate"] as? Bool == true)
+            if let viewportFields, shot["ok"] as? Bool == true {
+                for key in ["viewport", "width", "height", "mobile_user_agent", "applied"] {
+                    if let value = viewportFields[key] { shot[key] = value }
+                }
+                var message = viewportFields["message"] as? String ?? ""
+                if viewportFields["applied"] as? Bool == false {
+                    message = "The screenshot was taken before the new size applied. " + message
+                }
+                if viewportFields["width"] != nil {
+                    message += " The viewport stays set; use resize_viewport with preset reset to undo."
+                }
+                shot["message"] = message
+            }
+            return shot
+
+        case "resize_viewport":
+            let resized = await agentResizeViewport(params)
+            guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+            guard !isAgentBlocked else { return agentBlockedResult(for: action) }
+            return resized
 
         case "network", "timeline":
             return diagnostics(action, params: params)
@@ -243,6 +275,19 @@ extension PCodeBrowserTab {
             guard !Task.isCancelled, let self, self.agentMark?.serial == serial else { return }
             self.agentMark = nil
         }
+    }
+
+    /// Longest screenshot side, in output pixels, before captures are scaled down.
+    nonisolated static let maxScreenshotSide: CGFloat = 2000
+
+    /// The `snapshotWidth` (in points) that keeps a capture of `size` points within
+    /// `maxScreenshotSide` pixels once rendered at `scale` (the window's backing scale), or
+    /// nil when it already fits.
+    nonisolated static func snapshotWidth(for size: CGSize, scale: CGFloat) -> CGFloat? {
+        let scale = scale.isFinite && scale > 0 ? scale : 2
+        let longest = max(size.width, size.height) * scale
+        guard longest > maxScreenshotSide, size.width > 0 else { return nil }
+        return (size.width * maxScreenshotSide / longest).rounded(.down)
     }
 
     private static func number(_ value: Any?) -> Double {
@@ -541,7 +586,15 @@ extension PCodeBrowserTab {
 
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = true
-        if let rect { config.rect = rect }
+        if let rect {
+            config.rect = rect
+        } else if let width = Self.snapshotWidth(
+            for: startState.boundsSize, scale: view.window?.backingScaleFactor ?? 2
+        ) {
+            // A large emulated viewport would make a PNG no model accepts. Masks still map:
+            // they scale from CSS size to whatever pixel size the image has.
+            config.snapshotWidth = NSNumber(value: Double(width))
+        }
 
         var capturedImage: NSImage?
         var captureError: String?

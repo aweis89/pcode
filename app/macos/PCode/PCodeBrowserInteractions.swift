@@ -451,7 +451,7 @@ extension PCodeBrowserTab {
         }
         guard let view = loadedWebView else { return }
         let next = PCodeBrowserZoomStore.next(Double(view.pageZoom), action)
-        view.pageZoom = CGFloat(next)
+        setPageZoom(CGFloat(next), on: view)
         if let site = PCodeBrowserZoomStore.siteKey(for: view.url) {
             PCodeBrowserZoomStore.shared.setZoom(next, site: site, profile: historyProfileID)
         }
@@ -462,7 +462,18 @@ extension PCodeBrowserTab {
     func applySavedZoom(_ view: WKWebView) {
         let zoom = PCodeBrowserZoomStore.siteKey(for: view.url)
             .map { PCodeBrowserZoomStore.shared.zoom(site: $0, profile: historyProfileID) } ?? 1
-        if abs(Double(view.pageZoom) - zoom) > 0.001 { view.pageZoom = CGFloat(zoom) }
+        setPageZoom(CGFloat(zoom), on: view)
+    }
+
+    /// Sets `view`'s page zoom and mirrors it in `pageZoom` for the viewport frame.
+    func setPageZoom(_ zoom: CGFloat, on view: WKWebView) {
+        if abs(view.pageZoom - zoom) > 0.001 { view.pageZoom = zoom }
+        if abs(pageZoom - view.pageZoom) > 0.001 { pageZoom = view.pageZoom }
+        // A windowless view has no SwiftUI frame to follow the zoom: resize it here.
+        if view.window == nil, let viewport {
+            let size = Self.viewportFrameSize(viewport, pageZoom: view.pageZoom)
+            if view.frame.size != size { view.setFrameSize(size) }
+        }
     }
 }
 

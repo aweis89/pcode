@@ -197,7 +197,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Main-frame response facts from `decidePolicyFor navigationResponse`, moved on commit.
     var pendingMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
     var committedMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
-    var activity = PCodeBrowserDiagnostics()
+    var activity = PCodeBrowserDiagnostics() {
+        didSet {
+            guard activity.networkRevision != publishedNetworkRevision else { return }
+            publishedNetworkRevision = activity.networkRevision
+            let requests = activity.localRequests
+            if requests != networkEntries { networkEntries = requests }
+        }
+    }
+    private var publishedNetworkRevision = 0
+    /// Local dev requests from `activity`, published so the drawer's Network tab updates live.
+    @Published private(set) var networkEntries: [PCodeBrowserNetworkEntry] = []
     @Published var pageHasLoginForm = false
     /// Active WebAuthn passkey Safari-handoff banner for the current page.
     @Published var passkeyFallbackPrompt: PCodeBrowserPasskey.Prompt?
@@ -334,6 +344,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var isConsoleOpen = false
     /// Whether the open console drawer is filtered to errors only.
     @Published var consoleErrorsOnly = false
+    /// Which pane the open drawer shows: Console or Network.
+    @Published var drawerShowsNetwork = false
+    /// Device viewport emulation (`PCodeBrowserViewport`): per tab and unsaved; nil fills the pane.
+    @Published var viewport: PCodeBrowserViewport? {
+        didSet { if viewport != oldValue, let view = _webView { applyViewportUserAgent(to: view) } }
+    }
+    /// The web view's page zoom, mirrored so the viewport frame (sized in points) can grow
+    /// with it and keep the page's CSS size at the override. Set through `setPageZoom`.
+    @Published var pageZoom: CGFloat = 1
 
     /// Sidebar title: the page title, else the host, else "New Tab".
     var displayTitle: String {
@@ -1056,6 +1075,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.dismissPasskeyFallbackIfRouteChanged() }
         }
         self._webView = view
+        setPageZoom(view.pageZoom, on: view) // a fresh view starts at 100%
+        applyViewportUserAgent(to: view)
         if find.isVisible { find.webView = view }
         startAudioTracking(view)
         if !isExtensionPageView {

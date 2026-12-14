@@ -98,6 +98,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         width += 120 + 16 // usable address field + internal padding
         if let scope = scopeMode, scope.pane == nil { width += 28 } // BrowserPointButton
         width += 28 // overflow
+        width += tab.viewport == nil ? 28 : PCodeBrowserViewportMenu.activeWidth + 4 // viewport
         if showInlineFill { width += 28 } // fill
         if hasTrailingControls { width += 176 } // split, labeled assistant, window controls
         return width
@@ -169,22 +170,26 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 Divider()
             }
 
-            ZStack {
-                PCodeBrowserWebViewContainer(webView: tab.webView)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Everything over the page shares its viewport frame: the agent overlay draws in
+            // web-view coordinates, and stays above the PDF viewer and empty state.
+            PCodeBrowserViewportFrame(tab: tab) {
+                ZStack {
+                    PCodeBrowserWebViewContainer(webView: tab.webView)
 
-                // Both sit over the live page, which keeps history and agent access as is.
-                if let document = tab.pdfDocument {
-                    PCodeBrowserPDFView(document: document, tab: tab)
-                        .id(ObjectIdentifier(document))
+                    // Both sit over the live page, which keeps history and agent access as is.
+                    if let document = tab.pdfDocument {
+                        PCodeBrowserPDFView(document: document, tab: tab)
+                            .id(ObjectIdentifier(document))
+                    }
+
+                    if tab.currentURLString.isEmpty && !tab.isLoading {
+                        emptyStateOverlay
+                    }
+
+                    PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
                 }
-
-                if tab.currentURLString.isEmpty && !tab.isLoading {
-                    emptyStateOverlay
-                }
-
-                PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .topTrailing) {
                 if tab.pdfDocument == nil { PCodeBrowserFindBar(model: tab.find) }
             }
@@ -257,6 +262,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
 
             if !isCompactToolbar && showInlineFill { fillButton }
+            if !isCompactToolbar { PCodeBrowserViewportMenu(tab: tab) }
             overflowMenu
 
             trailingControls()
@@ -659,12 +665,19 @@ struct PCodeBrowserPageMenuItems: View {
         }
         .disabled(tab.defaultBrowserURL == nil)
 
+        Menu(tab.viewport.map { "Viewport: \($0.label)" } ?? "Viewport: Responsive") {
+            PCodeBrowserViewportMenuItems(tab: tab)
+        }
+
         PCodeBrowserSitePermissionItems(tab: tab)
         PCodeBrowserClearSiteDataItem(tab: tab)
         PCodeBrowserContentBlockingMenuItem(tab: tab, settings: tab.settings)
 
         Button {
-            if !tab.isConsoleOpen { tab.consoleErrorsOnly = false }
+            if !tab.isConsoleOpen {
+                tab.consoleErrorsOnly = false
+                tab.drawerShowsNetwork = false
+            }
             tab.isConsoleOpen.toggle()
         } label: {
             let title = tab.isConsoleOpen
@@ -1054,15 +1067,16 @@ private struct PCodeBrowserTabPill: View {
     }
 }
 
-/// Console drawer under the page: the tab's captured console output, uncaught errors, and
-/// failed fetch/XHR requests, newest at the bottom. Text is selectable; Copy grabs what's shown.
+/// Drawer under the page with two panes. Console: the tab's captured console output, uncaught
+/// errors, and failed fetch/XHR requests. Network: the local dev request log the agent reads.
+/// Both newest at the bottom; text is selectable and Copy grabs what's shown.
 private struct PCodeBrowserConsoleDrawer: View {
     @ObservedObject var tab: PCodeBrowserTab
     @Binding var errorsOnly: Bool
     let close: () -> Void
     @State private var isHovering = false
 
-    private static let timeFormatter: DateFormatter = {
+    fileprivate static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "HH:mm:ss"
@@ -1078,7 +1092,11 @@ private struct PCodeBrowserConsoleDrawer: View {
         VStack(spacing: 0) {
             header(shown)
             Divider()
-            if shown.isEmpty {
+            if tab.drawerShowsNetwork {
+                // Keyed by tab: entry ids are per-tab sequence numbers, so expand state mustn't carry over.
+                PCodeBrowserNetworkPane(entries: tab.networkEntries)
+                    .id(tab.id)
+            } else if shown.isEmpty {
                 Text(errorsOnly ? "No errors" : "No console messages")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -1090,30 +1108,51 @@ private struct PCodeBrowserConsoleDrawer: View {
         .frame(height: 180)
     }
 
+    private func paneButton(_ title: String, network: Bool) -> some View {
+        let selected = tab.drawerShowsNetwork == network
+        return Button(title) { tab.drawerShowsNetwork = network }
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+            .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .lineLimit(1)
+            .help(network ? "Fetch/XHR requests from local dev pages" : "Console messages and errors")
+    }
+
     private func header(_ shown: [PCodeBrowserConsoleEntry]) -> some View {
         let errorCount = tab.errorCount
+        let network = tab.networkEntries
         return HStack(spacing: 8) {
-            Text("Console")
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-            Picker("", selection: $errorsOnly) {
-                Text("All").tag(false)
-                Text(errorCount > 0 ? "Errors (\(errorCount))" : "Errors").tag(true)
+            paneButton("Console", network: false)
+            paneButton(network.isEmpty ? "Network" : "Network (\(network.count))", network: true)
+            if tab.drawerShowsNetwork {
+                Spacer(minLength: 0)
+                headerButton("Copy", help: "Copy shown requests") {
+                    Self.copy(network.map(\.copyText).joined(separator: "\n"))
+                }
+                .disabled(network.isEmpty)
+                // One buffer backs both this view and the agent's `network` action.
+                headerButton("Clear", help: "Clear requests (the agent's view too)") {
+                    tab.activity.clearNetwork()
+                }
+                .disabled(network.isEmpty)
+            } else {
+                Picker("", selection: $errorsOnly) {
+                    Text("All").tag(false)
+                    Text(errorCount > 0 ? "Errors (\(errorCount))" : "Errors").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+                .fixedSize()
+                Spacer(minLength: 0)
+                headerButton("Copy", help: "Copy shown messages") {
+                    Self.copy(shown.map(Self.line).joined(separator: "\n"))
+                }
+                .disabled(shown.isEmpty)
+                // One buffer backs both this view and the agent's `browser_console_logs`.
+                headerButton("Clear", help: "Clear console (the agent's view too)") { tab.clearConsole() }
+                    .disabled(tab.consoleEntries.isEmpty)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.mini)
-            .fixedSize()
-            Spacer(minLength: 0)
-            headerButton("Copy", help: "Copy shown messages") {
-                let text = shown.map(Self.line).joined(separator: "\n")
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-            }
-            .disabled(shown.isEmpty)
-            // One buffer backs both this view and the agent's `browser_console_logs`.
-            headerButton("Clear", help: "Clear console (the agent's view too)") { tab.clearConsole() }
-                .disabled(tab.consoleEntries.isEmpty)
             Button(action: close) {
                 Image(systemName: "xmark")
                     .font(.system(size: 9.5, weight: .semibold))
@@ -1121,10 +1160,15 @@ private struct PCodeBrowserConsoleDrawer: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help("Hide console")
+            .help("Hide drawer")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
+    }
+
+    private static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func headerButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
@@ -1208,6 +1252,130 @@ private struct PCodeBrowserConsoleDrawer: View {
     }
 }
 
+/// The drawer's Network pane: local dev fetch/XHR requests, newest at the bottom. Clicking a
+/// row expands its redacted query, headers and body excerpt.
+private struct PCodeBrowserNetworkPane: View {
+    let entries: [PCodeBrowserNetworkEntry]
+    @State private var expanded: Set<Int> = []
+    @State private var isHovering = false
+
+    var body: some View {
+        if entries.isEmpty {
+            VStack(spacing: 3) {
+                Text("No requests")
+                    .foregroundStyle(.secondary)
+                Text("Records fetch/XHR requests made by local dev pages (localhost) only.")
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.system(size: 11))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            list
+        }
+    }
+
+    /// Follows new requests unless the pointer is over the list (as the Console does).
+    private var list: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(entries) { entry in
+                        row(entry)
+                            .id(entry.id)
+                    }
+                }
+            }
+            .onHover { isHovering = $0 }
+            .onAppear {
+                DispatchQueue.main.async { scrollToEnd(proxy, entries.last?.id) }
+            }
+            .onChange(of: entries.last?.id) { last in
+                if !isHovering { scrollToEnd(proxy, last) }
+            }
+            .onChange(of: entries.map(\.id)) { ids in
+                expanded.formIntersection(ids)
+            }
+        }
+    }
+
+    private func scrollToEnd(_ proxy: ScrollViewProxy, _ last: Int?) {
+        if let last { proxy.scrollTo(last, anchor: .bottom) }
+    }
+
+    private func row(_ entry: PCodeBrowserNetworkEntry) -> some View {
+        let isExpanded = expanded.contains(entry.id)
+        let tint: AnyShapeStyle = entry.failed ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary)
+        return VStack(alignment: .leading, spacing: 3) {
+            Button {
+                if isExpanded { expanded.remove(entry.id) } else { expanded.insert(entry.id) }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Text(PCodeBrowserConsoleDrawer.timeFormatter.string(from: entry.date))
+                        .foregroundStyle(.tertiary)
+                    Text(entry.method)
+                        .frame(width: 52, alignment: .leading)
+                    Text(entry.statusLabel)
+                        .foregroundStyle(tint)
+                        .frame(width: 52, alignment: .leading)
+                    Text(entry.path + (entry.redirected ? " (redirected)" : ""))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(entry.kind)
+                        .foregroundStyle(.secondary)
+                    Text("\(entry.elapsedMs)ms")
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 52, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(entry.hint.map { "\(entry.path) — \($0)" } ?? entry.path)
+
+            if isExpanded { detail(entry) }
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .background(Color.red.opacity(entry.failed ? 0.07 : 0))
+    }
+
+    private func detail(_ entry: PCodeBrowserNetworkEntry) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            section("path", entry.pathWithoutQuery)
+            if !entry.queryItems.isEmpty {
+                section("query", entry.queryItems.joined(separator: "\n"))
+            }
+            if let hint = entry.hint { section("hint", hint) }
+            if let text = entry.detailText {
+                Text(text)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("No headers or body kept for this request.")
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .font(.system(size: 10.5, design: .monospaced))
+        // Selection only here: on the summary row it would swallow the expand click.
+        .textSelection(.enabled)
+        .padding(.leading, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func section(_ label: String, _ value: String) -> some View {
+        // Matches `detailText`'s `label:` + two-space-indented lines.
+        Text(label + ":\n" + value.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n"))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// A non-Default profile's mark on a tab pill: its initial on a color fixed by the profile id.
 struct PCodeBrowserProfileBadge: View {
     let profile: PCodeBrowserProfile
@@ -1238,7 +1406,10 @@ private struct PCodeBrowserWebViewContainer: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView(frame: .zero)
-        attach(webView, to: container)
+        // Same guard as `updateNSView`: never pull the view out of element fullscreen.
+        if webView.fullscreenState == .notInFullscreen {
+            attach(webView, to: container)
+        }
         return container
     }
 

@@ -67,6 +67,7 @@ def test_browser_pane_command_enables_pane_tools_without_playwright(tmp_path, fr
         "browser_navigate",
         "browser_snapshot",
         "browser_screenshot",
+        "browser_resize_viewport",
         "browser_click",
         "browser_type",
         "browser_find",
@@ -906,3 +907,27 @@ def test_python_redaction_covers_schemeless_urls_acronyms_nested_and_json():
     malformed = sanitize_agent_url("http://bob:hunter2@[bad-ipv6/path?code=999#sec")
     for leaked in ("bob", "hunter2", "999", "sec"):
         assert leaked not in malformed
+
+
+def test_pane_resize_viewport_validates_sizes_and_mentions_itself():
+    assert "browser_resize_viewport" in PANE_BROWSER_INSTRUCTIONS
+    fake_action = AsyncMock(return_value={"ok": True, "message": "Viewport reset to responsive."})
+    browser_state.STATE.enabled = True
+    browser_state.STATE.pane = True
+    pcode_api = type("FakePcode", (), {"ui": ExtensionUI(browser_action=fake_action)})()
+    tools = pane_browser_capability(pcode_api).get_toolset().tools
+    schema = tools["browser_resize_viewport"].tool_def.parameters_json_schema
+    assert set(schema["properties"]) == {"preset", "width", "height"}
+    assert schema["properties"]["width"]["anyOf"][0] == {
+        "maximum": 4000,
+        "minimum": 200,
+        "type": "integer",
+    }
+    shot_schema = tools["browser_screenshot"].tool_def.parameters_json_schema
+    assert "viewport" in shot_schema["properties"]
+
+    reply = asyncio.run(tools["browser_resize_viewport"].function(preset="reset"))
+    assert reply == "Viewport reset to responsive."
+    action, params = fake_action.await_args.args
+    assert action == "resize_viewport"
+    assert params["preset"] == "reset"
