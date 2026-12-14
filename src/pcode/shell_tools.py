@@ -114,6 +114,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         background: bool = False,
         timeout: float | None = None,
         purpose: str = "",
+        resource: str = "",
     ) -> str:
         """Run a shell command and wait for its output and exit status.
 
@@ -150,16 +151,24 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
                 (e.g. "running the end-to-end suite"). Give it for background
                 or long-running commands, which are shown away from this
                 call; leave it empty for quick ones.
+            resource: Shared project resource to acquire before executing. If busy,
+                returns a queued job handle. Simple Pcode make app, app-test and
+                app-check commands use app-build automatically; specify a resource
+                explicitly for compound commands.
         """
         self._check_command(command)
         wait = self._wait_seconds(timeout)
-        job = self._jobs.launch(
-            command,
-            cwd=self._workdir,
-            env=self._resolve_env(),
-            background=background,
-            purpose=purpose,
-        )
+        try:
+            job = self._jobs.launch(
+                command,
+                cwd=self._workdir,
+                env=self._resolve_env(),
+                background=background,
+                purpose=purpose,
+                resource=resource,
+            )
+        except ValueError as exc:
+            raise ModelRetry(str(exc)) from exc
         if not background:
             job.waiting = True
         try:
@@ -171,7 +180,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             if background:
                 await self._emit_finished(ctx, job, truncated=False)
                 return self._handle(job, reason="Started in the background.")
-            return await self._wait(ctx, job, timeout=wait)
+            return await self._wait(ctx, job, timeout=wait, detach_if_queued=True)
         except BaseException:
             if not background:
                 job.waiting = False
@@ -231,7 +240,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         self._jobs.refresh()
         if not job.running:
             return self._result(job)
-        return self._handle(job, reason="Still running.")
+        return self._handle(job, reason="Queued." if job.queued else "Still running.")
 
     @recoverable
     async def stop_job(self, job_id: str) -> str:
@@ -269,6 +278,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
         timeout: float,
         match: re.Pattern[str] | None = None,
         from_tail: bool = False,
+        detach_if_queued: bool = False,
     ) -> str:
         """Stream the job's log until it exits, matches, times out, or is abandoned.
 
@@ -287,7 +297,7 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             with anyio.move_on_after(timeout):
                 while True:
                     self._jobs.refresh()
-                    if not job.running:
+                    if not job.running or (detach_if_queued and job.queued and job.ticket):
                         break
                     await stream.emit()
                     if match is not None and match.search(stream.matchable):
@@ -316,6 +326,8 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             return self._handle(job, reason="Matched until_output; the command is still running.")
         if job.running:
             self._jobs.mark_waited(job)
+            if detach_if_queued and job.queued and job.ticket:
+                return self._handle(job, reason="Queued in the background.")
             if released:
                 reason = "The user sent a follow-up, so the wait ended; the command did not."
             else:
@@ -368,6 +380,8 @@ class JobShellToolset(ShellToolset[AgentDepsT]):
             lines.append(output.rstrip("\n"))
             if truncated:
                 lines.append(f"[earlier output is in {job.output_path}]")
+        if job.resource:
+            reason = f"{job.resource_status()}. {reason}"
         lines.append(
             f"[{job.id} · running · pid {job.pid or job.supervisor_pid} · "
             f"{format_duration(job.elapsed)}] {reason}\n"

@@ -23,7 +23,7 @@ What only Conductor adds is the view and controls of the app itself: the sidebar
 
 ## Coordinate work across sessions
 
-Project agents can ask Conductor for an **outcome** with `request_conductor`. The bundled instructions tell them to look for overlap before competing for a shared build directory, repeating an install or deployment, or waiting on another session. No script changes or `AGENTS.md` setup are required. This is a coordination convention, not automatic interception of shell commands. Keep existing locks and deployment gates.
+A job that just needs its turn stays in the original session. Pcode’s `shell` tool can wait in FIFO order for a named resource shared across the project’s Git worktrees. When multiple sessions want the same **outcome**, such as installing their merged changes, `request_conductor` lets Conductor decide whether one operation can cover them. Neither path requires script or `AGENTS.md` changes. Keep existing locks and deployment gates: commands outside Pcode do not participate in this queue.
 
 For example, ask a project session:
 
@@ -33,9 +33,10 @@ If a deployment is already running, Conductor leaves it alone. Three more sessio
 
 In Conductor, use `/coordination` to see pending and active requests across the current profile, or `/coordination all` to include closed requests. Ask “What's holding up staging?” or “Reconcile active work and handle the pending requests.”
 
-- `list_coordination` shows the originating session and worktree, target, revision and evidence. `claim_requests` reserves one batch per nonempty target and project, shared across Git worktrees. Use consistent target names. Conductor chooses the order and delegates execution to a project session.
-- Revision work requires a pinned revision, an approval reference and coverage evidence for each request. `finish_requests` requires evidence and rejects a successful result if the reported live revision differs from the pin. **Conductor must check the actual approval, coverage and rollout with existing tools.** Pcode records these attestations; it doesn't validate provider-specific approvals or run deployments itself.
-- Results are saved before notifying live requesters. A project agent can check `my_requests(include_closed=True)` or withdraw its own pending request with `cancel_request`. Active work stays reserved until Conductor reconciles it and records success or failure. Don't retry an interrupted operation without checking the executor first.
+- `list_coordination` shows the originating session and worktree, revision, execution IDs, timing and evidence. `claim_requests` reserves one batch per nonempty target and project in the profile. `delegate_operation` runs a bounded command in the trusted main checkout or requesting worktree. This is an owned job, not another project conversation.
+- Choose `exact` for a specific requested revision, `includes` when a newer approved artifact may satisfy the request, or `independent` to forbid combining work. Older requests with a revision retain their original approved-pin matching rule.
+- Revision work needs a pin, approval reference and coverage per request. If the observed revision differs from the pin, only `includes` can succeed, with new evidence for the observed artifact for **each** remaining requester. Git ancestry alone isn't proof of the build inputs. Conductor must check approvals, artifact provenance and rollout health with existing tools. Pcode stores those attestations, not provider-specific approval decisions.
+- Results are saved before notifying live requesters. `my_requests(include_closed=True)` retrieves detailed evidence. `cancel_request` withdraws one requester. The last withdrawal stops an owned job and holds its reservation until shutdown is confirmed. Never retry an interrupted operation without reconciling it first.
 - `request_conductor` saves the request, then wakes the matching profile’s Conductor in the background without opening a panel. Concurrent requests share one host. Open Conductor to join that conversation. A detached host stays awake while requests are pending or active, then follows the normal idle timeout.
 - Configure provider credentials and custom tool paths in the account profile, not a project’s shell. Whether the app or a request starts Conductor, it uses the profile over a minimal environment rather than inheriting project keys or virtual environments.
 - Notices queue behind ongoing turns. If startup fails or delivery is uncertain, the request stays saved. Check `my_requests` or open Conductor under the same profile before retrying. Cancel pending work before taking it over. Results never restart stopped requesters.
@@ -105,8 +106,8 @@ Conductor docks beside your session (sharing the right edge with [side threads](
 
 What Conductor intentionally does not do:
 
-- It never edits code directly; changes, tests, and commits belong to project sessions with their own worktrees and board links.
-- Its own workers are read-only, used to fan out when inspecting many sessions at once.
+- Code changes and commits belong to project sessions with their own worktrees and board links. Use a claimed operation for a bounded project command, not for ongoing development.
+- General triage workers remain read-only. They cannot claim or close requests.
 - It refuses to stop a busy or terminal-attached session unless you tell it to force that, and stopping never deletes a worktree.
 - It runs in `~/.local/state/pcode/conductor` (one subdirectory per extra profile) with no worktree, no repo instructions, and no default MCP servers, so it never shows up in the sidebar or unread counts.
 

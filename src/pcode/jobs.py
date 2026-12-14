@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -58,10 +59,13 @@ _SUPERVISOR = Path(__file__).with_name("_job_supervisor.py")
 WATCHED_PREFIX = "job:"
 
 
+def _state_home() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+
+
 def jobs_root() -> Path:
     """Where every pcode process keeps its job logs and registry record."""
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return state / "pcode" / "jobs"
+    return _state_home() / "pcode" / "jobs"
 
 
 def format_duration(seconds: float) -> str:
@@ -79,6 +83,19 @@ def format_duration(seconds: float) -> str:
 def _clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _app_build(cwd: Path, command: str) -> bool:
+    # Recognize only a single make invocation, never shell fragments or substitutions.
+    return bool(
+        re.fullmatch(
+            r"[ \t]*make[ \t]+app(?:-test|-check)?"
+            r"(?:[ \t]+ONLY=(?:[\w./-]+|'[\w./()\\-]+'))?[ \t]*",
+            command,
+        )
+        and (cwd / "app/scripts/build.sh").is_file()
+        and (cwd / "app/ghostty.lock").is_file()
+    )
 
 
 @dataclass
@@ -113,6 +130,34 @@ class Job:
     # tell "in the background" from "what the live row already shows".
     waiting: bool = False
     announced: set[str] = field(default_factory=set)
+    resource: str = ""
+    ticket: str = ""
+    position: int | None = None
+    holder: str = ""
+    submitted_at: float | None = None
+
+    @property
+    def queued(self) -> bool:
+        return bool(self.running and self.resource and self.pid is None)
+
+    def resource_status(self) -> str:
+        if not self.queued:
+            return f"resource: {self.resource}"
+        detail = f"waiting for {self.resource}"
+        if self.position:
+            detail += f" · position {self.position}"
+        if self.holder:
+            detail += f" · held by {self.holder}"
+        return detail
+
+    def update_status(self, status: dict) -> None:
+        self.pid = status.get("pid")
+        if self.resource:
+            self.resource = status.get("resource") or self.resource
+            self.ticket = status.get("ticket") or self.ticket
+            self.position = status.get("position")
+            self.holder = status.get("holder") or ""
+            self.started_at = status.get("started_at") or self.started_at
 
     @property
     def output_path(self) -> Path:
@@ -133,6 +178,8 @@ class Job:
     def outcome(self) -> str:
         if self.stopped:
             return "stopped"
+        if self.queued:
+            return self.resource_status()
         if self.exit_code is None:
             return "running"
         return f"exit {self.exit_code}"
@@ -150,7 +197,10 @@ class Job:
         detail = self.label()
         if self.purpose:
             detail += f" · {_clip(self.command, 60)}"
-        line = f"[{self.id}] {detail} → {self.outcome()} · {format_duration(self.elapsed)}"
+        phase = self.outcome()
+        if self.resource and not self.queued:
+            phase += f" · {self.resource_status()}"
+        line = f"[{self.id}] {detail} → {phase} · {format_duration(self.elapsed)}"
         if self.adopted:
             line += " · adopted from an earlier pcode"
         return line
@@ -164,6 +214,9 @@ class Job:
             "started_at": self.started_at,
             "purpose": self.purpose,
             "session": self.session,
+            "resource": self.resource,
+            "ticket": self.ticket,
+            "submitted_at": self.submitted_at,
         }
 
 
@@ -208,7 +261,22 @@ class JobRegistry:
         env: Mapping[str, str] | None = None,
         background: bool = False,
         purpose: str = "",
+        resource: str = "",
+        owner_pid: int | None = None,
     ) -> Job:
+        """Launch a detached job, or bind its lifetime to this process for operations."""
+        if owner_pid is not None and owner_pid != os.getpid():
+            raise ValueError("Job owner must be the launching process")
+        if resource and (not resource.strip() or not resource.isprintable()):
+            raise ValueError("Resource name must be nonblank and printable")
+        resource = resource.strip()
+        purpose = " ".join(purpose.split())
+        if _app_build(cwd, command):
+            resource = resource or "app-build"
+            env = dict(os.environ if env is None else env)
+            path = env.get("PATH", os.defpath)
+            if "/usr/sbin" not in path.split(os.pathsep):
+                env["PATH"] = path + os.pathsep + "/usr/sbin"
         self._counter += 1
         home = self._directory()
         if home is None:
@@ -221,8 +289,30 @@ class JobRegistry:
         try:
             sandbox = COMMAND_SANDBOX.get()
             prefix = [] if sandbox is None else sandbox(directory)
+            argv = [sys.executable, str(_SUPERVISOR), str(directory), command]
+            if resource or owner_pid is not None:
+                argv.insert(1, "-I")
+                # Only the runner needs queue access. Sandbox the command as usual,
+                # without making the shared database writable by the command.
+                argv.append(
+                    json.dumps(
+                        {
+                            "resource": resource,
+                            "owner_pid": owner_pid,
+                            "session": self.session,
+                            "job": f"j{self._counter}",
+                            "purpose": purpose,
+                            "prefix": prefix,
+                            "state": str(_state_home().absolute()),
+                            "profile": os.environ.get("PCODE_PROFILE_ID", ""),
+                        }
+                    )
+                )
+            else:
+                argv = [*prefix, *argv]
+            submitted = time.time()
             process = subprocess.Popen(
-                [*prefix, sys.executable, str(_SUPERVISOR), str(directory), command],
+                argv,
                 cwd=cwd,
                 env=None if env is None else dict(env),
                 stdin=subprocess.DEVNULL,
@@ -241,9 +331,11 @@ class JobRegistry:
             command=command,
             directory=directory,
             supervisor_pid=process.pid,
-            started_at=time.time(),
+            started_at=submitted,
+            submitted_at=submitted if resource else None,
+            resource=resource,
             background=background,
-            purpose=" ".join(purpose.split()),
+            purpose=purpose,
             session=self.session,
         )
         self.jobs[job.id] = job
@@ -401,6 +493,9 @@ class JobRegistry:
             # Nothing here is waiting on it, which is what background means.
             background=True,
             purpose=str(entry.get("purpose") or ""),
+            resource=str(entry.get("resource") or ""),
+            ticket=str(entry.get("ticket") or ""),
+            submitted_at=entry.get("submitted_at"),
             # This session's own, handed over by a /detach or a host that stopped.
             adopted=not session or session != self.session,
             session=session,
@@ -410,7 +505,7 @@ class JobRegistry:
             if status.get("exit_code") is not None:
                 self._counter = counter
                 return None
-            job.pid = status.get("pid")
+            job.update_status(status)
         self.jobs[job.id] = job
         return job
 
@@ -427,20 +522,29 @@ class JobRegistry:
         Cheap enough to call on a UI tick: one small read per still-running job.
         """
         self._escalate()
+        new_ticket = False
         finished = []
         for job in list(self.jobs.values()):
             if not job.running:
                 continue
             status = self._read_status(job)
+            if job.resource and not _alive(job.supervisor_pid):
+                # Re-read after observing death to avoid missing a final rename.
+                status = self._read_status(job) or {}
+                if status.get("exit_code") is None:
+                    status["exit_code"] = -signal.SIGKILL
             if status is None:
                 continue
-            if job.pid is None:
-                job.pid = status.get("pid")
+            if job.resource and not job.ticket and status.get("ticket"):
+                new_ticket = True
+            job.update_status(status)
             if status.get("exit_code") is None:
                 continue
             job.exit_code = status["exit_code"]
             job.ended_at = status.get("ended_at") or time.time()
             finished.append(job)
+        if new_ticket:
+            self._save()
         if finished:
             self._evict()
         return finished
@@ -691,8 +795,8 @@ def _remove_if_empty(directory: Path) -> None:
 
 # Set around one tool call by a sandboxing extension (the bundled `sandbox`):
 # given a job's directory, the argv that runs its supervisor inside a sandbox.
-# Wrapping the supervisor rather than the command keeps the command text the
-# user and model see unchanged, and a stop still signals the whole group.
+# For a resource job the prefix wraps just the command; the supervisor needs
+# access to the queue. A stop signals the whole group in either case.
 COMMAND_SANDBOX: ContextVar[Callable[[Path], list[str]] | None] = ContextVar(
     "command_sandbox", default=None
 )

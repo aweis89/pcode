@@ -64,6 +64,7 @@ PARENT_ONLY_TOOLS = frozenset(
         "wait_for_hosts",
         "stop_host",
         "start_session",
+        "project_resources",
         "request_conductor",
         "my_requests",
         "cancel_request",

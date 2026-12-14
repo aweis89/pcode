@@ -1,3 +1,4 @@
+import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,8 @@ from pcode.coordination import Coordination
 
 
 @pytest.fixture
-def store(tmp_path: Path) -> Coordination:
+def store(tmp_path: Path, monkeypatch) -> Coordination:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     return Coordination(tmp_path / "state" / "requests.sqlite3")
 
 
@@ -61,7 +63,7 @@ def test_open_deduplication_ownership_and_history(store, tmp_path):
     (active,) = other.claim([replacement["id"]])
     assert store.submit(*args) == active
     with pytest.raises(ValueError):
-        store.cancel(active["id"], "one")
+        store.cancel(active["id"], "two")
     with pytest.raises(ValueError):
         store.finish(active["batch_id"], False, "  ")
     (failed,) = store.finish(active["batch_id"], False, "tests failed")
@@ -184,6 +186,129 @@ def test_linked_worktrees_share_project(store, tmp_path):
     b = store.submit("b", str(linked), "publish", "site")
     assert a["workspace"] == b["workspace"] == str(main.resolve())
     assert b["origin"] == str(linked.resolve())
+    assert store.submit("a", str(linked), "publish", "site")["id"] != a["id"]
     store.claim([a["id"]])
     with pytest.raises(ValueError):
         store.claim([b["id"]])
+
+
+def test_concurrent_migration_preserves_legacy_claims(tmp_path, monkeypatch):
+    from pcode.coordination import _SCHEMA
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    path = tmp_path / "legacy.sqlite3"
+    db = sqlite3.connect(path)
+    with db:
+        db.execute(_SCHEMA)
+        db.execute(
+            """INSERT INTO requests
+            (id, session_id, workspace, origin, outcome, target, revision, created_at,
+             status, batch_id, pinned_revision, approval, coverage)
+            VALUES ('old','a',?,?,'publish','./build.lock','v1','then',
+                    'active','batch','v2','ticket','proof')""",
+            (str(tmp_path), str(tmp_path)),
+        )
+    db.close()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        store, other = pool.map(Coordination, [path, path])
+    (legacy,) = store.list_requests()
+    assert legacy["requirement"] == "pinned" and legacy["approval"] == "ticket"
+    assert legacy["target"] == str(tmp_path / "build.lock")
+    with pytest.raises(ValueError, match="do not rerun"):
+        other.bind_executor("batch", "new")
+    pending = other.submit("b", str(tmp_path), "check", "build.lock")
+    with pytest.raises(ValueError, match="active batch"):
+        store.claim([pending["id"]])
+    assert store.finish("batch", True, "log", "v2")[0]["coverage"] == "proof"
+    store.claim([pending["id"]])
+    assert other.cancel(pending["id"], "b")["status"] == "cancelled"
+
+
+def test_revision_modes(store, tmp_path):
+    args = ("a", str(tmp_path), "publish", "site")
+    for rev, requirement in [("", "includes"), ("", "exact"), ("v1", "typo")]:
+        with pytest.raises(ValueError):
+            store.submit(*args, rev, requirement)
+    exact = store.submit(*args, "v1", "exact")["id"]
+    test = store.submit(*args, "v1", "independent")["id"]
+    with pytest.raises(ValueError, match="independent"):
+        store.claim([exact, test], "v1", "ticket", {exact: "proof", test: "proof"})
+    with pytest.raises(ValueError, match="exact"):
+        store.claim([exact], "v2", "ticket", {exact: "proof"})
+    for request in [exact, test]:
+        with pytest.raises(ValueError, match="approval"):
+            store.claim([request], "v1", "", {request: "proof"})
+        (row,) = store.claim([request], "v1", "ticket", {request: "proof"})
+        with pytest.raises(ValueError, match="match pinned"):
+            store.finish(row["batch_id"], True, "log", "v2", {request: "manifest v2"})
+        store.finish(row["batch_id"], True, "log", "v1")
+
+
+def test_includes_requires_observed_artifact_proof_for_every_request(store, tmp_path):
+    a, b = [
+        store.submit(i, str(tmp_path), "publish", "site", i, "includes")["id"] for i in ("v1", "v2")
+    ]
+    rows = store.claim([a, b], "v3", "ticket", {a: "v3 covers v1", b: "v3 covers v2"})
+    batch = rows[0]["batch_id"]
+    proof = {a: "v4 manifest: v1", b: "v4 manifest: v2"}
+    for invalid in [
+        None,
+        {a: proof[a]},
+        {**proof, "extra": "v4 manifest"},
+        *[{**proof, b: text} for text in ["", "v4", "manifest v40", "ancestor of v4"]],
+    ]:
+        with pytest.raises(ValueError, match="inclusion"):
+            store.finish(batch, True, "log", "v4", invalid)
+        assert store.list_requests() == rows
+    done = store.finish(batch, True, "log", "v4", proof)
+    assert {r["id"]: r["inclusion"] for r in done} == proof
+    assert all(r["observed_revision"] == "v4" and r["pinned_revision"] == "v3" for r in done)
+
+
+def test_live_cancellation_holds_target_until_release(store, tmp_path):
+    a, b = [store.submit(i, str(tmp_path), "test", "build")["id"] for i in ("a", "b")]
+    (claimed,) = store.claim([a])
+    batch = claimed["batch_id"]
+    (running,) = store.bind_executor(batch, "one")
+    other = Coordination(store.path)
+    for executor in ["one", "two"]:
+        with pytest.raises(ValueError, match="do not rerun"):
+            other.bind_executor(batch, executor)
+    with pytest.raises(ValueError, match="running"):
+        store.finish(batch, False, "error")
+    assert other.cancel(a, "a")["status"] == "cancelling"
+    (stopping,) = store.bind_executor(batch, "one", "job")
+    assert stopping["started_at"] == running["started_at"]
+    assert other.list_requests("a") == [stopping]
+    with pytest.raises(ValueError):
+        other.release_executor(batch, "two")
+    with pytest.raises(ValueError, match="active batch"):
+        other.claim([b])
+    (cancelled,) = store.release_executor(batch, "one")
+    assert cancelled["status"] == "cancelled" and cancelled["job_id"] == "job"
+    assert (
+        cancelled["created_at"]
+        <= cancelled["claimed_at"]
+        <= cancelled["started_at"]
+        <= cancelled["finished_at"]
+    )
+    with pytest.raises(ValueError):
+        other.finish(batch, True, "late")
+    other.claim([b])
+
+
+def test_shared_executor_survives_withdrawal_without_replay(store, tmp_path):
+    a, b = [
+        store.submit(i, str(tmp_path), "publish", "site", "v1", "exact")["id"] for i in ("a", "b")
+    ]
+    batch = store.claim([a, b], "v1", "ticket", {a: "proof", b: "proof"})[0]["batch_id"]
+    store.bind_executor(batch, "worker", "job")
+    withdrawn = store.cancel(a, "a")
+    assert withdrawn["status"] == "cancelled"
+    (remaining,) = store.release_executor(batch, "worker")
+    assert remaining["id"] == b and remaining["released_at"] and remaining["job_id"] == "job"
+    with pytest.raises(ValueError, match="do not rerun"):
+        store.bind_executor(batch, "worker")
+    (done,) = store.finish(batch, True, "log", "v1")
+    assert done["id"] == b and done["status"] == "succeeded"
+    assert store.list_requests(include_closed=True) == [withdrawn, done]

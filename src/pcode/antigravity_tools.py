@@ -91,6 +91,7 @@ WORKER_EXCLUDED_TOOLS = (
             "advisor",
             "ask_host",
             "send_to_host",
+            "project_resources",
             "request_conductor",
             "my_requests",
             "cancel_request",

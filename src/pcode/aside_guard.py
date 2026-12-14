@@ -60,6 +60,7 @@ CONDUCTOR_TOOLS = (
             "wait_for_hosts",
             "stop_host",
             "start_session",
+            "project_resources",
             "request_conductor",
             "cancel_request",
         }

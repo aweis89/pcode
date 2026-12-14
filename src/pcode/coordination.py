@@ -1,5 +1,6 @@
 """Durable outcome requests shared by local sessions and their coordinator."""
 
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -29,6 +30,30 @@ CREATE TABLE IF NOT EXISTS requests (
 """
 
 
+_NEW_COLUMNS = (
+    "requirement",
+    "inclusion",
+    "claimed_at",
+    "started_at",
+    "released_at",
+    "finished_at",
+    "executor_id",
+    "job_id",
+)
+
+
+def _target(workspace: str, target: str) -> str:
+    if not target:
+        return ""
+    from pcode.resources import canonical_target
+
+    return canonical_target(Path(workspace), target)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
 def _text(value: str, name: str, *, optional: bool = False) -> str:
     if not isinstance(value, str) or (not optional and not value.strip()):
         raise ValueError(f"{name} must be {'a string' if optional else 'a nonempty string'}")
@@ -46,7 +71,8 @@ def has_open_requests(profile_id: str) -> bool:
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
             return (
                 db.execute(
-                    "SELECT 1 FROM requests WHERE status IN ('pending', 'active') LIMIT 1"
+                    "SELECT 1 FROM requests WHERE status IN ('pending', 'active', 'cancelling') "
+                    "LIMIT 1"
                 ).fetchone()
                 is not None
             )
@@ -72,7 +98,27 @@ class Coordination:
             if path.is_symlink() or not path.is_file():
                 raise ValueError("expected a regular coordination database") from None
         with self._db() as db:
+            if set(_NEW_COLUMNS) <= {r["name"] for r in db.execute("PRAGMA table_info(requests)")}:
+                return
+        # Recheck under the writer lock: another opener may have migrated already.
+        # The common path must not take this lock (a client may already hold it).
+        with self._db(write=True) as db:
             db.execute(_SCHEMA)
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(requests)")}
+            for name in _NEW_COLUMNS:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE requests ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+            if "requirement" not in columns:
+                db.execute("""UPDATE requests SET requirement=CASE WHEN revision=''
+                              THEN 'independent' ELSE 'pinned' END""")
+                for row in db.execute(
+                    """SELECT id, workspace, target FROM requests WHERE target!=''
+                       AND status IN ('pending', 'active')"""
+                ).fetchall():
+                    db.execute(
+                        "UPDATE requests SET target=? WHERE id=?",
+                        (_target(row["workspace"], row["target"]), row["id"]),
+                    )
 
     @contextmanager
     def _db(self, *, write: bool = False):
@@ -84,30 +130,45 @@ class Coordination:
             yield db
 
     def submit(
-        self, session_id: str, workspace: str, outcome: str, target: str = "", revision: str = ""
+        self,
+        session_id: str,
+        workspace: str,
+        outcome: str,
+        target: str = "",
+        revision: str = "",
+        requirement: str = "",
     ) -> dict:
         session_id = _text(session_id, "session_id")
         origin = Path(_text(workspace, "workspace")).resolve()
         workspace = str(resolve_scope(origin).path)
         outcome = _text(outcome, "outcome")
-        target = _text(target, "target", optional=True)
+        target = _target(workspace, _text(target, "target", optional=True))
         revision = _text(revision, "revision", optional=True)
         if revision and not target:
             raise ValueError("revision requires a target")
-        key = (session_id, workspace, outcome, target, revision)
+        requirement = _text(requirement, "requirement", optional=True)
+        if requirement not in ("", "independent", "exact", "includes"):
+            raise ValueError("requirement must be independent, exact or includes")
+        if requirement in ("exact", "includes") and not revision:
+            raise ValueError("exact and includes require a revision")
+        requirement = requirement or ("pinned" if revision else "independent")
+        key = (session_id, workspace, outcome, target, revision, requirement)
         with self._db(write=True) as db:
             existing = db.execute(
                 """SELECT * FROM requests WHERE session_id=? AND workspace=? AND outcome=?
-                   AND target=? AND revision=? AND status IN ('pending', 'active')""",
-                key,
+                   AND target=? AND revision=? AND requirement=?
+                   AND (requirement!='independent' OR origin=?)
+                   AND status IN ('pending', 'active')""",
+                (*key, str(origin)),
             ).fetchone()
             if existing:
                 return dict(existing)
             return dict(
                 db.execute(
                     """INSERT INTO requests (id, session_id, workspace, outcome, target, revision,
-                   created_at, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""",
-                    (uuid4().hex, *key, datetime.now(UTC).isoformat(), str(origin)),
+                   requirement, created_at, origin)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""",
+                    (uuid4().hex, *key, _now(), str(origin)),
                 ).fetchone()
             )
 
@@ -118,7 +179,7 @@ class Coordination:
         with self._db() as db:
             rows = db.execute(
                 """SELECT * FROM requests WHERE (?='' OR session_id=?)
-                   AND (? OR status IN ('pending', 'active')) ORDER BY rowid""",
+                   AND (? OR status IN ('pending', 'active', 'cancelling')) ORDER BY rowid""",
                 (session_id, session_id, include_closed),
             )
             return [dict(row) for row in rows]
@@ -126,13 +187,33 @@ class Coordination:
     def cancel(self, request_id: str, session_id: str) -> dict:
         with self._db(write=True) as db:
             row = db.execute(
-                """UPDATE requests SET status='cancelled' WHERE id=? AND session_id=?
-                   AND status='pending' RETURNING *""",
+                """SELECT * FROM requests WHERE id=? AND session_id=?
+                   AND status IN ('pending', 'active')""",
                 (_text(request_id, "request_id"), _text(session_id, "session_id")),
             ).fetchone()
             if not row:
-                raise ValueError("only a pending request owned by this session can be cancelled")
-            return dict(row)
+                raise ValueError(
+                    "only a pending or active request owned by this session can be cancelled"
+                )
+            # Withdrawing one requester does not stop work needed by others.
+            stopping = (
+                row["executor_id"]
+                and not row["released_at"]
+                and not db.execute(
+                    "SELECT 1 FROM requests WHERE batch_id=? AND id!=? AND status='active'",
+                    (row["batch_id"], row["id"]),
+                ).fetchone()
+            )
+            return dict(
+                db.execute(
+                    "UPDATE requests SET status=?, finished_at=? WHERE id=? RETURNING *",
+                    (
+                        "cancelling" if stopping else "cancelled",
+                        "" if stopping else _now(),
+                        row["id"],
+                    ),
+                ).fetchone()
+            )
 
     def claim(
         self,
@@ -160,20 +241,29 @@ class Coordination:
                 if not row or row["status"] != "pending":
                     raise ValueError(f"unknown or non-pending request: {i}")
                 requests.append(row)
-            groups = {(r["workspace"], r["target"], bool(r["revision"])) for r in requests}
+            # Aliases may have been registered since submission (or migration).
+            groups = {
+                (r["workspace"], _target(r["workspace"], r["target"]), bool(r["revision"]))
+                for r in requests
+            }
             if len(groups) != 1:
                 raise ValueError("requests must share workspace, target and revision mode")
             workspace, target, revision_work = groups.pop()
-            if (
-                target
-                and db.execute(
-                    "SELECT 1 FROM requests WHERE workspace=? AND target=? AND status='active'",
-                    (workspace, target),
-                ).fetchone()
+            if target and any(
+                _target(workspace, row["target"]) == target
+                for row in db.execute(
+                    """SELECT DISTINCT target FROM requests WHERE workspace=?
+                       AND status IN ('active', 'cancelling')""",
+                    (workspace,),
+                )
             ):
                 raise ValueError("target already has an active batch")
             if not revision_work and len(ids) > 1:
                 raise ValueError("only revision requests can be combined")
+            if len(ids) > 1 and any(r["requirement"] == "independent" for r in requests):
+                raise ValueError("independent requests must be claimed separately")
+            if any(r["requirement"] == "exact" and r["revision"] != pin for r in requests):
+                raise ValueError("pinned_revision must match every exact revision")
             if revision_work or pin:
                 if not pin or not approval:
                     raise ValueError("pinned_revision and approval required")
@@ -182,12 +272,13 @@ class Coordination:
             elif approval or coverage:
                 raise ValueError("approval and coverage require a pinned_revision")
             batch_id = uuid4().hex
+            claimed = _now()
             for i in ids:
                 attestation = _text(coverage[i], "coverage") if pin else ""
                 db.execute(
                     """UPDATE requests SET status='active', batch_id=?, pinned_revision=?,
-                       approval=?, coverage=? WHERE id=?""",
-                    (batch_id, pin, approval, attestation, i),
+                       approval=?, coverage=?, claimed_at=?, target=? WHERE id=?""",
+                    (batch_id, pin, approval, attestation, claimed, target, i),
                 )
             return self._batch(db, batch_id)
 
@@ -200,8 +291,67 @@ class Coordination:
             )
         ]
 
+    def bind_executor(self, batch_id: str, executor_id: str, job_id: str = "") -> list[dict]:
+        """Reserve once before launch. Only that executor may attach the job after launch."""
+        batch_id = _text(batch_id, "batch_id")
+        executor_id = _text(executor_id, "executor_id")
+        job_id = _text(job_id, "job_id", optional=True)
+        with self._db(write=True) as db:
+            row = self._open_batch(db, batch_id)[0]
+            attaching = row["executor_id"] == executor_id and job_id and not row["job_id"]
+            # Legacy active batches have no launch record; they may already be running.
+            if (
+                not row["claimed_at"]
+                or row["released_at"]
+                or (row["executor_id"] and not attaching)
+            ):
+                raise ValueError(
+                    "batch may already have run; inspect the job, confirm it stopped, "
+                    "release any live executor, then finish or cancel; do not rerun"
+                )
+            db.execute(
+                """UPDATE requests SET executor_id=?, job_id=?, started_at=?
+                          WHERE batch_id=? AND status IN ('active', 'cancelling')""",
+                (executor_id, job_id, row["started_at"] or _now(), batch_id),
+            )
+            return self._open_batch(db, batch_id)
+
+    @staticmethod
+    def _open_batch(db: sqlite3.Connection, batch_id: str) -> list[dict]:
+        rows = [
+            r for r in Coordination._batch(db, batch_id) if r["status"] in ("active", "cancelling")
+        ]
+        if not rows:
+            raise ValueError("unknown or inactive batch")
+        return rows
+
+    def release_executor(self, batch_id: str, executor_id: str) -> list[dict]:
+        """Record confirmed executor shutdown. Never infer it from elapsed time."""
+        batch_id = _text(batch_id, "batch_id")
+        executor_id = _text(executor_id, "executor_id")
+        with self._db(write=True) as db:
+            row = self._open_batch(db, batch_id)[0]
+            if executor_id != row["executor_id"] or row["released_at"]:
+                raise ValueError("executor does not own this live batch")
+            ended = _now()
+            return [
+                dict(r)
+                for r in db.execute(
+                    """UPDATE requests SET released_at=?,
+                       status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE status END,
+                       finished_at=CASE WHEN status='cancelling' THEN ? ELSE finished_at END
+                       WHERE batch_id=? AND status IN ('active', 'cancelling') RETURNING *""",
+                    (ended, ended, batch_id),
+                )
+            ]
+
     def finish(
-        self, batch_id: str, success: bool, evidence: str, observed_revision: str = ""
+        self,
+        batch_id: str,
+        success: bool,
+        evidence: str,
+        observed_revision: str = "",
+        inclusion: dict[str, str] | None = None,
     ) -> list[dict]:
         batch_id = _text(batch_id, "batch_id")
         if not isinstance(success, bool):
@@ -209,14 +359,48 @@ class Coordination:
         evidence = _text(evidence, "evidence")
         observed = _text(observed_revision, "observed_revision", optional=True)
         with self._db(write=True) as db:
-            rows = self._batch(db, batch_id)
-            if not rows or rows[0]["status"] != "active":
-                raise ValueError("unknown or inactive batch")
+            rows = self._open_batch(db, batch_id)
+            if any(
+                r["status"] != "active" or (r["executor_id"] and not r["released_at"]) for r in rows
+            ):
+                raise ValueError(
+                    "executor still running; confirm shutdown and release before finishing"
+                )
             pin = rows[0]["pinned_revision"]
-            if success and pin and observed != pin:
+            mismatch = success and pin and observed != pin
+            if mismatch and (not observed or any(r["requirement"] != "includes" for r in rows)):
                 raise ValueError("observed_revision must match pinned_revision")
-            db.execute(
-                "UPDATE requests SET status=?, evidence=?, observed_revision=? WHERE batch_id=?",
-                ("succeeded" if success else "failed", evidence, observed, batch_id),
-            )
-            return self._batch(db, batch_id)
+            if inclusion is None:
+                inclusion = {}
+            if not isinstance(inclusion, dict) or (
+                (mismatch or inclusion) and inclusion.keys() != {r["id"] for r in rows}
+            ):
+                raise ValueError("inclusion required for exactly the active requests")
+            ended = _now()
+            result = []
+            for row in rows:
+                proof = _text(inclusion[row["id"]], "inclusion") if inclusion else ""
+                # Attestations are reviewed by the coordinator, not inferred from Git.
+                if proof and (
+                    not observed
+                    or not re.search(rf"(?<!\w){re.escape(observed)}(?!\w)", proof)
+                    or not re.search(r"\w", proof.replace(observed, ""))
+                    or re.search(r"\b(ancest\w*|descendant\w*|merge-base)\b", proof, re.I)
+                ):
+                    raise ValueError(
+                        "inclusion must describe evidence for the observed_revision artifact"
+                    )
+                updated = db.execute(
+                    """UPDATE requests SET status=?, evidence=?, observed_revision=?,
+                       inclusion=?, finished_at=? WHERE id=? RETURNING *""",
+                    (
+                        "succeeded" if success else "failed",
+                        evidence,
+                        observed,
+                        proof,
+                        ended,
+                        row["id"],
+                    ),
+                ).fetchone()
+                result.append(dict(updated))
+            return result

@@ -146,6 +146,14 @@ Core tools include `read_file`, `write_file`, `edit_file`, `list_files`, `grep` 
 
 `read_file` on a PNG, JPEG, GIF, or WebP file (detected by contents, up to 3.75 MB and 8000 px) shows the image directly to vision-capable models. Larger images are described so the model can resize a copy. See [Images](context.md#images) for vision detection and per-request limits.
 
+### Shared resources
+
+For a command that must wait for exclusive access, the agent can pass `resource` to Pcode’s `shell` tool. For example, `shell(command="make app-test", resource="app-build")` gets a tracked job, waits its turn, and runs in that session’s own checkout. A busy resource returns a handle instead of tying up the turn. Stop a waiter with `/jobs stop ID` to remove it without running the command. Use the existing job’s result instead of launching a second copy.
+
+`project_resources()` discovers names and `project_resources(name="build", aliases=["tmp/build.lock"])` registers a shared name for a lock. Queues are first-in, first-out across linked worktrees, not across unrelated clones. Simple app build and test commands in the Pcode checkout use `app-build` automatically. Specify the name for compound shell commands. Provider-native terminals and external processes don't acquire these reservations; keep the original filesystem lock.
+
+For shared outcomes rather than independent jobs, see [Conductor coordination](app/conductor.md#coordinate-work-across-sessions).
+
 ### Shell jobs
 
 Every command the model runs becomes a tracked **job** (`j1`, `j2`, ...) that keeps running even if a wait times out (max 270s) or you steer the turn. See [A shell for long-running work](guide/shell.md) for the workflow overview.

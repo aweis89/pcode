@@ -8,6 +8,7 @@ dev/development.md#session-hosts.
 import asyncio
 import inspect
 import io
+import re
 import threading
 from collections.abc import Callable
 from contextlib import aclosing, suppress
@@ -378,6 +379,29 @@ class MessageOwner(Protocol):
 Item = tuple[int, str, str, MessageOwner | None, str, str]
 
 
+def _coordination_notice(text: str, mode: str, source: str) -> bool:
+    return (
+        source == "conductor"
+        and mode == "queue"
+        and re.match(
+            r"Coordination request [0-9a-fA-F]{32}: "
+            r"check list_coordination for current pending outcomes\.",
+            text,
+        )
+        is not None
+    )
+
+
+def _coordination_pending() -> bool:
+    from pcode.coordination_tools import _store
+
+    try:
+        return any(row["status"] == "pending" for row in _store().list_requests())
+    except Exception:
+        # A failed lookup isn't evidence the wake-up is stale. Let the model check.
+        return True
+
+
 class Steer(str):
     """A steering message's text, carrying when the user sent it and its origin.
 
@@ -488,14 +512,27 @@ class PromptQueue:
         self._sync()
         return count
 
-    def steering(self) -> int:
-        """How many current steering messages are waiting."""
+    def _waiting(self) -> list[Item]:
         items = self._drain()
         for item in items:
             self._items.put_nowait(item)
+        return items
+
+    def coordination_notice_waiting(self) -> bool:
+        """Include a notice held behind a command, but not one already checking the store."""
+        items = self._waiting()
+        if self._fetched is not None:
+            items.append(self._fetched)
+        return any(
+            generation == self.generation and _coordination_notice(text, mode, source)
+            for generation, text, mode, _owner, _sent_at, source in items
+        )
+
+    def steering(self) -> int:
+        """How many current steering messages are waiting."""
         return sum(
             1
-            for generation, _text, mode, _owner, _sent_at, _source in items
+            for generation, _text, mode, _owner, _sent_at, _source in self._waiting()
             if generation == self.generation and mode == "steering"
         )
 
@@ -2058,6 +2095,15 @@ class SessionController:
         than being spliced into a running one. `owner` hears when it starts
         (for steering, when it joins a running turn), or that it was dropped.
         """
+        if (
+            self.conductor_mode
+            and _coordination_notice(text, mode, source)
+            and self.prompts.coordination_notice_waiting()
+        ):
+            # One check covers all pending requests, regardless of which ID woke us.
+            if owner is not None:
+                owner.dropped()
+            return
         self._cancel_auth_watch()
         if mode == "steering" and prompt_target(text)[0] is not None:
             # A turn cannot change models mid-request: a prompt naming one gets
@@ -2797,9 +2843,18 @@ class SessionController:
         self, text: str, mode: str, owner: MessageOwner | None, *, source: str = ""
     ) -> bool:
         """Run one message `consume` took off the queue; False once the owner is closing."""
+        generation = self.prompts.generation
         await self.apply_pending_reload()
+        if self.conductor_mode and _coordination_notice(text, mode, source):
+            pending = await asyncio.to_thread(_coordination_pending)
+            if not pending or generation != self.prompts.generation:
+                if owner is not None:
+                    owner.dropped()
+                self.refresh_busy()
+                self.view.session_changed()
+                return True
         if not self.handoff_idle.is_set():
-            # A move began while the reload ran: the message is the move's to carry.
+            # A move began while the reload or coordination check ran: carry the message.
             self.prompts.put(text, mode, first=True, owner=owner, source=source)
             return True
         self.live_message = (text, mode, owner, self._active_node(), source)

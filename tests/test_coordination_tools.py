@@ -119,6 +119,41 @@ async def test_leave_active_deploy_alone_then_batch_pending(inbox, tmp_path):
 
 
 @pytest.mark.anyio
+async def test_same_owner_receives_one_receipt_for_covered_outcomes(inbox):
+    tools, _, _, send, _, _ = inbox
+    owner, conductor = context("a"), context("global")
+    registered = await tools["project_resources"](owner, "shared", ["tmp/build.lock"])
+    assert any(r["name"] == "shared" for r in registered)
+    requests = [
+        await tools["request_conductor"](owner, "install", target, rev, "includes")
+        for target, rev in [("shared", "revA"), ("tmp/build.lock", "revB")]
+    ]
+    ids = [row["id"] for row in requests]
+    assert {r["target"] for r in requests} == {"shared"}
+    active = await tools["claim_requests"](
+        conductor, ids, "revB", "approved scope", dict.fromkeys(ids, "manifest B")
+    )
+    hosts = inbox[1]
+    hosts.append(
+        HostEntry("local", 1, "m", "workspace", session_id="a", profile_id=active_profile_id())
+    )
+    send.reset_mock()
+    rows = await tools["finish_requests"](
+        conductor,
+        active[0]["batch_id"],
+        True,
+        "verified install",
+        "revC",
+        dict.fromkeys(ids, "approved revC manifest shows both inputs"),
+    )
+    assert all(r["status"] == "succeeded" for r in rows)
+    send.assert_awaited_once()
+    receipt = send.call_args.args[1]
+    assert all(key in receipt for key in [*ids, "revC"])
+    assert "verified install" not in receipt
+
+
+@pytest.mark.anyio
 async def test_persists_pending_request_before_launching_conductor(inbox, monkeypatch):
     tools, _, ensure, send, _, _ = inbox
     monkeypatch.setenv("PCODE_PROFILE_ID", "work-profile")
