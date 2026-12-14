@@ -65,11 +65,15 @@ from typing_extensions import TypedDict
 
 from pcode.browser import (
     _auth_wall_note,
+    _format_console_logs,
+    _format_snapshot,
     _format_tab,
     _FormField,
-    _head,
+    _handoff_note,
+    _loaded_note,
     _sanitize_agent_text,
     _sanitize_agent_url,
+    _snapshot_params,
     _SnapshotScope,
     _WaitState,
     _WaitTimeout,
@@ -212,15 +216,7 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
             return result
         if not result.get("ok") or result.get("auth_wall"):
             return _result(result, f"Loaded {_sanitize_agent_url(url)}.")
-        final_url = _sanitize_agent_url(str(result.get("url") or url))
-        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
-        note = f"Loaded {final_url} — {title}"
-        if result.get("has_password_field"):
-            note += (
-                "\nNote: this page contains a password/sign-in field. "
-                "Call `browser_request_human` if sign-in is required."
-            )
-        return note
+        return _loaded_note(result, url)
 
     async def browser_snapshot(
         tab_id: str,
@@ -235,26 +231,13 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
         Sensitive fields are always `[REDACTED]`. Narrow by scope, subtree ref or text
         query; use changes_only to compare with the last matching snapshot, offset to page.
         """
-        params: dict[str, Any] = {
-            "scope": scope if scope != "page" else None,
-            "ref": ref or None,
-            "query": query or None,
-            "changes_only": True if changes_only else None,
-            "offset": offset or None,
-        }
+        params = _snapshot_params(scope, ref, query, changes_only, offset)
         result = await _call("snapshot", tab_id, params)
         if isinstance(result, str):
             return result
         if not result.get("ok"):
             return _error(result)
-        url = _sanitize_agent_url(str(result.get("url") or ""))
-        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
-        parts = [f"URL: {url}", f"Title: {title}"]
-        if result.get("elements"):
-            parts.append(f"Interactive elements:\n{result['elements']}")
-        if result.get("text"):
-            parts.append(f"Visible text:\n{result['text']}")
-        return _head("\n\n".join(parts), 16_000)
+        return _format_snapshot(result)
 
     async def browser_find(
         tab_id: str,
@@ -388,18 +371,7 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
             return result
         if not result.get("ok"):
             return _error(result)
-        entries = result.get("entries") or []
-        if not entries:
-            return "No console messages or errors recorded."
-        lines = []
-        for entry in entries:
-            if isinstance(entry, dict):
-                level = str(entry.get("level") or "log").upper()
-                msg = _sanitize_agent_text(str(entry.get("message") or ""))
-                lines.append(f"[{level}] {msg}")
-            else:
-                lines.append(_sanitize_agent_text(str(entry)))
-        return _head("\n".join(lines), 12_000)
+        return _format_console_logs(result)
 
     async def browser_network(
         tab_id: str, failed_only: bool = False, clear: bool = False, preview: bool = False
@@ -435,11 +407,7 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
             return result
         if not result.get("ok"):
             return _error(result)
-        return (
-            f"Human handoff {result.get('status') or 'resumed'}. "
-            f"Current page: {_sanitize_agent_url(str(result.get('url') or ''))} — "
-            f"{_sanitize_agent_text(str(result.get('title') or '')) or '(untitled)'}"
-        )
+        return _handoff_note(result)
 
     shared = ", ".join(f"`{t}`" for t in tabs.ids)
     return Capability(

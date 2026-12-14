@@ -1224,6 +1224,81 @@ def _pane_result(result: dict[str, Any], message: str) -> str:
     return message + _auth_wall_note(result)
 
 
+# Shared by both side-pane backends: this module's `pane_browser_capability` and
+# `browser_assistant.scoped_browser_capability`. They differ in tab targeting, error
+# wording and tool descriptions, but read the app's replies the same way.
+
+_PASSWORD_FIELD_NOTE = (
+    "\nNote: this page contains a password/sign-in field. "
+    "Call `browser_request_human` if sign-in is required."
+)
+
+
+def _page_title(result: dict[str, Any]) -> str:
+    return _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
+
+
+def _loaded_note(result: dict[str, Any], url: str) -> str:
+    """A successful navigation without an auth wall: final URL, title, password hint."""
+    final_url = _sanitize_agent_url(str(result.get("url") or url))
+    note = f"Loaded {final_url} — {_page_title(result)}"
+    if result.get("has_password_field"):
+        note += _PASSWORD_FIELD_NOTE
+    return note
+
+
+def _snapshot_params(
+    scope: str, ref: str | None, query: str | None, changes_only: bool, offset: int
+) -> dict[str, Any]:
+    """`snapshot` RPC params, leaving out every default."""
+    params: dict[str, Any] = {}
+    if scope != "page":
+        params["scope"] = scope
+    if ref:
+        params["ref"] = ref
+    if query:
+        params["query"] = query
+    if changes_only:
+        params["changes_only"] = True
+    if offset:
+        params["offset"] = offset
+    return params
+
+
+def _format_snapshot(result: dict[str, Any]) -> str:
+    """A successful `snapshot` reply as URL, title, elements and visible text."""
+    url = _sanitize_agent_url(str(result.get("url") or ""))
+    parts = [f"URL: {url}", f"Title: {_page_title(result)}"]
+    if elements := result.get("elements"):
+        parts.append(f"Interactive elements:\n{elements}")
+    if text := result.get("text"):
+        parts.append(f"Visible text:\n{text}")
+    return _head("\n\n".join(parts), 16_000)
+
+
+def _format_console_logs(result: dict[str, Any]) -> str:
+    """A successful `console_logs` reply, one sanitized `[LEVEL] message` per entry."""
+    entries = result.get("entries") or []
+    if not entries:
+        return "No console messages or errors recorded."
+    lines = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            level = str(entry.get("level") or "log").upper()
+            msg = _sanitize_agent_text(str(entry.get("message") or ""))
+            lines.append(f"[{level}] {msg}")
+        else:
+            lines.append(_sanitize_agent_text(str(entry)))
+    return _head("\n".join(lines), 12_000)
+
+
+def _handoff_note(result: dict[str, Any]) -> str:
+    """A successful `request_human` reply: how the handoff ended and where the tab is."""
+    url = _sanitize_agent_url(str(result.get("url") or ""))
+    status = result.get("status") or "resumed"
+    return f"Human handoff {status}. Current page: {url} — {_page_title(result)}"
+
+
 _SnapshotScope = Literal["page", "dialog", "viewport"]
 _WaitState = Literal["visible", "enabled", "hidden"]
 _WaitTimeout = Annotated[int, Field(ge=0, le=20_000)]
@@ -1301,15 +1376,7 @@ def pane_browser_capability(pcode: Any):
             return _format_error(result)
         if result.get("auth_wall"):
             return _pane_result(result, f"Loaded {_sanitize_agent_url(url)}.")
-        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
-        final_url = _sanitize_agent_url(str(result.get("url") or url))
-        note = f"Loaded {final_url} — {title}"
-        if result.get("has_password_field"):
-            note += (
-                "\nNote: this page contains a password/sign-in field. "
-                "Call `browser_request_human` if sign-in is required."
-            )
-        return note
+        return _loaded_note(result, url)
 
     async def browser_snapshot(
         scope: _SnapshotScope = "page",
@@ -1324,30 +1391,10 @@ def pane_browser_capability(pcode: Any):
         always returned as `[REDACTED]`. Narrow by scope, subtree ref or text query.
         Use changes_only to compare with the last matching snapshot, and offset to page.
         """
-        params: dict[str, Any] = {}
-        if scope != "page":
-            params["scope"] = scope
-        if ref:
-            params["ref"] = ref
-        if query:
-            params["query"] = query
-        if changes_only:
-            params["changes_only"] = True
-        if offset:
-            params["offset"] = offset
-        result = await _call("snapshot", params)
+        result = await _call("snapshot", _snapshot_params(scope, ref, query, changes_only, offset))
         if not result.get("ok"):
             return _format_error(result)
-        url = _sanitize_agent_url(str(result.get("url") or ""))
-        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
-        elements = result.get("elements") or ""
-        text = result.get("text") or ""
-        parts = [f"URL: {url}", f"Title: {title}"]
-        if elements:
-            parts.append(f"Interactive elements:\n{elements}")
-        if text:
-            parts.append(f"Visible text:\n{text}")
-        return _head("\n\n".join(parts), 16_000)
+        return _format_snapshot(result)
 
     async def browser_find(
         query: str, scope: _SnapshotScope = "page", ref: str | None = None, offset: int = 0
@@ -1509,18 +1556,7 @@ def pane_browser_capability(pcode: Any):
         result = await _call("console_logs", {"clear": clear})
         if not result.get("ok"):
             return _format_error(result)
-        entries = result.get("entries") or []
-        if not entries:
-            return "No console messages or errors recorded."
-        lines = []
-        for entry in entries:
-            if isinstance(entry, dict):
-                level = str(entry.get("level") or "log").upper()
-                msg = _sanitize_agent_text(str(entry.get("message") or ""))
-                lines.append(f"[{level}] {msg}")
-            else:
-                lines.append(_sanitize_agent_text(str(entry)))
-        return _head("\n".join(lines), 12_000)
+        return _format_console_logs(result)
 
     async def browser_request_human(
         reason: str,
@@ -1553,10 +1589,7 @@ def pane_browser_capability(pcode: Any):
         result = await _call("request_human", params)
         if not result.get("ok"):
             return _format_error(result)
-        url = _sanitize_agent_url(str(result.get("url") or ""))
-        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
-        status = result.get("status") or "resumed"
-        return f"Human handoff {status}. Current page: {url} — {title}"
+        return _handoff_note(result)
 
     async def browser_tabs() -> str:
         """List the side-pane browser's tabs: ids, titles, URLs, and their profiles.
@@ -1594,14 +1627,10 @@ def pane_browser_capability(pcode: Any):
         if not url:
             status = "in the background" if background else "active"
             return f"Opened a blank tab ({tab_id or '?'}); it is now {status}."
-        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
         final_url = _sanitize_agent_url(str(result.get("url") or url))
-        note = f"Opened tab {tab_id or '?'}: {final_url} — {title}"
+        note = f"Opened tab {tab_id or '?'}: {final_url} — {_page_title(result)}"
         if result.get("has_password_field") and not result.get("auth_wall"):
-            note += (
-                "\nNote: this page contains a password/sign-in field. "
-                "Call `browser_request_human` if sign-in is required."
-            )
+            note += _PASSWORD_FIELD_NOTE
         return _pane_result(result, note)
 
     async def browser_switch_tab(tab_id: str, background: bool = False) -> str:
