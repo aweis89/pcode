@@ -116,7 +116,7 @@ extension PCodeWorkspace {
         return true
     }
 
-    /// Reopens the most recently closed tab in its profile, project and folder.
+    /// Reopens the most recently closed tab in its profile and folder.
     @discardableResult
     func reopenClosedBrowserTab() -> Bool {
         let settings = globalBrowserStore.settings
@@ -124,7 +124,6 @@ extension PCodeWorkspace {
             guard let url = URL(string: closed.url),
                   let profile = settings.profile(id: closed.profileID)?.id else { continue }
             let tab = globalBrowserStore.newTab(url: url, profileID: profile)
-            browserRegistry.assign(tab.id, projectPath: closed.projectPath)
             browserRegistry.move(tab.id, toFolder: closed.folder)
             if let spaceID = closed.spaceID { browserRegistry.move([tab.id], toSpace: spaceID) }
             if let customTitle = closed.customTitle { browserRegistry.rename(tab.id, to: customTitle) }
@@ -155,7 +154,6 @@ extension PCodeWorkspace {
 struct PCodeBrowserClosedTab: Equatable {
     let url: String
     let profileID: UUID
-    let projectPath: String?
     let folder: String?
     let pinned: Bool
     let spaceID: UUID?
@@ -169,7 +167,6 @@ struct PCodeBrowserClosedTab: Equatable {
               let key = PCodeBrowserHistory.key(for: url) else { return nil }
         self.url = key
         self.profileID = profileID
-        projectPath = entry.projectPath
         folder = entry.folder
         pinned = entry.pinned
         spaceID = entry.spaceID

@@ -5,42 +5,66 @@ import WebKit
 
 @MainActor
 struct PCodeGlobalBrowserTests {
-    @Test func webKitChildKeepsBackgroundOpenersProject() throws {
+    @Test func webKitChildKeepsBackgroundOpenersFolder() throws {
         let store = PCodeInspectorBrowserStore(settings: PCodeBrowserProfileTrustTests.makeSettings())
         let registry = PCodeBrowserRegistry(file: nil)
         defer { registry.stop(); store.teardown() }
         registry.sync(global: store, sessions: [])
         let opener = store.newTab()
-        registry.assign(opener.id, projectPath: "/a")
+        registry.move(opener.id, toFolder: "/a")
         let selected = store.newTab()
-        registry.assign(selected.id, projectPath: "/b")
+        registry.move(selected.id, toFolder: "/b")
         _ = try #require(opener.openInNewTab?(WKWebViewConfiguration()))
         let child = try #require(store.tabs.last)
         #expect(child.id != selected.id)
         #expect(store.activeTabID == selected.id)
-        #expect(registry.entries.first { $0.id == child.id }?.projectPath == "/a")
+        #expect(registry.entries.first { $0.id == child.id }?.folder == "/a")
     }
 
-    @Test func projectRestoreUsesCurrentAssignmentAndLatestSelectionAcrossStores() {
+    @Test func sharingKeepsTheLoginButNewSessionTabsUseTheSessionDefault() throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let work = try #require(settings.addProfile(name: "Work"))
+        settings.setDefaultProfile(work.id, forProject: "/repo")
+        let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/repo", settings: settings)
+        let registry = PCodeBrowserRegistry(file: nil)
+        defer { registry.stop(); session.teardown(); global.teardown() }
+        let id = UUID()
+        func sync() { registry.sync(global: global, sessions: [(id, { "Session" }, session)]) }
+        sync()
+        let shared = global.newTab()
+        #expect(global.transferTab(shared.id, to: session) === shared)
+        sync()
+        #expect(registry.entries.first { $0.id == shared.id }?.projectPath == "/repo")
+        let fresh = registry.newTab(in: session, inheritingFrom: session)
+        #expect(fresh.profileID == work.id)
+        #expect(shared.profileID == PCodeBrowserProfile.defaultID)
+        #expect(session.transferTab(shared.id, to: global) === shared)
+        sync()
+        #expect(registry.entries.contains { $0.id == shared.id && $0.projectPath == nil })
+    }
+
+    @Test func followSessionUsesLatestSelectionEvenWhenSessionsShareAProject() {
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         let global = PCodeInspectorBrowserStore(supportsAgent: false, settings: settings)
         let session = PCodeInspectorBrowserStore(projectPath: "/a", settings: settings)
         let registry = PCodeBrowserRegistry(file: nil)
         defer { registry.stop(); session.teardown(); global.teardown() }
-        registry.sync(global: global, sessions: [(UUID(), { "A" }, session)])
-        let first = global.newTab()
-        registry.assign(first.id, projectPath: "/a")
+        let other = PCodeInspectorBrowserStore(projectPath: "/a", settings: settings)
+        defer { other.teardown() }
+        let a = UUID(), b = UUID()
+        registry.sync(global: global, sessions: [(a, { "A" }, session), (b, { "B" }, other)])
+        let first = session.newTab()
         let second = session.newTab()
-        #expect(registry.mostRecentTab(in: "/a")?.id == second.id)
-        _ = global.newTab()
-        global.selectTab(first.id)
-        #expect(registry.mostRecentTab(in: "/a")?.id == first.id)
-        registry.assign(first.id, projectPath: "/b")
-        #expect(registry.mostRecentTab(in: "/a")?.id == second.id)
-        #expect(registry.mostRecentTab(in: "/b")?.id == first.id)
-        #expect(registry.mostRecentTab(in: "/empty") == nil)
+        let sibling = other.newTab()
+        #expect(registry.mostRecentTab(sessionID: a)?.id == second.id)
+        session.selectTab(first.id)
+        #expect(registry.mostRecentTab(sessionID: a)?.id == first.id)
+        #expect(registry.mostRecentTab(sessionID: b)?.id == sibling.id)
+        #expect(registry.mostRecentTab(sessionID: UUID()) == nil)
+        session.selectTab(second.id)
         session.isAgentDriving = true
-        #expect(registry.mostRecentTab(in: "/a")?.canAutomaticallySelect == true)
+        #expect(registry.mostRecentTab(sessionID: a)?.canAutomaticallySelect == true)
         _ = session.newTab()
         #expect(registry.entries.first { $0.id == second.id }?.canAutomaticallySelect == false)
     }
@@ -125,7 +149,6 @@ struct PCodeGlobalBrowserTests {
         #expect(store.isAgentAllowed(busy))
         let registry = PCodeBrowserRegistry(file: nil)
         registry.sync(global: global, sessions: [(UUID(), { "Session" }, store)])
-        registry.assign(busy.id, projectPath: "/tmp/project")
         registry.togglePin(busy.id)
         await busy.withAgentActionLock {
             #expect(!store.canTransferTab(busy.id))
@@ -138,7 +161,7 @@ struct PCodeGlobalBrowserTests {
             #expect(!busy.isClosed)
         }
         registry.sync(global: global, sessions: [])
-        #expect(registry.entries.contains { $0.id == busy.id && $0.pinned && $0.matches("project") })
+        #expect(registry.entries.contains { $0.id == busy.id && $0.pinned && $0.projectPath == nil })
         #expect(placeholder.isClosed)
         #expect(global.tabs.map(\.id) == [blank.id, busy.id])
         #expect(!global.isAgentAllowed(busy))

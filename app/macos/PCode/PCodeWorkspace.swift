@@ -3404,13 +3404,13 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Opt-in "Follow active project" for the detached Browser. Passive following should
+    /// Opt-in "Follow active session" for the detached Browser. Passive following should
     /// neither raise the window nor create empty tabs.
     @MainActor
-    func revealBrowserProject(_ path: String) {
+    func revealBrowserSession(_ id: UUID) {
         guard displayedBrowserStore.canAutomaticallySwitchTabs else { return }
-        browserRevealID = UUID()
-        if let entry = browserRegistry.mostRecentTab(in: path), entry.canAutomaticallySelect {
+        if let entry = browserRegistry.mostRecentTab(sessionID: id), entry.canAutomaticallySelect {
+            browserRevealID = UUID()
             browserFocusStore = entry.store
             entry.store.selectTab(entry.id)
             browserRegistry.touch(entry.id)

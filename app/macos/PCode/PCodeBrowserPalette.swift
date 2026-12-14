@@ -277,7 +277,7 @@ struct PCodeBrowserPaletteView: View {
     /// The session pane it was opened beside (the inspector's tab list), else the Browser.
     let pane: PCodeSessionPane?
     var mode: PCodeBrowserPalette.Mode = .all
-    /// Where a new tab goes outside the full-width Browser (`newBrowserTab(projectPath:)`).
+    /// Where a new tab goes outside the full-width Browser (`newBrowserTab(forProject:)`).
     var newTabProject: String? = nil
     let dismiss: () -> Void
     @State private var query = ""
@@ -441,7 +441,7 @@ struct PCodeBrowserPaletteView: View {
 
     private func newTab(url: URL?) {
         if let newTabProject, pane == nil {
-            workspace.newBrowserTab(projectPath: newTabProject, url: url)
+            workspace.newBrowserTab(forProject: newTabProject, url: url)
         } else {
             workspace.newContextualBrowserTab(beside: pane, url: url)
         }
