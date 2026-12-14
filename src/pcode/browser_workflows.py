@@ -1,14 +1,35 @@
-"""Short, in-memory pane procedures. Never record typed text, page URLs or field values."""
+"""Short pane procedures. Never record typed text, page URLs or field values.
+
+Saved workflows persist in `$XDG_STATE_HOME/pcode/browser-workflows.json`, shared by
+every session: the side-pane browser is app-wide and a workflow binds to pages, not to
+a project. A step on disk is only its action, a SHA-256 target digest and two flags;
+replay always asks for fresh type/select values.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 Result = dict[str, Any]
 RPC = Callable[[str, Result | None], Awaitable[Result]]
+
+MAX_WORKFLOWS = 20
+MAX_STEPS = 20
+MAX_NAME = 64
+_RECORDABLE = frozenset({"click", "type", "check", "select", "hover", "scroll_to"})
+_FORMAT_VERSION = 1
+
+
+def workflows_path() -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return state / "pcode" / "browser-workflows.json"
 
 
 @dataclass(frozen=True)
@@ -17,6 +38,76 @@ class _Step:
     target: bytes
     checked: bool = False
     submit: bool = False
+
+    def to_json(self) -> Result:
+        return {
+            "action": self.action,
+            "target": self.target.hex(),
+            "checked": self.checked,
+            "submit": self.submit,
+        }
+
+    @classmethod
+    def from_json(cls, data: Any) -> _Step | None:
+        if not isinstance(data, dict) or data.get("action") not in _RECORDABLE:
+            return None
+        checked, submit, target = data.get("checked"), data.get("submit"), data.get("target")
+        if not (isinstance(checked, bool) and isinstance(submit, bool)):
+            return None
+        try:
+            digest = bytes.fromhex(target) if isinstance(target, str) else b""
+        except ValueError:
+            return None
+        if len(digest) != hashlib.sha256().digest_size:
+            return None
+        return cls(data["action"], digest, checked, submit)
+
+
+def _valid_name(name: Any) -> bool:
+    return isinstance(name, str) and bool(name.strip()) and len(name) <= MAX_NAME
+
+
+def _load(path: Path) -> dict[str, tuple[_Step, ...]]:
+    """Saved workflows; a missing, unreadable or corrupt file (or entry) is skipped."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, UnicodeDecodeError, ValueError:
+        return {}
+    entries = data.get("workflows") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    saved: dict[str, tuple[_Step, ...]] = {}
+    for name, raw in entries.items():
+        if len(saved) >= MAX_WORKFLOWS:
+            break
+        if not _valid_name(name) or not isinstance(raw, list) or not 0 < len(raw) <= MAX_STEPS:
+            continue
+        steps = tuple(_Step.from_json(step) for step in raw)
+        if all(steps):
+            saved[name] = steps  # type: ignore[assignment]
+    return saved
+
+
+def _save(path: Path, saved: dict[str, tuple[_Step, ...]]) -> None:
+    """Atomically replace the file (owner-only), so a crash never leaves it half written."""
+    payload = {
+        "version": _FORMAT_VERSION,
+        "workflows": {name: [s.to_json() for s in steps] for name, steps in saved.items()},
+    }
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=".tmp-", delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            os.fchmod(handle.fileno(), 0o600)
+            json.dump(payload, handle, indent=1)
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _targets(page: Result) -> dict[str, bytes]:
@@ -42,9 +133,10 @@ def _targets(page: Result) -> dict[str, bytes]:
 
 
 class PaneWorkflows:
-    def __init__(self, rpc: RPC):
+    def __init__(self, rpc: RPC, path: Path | None = None):
         self.rpc = rpc
-        self.saved: dict[str, tuple[_Step, ...]] = {}
+        self.path = path or workflows_path()
+        self.saved = _load(self.path)
         self.recording = ""
         self.steps: list[_Step] = []
         self.busy = False
@@ -57,9 +149,7 @@ class PaneWorkflows:
         args = params or {}
         self.busy = True
         try:
-            if action not in {"click", "type", "check", "select", "hover", "scroll_to"} or (
-                len(self.steps) >= 20 or args.get("wait_for")
-            ):
+            if action not in _RECORDABLE or len(self.steps) >= MAX_STEPS or args.get("wait_for"):
                 return {"ok": False, "error": "Stop recording before this action (max 20 steps)."}
             page = await self.rpc("snapshot", {"workflow": True})
             targets = _targets(page)
@@ -85,14 +175,17 @@ class PaneWorkflows:
         name: str = "",
         values: list[str] | None = None,
     ) -> str:
-        """Record up to 20 click/type/select/check/hover/scroll_to actions in memory.
+        """Record up to 20 click/type/select/check/hover/scroll_to actions.
 
-        Start on the desired page, stop to save. Replay on that same page with fresh
-        nonsensitive values for each type/select in order. Requires human approval.
+        Start on the desired page, stop to save (kept across sessions, never typed
+        values). Replay on that same page with fresh nonsensitive values for each
+        type/select in order. Requires human approval.
         Never record credentials, approval prompts, or irreversible operations.
         """
         if self.busy:
             return "Error: Workflow busy."
+        # Another session may have saved or deleted workflows since.
+        self.saved = _load(self.path)
         if operation == "list":
             return (
                 "\n".join(f"{n}: {len(s)} steps" for n, s in self.saved.items()) or "No workflows."
@@ -102,13 +195,15 @@ class PaneWorkflows:
                 return "Error: No recording."
             current, self.recording = self.recording, ""
             if operation == "stop" and self.steps:
+                if current not in self.saved and len(self.saved) >= MAX_WORKFLOWS:
+                    return "Error: Too many workflows (max 20); recording discarded."
                 self.saved[current] = tuple(self.steps)
-                return f"Saved {current}: {len(self.steps)} steps."
+                return self._persist(f"Saved {current}: {len(self.steps)} steps.")
             return "Recording discarded."
         if self.recording:
             return "Error: Stop or cancel recording first."
         if operation == "start":
-            if not name.strip() or len(name) > 64 or name in self.saved or len(self.saved) >= 20:
+            if not _valid_name(name) or name in self.saved or len(self.saved) >= MAX_WORKFLOWS:
                 return "Error: Choose a new short name (max 20 workflows)."
             self.recording, self.steps = name, []
             return f"Recording {name}."
@@ -117,7 +212,7 @@ class PaneWorkflows:
             return "Error: Unknown workflow."
         if operation == "delete":
             del self.saved[name]
-            return "Deleted."
+            return self._persist("Deleted.")
         if operation != "replay":
             return "Error: Unknown workflow operation."
         inputs = values or []
@@ -160,3 +255,10 @@ class PaneWorkflows:
             return f"Replayed {len(steps)} steps."
         finally:
             self.busy = False
+
+    def _persist(self, message: str) -> str:
+        try:
+            _save(self.path, self.saved)
+        except OSError as error:
+            return f"{message} Warning: not saved to disk ({error.strerror or error})."
+        return message
