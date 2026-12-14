@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -149,5 +151,73 @@ struct PCodeBrowserPaletteTests {
         #expect(!searched.items.contains(.history(dupHistory)))
         #expect(searched.action([]) == .openFavorite(wiki.id, newTab: false))
         #expect(searched.action(.command) == .openFavorite(wiki.id, newTab: true))
+    }
+
+    @Test
+    @MainActor
+    func modifierReturnShortcutsUseCurrentQueryAndSelection() throws {
+        var actions: [Palette.Action] = []
+        let view = PCodeBrowserPaletteContent(
+            mode: .all,
+            showsModePicker: true,
+            showsBesideSessionHint: true,
+            width: 580,
+            buildPalette: { [docs, engine] query, mode in
+                Palette(query: query, mode: mode, tabs: [docs], history: [], engine: engine)
+            },
+            onAction: { actions.append($0) },
+            dismiss: {}
+        )
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 400),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = host
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findSearchField(in root: NSView) -> NSSearchField? {
+            if let field = root as? NSSearchField { return field }
+            for subview in root.subviews {
+                if let field = findSearchField(in: subview) { return field }
+            }
+            return nil
+        }
+
+        func returnEvent(_ modifiers: NSEvent.ModifierFlags) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers,
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36
+            ))
+        }
+
+        let field = try #require(findSearchField(in: host))
+        window.makeFirstResponder(field)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+
+        // 1. Typing a URL then pressing ⌘↩ must open that URL in a new tab, not the initial blank tab.
+        editor.insertText("example.com", replacementRange: editor.selectedRange())
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(window.performKeyEquivalent(with: try returnEvent(.command)))
+        #expect(actions.last == .load(try #require(URL(string: "https://example.com")), newTab: true))
+
+        // 2. Typing a question then pressing ⇧↩ must ask the agent with that prompt.
+        editor.string = ""
+        editor.insertText("summarize this", replacementRange: NSRange(location: 0, length: 0))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(window.performKeyEquivalent(with: try returnEvent(.shift)))
+        #expect(actions.last == .ask(prompt: "summarize this"))
+
+        // 3. Clearing the query, moving selection down to the open tab, then ⌥↩ opens it beside the session.
+        editor.string = ""
+        editor.didChangeText()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        _ = field.delegate?.control?(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:)))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(window.performKeyEquivalent(with: try returnEvent(.option)))
+        #expect(actions.last == .switchTo(docs.id, beside: true))
     }
 }
