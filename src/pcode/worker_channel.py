@@ -66,6 +66,7 @@ SAVED_FIELDS = (
     "report",
     "review",
     "review_note",
+    "supersedes",
     "tokens",
 )
 WORKER_ID = re.compile(r"w(\d+)")
@@ -169,6 +170,9 @@ class WorkerHandle:
     question: Question | None = None
     review: str = ""
     review_note: str = ""
+    # Prior rejected/failed/stopped attempts on the same plan step observed
+    # when this attempt was claimed, as `(worker_id, call_id)` pairs.
+    supersedes: list[tuple[str, str]] = field(default_factory=list)
     tokens: int = 0
     # Set by `BackgroundDelegation` while the call is detached.
     cancel: Callable[[], None] | None = None
@@ -306,6 +310,35 @@ class WorkerHub:
     def handles(self) -> list[WorkerHandle]:
         return list(self._handles.values())
 
+    def linked_handles(self, plan_step: str) -> list[WorkerHandle]:
+        """In-memory and saved-on-disk handles for `plan_step`, without loading messages."""
+        if not plan_step:
+            return []
+        linked: list[WorkerHandle] = []
+        in_memory: set[str] = set()
+        for handle in self._handles.values():
+            in_memory.add(handle.id)
+            if handle.plan_step == plan_step:
+                linked.append(handle)
+        for worker_id in self._saved_ids():
+            if worker_id in in_memory:
+                continue
+            saved = self._read_saved(worker_id, include_messages=False)
+            if saved is not None and saved.plan_step == plan_step:
+                linked.append(saved)
+        return linked
+
+    def _superseded_attempts(self, plan_step: str, *, exclude_id: str) -> list[tuple[str, str]]:
+        if not plan_step:
+            return []
+        return [
+            (other.id, other.call_id)
+            for other in self.linked_handles(plan_step)
+            if other.id != exclude_id
+            and not other.running
+            and (other.review == "rejected" or other.status in ("failed", "stopped"))
+        ]
+
     def get(self, worker_id: str) -> WorkerHandle | None:
         key = worker_id.strip()
         if key.isdigit():
@@ -357,7 +390,10 @@ class WorkerHub:
                 if include_messages
                 else []
             )
-            handle = WorkerHandle(**{name: data[name] for name in SAVED_FIELDS if name in data})
+            fields = {name: data[name] for name in SAVED_FIELDS if name in data}
+            if "supersedes" in fields:
+                fields["supersedes"] = _normalize_supersedes(fields["supersedes"])
+            handle = WorkerHandle(**fields)
         except FileNotFoundError:
             return None
         except Exception:
@@ -437,7 +473,13 @@ class WorkerHub:
                 raise ModelRetry(f"Worker {handle.id} is a {handle.agent!r}; use that agent_name.")
             # The previous call no longer names it, so its row stops updating.
             self._unmap(handle)
-            handle.previous = (handle.status, handle.review, handle.review_note, handle.call_id)
+            handle.previous = (
+                handle.status,
+                handle.review,
+                handle.review_note,
+                handle.call_id,
+                list(handle.supersedes),
+            )
             handle.resume_from = handle.messages
             handle.status = "running"
             handle.review = handle.review_note = ""
@@ -460,6 +502,7 @@ class WorkerHub:
         handle.purpose = str(args.get("purpose") or "")
         handle.plan_step = str(args.get("plan_step") or "")
         handle.model = str(args.get("model") or "")
+        handle.supersedes = self._superseded_attempts(handle.plan_step, exclude_id=handle.id)
         self._by_call[call_id] = handle
         return handle
 
@@ -473,7 +516,13 @@ class WorkerHub:
         if handle.previous is None:
             self._handles.pop(handle.id, None)
             return
-        handle.status, handle.review, handle.review_note, handle.call_id = handle.previous
+        (
+            handle.status,
+            handle.review,
+            handle.review_note,
+            handle.call_id,
+            handle.supersedes,
+        ) = handle.previous
         handle.previous = None
         self._by_call[handle.call_id] = handle
 
@@ -548,6 +597,19 @@ DOTTED_WORKER_ID = re.compile(r"w(\d+(?:\.\d+)*)")
 def _number(worker_id: str) -> tuple[int, ...]:
     match = DOTTED_WORKER_ID.fullmatch(worker_id)
     return tuple(int(part) for part in match.group(1).split(".")) if match else (0,)
+
+
+def _normalize_supersedes(raw: Any) -> list[tuple[str, str]]:
+    if not isinstance(raw, list | tuple):
+        return []
+    return [
+        (item[0], item[1])
+        for item in raw
+        if isinstance(item, list | tuple)
+        and len(item) == 2
+        and isinstance(item[0], str)
+        and isinstance(item[1], str)
+    ]
 
 
 def current_worker() -> WorkerHandle | None:

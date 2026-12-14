@@ -389,6 +389,127 @@ def test_saved_unreviewed_worker_still_gates_after_restart(api, tmp_path):
     assert call(api, "update_task_status", complete, ctx) == complete
 
 
+def test_saved_parallel_rejection_still_blocks_after_reload_until_retry_accepted(api, tmp_path):
+    session = tmp_path / "session-parallel-reject"
+    session.mkdir()
+    hub = WorkerHub()
+    hub.attach(session)
+    ctx = context(hub)
+    complete = {"task_id": "step-a", "status": "completed"}
+
+    # Parallel siblings on the same step: w1 rejected, higher-numbered w2 accepted.
+    w1 = hub.claim("c1", {"task": "part 1", "plan_step": "step-a"})
+    w2 = hub.claim("c2", {"task": "part 2", "plan_step": "step-a"})
+    w1.status = "done"
+    w1.messages = []
+    hub.save(w1)
+    asyncio.run(api.tools["review_worker"](ctx, "w1", "rejected", "broken"))
+    w2.status = "done"
+    hub.save(w2)
+    asyncio.run(api.tools["review_worker"](ctx, "w2", "accepted", "looks good"))
+
+    # Fresh manager setup + fresh WorkerHub (simulating /reload and /resume):
+    # w2 must never supersede w1 by sibling order.
+    reloaded_api = FakeAPI(tmp_path)
+    manager.setup(reloaded_api)
+    reloaded_hub = WorkerHub()
+    reloaded_hub.attach(session)
+    reloaded_ctx = context(reloaded_hub)
+    with pytest.raises(ModelRetry, match="w1.*review rejected"):
+        call(reloaded_api, "update_task_status", complete, reloaded_ctx)
+
+    # Legacy saved worker JSON without a `supersedes` field must also never infer order.
+    w2_path = session / "workers" / "w2.json"
+    raw_w2 = json.loads(w2_path.read_text())
+    raw_w2.pop("supersedes", None)
+    w2_path.write_text(json.dumps(raw_w2))
+    with pytest.raises(ModelRetry, match="w1.*review rejected"):
+        call(reloaded_api, "update_task_status", complete, reloaded_ctx)
+
+    # Sequential retry w3 claimed after reload sees saved rejected w1 and persists supersedes.
+    w3 = reloaded_hub.claim("c3", {"task": "retry part 1", "plan_step": "step-a"})
+    assert w3.supersedes == [("w1", "c1")]
+    w3.status = "done"
+    reloaded_hub.save(w3)
+    msg = asyncio.run(reloaded_api.tools["review_worker"](reloaded_ctx, "w3", "accepted", "fixed"))
+    assert "step-a can now be completed" in msg
+    assert call(reloaded_api, "update_task_status", complete, reloaded_ctx) == complete
+
+    # Another full save/reload keeps w1 superseded via persisted w3.supersedes.
+    third_api = FakeAPI(tmp_path)
+    manager.setup(third_api)
+    third_hub = WorkerHub()
+    third_hub.attach(session)
+    third_ctx = context(third_hub)
+    assert call(third_api, "update_task_status", complete, third_ctx) == complete
+
+    # Continuing w1 on a new call and rejecting it again is NOT superseded by old w3.
+    loaded_w1 = third_hub.require("w1")
+    loaded_w1.messages = [ModelRequest(parts=[UserPromptPart("prev")])]
+    third_hub.claim("c4", {"task": "rework", "continue_worker": "w1", "plan_step": "step-a"})
+    loaded_w1.status = "done"
+    third_hub.save(loaded_w1)
+    asyncio.run(third_api.tools["review_worker"](third_ctx, "w1", "rejected", "regressed"))
+
+    fourth_api = FakeAPI(tmp_path)
+    manager.setup(fourth_api)
+    fourth_hub = WorkerHub()
+    fourth_hub.attach(session)
+    with pytest.raises(ModelRetry, match="w1.*review rejected"):
+        call(fourth_api, "update_task_status", complete, context(fourth_hub))
+
+
+@pytest.mark.parametrize("failure_status", ["failed", "stopped"])
+def test_saved_failed_and_stopped_retries_stay_superseded_after_reload(
+    api, tmp_path, failure_status
+):
+    session = tmp_path / f"session-{failure_status}"
+    session.mkdir()
+    hub = WorkerHub()
+    hub.attach(session)
+    ctx = context(hub)
+    complete = {"task_id": "step-a", "status": "completed"}
+
+    # Parallel siblings: w1 fails/stops while w2 is accepted -> w1 blocks even after reload.
+    w1 = hub.claim("c1", {"task": "part 1", "plan_step": "step-a"})
+    w2 = hub.claim("c2", {"task": "part 2", "plan_step": "step-a"})
+    w1.status = failure_status
+    hub.save(w1)
+    w2.status = "done"
+    hub.save(w2)
+    asyncio.run(api.tools["review_worker"](ctx, "w2", "accepted", "ok"))
+
+    reloaded_api = FakeAPI(tmp_path)
+    manager.setup(reloaded_api)
+    reloaded_hub = WorkerHub()
+    reloaded_hub.attach(session)
+    reloaded_ctx = context(reloaded_hub)
+    with pytest.raises(ModelRetry, match=rf"w1.*{failure_status}"):
+        call(reloaded_api, "update_task_status", complete, reloaded_ctx)
+
+    # Sequential retry w3 started after w1 failed/stopped supersedes w1 and persists to disk.
+    w3 = reloaded_hub.claim("c3", {"task": "retry part 1", "plan_step": "step-a"})
+    assert w3.supersedes == [("w1", "c1")]
+    w3.status = "done"
+    reloaded_hub.save(w3)
+    assert "step-a can now be completed" in asyncio.run(
+        reloaded_api.tools["review_worker"](reloaded_ctx, "w3", "accepted", "fixed")
+    )
+    assert call(reloaded_api, "update_task_status", complete, reloaded_ctx) == complete
+
+    # /reload (fresh extension, same hub) still recognizes persisted supersession.
+    extension_reloaded = FakeAPI(tmp_path)
+    manager.setup(extension_reloaded)
+    assert call(extension_reloaded, "update_task_status", complete, reloaded_ctx) == complete
+
+    # /resume (fresh hub from disk + fresh extension) does not re-block on w1.
+    resumed_api = FakeAPI(tmp_path)
+    manager.setup(resumed_api)
+    resumed_hub = WorkerHub()
+    resumed_hub.attach(session)
+    assert call(resumed_api, "update_task_status", complete, context(resumed_hub)) == complete
+
+
 def test_worker_reports_convey_review_expectation(api):
     hub = WorkerHub()
     ctx = context(hub)
