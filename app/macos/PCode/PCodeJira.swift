@@ -12,8 +12,8 @@ struct PCodeJiraIssue: Codable, Hashable, Identifiable, Sendable {
 
     // Task files can also be edited by hand. Never launch an arbitrary URL from one.
     var link: URL? {
-        guard instance.range(of: #"^https://[a-z0-9-]+\.atlassian\.net$"#, options: .regularExpression) != nil,
-              key.range(of: #"^[A-Za-z][A-Za-z0-9_]*-[0-9]+$"#, options: .regularExpression) != nil else { return nil }
+        guard instance.range(of: #"\Ahttps://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net\z"#, options: .regularExpression) != nil,
+              key.range(of: #"\A[A-Za-z][A-Za-z0-9_]*-[1-9][0-9]*\z"#, options: .regularExpression) != nil else { return nil }
         return URL(string: "\(instance)/browse/\(key)")
     }
 }
@@ -42,7 +42,8 @@ enum PCodeJira {
         guard output.status == 0 else {
             throw Failure(message: output.errorMessage ?? "Jira request failed or timed out.")
         }
-        return output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The login shell may print a banner before the CLI's single-line response.
+        return output.stdout.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
     }
 
     static func search(project: String, mode: String, query: String, cursor: String) async throws -> PCodeJiraPage {

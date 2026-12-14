@@ -237,7 +237,7 @@ struct PCodeJiraPicker: View {
     }
 
     private func fetch(reset: Bool) {
-        let q = mode.needsQuery ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let q = reset ? (mode.needsQuery ? query.trimmingCharacters(in: .whitespacesAndNewlines) : "") : activeQuery
         if (mode.needsQuery && q.isEmpty) || (!reset && (loading || cursor.isEmpty)) { return }
         searchTask?.cancel(); generation += 1
         let gen = generation, targetMode = mode, nextCursor = reset ? "" : cursor
@@ -246,7 +246,7 @@ struct PCodeJiraPicker: View {
         searchTask = Task { @MainActor in
             do {
                 let page = try await PCodeJira.search(
-                    project: projectPath, mode: targetMode.rawValue, query: reset ? q : activeQuery, cursor: nextCursor
+                    project: projectPath, mode: targetMode.rawValue, query: q, cursor: nextCursor
                 )
                 guard !Task.isCancelled, gen == generation else { return }
                 let seen = Set(issues.map(\.id))

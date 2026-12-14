@@ -37,6 +37,16 @@ class JiraError(Exception):
     """Safe, user-facing Jira configuration, validation, or API error."""
 
 
+def valid_selection(issue: Issue, instance: str) -> bool:
+    return bool(
+        issue.instance == instance
+        and _ID_RE.fullmatch(issue.id)
+        and _KEY_RE.fullmatch(issue.key)
+        and issue.url == f"{instance}/browse/{issue.key}"
+        and issue.title.strip()
+    )
+
+
 def _parse_https_url(raw: str, label: str) -> tuple[SplitResult, str]:
     if _CONTROL_RE.search(raw) or any(ch.isspace() for ch in raw) or "\\" in raw:
         raise JiraError(f"{label} is not a valid https URL.")

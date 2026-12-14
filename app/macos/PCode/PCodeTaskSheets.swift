@@ -243,7 +243,6 @@ struct PCodeTaskDetailSheet: View {
     @State private var copiedID: Bool = false
     @State private var copiedBody: Bool = false
     @State private var transientNotice: String?
-    @State private var refreshedJira: PCodeJiraIssue?
     @State private var isRefreshingJira: Bool = false
     @State private var jiraError: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -344,7 +343,7 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var activeJira: PCodeJiraIssue? {
-        refreshedJira ?? savedTask.jira
+        savedTask.jira
     }
 
     private var dateSummary: (label: String, tooltip: String)? {
@@ -409,7 +408,6 @@ struct PCodeTaskDetailSheet: View {
         .onChange(of: liveTask) { updated in
             guard let updated, !isEditing, !hasUnsavedChanges else { return }
             syncFromSavedTask(updated)
-            if updated.jira != nil { refreshedJira = nil }
         }
     }
 
@@ -453,7 +451,7 @@ struct PCodeTaskDetailSheet: View {
                     Image(systemName: "arrow.clockwise").font(.system(size: 10.5, weight: .medium))
                 }
                 .buttonStyle(.plain).foregroundStyle(.secondary)
-                .disabled(isRefreshingJira)
+                .disabled(isRefreshingJira || isEditing || hasUnsavedChanges)
                 .help("Refresh Jira issue without overwriting local edits")
             }
 
@@ -789,11 +787,11 @@ struct PCodeTaskDetailSheet: View {
             defer { isRefreshingJira = false }
             do {
                 let fresh = try await PCodeJira.refresh(project: project, taskID: taskID)
-                refreshedJira = fresh
                 workspace.taskWatcher.reload(projectPath: project)
-                if !isEditing && !hasUnsavedChanges, let latest = PCodeTaskStore.get(id: taskID, projectPath: project) {
-                    syncFromSavedTask(latest)
-                    refreshedJira = fresh
+                if let latest = PCodeTaskStore.get(id: taskID, projectPath: project) {
+                    // Edits may have started while the network request was in flight.
+                    if title == savedTask.title { title = latest.title }
+                    savedTask = latest
                 }
                 flashNotice("Refreshed \(fresh.key)")
             } catch {
@@ -817,7 +815,6 @@ struct PCodeTaskDetailSheet: View {
         }
         let latest = PCodeTaskStore.get(id: saved.id, projectPath: projectPath) ?? saved
         syncFromSavedTask(latest)
-        if latest.jira != nil { refreshedJira = nil }
         return latest
     }
 }

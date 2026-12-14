@@ -6,7 +6,7 @@ import json
 import sys
 from dataclasses import asdict, replace
 
-from pcode.jira import JiraClient, JiraError
+from pcode.jira import JiraClient, JiraError, valid_selection
 from pcode.tasks import TaskError, TaskStore
 from pcode.tickets import Issue, TicketProvider
 
@@ -56,7 +56,7 @@ def _picker(store: TaskStore, client: TicketProvider) -> str:
             if isinstance(fields, dict):
                 fields.pop("imported", None)
             issue = Issue.from_fields(fields)
-            if not issue or issue.instance != client.instance or not issue.title.strip():
+            if not issue or not valid_selection(issue, client.instance):
                 raise TaskError("Invalid Jira selection. Search again.")
             selected.append(issue)
         return _add(store, selected)
@@ -77,7 +77,11 @@ def run_import(store: TaskStore, args: argparse.Namespace) -> str:
                 return _refresh(store, client, args.refresh).snapshot()
             query = " ".join(args.tickets)
             issues, cursor = client.search("keys", query)
+            seen = set()
             while cursor:
+                if cursor in seen:
+                    raise TaskError("Jira returned a repeated page token. Try again.")
+                seen.add(cursor)
                 page, cursor = client.search("keys", query, cursor)
                 issues.extend(page)
         if not issues:

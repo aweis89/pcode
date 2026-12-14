@@ -78,7 +78,7 @@ class Task:
 
     @property
     def jira(self) -> Issue | None:
-        snapshot = dict(self.extra).get("jira")
+        snapshot = next((value for key, value in self.extra if key == "jira"), "")
         return Issue.from_snapshot(snapshot) if snapshot else None
 
     def prompt_text(self) -> str:

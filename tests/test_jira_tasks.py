@@ -55,6 +55,22 @@ def test_picker_roundtrip(board, monkeypatch, capsys):
     assert tasks.serialize_task(task, include_body=True)["jira"]["description"] == issue.description
 
 
+def test_reject_repeated_page_before_writing(board):
+    store, client, issue, command = board
+    client.search.side_effect = [([issue], "next"), ([issue], "next")]
+    assert tasks.main([*command, issue.key]) == 1
+    assert not store.list()
+
+
+def test_reject_altered_picker_link(board, monkeypatch):
+    store, _, issue, command = board
+    fields = json.loads(issue.snapshot())
+    fields["url"] = "https://other.example/browse/EX-2"
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"issues": [fields]})))
+    assert tasks.main([*command, "--picker"]) == 1
+    assert not store.list()
+
+
 def test_bulk_cli_pages_before_writing(board):
     store, client, issue, command = board
     second = replace(issue, id="43", key="EX-3", title="Another ticket")
