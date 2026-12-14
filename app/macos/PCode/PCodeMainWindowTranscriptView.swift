@@ -1,0 +1,673 @@
+import AppKit
+import Combine
+import Darwin
+import Foundation
+import GhosttyKit
+import SwiftUI
+
+private struct PCodeTranscriptPausePolicyKey: EnvironmentKey {
+    static let defaultValue: PCodeTranscriptPausePolicy = .focus
+}
+
+/// Whether workspace-level surfaces (an overlay Conductor, Peek, modal overlays) cover the main session.
+private struct PCodeDetailCoveredKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// How live transcripts below decide they are paused (`PCodeTranscriptPausePolicy`).
+    var pcodeTranscriptPausePolicy: PCodeTranscriptPausePolicy {
+        get { self[PCodeTranscriptPausePolicyKey.self] }
+        set { self[PCodeTranscriptPausePolicyKey.self] = newValue }
+    }
+
+    /// Set by the workspace on its main session; `PCodeInspectorSplit` folds it into the policy.
+    var pcodeDetailCovered: Bool {
+        get { self[PCodeDetailCoveredKey.self] }
+        set { self[PCodeDetailCoveredKey.self] = newValue }
+    }
+}
+
+/// SwiftUI `NSViewRepresentable` hosting `PCodeTranscriptScrollView` connected to
+/// `PCodeLiveTranscriptController`.
+struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
+    let sessionID: String?
+    var hostID: String? = nil
+    let theme: PCodeTranscriptTheme
+    let typography: PCodeTypography
+    let controller: PCodeLiveTranscriptController
+    var bottomContentInset: CGFloat = 0
+    var extraBottomScrollPadding: CGFloat = 0
+    weak var composerSurface: Ghostty.SurfaceView?
+    /// A native-composer pane, which has no editor surface to find it by.
+    weak var nativePane: PCodeSessionPane?
+
+    /// The pane this transcript belongs to: the native one, else the one running `composerSurface`.
+    private func paneResolver() -> () -> PCodeSessionPane? {
+        weak var composer = composerSurface
+        weak var native = nativePane
+        return {
+            if let native { return native }
+            guard let composer else { return nil }
+            return PCodeWorkspaceController.existing?.workspace.pane(for: composer)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> PCodeTranscriptScrollView {
+        // A native pane shown again picks up its parked transcript, rows and scroll intact;
+        // `updateNSView` brings its appearance up to date if that changed meanwhile.
+        // A Peek of the pane hosts this same representable, configured the same way here and in
+        // `updateNSView`, so a view parked from Peek is as good as one parked from the pane.
+        let parked = nativePane.flatMap {
+            PCodeParkedTranscripts.shared.take(for: $0, sessionID: sessionID, hostID: hostID)
+        }
+        let scrollView = parked?.scrollView ?? PCodeTranscriptScrollView(typography: typography, theme: theme)
+        scrollView.bottomContentInset = bottomContentInset
+        scrollView.extraBottomScrollPadding = extraBottomScrollPadding
+        scrollView.transcriptDocumentView.holdsAtAnswers = true
+        // So a live peek of this pane scrolls this transcript, not another pane's.
+        composerSurface?.pcodeTranscriptScrollView = scrollView
+        nativePane?.transcriptScrollView = scrollView
+        // Opened with a response unread: mark where the new part starts once history lands.
+        let dividerPosition = paneResolver()()?.newDividerPosition
+        if dividerPosition != nil || parked != nil {
+            // A parked view may still show a divider from before the pane was read: nil clears it.
+            scrollView.transcriptDocumentView.showNewDivider(after: dividerPosition, scroll: dividerPosition != nil)
+        }
+        scrollView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
+        wireFocusHandlers(on: scrollView)
+        wireWorkspaceRecovery()
+        if let parked {
+            context.coordinator.lastTheme = parked.theme
+            context.coordinator.lastTypographySnapshot = parked.typography
+            context.coordinator.lastTypographyObjectID = parked.typographyID
+        } else {
+            context.coordinator.lastTheme = theme
+            context.coordinator.lastTypographySnapshot = typography.snapshot
+            context.coordinator.lastTypographyObjectID = ObjectIdentifier(typography)
+        }
+        context.coordinator.lastRequestedSessionID = sessionID
+        context.coordinator.lastRequestedHostID = hostID
+        context.coordinator.controller = controller
+        context.coordinator.nativePane = nativePane
+        let sid = sessionID
+        let hid = hostID
+        DispatchQueue.main.async { [weak controller, weak doc = scrollView.transcriptDocumentView, weak pane = paneResolver()()] in
+            guard let controller, let doc else { return }
+            controller.attach(sessionID: sid, hostID: hid, documentView: doc)
+            pane?.retryPendingPosition()
+        }
+        return scrollView
+    }
+
+    func updateNSView(_ nsView: PCodeTranscriptScrollView, context: Context) {
+        let coord = context.coordinator
+        let snap = typography.snapshot
+        let typoID = ObjectIdentifier(typography)
+
+        nsView.bottomContentInset = bottomContentInset
+        nsView.extraBottomScrollPadding = extraBottomScrollPadding
+        nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
+        wireFocusHandlers(on: nsView)
+        wireWorkspaceRecovery()
+
+        if coord.lastTypographyObjectID != typoID {
+            coord.lastTypographyObjectID = typoID
+            nsView.subscribeTypography(typography)
+        }
+        if coord.lastTheme != theme || coord.lastTypographySnapshot != snap {
+            coord.lastTheme = theme
+            coord.lastTypographySnapshot = snap
+            nsView.transcriptDocumentView.updateAppearance(typography: snap, theme: theme)
+            nsView.applyTheme(theme)
+        }
+        let sid = sessionID
+        let hid = hostID
+        if coord.lastRequestedSessionID != sid || coord.lastRequestedHostID != hid {
+            coord.lastRequestedSessionID = sid
+            coord.lastRequestedHostID = hid
+            DispatchQueue.main.async { [weak controller, weak doc = nsView.transcriptDocumentView] in
+                guard let controller, let doc else { return }
+                controller.attach(sessionID: sid, hostID: hid, documentView: doc)
+            }
+        }
+    }
+
+    private func wireWorkspaceRecovery() {
+        weak var composer = composerSurface
+        let paneFor = paneResolver()
+        controller.initialRelaunchAttempt = composer?.pcodeHostRelaunchAttempt ?? 0
+        controller.maxRelaunchAttempts = PCodeWorkspace.maxHostRelaunchAttempts
+        if let session = nativePane?.composer {
+            // The native composer spawned this host and owns relaunching it.
+            controller.onRequestRelaunch = { [weak session] isManual, _ in
+                session?.requestRelaunch(isManual: isManual) ?? .keepWaiting
+            }
+            controller.liveThinkingMode = { [weak session] in
+                session?.state.thinkingMode
+            }
+            controller.onConnected = nil
+        } else {
+            controller.liveThinkingMode = nil
+            wireSurfaceRecovery(composer: composer)
+        }
+        paneFor()?.startDebugActivityFeed()
+        controller.coalescingHostEvents = { body in
+            // Catch-up is applied on the main queue (`connectToHost`).
+            MainActor.assumeIsolated {
+                if let pane = paneFor() {
+                    pane.coalescingInspectorRebuilds(body)
+                } else {
+                    body()
+                }
+            }
+        }
+        controller.onHostEvent = { event in
+            let forward: @MainActor () -> Void = {
+                guard let pane = paneFor() else { return }
+                pane.applyInspectorEvent(event)
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(forward)
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated(forward)
+                }
+            }
+        }
+    }
+
+    private func wireSurfaceRecovery(composer: Ghostty.SurfaceView?) {
+        weak var composer = composer
+        controller.onRequestRelaunch = { isManual, unavailableDuration in
+            guard let composer, let workspace = PCodeWorkspaceController.existing?.workspace else {
+                return .failed("The session host didn't start in time.")
+            }
+            return workspace.handleHostUnavailable(
+                for: composer,
+                isManual: isManual,
+                unavailableDuration: unavailableDuration)
+        }
+        controller.onConnected = {
+            guard let composer else { return }
+            PCodeWorkspaceController.existing?.workspace.noteHostConnected(for: composer)
+        }
+    }
+
+    private func wireFocusHandlers(on scrollView: PCodeTranscriptScrollView) {
+        weak var composer = composerSurface
+        let paneFor = paneResolver()
+        /// The view that takes typing: the editor surface, or the native composer's text view.
+        let input: () -> NSView? = { composer ?? paneFor()?.composer?.textView }
+        scrollView.transcriptDocumentView.onReturnFocusToComposer = {
+            if let composer {
+                Ghostty.moveFocus(to: composer)
+            } else {
+                paneFor()?.focusInput()
+            }
+        }
+        // A file or image dropped on the scrollback goes to this pane's native composer.
+        scrollView.onDropFiles = nativePane?.composer == nil ? nil : { board in
+            paneFor()?.composer?.pasteImage(from: board) ?? false
+        }
+        scrollView.transcriptDocumentView.onUserScrolledToEnd = {
+            guard let pane = paneFor() else { return }
+            PCodeWorkspaceController.existing?.workspace.userReachedTranscriptEnd(pane)
+        }
+        scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                pane.changesStore.setDefersHunkParsing(false)
+                pane.flushDeferredInspectorEvents()
+                let displayPath: String
+                let scope: PCodeDiffScope
+                if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {
+                    displayPath = single.path
+                    scope = .singleEdit(callID: callID)
+                } else {
+                    displayPath = PCodePathNormalizer.normalize(
+                        rawPath: path,
+                        sessionDirectory: pane.changesStore.sessionDirectory
+                    ).displayPath
+                    scope = .session
+                }
+                pane.filesStore.willNavigate?(.diff(displayPath, scope: scope))
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
+                pane.inspectorState.openChanges(filePath: displayPath, scope: scope)
+            }
+        }
+        scrollView.transcriptDocumentView.onInspectFile = { path, startLine, endLine in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+            }
+        }
+        scrollView.transcriptDocumentView.onOpenWebLink = { url in
+            guard let pane = paneFor() else { return false }
+            return MainActor.assumeIsolated { pane.openWebLink(url) }
+        }
+        scrollView.transcriptDocumentView.pathLinkBaseDirectoriesProvider = {
+            guard let pane = paneFor() else { return [] }
+            return MainActor.assumeIsolated { [pane.filesStore.sessionDirectory] }
+        }
+        // Backlog task IDs in prose (`Backlog task filed (3552b884)`) open the task's detail sheet.
+        func boardTask(_ id: String) -> (projectPath: String, task: PCodeTask)? {
+            guard let pane = paneFor() else { return nil }
+            return MainActor.assumeIsolated {
+                guard let workspace = PCodeWorkspaceController.existing?.workspace else { return nil }
+                let projectPath = workspace.projectPath(for: pane)
+                return workspace.tasks(for: projectPath).first(where: { $0.id == id }).map { (projectPath, $0) }
+            }
+        }
+        scrollView.transcriptDocumentView.taskLinkExists = { id in boardTask(id) != nil }
+        scrollView.transcriptDocumentView.onOpenTask = { id in
+            guard let found = boardTask(id) else { return }
+            MainActor.assumeIsolated {
+                PCodeWorkspaceController.existing?.workspace.editingTask =
+                    PCodeTaskEditTarget(projectPath: found.projectPath, task: found.task)
+            }
+        }
+        scrollView.transcriptDocumentView.onInspectAgent = { callID in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
+                pane.flushDeferredInspectorEvents()
+                pane.inspectorState.openAgent(callID: callID)
+            }
+        }
+        scrollView.transcriptDocumentView.onInspectCommand = { callID, command in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
+                pane.flushDeferredInspectorEvents()
+                if pane.commandsStore.command(for: callID) != nil {
+                    pane.inspectorState.openCommand(callID: callID)
+                } else if !command.isEmpty,
+                          let matched = pane.commandsStore.commands.first(where: { $0.command == command }) {
+                    pane.inspectorState.openCommand(callID: matched.id)
+                } else {
+                    pane.inspectorState.openCommand(callID: callID)
+                }
+            }
+        }
+        scrollView.transcriptDocumentView.onVisibleTurnChanged = { turnID in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                pane.treeStore.visibleTurnID = turnID
+            }
+        }
+        let navigateFromTranscript: (_ nodeID: String, _ edit: Bool, _ focusComposer: Bool) -> Void = { nodeID, edit, focusComposer in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                guard !pane.treeStore.isNavigatingTree, !pane.treeStore.isBusy else { return }
+                // From a live Peek: switch to the session first, so the restored context
+                // (and any prompt put back for editing) lands where you're looking.
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selected != pane.id,
+                   workspace.panes.contains(where: { $0 === pane }) {
+                    workspace.select(pane)
+                }
+                pane.treeStore.isNavigatingTree = true
+                PCodeHostControlRPC.navigateTree(
+                    nodeID: nodeID,
+                    edit: edit,
+                    sessionID: pane.sessionID,
+                    hostID: pane.controlHostID
+                ) { [weak pane] result in
+                    guard let pane else { return }
+                    pane.treeStore.isNavigatingTree = false
+                    switch result {
+                    case .success(let draft):
+                        if edit, !draft.isEmpty {
+                            if let surface = pane.surface {
+                                surface.surfaceModel?.sendText(draft)
+                                DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
+                            } else {
+                                pane.composer?.insert(draft)
+                                DispatchQueue.main.async { pane.focusInput() }
+                            }
+                        } else if focusComposer {
+                            if let surface = pane.surface {
+                                DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
+                            } else {
+                                DispatchQueue.main.async { pane.focusInput() }
+                            }
+                        }
+                    case .failure(let error):
+                        if let composer = pane.composer {
+                            composer.showToast(error.localizedDescription)
+                        } else {
+                            NSSound.beep()
+                        }
+                    }
+                }
+            }
+        }
+        scrollView.transcriptDocumentView.onEditAndForkTurn = { turnID in
+            navigateFromTranscript(turnID, true, true)
+        }
+        scrollView.transcriptDocumentView.onBranchFromTurn = { turnID in
+            navigateFromTranscript(turnID, false, true)
+        }
+        scrollView.transcriptDocumentView.onSwitchBranchTarget = { targetID in
+            navigateFromTranscript(targetID, false, false)
+        }
+        scrollView.transcriptDocumentView.onForkSessionFromTurn = { turnID, turnNumber, promptExcerpt in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                guard let workspace = PCodeWorkspaceController.existing?.workspace,
+                      let target = workspace.forkTarget(
+                          for: pane,
+                          turnID: turnID,
+                          turnNumber: turnNumber,
+                          turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt)
+                else { return }
+                workspace.presentForkSheet(target)
+            }
+        }
+        scrollView.transcriptDocumentView.onShowTurnInTree = { [weak scrollView] turnID in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                let workspace = PCodeWorkspaceController.existing?.workspace
+                PCodeConversationTreePopup.present(
+                    for: pane,
+                    in: scrollView?.window ?? workspace?.window,
+                    ghostty: workspace?.ghostty,
+                    initialSelectedNodeID: turnID)
+            }
+        }
+        if let pane = paneFor() {
+            weak var docView = scrollView.transcriptDocumentView
+            pane.navigationPosition = { docView?.navigationPosition() }
+            pane.onRestoreNavigationPosition = { position in
+                guard let docView else { return false }
+                switch position {
+                case .bottom:
+                    docView.scrollToBottomAndPin()
+                    return true
+                case .turn(let id, let offset):
+                    return docView.scrollToTurn(id, offset: offset)
+                }
+            }
+            pane.onScrollToTurn = { turnID in
+                docView?.scrollToTurn(turnID) ?? false
+            }
+            pane.onRevealTranscriptItem = { callID in
+                docView?.revealItem(callID: callID) ?? false
+            }
+            MainActor.assumeIsolated {
+                pane.treeStore.onActivePromptTurnIDsChanged = nil
+                pane.treeStore.onTreeSnapshotChanged = { snapshot in
+                    docView?.applyTreeSnapshot(snapshot)
+                }
+                if let sid = sessionID, !sid.isEmpty {
+                    pane.treeStore.setSessionID(sid)
+                }
+                let snapshot = pane.treeStore.currentTranscriptSnapshot()
+                if docView?.treeSnapshot != snapshot {
+                    docView?.applyTreeSnapshot(snapshot)
+                }
+            }
+        }
+        scrollView.composerHasSelection = {
+            if let composer { return composer.surface.map(ghostty_surface_has_selection) ?? false }
+            guard let text = paneFor()?.composer?.textView else { return false }
+            return text.selectedRange().length > 0
+        }
+        scrollView.canHandleFindShortcut = { [weak scrollView] in
+            guard let scrollView,
+                  !scrollView.isHiddenOrHasHiddenAncestor,
+                  let window = scrollView.window,
+                  window.isKeyWindow,
+                  let responder = window.firstResponder as? NSView
+            else { return false }
+            if responder === scrollView || responder.isDescendant(of: scrollView) {
+                return true
+            }
+            if let view = input(), responder === view || responder.isDescendant(of: view) {
+                return true
+            }
+            return false
+        }
+        scrollView.paneActivityProvider = { [weak scrollView] in
+            scrollView?.evaluatePaneActivity(input: input())
+                ?? PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false)
+        }
+        scrollView.refreshPaneActiveState()
+    }
+
+    static func dismantleNSView(_ nsView: PCodeTranscriptScrollView, coordinator: Coordinator) {
+        let controller = coordinator.controller
+        weak var document = nsView.transcriptDocumentView
+        weak var pane = coordinator.nativePane
+        // Held until the block below decides whether to park it.
+        let view: PCodeTranscriptScrollView? = coordinator.nativePane != nil ? nsView : nil
+        let theme = coordinator.lastTheme
+        let typography = coordinator.lastTypographySnapshot
+        let typographyID = coordinator.lastTypographyObjectID
+        if let pane, pane.transcriptScrollView === nsView { pane.transcriptScrollView = nil }
+        DispatchQueue.main.async {
+            // A native pane's controller outlives its views: a new view (the pane shown
+            // again, a live peek) may have attached it already, and must keep it.
+            guard let controller, controller.isAttached(to: document) else { return }
+            if let pane, pane.transcriptScrollView === view { pane.transcriptScrollView = nil }
+            // Still open: keep the transcript for when the pane is shown again.
+            if let pane, let view, view.superview == nil,
+               PCodeWorkspaceController.existing?.workspace.panes.contains(where: { $0 === pane }) == true
+            {
+                PCodeParkedTranscripts.shared.park(.init(
+                    pane: pane, controller: controller, scrollView: view,
+                    theme: theme, typography: typography, typographyID: typographyID))
+            }
+            if !controller.isParked { controller.detach() }
+        }
+    }
+
+    final class Coordinator {
+        var lastTheme: PCodeTranscriptTheme?
+        var lastTypographySnapshot: PCodeTypographySnapshot?
+        var lastTypographyObjectID: ObjectIdentifier?
+        var lastRequestedSessionID: String?
+        var lastRequestedHostID: String?
+        weak var controller: PCodeLiveTranscriptController?
+        weak var nativePane: PCodeSessionPane?
+    }
+}
+
+/// Main-window live AppKit transcript layer mounted over the Ghostty scrollback surface
+/// and underneath `PCodeDockCard` and the `/btw` drawer.
+struct PCodeMainWindowTranscriptView: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    let sessionID: String?
+    var hostID: String? = nil
+    let bottomContentInset: CGFloat
+    var composerSurface: Ghostty.SurfaceView? = nil
+    /// The pane's boot card is showing: it already says the session is starting.
+    var booting = false
+    /// A native-composer pane: its composer owns the controller (to show prompts sent
+    /// before the host attached) and stands in for `composerSurface` everywhere.
+    var nativePane: PCodeSessionPane? = nil
+    /// Optional background override (e.g. Conductor's lifted side-card surface) so the
+    /// transcript scroll view and dissolve gradients stay seamless with their card chrome.
+    var surfaceBackground: NSColor? = nil
+    @ObservedObject private var typography = PCodeTypography.shared
+    @StateObject private var controller: PCodeLiveTranscriptController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        sessionID: String?,
+        hostID: String? = nil,
+        bottomContentInset: CGFloat,
+        composerSurface: Ghostty.SurfaceView? = nil,
+        booting: Bool = false,
+        nativePane: PCodeSessionPane? = nil,
+        surfaceBackground: NSColor? = nil
+    ) {
+        self.sessionID = sessionID
+        self.hostID = hostID
+        self.bottomContentInset = bottomContentInset
+        self.composerSurface = composerSurface
+        self.booting = booting
+        self.nativePane = nativePane
+        self.surfaceBackground = surfaceBackground
+        _controller = StateObject(wrappedValue: nativePane?.composer?.transcript ?? PCodeLiveTranscriptController())
+    }
+    @State private var pendingOverlayHeight: CGFloat = 0
+    /// Fade above the opaque inset band; below the Jump-to-bottom button's 14pt offset.
+    static let insetFadeHeight: CGFloat = 12
+
+    /// A native pane says nothing while its host starts, restarts or reconnects: sent
+    /// messages wait in the composer, whose strip is the one sign of it. Only a failure,
+    /// which needs the user, shows.
+    private var showsConnectionCard: Bool {
+        let state = controller.connectionState
+        if state == .connected { return false }
+        if let composer = nativePane?.composer {
+            // The native composer renders its own host-failure notice (with Reopen + Dismiss)
+            // when `composer.connection` is `.failed`; avoid stacking a second error card.
+            if case .failed = composer.connection { return false }
+            return state.showsAction
+        }
+        if nativePane != nil { return state.showsAction }
+        return !(booting && state == .starting)
+    }
+
+    private var pendingScrollPadding: CGFloat {
+        controller.visiblePendingPrompts.isEmpty
+            ? 0
+            : (pendingOverlayHeight > 0 ? pendingOverlayHeight + 10 : 0)
+    }
+
+    /// Extra scrollback clearance beyond the dock's band: pending prompts, plus the fade
+    /// above the band so the last line rests fully clear of it at the bottom.
+    private var extraScrollPadding: CGFloat {
+        pendingScrollPadding + (bottomContentInset > 0 ? Self.insetFadeHeight : 0)
+    }
+
+    private var baseBackgroundNSColor: NSColor {
+        surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
+    }
+
+    private var baseBackgroundColor: Color {
+        Color(nsColor: baseBackgroundNSColor)
+    }
+
+    private var transcriptTheme: PCodeTranscriptTheme {
+        PCodeTranscriptTheme.make(
+            background: baseBackgroundNSColor,
+            foreground: NSColor(ghostty.config.foregroundColor))
+    }
+
+    private var colorScheme: ColorScheme {
+        baseBackgroundNSColor.isLightColor ? .light : .dark
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            PCodeLiveTranscriptRepresentable(
+                sessionID: sessionID,
+                hostID: hostID,
+                theme: transcriptTheme,
+                typography: typography,
+                controller: controller,
+                bottomContentInset: bottomContentInset,
+                extraBottomScrollPadding: extraScrollPadding,
+                composerSurface: composerSurface,
+                nativePane: nativePane)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if bottomContentInset > 0 {
+                // The whole composer inset band (0..<bottomContentInset) is opaque, so the
+                // dock's status strip at its top sits on a solid surface with no text behind it;
+                // scrolling lines melt out in a short fade just above the band. The fade stays
+                // under the 14pt gap below the Jump-to-bottom button so it never veils it.
+                VStack(spacing: 0) {
+                    LinearGradient(
+                        colors: [
+                            baseBackgroundColor.opacity(0),
+                            baseBackgroundColor,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom)
+                        .frame(height: Self.insetFadeHeight)
+                    baseBackgroundColor
+                        .frame(height: bottomContentInset)
+                }
+                .allowsHitTesting(false)
+            }
+
+            VStack(spacing: 8) {
+                if !controller.visiblePendingPrompts.isEmpty {
+                    PCodePendingPromptsOverlay(
+                        prompts: controller.visiblePendingPrompts,
+                        theme: transcriptTheme,
+                        typography: typography)
+                        .background(
+                            GeometryReader { proxy in
+                                Color.clear
+                                    .onAppear { pendingOverlayHeight = proxy.size.height }
+                                    .onChange(of: proxy.size.height) { _, newHeight in
+                                        pendingOverlayHeight = newHeight
+                                    }
+                            }
+                        )
+                        .allowsHitTesting(false)
+                }
+
+                if showsConnectionCard {
+                    PCodeHostConnectionCard(
+                        state: controller.connectionState,
+                        onReopen: { controller.reopenHost() })
+                        .padding(.horizontal, 18)
+                        .allowsHitTesting(controller.connectionState.showsAction)
+                        .transition(.opacity)
+                }
+            }
+            .padding(.bottom, max(12, bottomContentInset + 10))
+        }
+        .animation(
+            PCodeMotion.overlay(isOpen: showsConnectionCard, reduceMotion: reduceMotion),
+            value: controller.connectionState)
+        .animation(PCodeMotion.promptQueue(reduceMotion: reduceMotion), value: controller.visiblePendingPrompts)
+        .onChange(of: controller.visiblePendingPrompts.isEmpty) { _, isEmpty in
+            if isEmpty { pendingOverlayHeight = 0 }
+        }
+        .background(baseBackgroundColor)
+        .environment(\.colorScheme, colorScheme)
+    }
+}
+
+/// Confines content to the transcript's centred prose column (`width`, the reading
+/// measure), as `PCodeTranscriptDocumentView.columnMetrics` lays out its rows.
+struct PCodeTranscriptColumn: ViewModifier {
+    let alignment: Alignment
+    let width: CGFloat
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .frame(maxWidth: width, alignment: alignment)
+                .padding(.horizontal, PCodeTranscriptDocumentView.horizontalPadding)
+                .frame(maxWidth: .infinity, alignment: .center)
+        } else {
+            content
+        }
+    }
+}
