@@ -467,6 +467,9 @@ struct PCodeAgentsSettingsPane: View {
                 ensureTeamCatalogLoaded(for: newID)
             }
         }
+        .onChange(of: profileStore.fallbackCatalogByProfile) { _, _ in
+            loadModelChoices()
+        }
         .onDisappear {
             commitFixedModelDraft()
             commitTokenBudgetDraft()

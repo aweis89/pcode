@@ -3120,7 +3120,8 @@ private struct PCodeComposerAgentsButton: View {
     }
 
     private var savedSessionDirectory: URL? {
-        PCodeSavedSessionDirectory.resolve(
+        if session.connection == .attached && !session.state.saving { return nil }
+        return PCodeSavedSessionDirectory.resolve(
             reportedDirectory: session.state.sessionDirectory,
             sessionID: activeSessionID
         )
@@ -3187,7 +3188,7 @@ private struct PCodeComposerAgentsButton: View {
                         },
                         onOpenSettings: {
                             popoverShown = false
-                            PCodeSettingsController.shared.show(tab: PCodeSessionAgents.settingsTab)
+                            PCodeSettingsController.shared.show(tab: PCodeAgentsSettingsPane.tab)
                         }
                     )
                 }
@@ -3215,6 +3216,14 @@ private struct PCodeComposerAgentsButton: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             refreshPolicy()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: PCodeAgentSettings.didChange)
+                .receive(on: RunLoop.main)
+        ) { notification in
+            if PCodeSessionAgents.didChangeAffects(notification: notification, sessionDirectory: savedSessionDirectory) {
+                refreshPolicy()
+            }
         }
     }
 
@@ -3482,6 +3491,18 @@ struct PCodeClosedSessionComposerTray: View {
         .environment(\.colorScheme, colorScheme)
         .onAppear { refreshAgentsPolicy() }
         .onChange(of: sessionID) { _, _ in refreshAgentsPolicy() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            refreshAgentsPolicy()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: PCodeAgentSettings.didChange)
+                .receive(on: RunLoop.main)
+        ) { notification in
+            let dir = PCodeSavedSessionDirectory.resolve(reportedDirectory: nil, sessionID: sessionID)
+            if PCodeSessionAgents.didChangeAffects(notification: notification, sessionDirectory: dir) {
+                refreshAgentsPolicy()
+            }
+        }
     }
 
     private func refreshAgentsPolicy() {

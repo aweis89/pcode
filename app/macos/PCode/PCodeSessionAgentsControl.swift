@@ -4,15 +4,6 @@ import SwiftUI
 
 // MARK: - Policy & Settings Model
 
-extension PCodeAgentUsageMode {
-    static func parse(_ raw: Any?) -> Self? {
-        guard let string = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !string.isEmpty
-        else { return nil }
-        return Self(rawValue: string)
-    }
-}
-
 /// Per-session usage selection in the Agents popover (`inherit` clears the session override).
 enum PCodeAgentUsageOverride: Equatable, Hashable, Sendable {
     case inherit
@@ -31,47 +22,6 @@ enum PCodeAgentUsageOverride: Equatable, Hashable, Sendable {
         switch self {
         case .inherit: return "Inherit"
         case .mode(let mode): return mode.label
-        }
-    }
-}
-
-/// Resolved worker model selection (`agents.json` `"model"` key).
-enum PCodeAgentModelMode: Equatable, Hashable, Sendable {
-    case same
-    case auto
-    case fixed(String)
-
-    var rawSettingValue: String {
-        switch self {
-        case .same: return "same"
-        case .auto: return "auto"
-        case .fixed(let spec): return spec
-        }
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .same: return "Same"
-        case .auto: return "Auto"
-        case .fixed(let spec):
-            let short = PCodeWorkerIdentity.shortName(spec)
-            return short.isEmpty ? spec : short
-        }
-    }
-
-    var fixedSpec: String? {
-        if case .fixed(let spec) = self { return spec }
-        return nil
-    }
-
-    static func parse(_ raw: Any?) -> Self? {
-        guard let trimmed = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty
-        else { return nil }
-        switch trimmed.lowercased() {
-        case "same": return .same
-        case "auto": return .auto
-        default: return .fixed(trimmed)
         }
     }
 }
@@ -101,7 +51,7 @@ enum PCodeAgentModelOverride: Equatable, Hashable, Sendable {
         }
     }
 
-    init(mode: PCodeAgentModelMode?) {
+    init(mode: PCodeAgentWorkerModel?) {
         guard let mode else {
             self = .inherit
             return
@@ -137,27 +87,27 @@ enum PCodeAgentModelChoiceKind: String, CaseIterable, Identifiable, Equatable, H
 struct PCodeSessionAgentPolicySnapshot: Equatable, Sendable {
     let globalUsage: PCodeAgentUsageMode
     let sessionUsageOverride: PCodeAgentUsageMode?
-    let globalModel: PCodeAgentModelMode
-    let sessionModelOverride: PCodeAgentModelMode?
+    let globalModel: PCodeAgentWorkerModel
+    let sessionModelOverride: PCodeAgentWorkerModel?
     let allowedModels: [String]
     let maxConcurrent: Int
     let tokenBudget: Int
 
     static let `default` = Self(
-        globalUsage: .auto,
+        globalUsage: PCodeAgentSettings.defaultUsage,
         sessionUsageOverride: nil,
-        globalModel: .same,
+        globalModel: PCodeAgentSettings.defaultModel,
         sessionModelOverride: nil,
-        allowedModels: [],
-        maxConcurrent: 3,
-        tokenBudget: 0
+        allowedModels: PCodeAgentSettings.defaultAllowedModels,
+        maxConcurrent: PCodeAgentSettings.defaultMaxConcurrent,
+        tokenBudget: PCodeAgentSettings.defaultTokenBudget
     )
 
     var effectiveUsage: PCodeAgentUsageMode {
         sessionUsageOverride ?? globalUsage
     }
 
-    var effectiveModel: PCodeAgentModelMode {
+    var effectiveModel: PCodeAgentWorkerModel {
         sessionModelOverride ?? globalModel
     }
 
@@ -173,55 +123,23 @@ struct PCodeSessionAgentPolicySnapshot: Equatable, Sendable {
         sessionUsageOverride != nil || sessionModelOverride != nil
     }
 
+    var fixedModelOutsideAllowedList: Bool {
+        guard case .fixed(let spec) = effectiveModel, !allowedModels.isEmpty else { return false }
+        return !allowedModels.contains(spec)
+    }
+
     static func resolve(globalRaw: [String: Any], sessionRaw: [String: Any]) -> Self {
-        let globalUsage = PCodeAgentUsageMode.parse(globalRaw["usage"]) ?? .auto
-        let sessionUsageOverride = PCodeAgentUsageMode.parse(sessionRaw["usage"])
-        let globalModel = PCodeAgentModelMode.parse(globalRaw["model"]) ?? .same
-        let sessionModelOverride = PCodeAgentModelMode.parse(sessionRaw["model"])
-        let allowedModels = parseStringList(sessionRaw["allowed_models"])
-            ?? parseStringList(globalRaw["allowed_models"])
-            ?? []
-        let maxConcurrent = parseNonNegativeInt(sessionRaw["max_concurrent"])
-            ?? parseNonNegativeInt(globalRaw["max_concurrent"])
-            ?? 3
-        let tokenBudget = parseNonNegativeInt(sessionRaw["token_budget"])
-            ?? parseNonNegativeInt(globalRaw["token_budget"])
-            ?? 0
+        let global = PCodeAgentSettings(raw: globalRaw)
+        let session = PCodeAgentSettings(raw: sessionRaw)
         return Self(
-            globalUsage: globalUsage,
-            sessionUsageOverride: sessionUsageOverride,
-            globalModel: globalModel,
-            sessionModelOverride: sessionModelOverride,
-            allowedModels: allowedModels,
-            maxConcurrent: maxConcurrent,
-            tokenBudget: tokenBudget
+            globalUsage: global.usage,
+            sessionUsageOverride: session.hasExplicitUsage ? session.usage : nil,
+            globalModel: global.model,
+            sessionModelOverride: session.hasExplicitModel ? session.model : nil,
+            allowedModels: session.hasExplicitAllowedModels ? session.allowedModels : global.allowedModels,
+            maxConcurrent: session.hasExplicitMaxConcurrent ? session.maxConcurrent : global.maxConcurrent,
+            tokenBudget: session.hasExplicitTokenBudget ? session.tokenBudget : global.tokenBudget
         )
-    }
-
-    private static func parseStringList(_ raw: Any?) -> [String]? {
-        guard let list = raw as? [Any] else { return nil }
-        var seen = Set<String>()
-        var result: [String] = []
-        for entry in list {
-            guard let string = entry as? String else { continue }
-            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
-            result.append(trimmed)
-        }
-        return result
-    }
-
-    private static func parseNonNegativeInt(_ raw: Any?) -> Int? {
-        if let number = raw as? NSNumber {
-            // Avoid treating JSON booleans as 0/1.
-            if CFGetTypeID(number) == CFBooleanGetTypeID() { return nil }
-            let value = number.intValue
-            return value >= 0 ? value : nil
-        }
-        if let int = raw as? Int, int >= 0 {
-            return int
-        }
-        return nil
     }
 }
 
@@ -286,7 +204,7 @@ enum PCodeSessionAgentWriteError: LocalizedError, Equatable {
         case .noSavedSessionDirectory:
             return "Start this session before saving per-session agent overrides."
         case .invalidModelSpec(let spec):
-            return "Enter a worker model as provider:model (got “\(spec)”)."
+            return "Enter a worker model as provider:model or chain:NAME (got “\(spec)”)."
         case .disallowedModel(let spec):
             return "“\(spec)” is not in the allowed worker models list."
         }
@@ -295,9 +213,6 @@ enum PCodeSessionAgentWriteError: LocalizedError, Equatable {
 
 /// Policy IO, validation, pill formatting, and worker-control helpers for the composer Agents control.
 enum PCodeSessionAgents {
-    /// Tab tag in `PCodeSettingsView` for global sub-agent settings.
-    static let settingsTab = "agents"
-
     /// Load global defaults and optional session overrides from `<saved session directory>/agents.json`.
     static func loadPolicy(
         sessionDirectory: URL?,
@@ -325,7 +240,7 @@ enum PCodeSessionAgents {
         fileManager: FileManager = .default
     ) throws {
         try writeSessionKey(
-            "usage",
+            PCodeAgentSettings.Key.usage,
             value: override.rawSettingValue,
             sessionDirectory: sessionDirectory,
             io: io,
@@ -361,7 +276,7 @@ enum PCodeSessionAgents {
             value = spec
         }
         try writeSessionKey(
-            "model",
+            PCodeAgentSettings.Key.model,
             value: value,
             sessionDirectory: sessionDirectory,
             io: io,
@@ -376,8 +291,8 @@ enum PCodeSessionAgents {
         io: PCodeSessionAgentSettingsIO = .live,
         fileManager: FileManager = .default
     ) throws {
-        try writeSessionKey("usage", value: nil, sessionDirectory: sessionDirectory, io: io, fileManager: fileManager)
-        try writeSessionKey("model", value: nil, sessionDirectory: sessionDirectory, io: io, fileManager: fileManager)
+        try writeSessionKey(PCodeAgentSettings.Key.usage, value: nil, sessionDirectory: sessionDirectory, io: io, fileManager: fileManager)
+        try writeSessionKey(PCodeAgentSettings.Key.model, value: nil, sessionDirectory: sessionDirectory, io: io, fileManager: fileManager)
     }
 
     private static func writeSessionKey(
@@ -395,20 +310,10 @@ enum PCodeSessionAgents {
         try io.set(key, value, dir)
     }
 
-    /// Fixed worker model specs must be `provider:model` (never `same`, `auto`, `inherit`, `team:`, `chain:`, or whitespace).
+    /// Fixed worker model specs must be `provider:model`, `provider@profile:model`, or `chain:NAME`
+    /// (never `same`, `auto`, `inherit`, `team:*`, or whitespace).
     static func isValidFixedModelSpec(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed == raw,
-              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
-        else { return false }
-        let lowered = trimmed.lowercased()
-        if lowered == "same" || lowered == "auto" || lowered == "inherit" { return false }
-        if lowered.hasPrefix("team:") || lowered.hasPrefix("chain:") { return false }
-        guard let colon = trimmed.firstIndex(of: ":") else { return false }
-        let provider = trimmed[..<colon]
-        let model = trimmed[trimmed.index(after: colon)...]
-        return !provider.isEmpty && !model.isEmpty
+        PCodeAgentSettings.isStoredWorkerModelSpec(raw)
     }
 
     /// Ordered, deduplicated fixed worker model candidates for the popover selector.
@@ -457,6 +362,17 @@ enum PCodeSessionAgents {
         guard !trimmed.isEmpty else { return "" }
         let short = PCodeWorkerIdentity.shortName(trimmed)
         return short.isEmpty ? trimmed : short
+    }
+
+    static func didChangeAffects(notification: Notification, sessionDirectory: URL?) -> Bool {
+        guard let changed = (notification.object as? URL)?.standardizedFileURL else { return true }
+        if changed == PCodeAgentSettings.url().standardizedFileURL { return true }
+        if let dir = sessionDirectory,
+           changed == PCodeAgentSettings.url(directory: dir).standardizedFileURL
+        {
+            return true
+        }
+        return false
     }
 }
 
@@ -734,6 +650,8 @@ struct PCodeSessionAgentsPopover: View {
             if let spec = newOverride?.fixedSpec {
                 customModelInput = spec
                 pickingFixedModel = false
+            } else if !pickingFixedModel {
+                customModelInput = ""
             }
         }
     }
@@ -1165,6 +1083,13 @@ struct PCodeSessionAgentsPopover: View {
                 }
             }
 
+            if policy.fixedModelOutsideAllowedList {
+                Text("Effective worker model isn’t in the allowed list and will be blocked.")
+                    .cardFont(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             if !policy.allowedModels.isEmpty {
                 Text("Restricted to \(policy.allowedModels.count) allowed worker model\(policy.allowedModels.count == 1 ? "" : "s").")
                     .cardFont(.caption)
@@ -1241,7 +1166,7 @@ struct PCodeSessionAgentsPopover: View {
 
             if policy.allowedModels.isEmpty {
                 HStack(spacing: 6) {
-                    TextField("provider:model", text: $customModelInput)
+                    TextField("provider:model or chain:NAME", text: $customModelInput)
                         .textFieldStyle(.roundedBorder)
                         .cardFont(.mono)
                         .disabled(!canEditSession)
@@ -1257,6 +1182,17 @@ struct PCodeSessionAgentsPopover: View {
                     .controlSize(.small)
                     .disabled(!canApplyCustom)
                 }
+
+                if !trimmedCustom.isEmpty, !PCodeSessionAgents.isValidFixedModelSpec(trimmedCustom) {
+                    Text(
+                        trimmedCustom.lowercased().hasPrefix("team:")
+                            ? "Model teams can’t be used here. Enter provider:model or chain:NAME."
+                            : "Enter provider:model or chain:NAME without spaces."
+                    )
+                    .cardFont(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
             } else if candidates.isEmpty {
                 Text("No allowed worker models configured.")
                     .cardFont(.detail)
@@ -1267,7 +1203,7 @@ struct PCodeSessionAgentsPopover: View {
 
     private var usageCaption: String {
         if policy.sessionUsageOverride == nil {
-            return "Inheriting \(policy.globalUsage.label) — \(policy.globalUsage.summary.lowercased())"
+            return "Inheriting \(policy.globalUsage.label): \(policy.globalUsage.summary)"
         }
         return policy.effectiveUsage.summary
     }
@@ -1281,7 +1217,10 @@ struct PCodeSessionAgentsPopover: View {
             }
             return "Workers use this session’s model (\(sessionModel))."
         case .auto:
-            return "Uses implementation routing when available, falling back to same."
+            if routing.mode == "off" {
+                return "Subscription Quota Routing is off — workers fall back to this session’s model."
+            }
+            return "Uses Subscription Quota Routing (\(routing.mode.capitalized)), falling back to same."
         case .fixed(let spec):
             return policy.sessionModelOverride == nil
                 ? "Inheriting fixed worker model \(spec)."
