@@ -286,7 +286,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Whether this tab's console drawer is open. Per tab and unsaved, so opening it for one
     /// tab leaves the other split side and other windows alone.
     @Published var isConsoleOpen = false
-    /// The open console shows only errors (opened from the error footer).
+    /// Whether the open console drawer is filtered to errors only.
     @Published var consoleErrorsOnly = false
 
     /// Sidebar title: the page title, else the host, else "New Tab".

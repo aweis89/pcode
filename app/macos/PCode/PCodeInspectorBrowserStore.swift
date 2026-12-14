@@ -2341,6 +2341,7 @@ extension PCodeInspectorBrowserStore {
       }
       // A route shape, not an address: never send hosts, dynamic path segments or queries.
       function route(input) {
+        if (input === undefined || input === null) return '';
         try {
           var url = new URL(input instanceof Request ? input.url : input, document.baseURI);
           if (!/^https?:$/.test(url.protocol)) return '';
@@ -2351,6 +2352,7 @@ extension PCodeInspectorBrowserStore {
       }
       // Scrubbed origin + pathname for the local Console drawer (never passed to agent tools).
       function requestUrl(input) {
+        if (input === undefined || input === null) return '';
         try {
           var url = new URL(input instanceof Request ? input.url : input, document.baseURI);
           if (!/^https?:$/.test(url.protocol)) return '';
@@ -2370,41 +2372,62 @@ extension PCodeInspectorBrowserStore {
           var method = 'OTHER', path = route(input), url = requestUrl(input), signal = null;
           try {
             method = methodName((init && init.method) || (input instanceof Request && input.method) || 'GET');
-            signal = (init && init.signal) || (input instanceof Request ? input.signal : null);
+            signal = (init && init.signal !== undefined) ? init.signal : (input instanceof Request ? input.signal : null);
           } catch (_) {}
           return result.then(function(resp) {
             completed('fetch', method, resp.status, start, resp.status === 0, path, resp.redirected, false, url);
             return resp;
           }, function(err) {
-            var aborted = unloading || (err && err.name === 'AbortError') || !!(signal && signal.aborted);
+            var aborted = false;
+            try {
+              var errName = err && err.name;
+              var timedOut = errName === 'TimeoutError';
+              aborted = !timedOut && (unloading || errName === 'AbortError' || !!(signal && signal.aborted));
+            } catch (_) {}
             completed('fetch', method, 0, start, false, path, false, aborted, url);
             throw err;
           });
         };
       }
       if (typeof XMLHttpRequest !== 'undefined') {
-        var methods = new WeakMap();
+        var xhrState = new WeakMap();
         var origOpen = XMLHttpRequest.prototype.open;
         var origSend = XMLHttpRequest.prototype.send;
         XMLHttpRequest.prototype.open = function(method) {
+          var prev = xhrState.get(this);
+          if (prev && prev.cleanup) prev.cleanup();
           var result = origOpen.apply(this, arguments);
-          methods.set(this, {method:methodName(method), path:route(arguments[1]), url:requestUrl(arguments[1])});
+          xhrState.set(this, {method:methodName(method), path:route(arguments[1]), url:requestUrl(arguments[1])});
           return result;
         };
         XMLHttpRequest.prototype.send = function() {
-          var xhr = this, meta = methods.get(xhr) || {method:'OTHER'}, start = performance.now(), aborted = false;
-          function onAbort() { aborted = true; }
-          function done() {
-            xhr.removeEventListener('abort', onAbort);
-            completed('xhr', meta.method, xhr.status, start, false, meta.path, false, xhr.status === 0 && (aborted || unloading), meta.url);
-          }
-          xhr.addEventListener('abort', onAbort, {once: true});
-          xhr.addEventListener('loadend', done, {once: true});
-          try { return origSend.apply(this, arguments); }
-          catch (err) {
+          var xhr = this, meta = xhrState.get(xhr) || {method:'OTHER'}, start = performance.now();
+          if (meta.cleanup) meta.cleanup();
+          var aborted = false, finished = false;
+          function cleanup() {
             xhr.removeEventListener('abort', onAbort);
             xhr.removeEventListener('loadend', done);
-            completed('xhr', meta.method, 0, start, false, meta.path, false, aborted || unloading, meta.url);
+            if (meta.cleanup === cleanup) meta.cleanup = null;
+          }
+          function onAbort() { aborted = true; }
+          function done() {
+            // If an earlier request's `onload` reused this XHR (`open()` + `send()`), its
+            // trailing `loadend` can fire while the new request is still in OPENED (readyState 1).
+            if (finished || xhr.readyState !== 4) return;
+            finished = true;
+            cleanup();
+            completed('xhr', meta.method, xhr.status, start, false, meta.path, false, xhr.status === 0 && (aborted || unloading), meta.url);
+          }
+          meta.cleanup = cleanup;
+          xhr.addEventListener('abort', onAbort, {once: true});
+          xhr.addEventListener('loadend', done);
+          try { return origSend.apply(this, arguments); }
+          catch (err) {
+            if (!finished) {
+              finished = true;
+              cleanup();
+              completed('xhr', meta.method, 0, start, false, meta.path, false, aborted || unloading, meta.url);
+            }
             throw err;
           }
         };

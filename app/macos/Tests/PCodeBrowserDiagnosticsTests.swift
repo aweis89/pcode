@@ -99,12 +99,46 @@ struct PCodeBrowserDiagnosticsTests {
         ])
         #expect(scrubbed == "fetch GET 401 42ms https://api.example.com:8443/v1/session (redirected)")
 
-        for bad in ["data:text/plain,secret", "javascript:alert(1)", "file:///etc/hosts", "not a url", ""] {
+        let userOnly = PCodeBrowserDiagnostics.consoleDisplaySummary(for: [
+            "kind": "xhr", "method": "POST", "status": 500, "ms": 9,
+            "url": "https://user@api.example.com/submit?k=1",
+        ])
+        #expect(userOnly == "xhr POST 500 9ms https://api.example.com/submit")
+
+        // Non-failure responses (200, opaque, aborted) never produce a display summary.
+        #expect(PCodeBrowserDiagnostics.consoleDisplaySummary(for: [
+            "kind": "fetch", "method": "GET", "status": 200, "ms": 5, "url": "https://example.com/ok",
+        ]) == nil)
+        #expect(PCodeBrowserDiagnostics.consoleDisplaySummary(for: [
+            "kind": "fetch", "method": "GET", "status": 0, "opaque": true, "ms": 5, "url": "https://example.com/ok",
+        ]) == nil)
+        #expect(PCodeBrowserDiagnostics.consoleDisplaySummary(for: [
+            "kind": "fetch", "method": "POST", "status": 0, "aborted": true, "ms": 5, "url": "https://example.com/ok",
+        ]) == nil)
+
+        let oversized = "https://example.com/" + String(repeating: "a", count: 2_050)
+        for bad in [
+            "data:text/plain,secret", "javascript:alert(1)", "file:///etc/hosts", "not a url", "",
+            "http:///no-host", "http:no-slashes/path", "https://example.com/a\nb", oversized,
+        ] {
             let result = PCodeBrowserDiagnostics.consoleDisplaySummary(for: [
                 "kind": "fetch", "method": "GET", "status": 500, "ms": 5, "url": bad,
             ])
             #expect(result == nil, "unexpected display summary for \(bad)")
         }
+    }
+
+    @Test
+    func fixInProjectBriefUsesAgentMessageNotDisplayMessage() {
+        let entry = PCodeBrowserConsoleEntry(
+            timestamp: Date(),
+            level: "network",
+            message: "fetch GET 401 10ms /*",
+            displayMessage: "fetch GET 401 10ms http://localhost:3000/private-endpoint"
+        )
+        let problems = PCodeBrowserFixBrief.recentProblems([entry])
+        #expect(problems.requests == ["fetch GET 401 10ms /*"])
+        #expect(!problems.requests.joined().contains("private-endpoint"))
     }
 }
 
@@ -154,17 +188,36 @@ extension PCodeBrowserTabTests {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
 
-        // Aborted fetch and XHR should not be logged as console errors.
+        // Aborted fetch (pre-aborted and custom reason), aborted XHR, and reused XHR
+        // inside onload should not produce console network errors.
         _ = try await tab.webView.callAsyncJavaScript("""
-            const controller = new AbortController();
-            controller.abort();
-            try { await fetch('/private-endpoint?token=abc', { method: 'POST', signal: controller.signal }); } catch (_) {}
+            const c1 = new AbortController();
+            c1.abort();
+            try { await fetch('/private-endpoint?token=abc', { method: 'POST', signal: c1.signal }); } catch (_) {}
+            const c2 = new AbortController();
+            c2.abort('cancelled-by-app');
+            try { await fetch(new Request('/private-endpoint?token=req', { method: 'PUT', signal: c2.signal })); } catch (_) {}
             await new Promise(resolve => {
                 const xhr = new XMLHttpRequest();
                 xhr.open('GET', '/private-endpoint?token=def');
                 xhr.addEventListener('loadend', resolve, { once: true });
                 xhr.send();
                 xhr.abort();
+            });
+            await new Promise(resolve => {
+                const reused = new XMLHttpRequest();
+                let step = 0;
+                reused.onload = () => {
+                    if (step === 0) {
+                        step = 1;
+                        reused.open('GET', '/');
+                        reused.send();
+                    } else {
+                        resolve();
+                    }
+                };
+                reused.open('GET', '/');
+                reused.send();
             });
             await fetch('/private-endpoint?token=leak#frag');
             """, contentWorld: .page)
@@ -174,6 +227,7 @@ extension PCodeBrowserTabTests {
             timeline = tab.diagnostics("timeline", params: [:])["message"] as? String ?? ""
             if tab.consoleEntries.contains(where: { $0.level == "network" })
                 && timeline.contains("fetch POST aborted")
+                && timeline.contains("fetch PUT aborted")
                 && timeline.contains("xhr GET aborted") {
                 break
             }
@@ -181,9 +235,18 @@ extension PCodeBrowserTabTests {
         }
 
         #expect(timeline.contains("fetch POST aborted"))
+        #expect(timeline.contains("fetch PUT aborted"))
         #expect(timeline.contains("xhr GET aborted"))
+        #expect(!timeline.contains("xhr GET 0"))
         #expect(!timeline.contains("private-endpoint"))
         #expect(!timeline.contains("leak"))
+
+        let networkRPC = await store.performRPCAction("network", params: ["failed_only": true])
+        let networkMsg = networkRPC["message"] as? String ?? ""
+        #expect(networkMsg.contains("fetch GET 401"))
+        #expect(!networkMsg.contains("aborted"))
+        #expect(!networkMsg.contains("xhr GET 0"))
+        #expect(!networkMsg.contains("private-endpoint"))
 
         // Only the real 401 fetch enters consoleEntries; UI shows scrubbed URL while agent gets route shape.
         let networkEntries = tab.consoleEntries.filter { $0.level == "network" }
