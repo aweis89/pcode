@@ -2348,6 +2348,8 @@ final class PCodeWorkspace: ObservableObject {
     @Published var browserPalette: PCodeBrowserPaletteRequest?
     /// The app-wide ⌘K palette, while it is up.
     @Published var commandPalette: PCodeCommandPaletteRequest?
+    /// The palette's choice, run once its sheet has finished closing.
+    var pendingCommandPaletteAction: PCodeCommandPalette.Action?
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     /// The projectless browser assistant (`BrowserAssistantPanel`); its process starts on first use.
     @MainActor lazy var browserAssistant = PCodeBrowserAssistant(source: .init(
@@ -9739,7 +9741,10 @@ struct PCodeWorkspaceView: View {
                 }
                 .background {
                     // Its own anchor: one view can't present two `.sheet(item:)`s.
-                    Color.clear.sheet(item: $workspace.commandPalette) { _ in
+                    Color.clear.sheet(
+                        item: $workspace.commandPalette,
+                        onDismiss: { MainActor.assumeIsolated { workspace.runPendingCommandPaletteAction() } }
+                    ) { _ in
                         PCodeCommandPaletteView(
                             buildSources: { workspace.commandPaletteSources() },
                             onAction: { workspace.performCommandPaletteAction($0) },

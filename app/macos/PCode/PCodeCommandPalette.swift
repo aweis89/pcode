@@ -113,7 +113,7 @@ struct PCodeCommandPalette: Equatable {
             case .newSession: return ["create", "start", "chat", "conversation"]
             case .archivedSessions: return ["archive", "restore", "hidden"]
             case .shortcut(let action):
-                var words = [action.title, action.group.rawValue]
+                var words = [action.title]
                 switch action {
                 case .toggleBoard, .quickAddTask: words += ["tasks", "kanban", "backlog"]
                 case .findSession: words += ["history", "transcript", "find"]
@@ -370,6 +370,11 @@ extension PCodeWorkspace {
             commandPalette = nil
             return
         }
+        // Sheets don't stack: behind another one the request would sit unshown until it closes.
+        guard window?.attachedSheet == nil else {
+            NSSound.beep()
+            return
+        }
         peek.dismiss(restoreFocus: false)
         window?.makeKeyAndOrderFront(nil)
         commandPalette = PCodeCommandPaletteRequest()
@@ -382,9 +387,11 @@ extension PCodeWorkspace {
         case .toggleBoard, .quickAddTask: return PCodeTaskBoardVisibility.shared.enabled
         case .navigateBack: return canNavigateBack
         case .navigateForward: return canNavigateForward
-        case .forkSession, .openInEditor, .quickOpenFile, .modelPicker, .effortUp, .effortDown, .togglePlan,
+        case .conversationTree, .quickOpenFile:
+            return selectedPane != nil && !showingDirectoryPicker && !isGlobalBrowserFullWidth
+        case .forkSession, .openInEditor, .modelPicker, .effortUp, .effortDown, .togglePlan,
              .insertFile, .toggleShell, .toggleInspector, .expandInspector, .inspectorFiles, .inspectorActivity,
-             .conversationTree, .toggleUnread:
+             .toggleUnread:
             return selectedPane != nil
         default: return true
         }
@@ -464,14 +471,19 @@ extension PCodeWorkspace {
             commands: commands, currentSessionID: selectedPane?.sessionID)
     }
 
-    /// Carries out a palette choice once the palette has closed.
+    /// Closes the palette; the choice runs from the sheet's `onDismiss`
+    /// (`runPendingCommandPaletteAction`), so a sheet it opens isn't dropped mid-dismissal.
     @MainActor
     func performCommandPaletteAction(_ action: PCodeCommandPalette.Action) {
+        pendingCommandPaletteAction = action
         commandPalette = nil
-        // After the sheet closes, so a sheet or popover the action opens isn't stacked on it.
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.runCommandPaletteAction(action) }
-        }
+    }
+
+    @MainActor
+    func runPendingCommandPaletteAction() {
+        guard let action = pendingCommandPaletteAction else { return }
+        pendingCommandPaletteAction = nil
+        runCommandPaletteAction(action)
     }
 
     @MainActor

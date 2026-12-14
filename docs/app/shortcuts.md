@@ -30,7 +30,7 @@ first use of the gesture.
 
 | Keys | Action |
 | --- | --- |
-| `⌘K` | Open the **command palette**: jump to any session, project, task, browser tab, setting, or action. Start with `>` for actions, `@` sessions, `#` tasks, or `/` browser tabs. `⌘Return` opens a session alongside the current one |
+| `⌘K` | Open the **command palette**: jump to any session, project, task, browser tab, setting, or action. Start with `>` for actions, `@` sessions, `#` tasks, or `/` browser tabs. `⌘Return` opens a session alongside the current one. |
 | `⌥⌘S` | Toggle sidebar auto-hide |
 | `⌘I` | Show or hide the inspector (or reveal it behind a side thread) |
 | `⇧⌘F` | Expand the inspector to full width, or restore the split |
