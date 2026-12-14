@@ -625,6 +625,19 @@ struct PCodeBrowserPageMenuItems: View {
             Label(title, systemImage: "terminal")
         }
 
+        if #available(macOS 15.4, *) {
+            ForEach(tab.extensionActions, id: \.uniqueIdentifier) { context in
+                if let action = context.action(for: tab) {
+                    Button {
+                        tab.performExtensionAction(context)
+                    } label: {
+                        Label(action.label, systemImage: "puzzlepiece.extension")
+                    }
+                    .disabled(!action.isEnabled)
+                }
+            }
+        }
+
         if includeFill && !store.credentialProviders.isEmpty {
             Divider()
             Button {

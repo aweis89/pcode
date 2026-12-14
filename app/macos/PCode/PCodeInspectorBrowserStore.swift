@@ -37,6 +37,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     @Published private(set) var tabs: [PCodeBrowserTab] = []
     @Published private(set) var activeTabID: UUID
 
+    private var extensionWindows: [ObjectIdentifier: AnyObject] = [:]
+
+    func syncExtensionWindows(closing: Bool = false) {
+        guard #available(macOS 15.4, *), let host = settings.extensionHost as? PCodeBrowserExtensionHost else { return }
+        host.sync(&extensionWindows, tabs: closing ? [] : tabs, activeID: activeTabID)
+    }
+
     @Published var isAgentDriving: Bool = false
 
     /// Active-tab conveniences for per-tab pause / human-handoff state.
@@ -304,11 +311,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         if let moved = extractTabs(ids: ready.map(\.id), clearPauseState: true) {
             destination.receiveTabs(moved, preferredActiveID: preferred)
         }
+        syncExtensionWindows(closing: true)
         for tab in tabs where !tab.agentActionLockHeld { tab.teardown() }
     }
 
     func teardown() {
         guard !retired else { return }
+        syncExtensionWindows(closing: true)
         tabConsent.removeAll()
         for tab in tabs {
             closedTabIDs.insert(tab.id)
@@ -434,6 +443,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             return nil
         }
         target.receiveTabs([tab], preferredActiveID: tab.id)
+        syncExtensionWindows(closing: retired)
         return tab
     }
 
@@ -452,6 +462,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             return []
         }
         target.receiveTabs(moved, preferredActiveID: preferred)
+        syncExtensionWindows(closing: retired)
         return moved
     }
 
@@ -494,7 +505,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             activeTabID = tabs[min(firstRemovedIndex, tabs.count - 1)].id
         }
 
-        observeActiveTab()
+        // Register the destination before retiring the source so WebKit sees a move, not a close/open.
+        observeActiveTab(transferring: true)
         if shouldInvalidateFill {
             invalidateFill()
         }
@@ -608,13 +620,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
     }
 
-    private func observeActiveTab() {
+    private func observeActiveTab(transferring: Bool = false) {
+        if !transferring { syncExtensionWindows() }
         activeTabSubscription = activeTab.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
     }
 
     private func adopt(_ tab: PCodeBrowserTab) {
+        tab.extensionPane = self
         let tabID = tab.id
         tab.detectsLoginForms = { [weak self] in
             !(self?.credentialProviders.isEmpty ?? true)

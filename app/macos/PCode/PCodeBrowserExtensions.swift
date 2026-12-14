@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import Foundation
 import WebKit
 
@@ -14,9 +16,7 @@ import WebKit
 /// extension filled without firing events, never reaches a snapshot or an unmasked screenshot.
 /// The controller is never reachable from the agent's tools.
 ///
-/// Spike limits: no `WKWebExtensionTab`/`Window` adapters yet, so extensions that message tabs
-/// (most password managers: "Tab not found") don't fill; only content-script-driven filling
-/// works. Extension UI injected as ordinary or open-shadow page DOM (say, an inline username
+/// Extension UI injected as ordinary or open-shadow page DOM (say, an inline username
 /// menu) is read like page content; extension iframes and closed shadow roots are not.
 enum PCodeBrowserExtensions {
     static let enabledKey = "PCodeBrowserExtensionsEnabled"
@@ -52,6 +52,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     let directory: URL?
     private let persistent: Bool
     private var controllers: [UUID: WKWebExtensionController] = [:]
+    private let windows = NSHashTable<PCodeBrowserExtensionWindow>.weakObjects()
 
     init(directory: URL?, persistent: Bool) {
         self.directory = directory
@@ -67,6 +68,11 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
             ? .init(identifier: profileID)
             : .nonPersistent()
         config.defaultWebsiteDataStore = dataStore
+        // Background pages and popups need the same browser identification as the tab.
+        let viewConfig = WKWebViewConfiguration()
+        viewConfig.websiteDataStore = dataStore
+        viewConfig.applicationNameForUserAgent = PCodeBrowserTab.safariUserAgentSuffix
+        config.webViewConfiguration = viewConfig
         let controller = WKWebExtensionController(configuration: config)
         controller.delegate = self
         controllers[profileID] = controller
@@ -79,6 +85,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
     /// API to wipe a persistent controller's extension storage, so that is left on disk.
     func removeController(for profileID: UUID) {
         guard let controller = controllers.removeValue(forKey: profileID) else { return }
+        controller.delegate = nil
         for context in controller.extensionContexts {
             try? controller.unload(context)
         }
@@ -101,7 +108,11 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         for pattern in extensionValue.allRequestedMatchPatterns {
             context.setPermissionStatus(.grantedExplicitly, for: pattern)
         }
+        guard controller.delegate === self else { throw CancellationError() }
         try controller.load(context)
+        for window in windows.allObjects where window.controller === controller {
+            window.active?.objectWillChange.send()
+        }
         return context
     }
 
@@ -122,6 +133,196 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
                     NSLog("PCodeBrowserExtensionHost: loading %@ failed: %@", url.path, "\(error)")
                 }
             }
+        }
+    }
+}
+
+@available(macOS 15.4, *)
+extension PCodeBrowserTab: WKWebExtensionTab {
+    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
+        guard let window = extensionWindow as? PCodeBrowserExtensionWindow,
+              window.controller === context.webExtensionController, !isClosed else { return nil }
+        return window
+    }
+
+    func webView(for context: WKWebExtensionContext) -> WKWebView? {
+        window(for: context) == nil ? nil : extensionView
+    }
+
+    func performExtensionAction(_ context: WKWebExtensionContext) {
+        guard let window = window(for: context) as? PCodeBrowserExtensionWindow, window.active === self else { return }
+        // A different pane may have become active since this tab was selected.
+        window.focus()
+        guard let action = context.action(for: self), action.isEnabled else { return }
+        guard action.presentsPopup else {
+            context.performAction(for: self)
+            return
+        }
+        // Some managers never finish background startup. Don't wait for their scripts
+        // to become ready before showing (and gating) the user-requested popup.
+        context.userGesturePerformed(in: self)
+        guard let popup = action.popupPopover, window.present(popup, for: self) else {
+            context.clearUserGesture(in: self)
+            return
+        }
+    }
+
+    var extensionActions: [WKWebExtensionContext] {
+        guard let window = extensionWindow as? PCodeBrowserExtensionWindow, window.active === self else { return [] }
+        return window.controller.extensionContexts.filter { $0.action(for: self) != nil }
+            .sorted { $0.uniqueIdentifier < $1.uniqueIdentifier }
+    }
+}
+
+/// A pane can mix profiles. Each controller must see only its own slice of the pane.
+@available(macOS 15.4, *)
+@MainActor
+final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
+    let controller: WKWebExtensionController
+    private var members: [PCodeBrowserTab] = []
+    private(set) var active: PCodeBrowserTab?
+    private(set) var lastFocus = Date.distantPast
+    private var observations: [UUID: Set<AnyCancellable>] = [:]
+    private var popup: NSPopover?
+    private var closeObservation: AnyCancellable?
+    private var block: PCodeBrowserTab.AgentBlockToken?
+
+    init(controller: WKWebExtensionController) { self.controller = controller }
+
+    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] {
+        controller === context.webExtensionController ? members : []
+    }
+
+    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? {
+        controller === context.webExtensionController ? active : nil
+    }
+
+    func focus() {
+        lastFocus = Date()
+        controller.didFocusWindow(self)
+    }
+
+    func update(_ tabs: [PCodeBrowserTab], activeID: UUID) {
+        let old = members
+        let previous = active
+        let next = tabs.first { $0.id == activeID }
+        if previous !== next, let previous { dismissPopup(for: previous) }
+        members = tabs
+        active = next
+        if old.isEmpty { controller.didOpenWindow(self) }
+        for tab in old where !tabs.contains(tab) {
+            observations[tab.id] = nil
+            if tab.extensionWindow === self {
+                controller.didCloseTab(tab, windowIsClosing: tabs.isEmpty)
+                tab.extensionWindow = nil
+            }
+        }
+        for tab in tabs where !old.contains(tab) {
+            let source = tab.extensionWindow as? PCodeBrowserExtensionWindow
+            source?.dismissPopup(for: tab)
+            tab.extensionWindow = self
+            if let source, let index = source.members.firstIndex(of: tab) {
+                controller.didMoveTab(tab, from: index, in: source)
+            } else {
+                controller.didOpenTab(tab)
+            }
+            if let view = tab.extensionView {
+                observe(view, \.url, .URL, tab)
+                observe(view, \.title, .title, tab)
+                observe(view, \.isLoading, .loading, tab)
+            }
+        }
+        if previous !== next {
+            if let next {
+                focus()
+                controller.didActivateTab(next, previousActiveTab: previous)
+            } else if !tabs.isEmpty, controller.extensionContexts.contains(where: { $0.focusedWindow === self }) {
+                controller.didFocusWindow(nil)
+            }
+        }
+        if tabs.isEmpty { controller.didCloseWindow(self) }
+    }
+
+    private func observe<T>(_ view: WKWebView, _ key: KeyPath<WKWebView, T>,
+                            _ property: WKWebExtension.TabChangedProperties, _ tab: PCodeBrowserTab) {
+        view.publisher(for: key, options: [.new]).sink { [weak self, weak tab] _ in
+            guard let self, let tab, !tab.isClosed, tab.extensionWindow === self else { return }
+            self.controller.didChangeTabProperties(property, for: tab)
+        }.store(in: &observations[tab.id, default: []])
+    }
+
+    func present(_ popover: NSPopover, for tab: PCodeBrowserTab) -> Bool {
+        guard active === tab, !tab.isClosed, popup == nil,
+              let view = tab.extensionView, view.window != nil, !view.visibleRect.isEmpty else { return false }
+        block = tab.beginAgentBlock(.extensionPopover)
+        popup = popover
+        closeObservation = NotificationCenter.default.publisher(for: NSPopover.didCloseNotification, object: popover)
+            .sink { [weak self, weak tab] _ in
+                if let tab { self?.dismissPopup(for: tab) }
+            }
+        popover.behavior = .transient
+        popover.animates = false
+        // WebKit can return a popup before its document has reported an intrinsic size.
+        if popover.contentSize.width <= 0 || popover.contentSize.height <= 0 {
+            popover.contentSize = NSSize(width: 360, height: 480)
+        }
+        // A titled window can report a visibleRect extending into its title bar.
+        let bounds = view.visibleRect.intersection(view.bounds)
+        guard !bounds.isEmpty else { dismissPopup(for: tab); return false }
+        let anchor = NSRect(x: bounds.maxX - min(20, bounds.width / 2),
+                            y: view.isFlipped ? bounds.minY + 1 : bounds.maxY - 2, width: 1, height: 1)
+        popover.show(relativeTo: anchor, of: view, preferredEdge: .minY)
+        if !popover.isShown { dismissPopup(for: tab); return false }
+        return true
+    }
+
+    func dismissPopup(for tab: PCodeBrowserTab) {
+        guard active === tab, let block else { return }
+        self.block = nil
+        closeObservation = nil
+        popup?.close()
+        popup = nil
+        tab.endAgentBlock(block)
+    }
+}
+
+@available(macOS 15.4, *)
+extension PCodeBrowserExtensionHost {
+    /// Register only materialized views: asking a lazy tab for its webView here would break window.open.
+    func sync(_ owned: inout [ObjectIdentifier: AnyObject], tabs: [PCodeBrowserTab], activeID: UUID) {
+        var groups: [ObjectIdentifier: [PCodeBrowserTab]] = [:]
+        for tab in tabs {
+            guard let controller = tab.extensionView?.configuration.webExtensionController else { continue }
+            let key = ObjectIdentifier(controller)
+            if owned[key] == nil {
+                let window = PCodeBrowserExtensionWindow(controller: controller)
+                windows.add(window)
+                owned[key] = window
+            }
+            groups[key, default: []].append(tab)
+        }
+        for (key, value) in owned {
+            (value as? PCodeBrowserExtensionWindow)?.update(groups[key] ?? [], activeID: activeID)
+            if groups[key] == nil { owned[key] = nil }
+        }
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, openWindowsFor context: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
+        windows.allObjects.filter { $0.controller === controller && !$0.tabs(for: context).isEmpty }
+            .sorted { $0.lastFocus > $1.lastFocus }
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, focusedWindowFor context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
+        windows.allObjects.filter { $0.controller === controller && $0.active != nil }.max { $0.lastFocus < $1.lastFocus }
+    }
+
+    func webExtensionController(_ controller: WKWebExtensionController, presentActionPopup action: WKWebExtension.Action,
+                                for context: WKWebExtensionContext) async throws {
+        guard controller === context.webExtensionController, action.webExtensionContext === context, action.presentsPopup,
+              let tab = (action.associatedTab ?? context.focusedWindow?.activeTab?(for: context)) as? PCodeBrowserTab,
+              let window = tab.window(for: context) as? PCodeBrowserExtensionWindow,
+              let popup = action.popupPopover, window.present(popup, for: tab) else {
+            throw CocoaError(.userCancelled)
         }
     }
 }
