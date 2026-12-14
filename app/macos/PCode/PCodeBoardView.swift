@@ -244,6 +244,7 @@ struct PCodeBoardView: View {
     @EnvironmentObject var ghostty: Ghostty.App
 
     @State private var showingCompletionSettings = false
+    @State private var showingJiraPicker = false
     @State private var completionTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     @State private var dropTargetColumn: PCodeTaskColumn?
 
@@ -326,6 +327,14 @@ struct PCodeBoardView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
+        .sheet(isPresented: $showingJiraPicker) {
+            PCodeJiraPicker(
+                projectPath: activeProjectPath,
+                onImported: { workspace.taskWatcher.reload(projectPath: activeProjectPath) },
+                onDismiss: { showingJiraPicker = false }
+            )
+            .id(activeProjectPath)
+        }
         .onAppear { refreshCompletion() }
         .onChange(of: activeProjectPath) { refreshCompletion() }
         .onReceive(NotificationCenter.default.publisher(for: .pcodeCompletionPolicyChanged)) { notification in
@@ -348,6 +357,7 @@ struct PCodeBoardView: View {
                 card.title.lowercased().contains(q)
                     || (card.bodyPreview?.lowercased().contains(q) ?? false)
                     || (card.task?.id.lowercased().contains(q) ?? false)
+                    || (card.task?.jira?.key.lowercased().contains(q) ?? false)
                     || (card.worktreeName?.lowercased().contains(q) ?? false)
             }
         }
@@ -457,6 +467,17 @@ struct PCodeBoardView: View {
             .controlSize(.small)
             .disabled(activeProjectPath.isEmpty || workspace.isConductorRunning)
             .help("Ask Conductor to inspect Inbox sessions and report what is done vs needs you")
+
+            Menu {
+                Button("Jira…") { showingJiraPicker = true }
+            } label: {
+                Label("Import", systemImage: "square.and.arrow.down")
+                    .font(.caption.weight(.medium))
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(activeProjectPath.isEmpty)
+            .help("Import tasks from Jira")
 
             Button {
                 workspace.openQuickAddTask(for: activeProjectPath)
@@ -796,7 +817,9 @@ private struct PCodeBoardCardView: View {
     @ViewBuilder
     private var metadataRow: some View {
         let unreadDone = card.column == .done && card.session?.isUnread == true
+        let jira = card.task?.jira
         let hasChips = unreadDone || card.isBlocked
+            || jira != nil
             || (card.task?.discoveredFrom.isEmpty == false)
             || card.worktreeName != nil
             || card.needsYouReason != nil
@@ -806,6 +829,9 @@ private struct PCodeBoardCardView: View {
                     chip(text: "Unread", color: .accentColor)
                 } else if let reason = card.needsYouReason {
                     chip(text: reason.label, color: needsYouColor)
+                }
+                if let jira {
+                    PCodeJiraChip(jira: jira)
                 }
                 if card.isBlocked {
                     chip(

@@ -15,6 +15,21 @@ Every session and its sub-agents can file unrelated bugs, follow-up cleanups, or
 
 Each card carries a clickable **from a1b2c3** chip linking straight back to the session where the agent noticed the issue, so you can read the original context before deciding whether to work on it.
 
+## Import Jira Cloud tickets
+
+Choose **Import → Jira** on the board. Search your assigned work, the current sprint, recent tickets, text, keys or URLs, or enter JQL. Preview the description, select tickets and import them into the current project's Backlog. Importing never starts a session or writes to Jira. Tickets already on this project's board (including Done and archived tasks) are skipped, even if their keys have changed.
+
+Set `JIRA_URL` (the site root, such as `https://example.atlassian.net`), `JIRA_EMAIL`, and `JIRA_API_TOKEN` in the project's launch environment. Use an [Atlassian API token](https://id.atlassian.com/manage-profile/security/api-tokens) for the site API, not your password. Load it from a secret manager, not a tracked file. The app uses the same login shell and project direnv setup as session launches.
+
+The ticket key links back to Jira. **Refresh** in the task updates the local snapshot without replacing your notes or a locally renamed title. Starting the task sends the snapshot, including the description, and your notes to the selected model. Comments and attachments aren't imported. Marking a task Done doesn't close the issue.
+
+From a shell, pass one or more keys or browse URLs. Refresh with the **local task ID** from `pcode task list`:
+
+```sh
+pcode task import jira EX-42 EX-43
+pcode task import jira --refresh abc123
+```
+
 ## A second view of every session in the project
 
 | Column | What is in it | How a card moves there |

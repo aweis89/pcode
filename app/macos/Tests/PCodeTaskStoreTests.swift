@@ -8,6 +8,19 @@ import Testing
 /// plus tests CRUD and pure Kanban board column derivation.
 @Suite
 struct PCodeTaskStoreTests {
+    @Test func jiraSnapshotSurvivesLocalEdits() throws {
+        let snapshot = #"{"instance":"https://example.atlassian.net","id":"42","key":"EX-2","title":"Fix paging","description":"First\nSecond","url":"https://example.atlassian.net/browse/EX-2","status":"Open","priority":"High","updated":"today"}"#
+        var task = PCodeTask(id: "abc", title: "Fix paging", extra: [.init(key: "jira", value: snapshot)])
+        #expect(task.bodyPreview == "First")
+        task.body = "Local notes"
+        let parsed = try PCodeTaskStore.parse(PCodeTaskStore.format(task))
+        #expect(parsed.jira?.link?.absoluteString == "https://example.atlassian.net/browse/EX-2")
+        #expect(parsed.promptText.contains("First\nSecond"))
+        #expect(parsed.promptText.hasSuffix("Local notes"))
+        task.extra = [.init(key: "jira", value: snapshot.replacingOccurrences(of: "https:", with: "file:"))]
+        #expect(task.jira?.link == nil)
+    }
+
     @Test func completionFollowsTheTurnNotTheUnreadBadge() throws {
         let now = Date()
         func snapshot(_ activity: PCodeSessionPane.Activity, date: Date, remaining: Int = 0) -> PCodeBoardSessionSnapshot {

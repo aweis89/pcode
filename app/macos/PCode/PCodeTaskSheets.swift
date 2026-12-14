@@ -243,6 +243,9 @@ struct PCodeTaskDetailSheet: View {
     @State private var copiedID: Bool = false
     @State private var copiedBody: Bool = false
     @State private var transientNotice: String?
+    @State private var refreshedJira: PCodeJiraIssue?
+    @State private var isRefreshingJira: Bool = false
+    @State private var jiraError: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
@@ -340,6 +343,10 @@ struct PCodeTaskDetailSheet: View {
         )
     }
 
+    private var activeJira: PCodeJiraIssue? {
+        refreshedJira ?? savedTask.jira
+    }
+
     private var dateSummary: (label: String, tooltip: String)? {
         PCodeTaskDateFormatter.relativeSummary(
             createdAt: savedTask.createdAt,
@@ -353,6 +360,17 @@ struct PCodeTaskDetailSheet: View {
         VStack(spacing: 0) {
             headerBar
             Divider().overlay(hairlineColor)
+
+            if let jiraError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(jiraError).font(.caption).textSelection(.enabled)
+                    Spacer()
+                    Button { self.jiraError = nil } label: { Image(systemName: "xmark").font(.caption2) }.buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20).padding(.vertical, 6)
+                Divider().overlay(hairlineColor)
+            }
 
             if isEditing {
                 editBody(snap: snap)
@@ -391,6 +409,7 @@ struct PCodeTaskDetailSheet: View {
         .onChange(of: liveTask) { updated in
             guard let updated, !isEditing, !hasUnsavedChanges else { return }
             syncFromSavedTask(updated)
+            if updated.jira != nil { refreshedJira = nil }
         }
     }
 
@@ -427,6 +446,16 @@ struct PCodeTaskDetailSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+
+            if let jira = activeJira {
+                PCodeJiraChip(jira: jira, showStatus: true)
+                Button { refreshJira() } label: {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 10.5, weight: .medium))
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .disabled(isRefreshingJira)
+                .help("Refresh Jira issue without overwriting local edits")
+            }
 
             if !isEditing && !model.isEmpty {
                 Label(PCodeSessionMetadataDisplay.splitModel(model).name, systemImage: "cpu")
@@ -519,6 +548,7 @@ struct PCodeTaskDetailSheet: View {
             surfaceBackground: surfaceBackground,
             foregroundColor: foregroundColor,
             isDark: isDark,
+            jira: activeJira,
             onAddDetails: { isEditing = true },
             onCopyCode: { code in
                 PCodeWorkspace.copy(code)
@@ -750,6 +780,28 @@ struct PCodeTaskDetailSheet: View {
         }
     }
 
+    private func refreshJira() {
+        guard !isRefreshingJira, activeJira != nil else { return }
+        isRefreshingJira = true
+        jiraError = nil
+        let project = projectPath, taskID = savedTask.id
+        Task { @MainActor in
+            defer { isRefreshingJira = false }
+            do {
+                let fresh = try await PCodeJira.refresh(project: project, taskID: taskID)
+                refreshedJira = fresh
+                workspace.taskWatcher.reload(projectPath: project)
+                if !isEditing && !hasUnsavedChanges, let latest = PCodeTaskStore.get(id: taskID, projectPath: project) {
+                    syncFromSavedTask(latest)
+                    refreshedJira = fresh
+                }
+                flashNotice("Refreshed \(fresh.key)")
+            } catch {
+                jiraError = error.localizedDescription
+            }
+        }
+    }
+
     @discardableResult
     private func persist() -> PCodeTask? {
         // Re-read the latest file on disk so concurrent session bindings or extra fields are preserved.
@@ -765,6 +817,7 @@ struct PCodeTaskDetailSheet: View {
         }
         let latest = PCodeTaskStore.get(id: saved.id, projectPath: projectPath) ?? saved
         syncFromSavedTask(latest)
+        if latest.jira != nil { refreshedJira = nil }
         return latest
     }
 }
@@ -1310,6 +1363,7 @@ struct PCodeTaskDocumentBody: View {
     let surfaceBackground: Color
     let foregroundColor: NSColor
     let isDark: Bool
+    var jira: PCodeJiraIssue? = nil
     var onAddDetails: (() -> Void)? = nil
     let onCopyCode: (String) -> Void
 
@@ -1404,6 +1458,24 @@ struct PCodeTaskDocumentBody: View {
                         contentPadding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0),
                         onCopyCode: onCopyCode
                     )
+                }
+
+                if let jira {
+                    let desc = jira.description.trimmingCharacters(in: .whitespacesAndNewlines)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text("Imported from Jira (read-only)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            if !jira.priority.isEmpty { Text(jira.priority).font(.caption).foregroundStyle(.tertiary) }
+                            Spacer()
+                            if !jira.updated.isEmpty { Text(jira.updated).font(.caption2).foregroundStyle(.tertiary) }
+                        }
+                        Text(desc.isEmpty ? "No Jira description." : jira.description)
+                            .foregroundStyle(desc.isEmpty ? .tertiary : .secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    .padding(12)
+                    .background(Color.primary.opacity(isDark ? 0.045 : 0.03), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.top, 16)
                 }
             }
             .frame(maxWidth: 720, alignment: .leading)
