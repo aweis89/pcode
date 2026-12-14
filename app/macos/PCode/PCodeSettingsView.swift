@@ -27,9 +27,11 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
         window.isRestorable = false
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.contentMinSize = Self.minimumContentSize
-        window.setContentSize(Self.defaultContentSize)
         window.setFrameAutosaveName("PCodeSettingsWindow")
-        window.center()
+        if !window.setFrameUsingName("PCodeSettingsWindow") {
+            window.setContentSize(Self.defaultContentSize)
+            window.center()
+        }
 
         super.init(window: window)
         window.delegate = self
@@ -303,21 +305,5 @@ struct PCodeSettingSlider: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 52, alignment: .trailing)
         }
-    }
-}
-
-/// A right-aligned label and its control. Retired with the tabbed layout; panes
-/// use grouped `Form` rows instead.
-struct PCodeSettingRow<Content: View>: View {
-    let label: String
-    let content: Content
-
-    init(label: String, @ViewBuilder content: () -> Content) {
-        self.label = label
-        self.content = content()
-    }
-
-    var body: some View {
-        LabeledContent(label) { content }
     }
 }

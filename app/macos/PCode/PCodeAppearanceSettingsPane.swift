@@ -57,6 +57,8 @@ struct PCodeAppearanceSettingsPane: View {
                         supportsMonospaceFilter: false
                     )
                     .disabled(typography.style == .mono)
+                    // Its plain button style doesn't dim when disabled.
+                    .opacity(typography.style == .mono ? 0.5 : 1)
                 } label: {
                     PCodeSettingLabel(
                         "Prose font",
