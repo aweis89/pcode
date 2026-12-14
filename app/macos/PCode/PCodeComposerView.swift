@@ -627,6 +627,84 @@ enum PCodeComposerDraftMode: Equatable {
     }
 }
 
+/// Display components for the composer toolbar's model pill.
+struct PCodeComposerModelPillDisplay: Equatable {
+    let provider: String?
+    let model: String
+    let isTeam: Bool
+    let worker: String?
+}
+
+/// Shared model pill label for both the live native composer and the dormant closed-session tray.
+struct PCodeComposerModelPillLabel: View {
+    let display: PCodeComposerModelPillDisplay
+    let isRateLimitFallback: Bool
+    let showsChevron: Bool
+    let isDark: Bool
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            if isRateLimitFallback {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(Color.orange.opacity(0.9))
+            }
+            if display.isTeam {
+                Image(systemName: "person.2")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary.opacity(0.75))
+            } else if let provider = display.provider {
+                Text(provider)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.65))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Text(display.model)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+            if let worker = display.worker {
+                Text("→")
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.55))
+                Text(worker)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            if showsChevron {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.secondary.opacity(0.5))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(
+                    isRateLimitFallback
+                        ? Color.orange.opacity(isDark ? 0.10 : 0.08)
+                        : Color.clear
+                )
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    isRateLimitFallback
+                        ? Color.orange.opacity(isDark ? 0.62 : 0.55)
+                        : Color.clear,
+                    lineWidth: isRateLimitFallback ? 0.85 : 0
+                )
+        )
+        .contentShape(Capsule())
+    }
+}
+
 /// Keep native button focus and press feedback. Hover changes only the fill, without motion.
 private struct PCodeComposerControl: ViewModifier {
     @Environment(\.isEnabled) private var enabled
@@ -784,6 +862,20 @@ struct PCodeNativeSessionPaneContent: View {
         let parts = name.split(separator: "-", maxSplits: 2)
         guard parts.count == 3, parts[2].allSatisfy(\.isLetter) else { return "GPT-" + name.dropFirst(4) }
         return "GPT-\(parts[1]) \(parts[2].capitalized)"
+    }
+
+    static func modelPillDisplay(
+        model: String,
+        team: PCodeModelTeamInfo?
+    ) -> PCodeComposerModelPillDisplay? {
+        let parts = PCodeSessionMetadataDisplay.splitModel(model)
+        guard !parts.name.isEmpty else { return nil }
+        return PCodeComposerModelPillDisplay(
+            provider: team == nil ? parts.provider : nil,
+            model: modelLabel(parts.name),
+            isTeam: team != nil,
+            worker: team?.shortWorker
+        )
     }
 
     static func contextLabel(_ text: String) -> String {
@@ -1159,68 +1251,21 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var composerToolbar: some View {
         let status = session.composerStatus
-        let modelParts = PCodeSessionMetadataDisplay.splitModel(activeModel)
+        let team = activeTeam
+        let modelDisplay = Self.modelPillDisplay(model: activeModel, team: team)
         let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(activeEffort)
         let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(activeContext)
 
         return HStack(spacing: 6) {
-            if !modelParts.name.isEmpty {
+            if let modelDisplay {
                 let fallbackFrom = activeRateLimitFallbackFrom
                 let isRateLimitFallback = !fallbackFrom.isEmpty
-                let team = activeTeam
-                let modelLabel = HStack(spacing: 3.5) {
-                    if isRateLimitFallback {
-                        Image(systemName: "arrow.turn.down.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(Color.orange.opacity(0.9))
-                    }
-                    if team != nil {
-                        Image(systemName: "person.2")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary.opacity(0.75))
-                    }
-                    Text(Self.modelLabel(modelParts.name))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .layoutPriority(1)
-                    if let team {
-                        Text("→")
-                            .font(.system(size: 10, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.55))
-                        Text(team.shortWorker)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.85))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    if interactive {
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(.secondary.opacity(0.5))
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(
-                            isRateLimitFallback
-                                ? Color.orange.opacity(theme.isDark ? 0.10 : 0.08)
-                                : Color.clear
-                        )
+                let modelLabel = PCodeComposerModelPillLabel(
+                    display: modelDisplay,
+                    isRateLimitFallback: isRateLimitFallback,
+                    showsChevron: interactive,
+                    isDark: theme.isDark
                 )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isRateLimitFallback
-                                ? Color.orange.opacity(theme.isDark ? 0.62 : 0.55)
-                                : Color.clear,
-                            lineWidth: isRateLimitFallback ? 0.85 : 0
-                        )
-                )
-                .contentShape(Capsule())
 
                 let modelHelp = Self.modelPillTooltip(
                     model: activeModel,
@@ -3079,7 +3124,7 @@ struct PCodeClosedSessionComposerTray: View {
     }
 
     var body: some View {
-        let modelParts = PCodeSessionMetadataDisplay.splitModel(seed.model)
+        let modelDisplay = PCodeNativeSessionPaneContent.modelPillDisplay(model: seed.model, team: seed.team)
         let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(seed.effort)
         let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(seed.context)
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
@@ -3143,61 +3188,16 @@ struct PCodeClosedSessionComposerTray: View {
                     .onTapGesture { onWake(.focusEditor) }
 
                 HStack(spacing: 6) {
-                    if !modelParts.name.isEmpty {
+                    if let modelDisplay {
                         let isRateLimitFallback = !seed.rateLimitFallbackFrom.isEmpty
                         let team = seed.team
                         Button { onWake(.openModelPicker) } label: {
-                            HStack(spacing: 3.5) {
-                                if isRateLimitFallback {
-                                    Image(systemName: "arrow.turn.down.right")
-                                        .font(.system(size: 8.5, weight: .semibold))
-                                        .foregroundStyle(Color.orange.opacity(0.9))
-                                }
-                                if team != nil {
-                                    Image(systemName: "person.2")
-                                        .font(.system(size: 9, weight: .medium))
-                                        .foregroundStyle(.secondary.opacity(0.75))
-                                }
-                                Text(PCodeNativeSessionPaneContent.modelLabel(modelParts.name))
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .layoutPriority(1)
-                                if let team {
-                                    Text("→")
-                                        .font(.system(size: 10, weight: .regular))
-                                        .foregroundStyle(.secondary.opacity(0.55))
-                                    Text(team.shortWorker)
-                                        .font(.system(size: 10.5, weight: .regular))
-                                        .foregroundStyle(.secondary.opacity(0.85))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                }
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
-                                    .foregroundStyle(.secondary.opacity(0.5))
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(
-                                        isRateLimitFallback
-                                            ? Color.orange.opacity(theme.isDark ? 0.10 : 0.08)
-                                            : Color.clear
-                                    )
+                            PCodeComposerModelPillLabel(
+                                display: modelDisplay,
+                                isRateLimitFallback: isRateLimitFallback,
+                                showsChevron: true,
+                                isDark: theme.isDark
                             )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(
-                                        isRateLimitFallback
-                                            ? Color.orange.opacity(theme.isDark ? 0.62 : 0.55)
-                                            : Color.clear,
-                                        lineWidth: isRateLimitFallback ? 0.85 : 0
-                                    )
-                            )
-                            .contentShape(Capsule())
                         }
                         .modifier(PCodeComposerControl())
                         .accessibilityLabel(team.map { "\($0.lead) → \($0.worker)" } ?? seed.model)
