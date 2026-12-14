@@ -188,12 +188,7 @@ def run_turn(work, prompt, *, steering=()):
 def prompts(request):
     from pydantic_ai.messages import UserPromptPart
 
-    return [
-        part.content
-        for part in request[-1].parts
-        if isinstance(part, UserPromptPart)
-        and not (isinstance(part.content, str) and part.content.startswith("<sub-agents>"))
-    ]
+    return [part.content for part in request[-1].parts if isinstance(part, UserPromptPart)]
 
 
 def test_a_turn_sends_the_images_its_prompt_names(work, monkeypatch):

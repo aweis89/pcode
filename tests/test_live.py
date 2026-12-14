@@ -242,7 +242,7 @@ def test_a_run_writes_into_the_turn_context_it_was_given():
             part.content
             for message in branch.history
             for part in message.parts
-            if isinstance(part, UserPromptPart) and not str(part.content).startswith("<sub-agents>")
+            if isinstance(part, UserPromptPart)
         ] == ["question"]
         assert branch.context_history is not None
         assert branch.checkpoint.step > 0

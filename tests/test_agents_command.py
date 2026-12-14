@@ -261,7 +261,7 @@ def test_agents_model_bare_and_overrides_with_allowed_models(tmp_path, monkeypat
     stream.truncate()
     asyncio.run(app.controller.run_command("/agents model"))
     assert (
-        "Effective: anthropic:claude-opus-4-6 (Default worker model) — blocked:"
+        "Effective: anthropic:claude-opus-4-6 (Session model (policy: auto)) — blocked:"
         in stream.getvalue()
     )
 
@@ -348,7 +348,10 @@ def test_agents_status_reuses_format_policy_status_and_overview(tmp_path):
         text = stream.getvalue()
         assert "Sub-agents usage: prefer (session)" in text
         assert "Configured model: auto (global)" in text
-        assert "Effective worker model: openai:gpt-5 (Model team: duo)" in text
+        assert (
+            "Effective worker model: anthropic:claude-opus-4-6 (Session model (policy: auto))"
+            in text
+        )
         assert "Max concurrent: unlimited (global), 1 active" in text
         assert "Token budget: 25,000 (global), 1,250 used" in text
         assert "Legacy /subagents list: openai:gpt-5" in text
@@ -360,6 +363,12 @@ def test_agents_status_reuses_format_policy_status_and_overview(tmp_path):
         assert "model: auto" in overview
         assert "max: unlimited" in overview
         assert "budget: 25,000" in overview
+
+        agent_policy.set_global("model", None)
+        stream.seek(0)
+        stream.truncate()
+        asyncio.run(app.controller.run_command("/agents status"))
+        assert "Effective worker model: openai:gpt-5 (Model team: duo)" in stream.getvalue()
     finally:
         saved.close()
 

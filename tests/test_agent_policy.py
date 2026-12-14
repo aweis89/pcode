@@ -521,33 +521,11 @@ def test_usage_off_prevents_delegation_and_reminds_lead(tmp_path):
     assert TEAM_REMINDER_TAG not in note
 
 
-def test_default_no_settings_auto_guides_delegation_without_fixed_model():
+def test_default_auto_preserves_user_message():
     cap = TeamCapability(None)
-    assert cap.get_instructions() is None
-    assert cap.get_toolset() is None
-
     req = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("fix parser")])])
     asyncio.run(cap.before_model_request(_ctx("run-default", messages=req.messages), req))
-    assert len(req.messages[0].parts) == 2
-    note = str(req.messages[0].parts[-1].content)
-    assert note.startswith(REMINDER_TAG)
-    assert "sub-agent policy: auto." in note.lower()
-    assert "proportional" in note.lower()
-    assert "run_in_background=True" in note
-    assert "include_reports" in note
-    assert "verify" in note.lower()
-    assert "Default worker model" not in note
-    assert "Implementation routing" not in note
-    assert TEAM.lead not in note
-
-    # Cache stability: retry and tool-return requests do not duplicate the reminder; side skips it.
-    asyncio.run(cap.before_model_request(_ctx("run-retry", messages=req.messages), req))
-    assert len(req.messages[0].parts) == 2
-    req_side = SimpleNamespace(messages=[ModelRequest(parts=[UserPromptPart("aside")])])
-    asyncio.run(
-        cap.before_model_request(_ctx("run-side", side=True, messages=req_side.messages), req_side)
-    )
-    assert len(req_side.messages[0].parts) == 1
+    assert [part.content for part in req.messages[0].parts] == ["fix parser"]
 
 
 def test_explicit_auto_and_team_same_align_prompt_call_and_status(tmp_path):

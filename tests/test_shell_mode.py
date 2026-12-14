@@ -132,9 +132,7 @@ def test_recorded_command_reaches_the_model_with_the_next_prompt():
     request = seen[0]
     # First turn: the typed line opens the conversation so a provider never
     # sees an assistant message first; then the call, its result, and the prompt.
-    prompts = [
-        p for p in parts(request, UserPromptPart) if not str(p.content).startswith("<sub-agents>")
-    ]
+    prompts = parts(request, UserPromptPart)
     assert [p.content for p in prompts] == ["!make test", "What failed?"]
     calls = parts(request, ToolCallPart)
     assert len(calls) == 1 and calls[0].args == {"command": "make test"}
@@ -162,11 +160,7 @@ def test_recorded_command_mid_conversation_adds_no_user_turn():
 
     asyncio.run(run())
     request = seen[1]
-    assert [
-        p.content
-        for p in parts(request, UserPromptPart)
-        if not str(p.content).startswith("<sub-agents>")
-    ] == ["hello", "and?"]
+    assert [p.content for p in parts(request, UserPromptPart)] == ["hello", "and?"]
     assert [c.args["command"] for c in parts(request, ToolCallPart)] == ["ls", "pwd"]
     # A ModelResponse never directly follows another: each call has its result.
     kinds = [type(m).__name__ for m in request]

@@ -273,12 +273,9 @@ def test_retry_preserves_tools_and_exact_request_after_partial_stream(tmp_path, 
         assert len(notices) == 2
         assert runtime.context.codex_deadline == "2026-12-08T14:00:00Z"
         for messages in calls[1:]:
-            all_prompts = [
+            prompts = [
                 p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)
             ]
-            reminders = [p for p in all_prompts if str(p).startswith("<sub-agents>")]
-            assert len(reminders) == 1
-            prompts = [p for p in all_prompts if not str(p).startswith("<sub-agents>")]
             assert prompts == ["make one change"]
             assert "Abandoned partial answer" not in str(messages)
             assert "written" in str(messages)
@@ -329,13 +326,7 @@ def test_continue_uses_send_pipeline_and_original_prompt_spinner(following):
 
         async def model(messages, info):
             calls.append(
-                [
-                    p.content
-                    for m in messages
-                    for p in m.parts
-                    if isinstance(p, UserPromptPart)
-                    and not str(p.content).startswith("<sub-agents>")
-                ]
+                [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)]
             )
             if len(calls) == 1:
                 raise dropped_connection()
@@ -427,12 +418,7 @@ def test_continue_briefs_interrupted_tool_effects(tmp_path, saved):
         prompts = []
 
         async def model(messages, info):
-            sent = [
-                p.content
-                for m in messages
-                for p in m.parts
-                if isinstance(p, UserPromptPart) and not str(p.content).startswith("<sub-agents>")
-            ]
+            sent = [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)]
             prompts.append(sent)
             if len(prompts) == 1:
                 yield {0: DeltaToolCall(name="change_then_wait", json_args="{}")}
@@ -512,12 +498,7 @@ def test_failed_resend_setup_does_not_duplicate_original_prompt(tmp_path, monkey
 
     async def model(messages, info):
         prompts.append(
-            [
-                p.content
-                for m in messages
-                for p in m.parts
-                if isinstance(p, UserPromptPart) and not str(p.content).startswith("<sub-agents>")
-            ]
+            [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)]
         )
         yield "done"
 

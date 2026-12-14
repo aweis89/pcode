@@ -762,7 +762,7 @@ class TeamCapability(AbstractCapability):
                 and eff.model
             ):
                 parts.append(UserPromptPart(routing.reminder(eff.model)))
-            else:
+            elif policy.has_explicit_settings:
                 parts.append(
                     UserPromptPart(
                         agent_policy.reminder(

@@ -163,11 +163,7 @@ def call_mcp(server, name, arguments, cancel_after=None):
 def prompt(request):
     params = request["params"]
     session = params["sessionId"]
-    blocks = [
-        b.get("text", "")
-        for b in params["prompt"]
-        if b.get("type") == "text" and not str(b.get("text", "")).startswith("<sub-agents>")
-    ]
+    blocks = [b.get("text", "") for b in params["prompt"] if b.get("type") == "text"]
     text = " ".join(blocks)
     trigger = blocks[-1] if blocks else ""
     if trigger.startswith("/compact"):

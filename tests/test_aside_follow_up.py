@@ -51,7 +51,7 @@ def prompts(messages) -> list[str]:
         str(part.content)
         for message in messages
         for part in message.parts
-        if isinstance(part, UserPromptPart) and not str(part.content).startswith("<sub-agents>")
+        if isinstance(part, UserPromptPart)
     ]
 
 

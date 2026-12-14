@@ -214,7 +214,7 @@ def test_created_plan_exposes_ids_for_atomic_status_updates(tmp_path):
             part.content
             for message in messages
             for part in message.parts
-            if isinstance(part, UserPromptPart) and not str(part.content).startswith("<sub-agents>")
+            if isinstance(part, UserPromptPart)
         ] == ["Work"]
         if requests == 1:
             yield {
