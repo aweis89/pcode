@@ -10,7 +10,7 @@ the layer below when omitted or null)::
         "version": 1,
         "usage": "off" | "auto" | "prefer",
         "model": "same" | "auto" | "<model spec>",
-        "max_concurrent": 3,
+        "max_concurrent": 10,
         "token_budget": 0,
         "allowed_models": ["provider:model", ...]
     }
@@ -20,7 +20,7 @@ Defaults when unset:
 - `model`: `"auto"` (uses `implementation-routing.json`, then `"same"`; when
   unset, preserves legacy team/manager defaults before `"same"` — never
   cross-provider routing without opt-in)
-- `max_concurrent`: `3` (`0` is unlimited; preserves legacy `worker_concurrency`
+- `max_concurrent`: `10` (`0` is unlimited; preserves legacy `worker_concurrency`
   preference if explicitly saved and `max_concurrent` is unset in `agents.json`)
 - `token_budget`: `0` (`0` is unlimited)
 - `allowed_models`: `()` (optional hard restriction on exact worker model specs;
@@ -59,7 +59,7 @@ POLICY_KEYS = ("usage", "model", "max_concurrent", "token_budget", "allowed_mode
 
 DEFAULT_USAGE = "auto"
 DEFAULT_MODEL = "auto"
-DEFAULT_MAX_CONCURRENT = 3
+DEFAULT_MAX_CONCURRENT = 10
 DEFAULT_TOKEN_BUDGET = 0
 
 REMINDER_TAG = "<sub-agents>"

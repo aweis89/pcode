@@ -61,7 +61,7 @@ extension PCodeComposerTests {
         #expect(defaults.sessionModelOverride == nil)
         #expect(defaults.effectiveModel == .same)
         #expect(defaults.allowedModels.isEmpty)
-        #expect(defaults.maxConcurrent == 3)
+        #expect(defaults.maxConcurrent == 10)
         #expect(defaults.tokenBudget == 0)
         #expect(!defaults.hasSessionOverride)
 
@@ -111,7 +111,7 @@ extension PCodeComposerTests {
         #expect(invalid.effectiveUsage == .prefer)
         #expect(invalid.sessionUsageOverride == nil)
         #expect(invalid.sessionModelOverride == nil)
-        #expect(invalid.maxConcurrent == 3)
+        #expect(invalid.maxConcurrent == 10)
         #expect(invalid.tokenBudget == 0)
         #expect(invalid.allowedModels == ["claude:claude-sonnet-5"])
     }

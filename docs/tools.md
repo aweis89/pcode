@@ -80,7 +80,7 @@ What the sandbox does not cover:
 
 The built-in `worker` sub-agent is a full tool-using agent (file tools, shell, web tools, enabled MCP servers, and extensions) that starts with fresh context and its own plan. See [Sub-agents](subagents.md) for usage/model policy (`Settings → Agents`, composer **Agents**, `/agents`), automatic review gates, token budgets, and `allowed_models`, and [Parallel agents](guide/parallel.md) for patterns across workers and sessions.
 
-Workers are launched via `delegate_task`, can nest up to three levels deep (`w1.1`), and have no request cap or timeout. Steering the parent while it waits on a sub-agent moves that sub-agent to the background so your message reaches the parent immediately; Ctrl+C cancels active sub-agents with the turn. Concurrency defaults to `max_concurrent: 3` in `agents.json` (`0` for unlimited; legacy `worker_concurrency` still applies when unset).
+Workers are launched via `delegate_task`, can nest up to three levels deep (`w1.1`), and have no request cap or timeout. Steering the parent while it waits on a sub-agent moves that sub-agent to the background so your message reaches the parent immediately; Ctrl+C cancels active sub-agents with the turn. Concurrency defaults to `max_concurrent: 10` in `agents.json` (`0` for unlimited; legacy `worker_concurrency` still applies when unset).
 
 ### Talking to workers
 

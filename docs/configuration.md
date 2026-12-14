@@ -47,7 +47,7 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 {
   "usage": "auto",
   "model": "same",
-  "max_concurrent": 3,
+  "max_concurrent": 10,
   "token_budget": 0,
   "allowed_models": []
 }
@@ -55,7 +55,7 @@ All keys are optional. Missing keys in a session file inherit from global `agent
 
 - `usage`: `"off"`, `"auto"` (default, practical delegation), or `"prefer"`.
 - `model` (independent of `usage`): `"same"`, `"auto"` (quota-aware selection via `implementation-routing.json`, falling back to `"same"` with no cross-provider routing without opt-in), or a `provider:model` spec.
-- `max_concurrent`: max concurrent workers per session (default `3`; `0` unlimited).
+- `max_concurrent`: max concurrent workers per session (default `10`; `0` unlimited).
 - `token_budget`: optional worker token cap per session (default `0`, unlimited).
 - `allowed_models`: optional list of exact `provider:model` specs restricting which models workers may run on.
 

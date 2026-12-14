@@ -57,7 +57,7 @@ Open **Settings → Agents** (`⌘,`) to configure global defaults for [sub-agen
   - **Same:** workers run on the session's current model. Pcode does not route workers across providers without opt-in.
   - **Auto:** quota-aware selection using your opted-in worker list in `implementation-routing.json`, falling back to **Same** when no alternative applies.
   - **Specific model:** default workers to a chosen `provider:model` spec.
-- **Limits and allowed models:** set `max_concurrent` (default `3`, `0` for unlimited), an optional worker `token_budget` (`0` for unlimited), and an optional `allowed_models` list of exact `provider:model` specs that restricts which models delegated workers may run on.
+- **Limits and allowed models:** set `max_concurrent` (default `10`, `0` for unlimited), an optional worker `token_budget` (`0` for unlimited), and an optional `allowed_models` list of exact `provider:model` specs that restricts which models delegated workers may run on.
 
 ### Quota-aware worker routing (`Model: Auto`)
 

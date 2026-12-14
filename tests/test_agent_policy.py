@@ -107,7 +107,7 @@ def test_defaults_and_global_session_inheritance(tmp_path):
     pol = load_policy(session_dir)
     assert pol.usage == DEFAULT_USAGE == "auto"
     assert pol.model == DEFAULT_MODEL == "auto"
-    assert pol.max_concurrent == DEFAULT_MAX_CONCURRENT == 3
+    assert pol.max_concurrent == DEFAULT_MAX_CONCURRENT == 10
     assert pol.token_budget == DEFAULT_TOKEN_BUDGET == 0
     assert pol.allowed_models == ()
     assert not pol.has_explicit_settings
@@ -1286,7 +1286,7 @@ def test_effective_worker_model_and_format_status(tmp_path, monkeypatch):
     assert "Sub-agents usage: auto (default)" in status
     assert "Configured model: same (session)" in status
     assert "blocked:" in status
-    assert "Max concurrent: 3 (default), 1 active" in status
+    assert "Max concurrent: 10 (default), 1 active" in status
     assert "12,345 used" in status
     assert "Allowed models (global): openai:gpt-5-mini" in status
 
