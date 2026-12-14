@@ -2317,7 +2317,8 @@ final class PCodeWorkspace: ObservableObject {
     var browserCurrentProjectPath: String? {
         selectedPane.map { projectPath(for: $0) }
     }
-    @Published var showingBrowserSwitcher = false
+    /// The Browser's ⌘T palette (⌃⌘G starts it in tab mode), and which window shows it.
+    @Published var browserPalette: PCodeBrowserPaletteRequest?
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     /// The projectless browser assistant (`BrowserAssistantPanel`); its process starts on first use.
     @MainActor lazy var browserAssistant = PCodeBrowserAssistant(source: .init(
@@ -3325,6 +3326,12 @@ final class PCodeWorkspace: ObservableObject {
     /// True when the Browser is mounted full-width inside the main workspace window.
     var isGlobalBrowserFullWidth: Bool {
         showingGlobalBrowser && !isGlobalBrowserPoppedOut
+    }
+
+    /// The popped-out Browser window has the keyboard.
+    @MainActor
+    var isPoppedOutBrowserKey: Bool {
+        isGlobalBrowserPoppedOut && globalBrowserWindowController?.window?.isKeyWindow == true
     }
 
     /// Detached workspace-level browser store (`projectPath: nil`, no agent attached).
@@ -9595,13 +9602,16 @@ struct PCodeWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             PCodeWindowTitleBar(workspace: workspace)
-                .sheet(isPresented: $workspace.showingBrowserSwitcher) {
-                    PCodeBrowserSwitcher(
-                        workspace: workspace, registry: workspace.browserRegistry, pane: nil,
+                .sheet(item: Binding(
+                    get: { workspace.browserPalette.flatMap { $0.poppedOut ? nil : $0 } },
+                    set: { if $0 == nil { workspace.browserPalette = nil } }
+                )) { request in
+                    PCodeBrowserPaletteView(
+                        workspace: workspace, registry: workspace.browserRegistry, pane: nil, mode: request.mode,
                         newTabProject: workspace.isGlobalBrowserFullWidth || workspace.showingBoard
                             ? nil : workspace.browserCurrentProjectPath
                     ) {
-                        workspace.showingBrowserSwitcher = false
+                        workspace.browserPalette = nil
                     }
                 }
                 .zIndex(10)
@@ -9785,7 +9795,7 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("3", modifiers: [.command, .option])
                 Button("") { workspace.selectInspectorTab(.browser) }
                     .keyboardShortcut("4", modifiers: [.command, .option])
-                Button("") { workspace.showingBrowserSwitcher = true }
+                Button("") { workspace.showBrowserPalette(.tabs) }
                     .keyboardShortcut("g", modifiers: [.command, .control])
                 Button("") { workspace.toggleGlobalBrowser() }
                     .keyboardShortcut("g", modifiers: [.command, .option])
@@ -14856,7 +14866,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                self.window?.attachedSheet == nil {
                 let handled = MainActor.assumeIsolated {
                     if self.workspace.isGlobalBrowserFullWidth {
-                        self.workspace.newContextualBrowserTab()
+                        self.workspace.showBrowserPalette()
                         return true
                     }
                     guard !self.workspace.showingBoard, let pane = self.workspace.selectedPane,

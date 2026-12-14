@@ -1,0 +1,136 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+struct PCodeBrowserPaletteTests {
+    typealias Palette = PCodeBrowserPalette
+
+    private let engine = PCodeBrowserSearchEngine()
+    private let docs = Palette.Tab(id: UUID(), title: "Swift Docs", url: "https://www.swift.org/documentation/")
+    private let pinned = Palette.Tab(id: UUID(), title: "Mail", url: "https://mail.example.com/", pinned: true)
+    private let fuzzy = Palette.Tab(id: UUID(), title: "Run unit stuff", url: "https://ci.example.com/")
+
+    private func history(_ url: String, _ title: String = "") -> PCodeBrowserHistoryEntry {
+        PCodeBrowserHistoryEntry(url: url, title: title, lastVisit: Date(timeIntervalSince1970: 0), visitCount: 1)
+    }
+
+    @Test
+    func emptyQueryLeadsWithNewBlankTabThenPinnedThenTabs() {
+        let palette = Palette(query: "", mode: .all, tabs: [docs, pinned], history: [], engine: engine)
+        #expect(palette.items == [.newBlankTab, .tab(pinned), .tab(docs)])
+        #expect(palette.action([]) == .newBlankTab)
+    }
+
+    @Test
+    func tabModeListsOnlyTabsFirst() {
+        let palette = Palette(query: "", mode: .tabs, tabs: [docs, pinned], history: [history("https://a.com/")],
+                              engine: engine)
+        #expect(palette.items == [.tab(pinned), .tab(docs), .newBlankTab])
+        #expect(palette.action([]) == .switchTo(pinned.id, beside: false))
+        let searched = Palette(query: "swift", mode: .tabs, tabs: [docs, pinned], history: [], engine: engine)
+        #expect(searched.items == [.tab(docs), .newBlankTab])
+        // As the old switcher: Cmd-Return is a fresh tab, Shift-Return does nothing.
+        #expect(searched.action(.command) == .newBlankTab)
+        #expect(searched.action(.shift) == nil)
+    }
+
+    @Test
+    func tabModeListsEveryMatchWhileAllCapsTabs() {
+        let many = (0..<12).map { Palette.Tab(id: UUID(), title: "Page \($0)", url: "https://p\($0).example.com/") }
+        let tabs = Palette(query: "page", mode: .tabs, tabs: many, history: [], engine: engine)
+        #expect(tabs.items.count == 13)
+        let all = Palette(query: "page", mode: .all, tabs: many, history: [], engine: engine)
+        #expect(all.items.filter { if case .tab = $0 { return true } else { return false } }.count == Palette.tabLimit)
+    }
+
+    @Test
+    func textMatchingATabSwitchesFirstThenOffersSearchAskAndBlankTab() throws {
+        let palette = Palette(query: "swift", mode: .all, tabs: [docs, pinned],
+                              history: [history("https://forums.swift.org/", "Forums")], engine: engine)
+        let search = try #require(engine.searchURL(for: "swift"))
+        #expect(palette.items == [
+            .tab(docs), .history(history("https://forums.swift.org/", "Forums")),
+            .search(query: "swift", engineName: engine.displayName, url: search),
+            .ask(prompt: "swift"), .newBlankTab,
+        ])
+        #expect(palette.action([]) == .switchTo(docs.id, beside: false))
+        #expect(palette.action(.option) == .switchTo(docs.id, beside: true))
+        #expect(palette.action(.command) == .load(URL(string: docs.url)!, newTab: true))
+    }
+
+    @Test
+    func fuzzyOnlyMatchesRankAfterTheWebSearch() throws {
+        #expect(PCodePickMatch.fuzzy("rust", "run unit stuff"))
+        let palette = Palette(query: "rust", mode: .all, tabs: [fuzzy], history: [], engine: engine)
+        let search = try #require(engine.searchURL(for: "rust"))
+        #expect(palette.items.first == .search(query: "rust", engineName: engine.displayName, url: search))
+        #expect(palette.items.contains(.tab(fuzzy)))
+        #expect(palette.action([]) == .load(search, newTab: false))
+        #expect(palette.action(.command) == .load(search, newTab: true))
+    }
+
+    @Test
+    func typedURLOpensFirstEvenWhenATabMentionsIt() throws {
+        let palette = Palette(query: "swift.org", mode: .all, tabs: [docs], history: [], engine: engine)
+        let url = try #require(PCodeBrowserAddressBar.url(for: "swift.org"))
+        #expect(palette.items.first == .open(url))
+        #expect(palette.items.dropFirst().first == .tab(docs))
+        #expect(palette.action([]) == .load(url, newTab: false))
+    }
+
+    @Test
+    func historyAlreadyOpenInATabIsLeftToTheTab() {
+        let open = history("https://www.swift.org/documentation/", "Swift Docs")
+        let palette = Palette(query: "swift", mode: .all, tabs: [docs], history: [open], engine: engine)
+        #expect(!palette.items.contains(.history(open)))
+    }
+
+    @Test
+    func shiftReturnAsksTheAgentWithTheTypedTextWhateverIsSelected() {
+        var palette = Palette(query: "  summarize this  ", mode: .all, tabs: [docs], history: [], engine: engine)
+        #expect(palette.action(.shift) == .ask(prompt: "summarize this"))
+        palette.move(-1)
+        #expect(palette.selectedItem == .newBlankTab)
+        #expect(palette.action(.shift) == .ask(prompt: "summarize this"))
+        palette.move(-1)
+        #expect(palette.action([]) == .ask(prompt: "summarize this"))
+    }
+
+    @Test
+    func arrowsWrap() {
+        var palette = Palette(query: "", mode: .all, tabs: [docs], history: [], engine: engine)
+        #expect(palette.selection == 0)
+        palette.move(1)
+        #expect(palette.selectedItem == .tab(docs))
+        palette.move(1)
+        #expect(palette.selectedItem == .newBlankTab)
+        palette.move(-1)
+        #expect(palette.selectedItem == .tab(docs))
+    }
+
+    @Test
+    func tabDetailsMatchAndUrlPrefixRanksFirst() {
+        let project = Palette.Tab(id: UUID(), title: "Dashboard", url: "https://grafana.example.com/",
+                                  details: ["Work profile", "/src/api"])
+        #expect(Palette.score(terms: ["work"], tab: project) == 1)
+        #expect(Palette.score(terms: ["grafana"], tab: project) == 0)
+        #expect(Palette.score(terms: ["nothing"], tab: project) == nil)
+        let palette = Palette(query: "api", mode: .tabs, tabs: [docs, project], history: [], engine: engine)
+        #expect(palette.items == [.tab(project), .newBlankTab])
+    }
+
+    @Test
+    @MainActor
+    func closingTheLastBrowserTabLeavesTheEmptyBrowser() {
+        let store = PCodeInspectorBrowserStore(supportsAgent: false, settings: PCodeBrowserProfileTrustTests.makeSettings())
+        defer { store.teardown() }
+        let second = store.newTab()
+        #expect(!PCodeWorkspace.isEmptyBrowser(store))
+        for tab in store.tabs where tab.id != second.id { store.closeTab(tab.id) }
+        second.addressBarText = "typed"
+        #expect(!PCodeWorkspace.isEmptyBrowser(store))
+        store.closeTab(second.id)
+        #expect(store.tabs.count == 1)
+        #expect(PCodeWorkspace.isEmptyBrowser(store))
+    }
+}

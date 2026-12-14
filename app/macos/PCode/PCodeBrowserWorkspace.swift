@@ -4,7 +4,9 @@ import SwiftUI
 @MainActor
 extension PCodeBrowserRegistry {
     /// Copy the browsing context, not the session connection or pin.
-    func newTab(in destination: PCodeInspectorBrowserStore, inheritingFrom source: PCodeInspectorBrowserStore) {
+    @discardableResult
+    func newTab(in destination: PCodeInspectorBrowserStore, inheritingFrom source: PCodeInspectorBrowserStore)
+        -> PCodeBrowserTab {
         let opener = source.activeTab
         let entry = entries.first { $0.id == opener.id }
         // A newly opened tab may not be indexed yet. An explicit nil assignment,
@@ -13,6 +15,7 @@ extension PCodeBrowserRegistry {
         let tab = destination.newTab(profileID: source.profile(for: opener).id)
         assign(tab.id, projectPath: project)
         move(tab.id, toFolder: entry?.folder)
+        return tab
     }
 
     /// Every open tab as the `/browser` picker lists it for a session's browser store.
@@ -73,26 +76,54 @@ extension PCodeWorkspace {
         popOutGlobalBrowser()
     }
 
-    func newContextualBrowserTab(beside pane: PCodeSessionPane? = nil) {
+    /// A new tab in the context's profile, project and folder, loading `url` as a user load.
+    func newContextualBrowserTab(beside pane: PCodeSessionPane? = nil, url: URL? = nil) {
         if let pane {
             // A borrowed preview must not bring another session's profile into this pane.
             if isPoppedOutBrowserDisplaying(store: pane.browserStore) { dockGlobalBrowser() }
-            browserRegistry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
+            let tab = browserRegistry.newTab(in: pane.browserStore, inheritingFrom: pane.browserStore)
+            if let url { tab.open(url) }
             openBrowser(for: pane)
         } else {
-            browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: displayedBrowserStore)
+            let tab = browserRegistry.newTab(in: globalBrowserStore, inheritingFrom: displayedBrowserStore)
+            if let url { tab.open(url) }
             browserFocusStore = nil
             openGlobalBrowser()
         }
     }
 
-    func newBrowserTab(projectPath: String?) {
+    func newBrowserTab(projectPath: String?, url: URL? = nil) {
         let profile = projectPath.map { globalBrowserStore.settings.defaultProfile(forProject: $0).id }
             ?? browserProfileID
         let tab = globalBrowserStore.newTab(profileID: profile)
+        if let url { tab.open(url) }
         browserRegistry.assign(tab.id, projectPath: projectPath)
         browserFocusStore = nil
         openGlobalBrowser()
+    }
+
+    // MARK: ⌘T command palette
+
+    /// Opens the palette in whichever window has the Browser in front: the popped-out
+    /// window while it is key, else the main window.
+    func showBrowserPalette(_ mode: PCodeBrowserPalette.Mode = .all) {
+        browserPalette = PCodeBrowserPaletteRequest(mode: mode, poppedOut: isPoppedOutBrowserKey)
+    }
+
+    /// Closes tabs from the Browser's sidebar. When that leaves the Browser on its blank
+    /// replacement tab, the palette takes the place of an empty page.
+    func closeBrowserTabs(_ ids: [UUID]) {
+        let wanted = Set(ids)
+        let shown = displayedBrowserStore
+        let closedShown = shown.tabs.contains { wanted.contains($0.id) }
+        for entry in browserRegistry.entries where wanted.contains(entry.id) { entry.store.closeTab(entry.id) }
+        let browserVisible = isGlobalBrowserFullWidth || isGlobalBrowserPoppedOut
+        if closedShown, browserVisible, Self.isEmptyBrowser(displayedBrowserStore) { showBrowserPalette() }
+    }
+
+    /// Only the blank tab a store puts in place of its last one.
+    static func isEmptyBrowser(_ store: PCodeInspectorBrowserStore) -> Bool {
+        store.tabs.count == 1 && store.tabs[0].isPristineBlank
     }
 
     func reopenBrowserTab(_ id: UUID, profileID: UUID) {

@@ -673,12 +673,13 @@ struct PCodeBrowserTabControls: View {
             connectionMenu
             if fullRow { Spacer(minLength: 0) }
             Button {
-                workspace.newContextualBrowserTab(beside: pane)
+                // In the Browser, ⌘T opens the palette; beside a session it stays a plain new tab.
+                if pane == nil { workspace.showBrowserPalette() } else { workspace.newContextualBrowserTab(beside: pane) }
             } label: {
                 Image(systemName: "plus").frame(width: 22, height: 22)
             }
             .keyboardShortcut("t", modifiers: .command)
-            .help("New tab")
+            .help(pane == nil ? "New tab or search (⌘T)" : "New tab")
             .accessibilityLabel("New tab")
 
             if let pane {
@@ -688,9 +689,9 @@ struct PCodeBrowserTabControls: View {
                 .help("Show all tabs")
                 .accessibilityLabel("Show all tabs")
                 .popover(isPresented: $showingTabs) {
-                    PCodeBrowserSwitcher(
+                    PCodeBrowserPaletteView(
                         workspace: workspace, registry: workspace.browserRegistry,
-                        pane: pane, dismiss: { showingTabs = false })
+                        pane: pane, mode: .tabs, dismiss: { showingTabs = false })
                 }
                 Button { workspace.showBrowserTab(tab.id, beside: nil) } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 22, height: 22)

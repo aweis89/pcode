@@ -214,7 +214,6 @@ struct PCodeGlobalBrowserTitleContent: View {
 private struct PCodeGlobalBrowserWindowView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
-    @State private var switching = false
     @AppStorage("browser.followActiveProject") private var followsProject = false
 
     private var colorScheme: ColorScheme {
@@ -243,9 +242,14 @@ private struct PCodeGlobalBrowserWindowView: View {
         .onChange(of: followsProject ? workspace.browserCurrentProjectPath : nil) { _, path in
             if let path, workspace.isGlobalBrowserPoppedOut { workspace.revealBrowserProject(path) }
         }
-        .background(Button("") { switching = true }.keyboardShortcut("g", modifiers: [.command, .control]).hidden())
-        .sheet(isPresented: $switching) {
-            PCodeBrowserSwitcher(workspace: workspace, registry: workspace.browserRegistry, pane: nil) { switching = false }
+        .background(Button("") { workspace.showBrowserPalette(.tabs) }
+            .keyboardShortcut("g", modifiers: [.command, .control]).hidden())
+        .sheet(item: Binding(
+            get: { workspace.browserPalette.flatMap { $0.poppedOut ? $0 : nil } },
+            set: { if $0 == nil { workspace.browserPalette = nil } }
+        )) { request in
+            PCodeBrowserPaletteView(workspace: workspace, registry: workspace.browserRegistry, pane: nil,
+                                    mode: request.mode) { workspace.browserPalette = nil }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor)
@@ -410,7 +414,7 @@ final class PCodeGlobalBrowserMenu: NSObject, NSMenuItemValidation {
         MainActor.assumeIsolated {
             guard let workspace = PCodeWorkspaceController.existing?.workspace else { return }
             workspace.window?.makeKeyAndOrderFront(nil)
-            workspace.showingBrowserSwitcher = true
+            workspace.browserPalette = PCodeBrowserPaletteRequest(mode: .tabs, poppedOut: false)
         }
     }
 

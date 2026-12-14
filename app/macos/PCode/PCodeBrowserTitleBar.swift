@@ -125,9 +125,9 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         }
         .animation(.easeOut(duration: 0.15), value: addressFocused)
         .background {
-            // Folded into ⋯, New Tab keeps the ⌘T it has inline.
+            // Folded into ⋯, New Tab keeps the ⌘T (the palette) it has inline.
             if !inline.contains(.tabControls) {
-                Button("") { workspace.newContextualBrowserTab(beside: nil) }
+                Button("") { workspace.showBrowserPalette() }
                     .keyboardShortcut("t", modifiers: .command)
                     .hidden()
                     .accessibilityHidden(true)
