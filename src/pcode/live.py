@@ -1369,11 +1369,16 @@ class AgentRuntime:
         # Why the next attempt runs at all. The failed one is already journaled
         # as `turn_failed`; the next attempt's `turn_started` carries this so a
         # reader of the journal sees that attempt superseded, not the turn failed.
+        # Only once an attempt was journaled: a first model that fails to
+        # resolve has no failed attempt to supersede. Chained notices (a 429,
+        # then a backup that fails to resolve) are joined so the cause survives.
         recovery = ""
+        attempted = False
 
         def recovering(text: str) -> None:
             nonlocal recovery
-            recovery = text
+            if attempted:
+                recovery = f"{recovery} {text}" if recovery else text
             self.retry_notice(text)
 
         try:
@@ -1421,6 +1426,7 @@ class AgentRuntime:
                             continue
                         raise
                 turn_had_events = False
+                attempt_recovery, recovery, attempted = recovery, "", True
                 try:
                     with profiled_activity("turn"):
                         async with aclosing(
@@ -1431,7 +1437,7 @@ class AgentRuntime:
                                 provider_continuation=provider_continuation,
                                 continue_kind=continue_kind,
                                 source=source,
-                                recovery=recovery,
+                                recovery=attempt_recovery,
                             )
                         ) as turn:
                             async for event in turn:

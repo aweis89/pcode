@@ -191,6 +191,59 @@ def test_project_scope_tracks_live_and_deleted_worktrees(tmp_path, root):
     assert len(History(repo, root).sessions("project")) == 3
 
 
+def _failed(prompt, identity, parent_id=None, **start):
+    return [
+        {
+            "kind": "turn_started",
+            "run_id": identity,
+            "prompt": prompt,
+            "parent_id": parent_id,
+            **start,
+        },
+        {
+            "kind": "turn_failed",
+            "run_id": identity,
+            "error": {"type": "ClaudeHTTPError", "status": 429, "provider_message": "limit"},
+        },
+    ]
+
+
+def test_automatic_failover_marks_only_the_superseded_attempt_recovered(tmp_path, root):
+    notice = "claude rate limited (limit). Falling back to neon…"
+    records = (
+        _failed("Real failure", "run-a")
+        # A new prompt after a real failure is parented on it, but is no recovery.
+        + _failed("Next prompt", "run-b", "run-a", recovery="stray notice")
+        + turn(
+            "",
+            "Done on neon.",
+            "run-c",
+            parent_id="run-b",
+            continuation=True,
+            continue_kind="checkpoint",
+            recovery=notice,
+        )
+        # A recovery note on a completed parent changes nothing.
+        + turn(
+            "",
+            "Again.",
+            "run-d",
+            parent_id="run-c",
+            continuation=True,
+            continue_kind="retry",
+            recovery="x",
+        )
+    )
+    info = save(root, tmp_path, records=records)
+    _, turns, _ = read_turns(info, root)
+    assert turns["run-a"].status == "failed"
+    assert turns["run-a"].blocks[-1].startswith("Turn failed: ")
+    assert turns["run-b"].status == "recovered"
+    assert turns["run-b"].blocks == ["User: Next prompt", f"Recovered automatically: {notice}"]
+    assert turns["run-c"].status == "completed"
+    assert turns["run-c"].blocks == ["Assistant: Done on neon."]
+
+
 def test_compaction_preserves_recall_and_ancestor_context(tmp_path, root):
     records = (
         turn("Original decision", "Use a bounded queue.")

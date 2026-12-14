@@ -322,6 +322,8 @@ class TurnReader:
             if (
                 isinstance(notice := record.get("recovery"), str)
                 and notice
+                # Every real recovery continues the failed attempt; a new prompt never does.
+                and record.get("continue_kind")
                 and (previous := self.turns.get(parent or "")) is not None
                 and previous.status == "failed"
             ):

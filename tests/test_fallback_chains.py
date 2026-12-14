@@ -1278,6 +1278,8 @@ def test_profile_backup_takes_over_a_turn_that_already_ran_tools(tmp_path, monke
     assert not any(b.startswith("Turn failed") for b in failed.blocks)
     assert failed.blocks[-1] == f"Recovered automatically: {notice}"
     assert resumed.parent == failed.id and resumed.status == "completed"
+    starts = [r for r in session.records() if r["kind"] == "turn_started"]
+    assert "recovery" not in starts[0] and starts[1]["recovery"] == notice
 
 
 def test_subagent_profile_backup_after_tools_already_ran(tmp_path, monkeypatch):
