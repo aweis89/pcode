@@ -414,12 +414,18 @@ def test_the_hub_validates_before_claiming_and_releases_a_refused_claim():
     assert hub.handles() == []
     first = hub.claim("c1", {"agent_name": "worker", "task": "A"})
     first.status, first.messages, first.review = "stopped", ["history"], "rejected"
+    first.supersedes = [("w0", "c0")]
     first.stop_requested = True
     resumed = hub.claim("c2", {"agent_name": "worker", "task": "B", "continue_worker": "w1"})
     assert resumed is first and first.running and not first.stop_requested
-    assert first.claimed == 2 and first.review == ""
+    assert first.claimed == 2 and first.review == "" and first.supersedes == []
     hub.release(first)
-    assert (first.status, first.review, first.call_id) == ("stopped", "rejected", "c1")
+    assert (first.status, first.review, first.call_id, first.supersedes) == (
+        "stopped",
+        "rejected",
+        "c1",
+        [("w0", "c0")],
+    )
     assert hub.for_call("c1") is first and hub.for_call("c2") is None
     fresh = hub.claim("c3", {"agent_name": "worker", "task": "C"})
     hub.release(fresh)

@@ -579,7 +579,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         handle.status = "running"
         handle.started = True
         handle.previous = None
-        slots = self.worker_slots if agent_name == "worker" else None
+        slots = self.worker_slots
         handle.mark_started(QUEUED if slots is not None and slots.locked() else "Starting")
         unread = 0
         try:

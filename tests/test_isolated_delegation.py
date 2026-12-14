@@ -957,13 +957,17 @@ def test_shared_worker_cannot_overtake_queued_snapshot(repo):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("mode", ["isolated", "shared"])
+@pytest.mark.parametrize(
+    ("mode", "agent_name"), [("isolated", "worker"), ("shared", "worker"), ("shared", "specialist")]
+)
 @pytest.mark.parametrize(
     "configured_limit",
     [None, 0, 1],
     ids=["default-unlimited", "explicit-unlimited", "configured-one"],
 )
-def test_worker_concurrency_limits_calls_in_one_response(repo, mode, configured_limit, monkeypatch):
+def test_worker_concurrency_limits_calls_in_one_response(
+    repo, mode, agent_name, configured_limit, monkeypatch
+):
     from threading import Event
 
     pinned = Event()
@@ -979,7 +983,8 @@ def test_worker_concurrency_limits_calls_in_one_response(repo, mode, configured_
         save_preferences(worker_concurrency=str(configured_limit))
     call_count = configured_limit + 1 if configured_limit else 6
     expected_limit = configured_limit or call_count
-    agent = create_agent("test", repo)
+    specialist = Agent(name="specialist", description="Inspect the live checkout")
+    agent = create_agent("test", repo, subagents=[SubAgent(specialist)])
     from pcode.isolated_delegation import WorkspaceSubAgents
 
     delegation = next(
@@ -999,7 +1004,7 @@ def test_worker_concurrency_limits_calls_in_one_response(repo, mode, configured_
                         name="delegate_task",
                         json_args=json.dumps(
                             {
-                                "agent_name": "worker",
+                                "agent_name": agent_name,
                                 "task": f"Task {index}",
                                 "workspace_mode": mode,
                             }
