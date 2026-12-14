@@ -1,6 +1,6 @@
 # Activity and sub-agents
 
-Open the inspector's **Activity** tab (`⌥⌘2`, `/agents`, or `/tools`) to watch every sub-agent's live stream, plan, and tool calls beside the conversation. Answer or steer a running worker directly without interrupting the parent turn, drop command output straight into [the composer](composer.md) with **Reference**, and replay past sub-agents and commands from saved sessions.
+Open the inspector's **Activity** tab (`⌥⌘2`, bare `/agents`, or `/tools`) to watch every sub-agent's live stream, plan, and tool calls beside the conversation. Answer or steer a running worker directly without interrupting the parent turn, drop command output straight into [the composer](composer.md) with **Reference**, and replay past sub-agents and commands from saved sessions. To control delegation usage or worker models for the session, use the composer's **Agents** control or `/agents off|auto|prefer|model|status` (see [Sub-agents](../subagents.md)).
 
 ![Inspector Activity tab showing Plan 3/5, two cross-provider sub-agents, and shell commands](../assets/screenshots/app/activity-overview-light.png#only-light)
 ![Inspector Activity tab showing Plan 3/5, two cross-provider sub-agents, and shell commands](../assets/screenshots/app/activity-overview-dark.png#only-dark)

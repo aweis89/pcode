@@ -76,7 +76,7 @@ brew install --cask aweis89/tap/pcode
 
 Mix Claude, Antigravity (Gemini), and ChatGPT (Codex) inside one window and even inside one turn, alongside 25+ API and local providers. Every subscription connects through the provider's official integration (Claude Agent SDK, unmodified `agy acp`, and Codex OAuth) with API keys scrubbed so requests bill the subscription you picked.
 
-Switch models mid-conversation (<kbd>⌘</kbd><kbd>L</kbd>), route a single prompt inline with `$provider:model+effort`, pair models into [teams or `/advisor`](model-teams.md), or set automatic rate-limit backups. Live meters in the title bar track **Claude**, **Codex**, and **AGY** session and weekly pace side by side.
+Switch models mid-conversation (<kbd>⌘</kbd><kbd>L</kbd>), route a single prompt inline with `$provider:model+effort`, delegate with [Sub-agents](subagents.md) or [`/advisor`](model-teams.md#advisor), or set automatic rate-limit backups. Live meters in the title bar track **Claude**, **Codex**, and **AGY** session and weekly pace side by side.
 
 [Providers and models →](providers.md){ .pcode-feature-row__link }
 </div>
@@ -92,7 +92,7 @@ Switch models mid-conversation (<kbd>⌘</kbd><kbd>L</kbd>), route a single prom
 
 ## Delegate across providers, steer workers live
 
-Ask a Claude session in plain English to delegate a review to Gemini or a test sweep to Codex, optionally in isolated git worktrees. Workers can nest up to three levels deep, and [Manager mode](manager.md) adds diff review gates before a plan step can be checked off.
+Ask a Claude session in plain English to delegate a review to Gemini or a test sweep to Codex, optionally in isolated git worktrees. Workers can nest up to three levels deep, plan steps linked to workers get automatic review gates, and you can tune delegation usage and worker models independently in **Settings → Agents**, the composer, or `/agents` ([Sub-agents](subagents.md)).
 
 Nothing runs in a black box. Open **Activity** (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>2</kbd>) to follow the plan, every worker's live stream and tool calls, and every command output. Answer a worker's question or steer it directly without interrupting the parent turn.
 
@@ -223,13 +223,13 @@ Dock a real browser in the **Browser** tab (<kbd>⌥</kbd><kbd>⌘</kbd><kbd>4</
 <div class="pcode-grid pcode-grid--3" markdown>
 
 <div class="pcode-card pcode-card--accent" markdown>
-<p class="pcode-card__eyebrow">Model composition</p>
+<p class="pcode-card__eyebrow">Sub-agents &amp; routing</p>
 
-### Teams, `/advisor`, and fallback chains
+### Sub-agents, `/advisor`, and fallback chains
 
-Pair a lead model with cheaper workers (`team:NAME`), keep a fast model in charge while consulting a stronger `/advisor` only when needed, or set automatic cross-provider fallback chains when a subscription hits its limit.
+Control delegation (`off`, `auto`, `prefer`) and worker models (`same`, `auto`, or a specific model) independently, consult a stronger `/advisor` only when stuck, or set automatic cross-provider fallback chains when a subscription hits its limit.
 
-[Model teams and advisor →](model-teams.md){ .pcode-card__link }
+[Sub-agents →](subagents.md){ .pcode-card__link }
 </div>
 
 <div class="pcode-card" markdown>

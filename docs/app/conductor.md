@@ -13,7 +13,7 @@ You do not need to open Conductor just to coordinate across sessions or repos. E
 
 | Pattern | Mechanism | When to use it |
 | --- | --- | --- |
-| **Delegation** | Sub-agents (`delegate_task`) | A task splits into pieces inside one conversation. Workers run in clean contexts (or isolated worktrees), report back to the parent, and disappear. Use [Manager mode](../manager.md) when one big job needs strict review gates. |
+| **Delegation** | Sub-agents (`delegate_task`) | A task splits into pieces inside one conversation. Workers run in clean contexts (or isolated worktrees), get automatic review gates on linked plan steps, report back to the parent, and disappear. See [Sub-agents](../subagents.md). |
 | **Handoff** | New sessions (`start_session`) | Independent work belongs in its own long-lived session (own model, worktree, sidebar row, even in another repository). Nothing blocks the caller unless it waits. |
 | **Side query** | `ask_host` | Ask another session a headless side question against its full context without mutating its main conversation or waiting behind an active turn, or revive a saved session in its original workspace to ask what it decided. |
 

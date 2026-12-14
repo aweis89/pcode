@@ -1,48 +1,41 @@
-# Manager mode
+# Manager mode (legacy)
+
+!!! note "Sub-agents is now the primary workflow"
+    You no longer need `/manager` for delegation controls, worker models, token budgets, or review gates. Configure sub-agents in **Settings → Agents**, the composer's **Agents** control, or `/agents` (`off`, `auto`, `prefer`, `model`, `status`), and pcode automatically applies review gates for plan steps linked to workers. See [Sub-agents](subagents.md).
+
+    `/manager` remains supported for compatibility and is the only workflow that maintains project-level `.pcode/manager/decisions.md` and `.pcode/manager/lessons.md` memory files.
 
 Manager mode turns the main agent into a coordinator for large, separable work.
-Instead of filling one context window with file reads and command output, it
-plans the job, writes self-contained briefs for [workers](tools.md#sub-agents),
-reviews every diff before accepting it, and keeps the main conversation focused
-on architecture and decisions.
+It plans the job, writes self-contained briefs for [workers](tools.md#sub-agents),
+reviews every diff before accepting it, and records shared decisions and lessons
+under `.pcode/manager/`.
 
 ```text
 ❯ /manager on migrate the billing, auth and search services to the new config loader
 ```
 
-You don't have to remember to invoke it yourself. When a request is large and
-splits into loosely coupled pieces, the agent can enter manager mode on its own
-and tell you why. Saying "don't use manager mode for this" works just as well as
-`/manager off`.
+Saying "don't use manager mode for this" or running `/manager off` exits it for
+the current session.
 
-## What changes while it's on
+## What legacy `/manager` adds
 
-- Plan steps have a diff review gate. The manager inspects each worker's diff,
-  runs a focused test or delegates a reviewer worker, and marks the worker
-  accepted or rejected. A plan step linked to a worker cannot be checked off
-  until that worker is accepted, so a checked box means someone verified it.
-- Lessons carry across sessions in `.pcode/manager/lessons.md`. When manager
-  mode ends, the agent writes down what worked and what went wrong (briefs that
-  missed context, splits that caused conflicts) in the project's main checkout.
-  Every future managed turn on that project reads those lessons back, across
-  sessions and worktrees.
-- Shared choices stay in `.pcode/manager/decisions.md` ("exports use CSV",
-  "keep the old flag as an alias") and get passed into each brief. You can edit
-  that file yourself between turns.
-- Independent workers run in parallel in clean contexts while the manager keeps
-  coordinating and talking to you; dependent steps receive earlier workers'
-  reports in their briefs. The manager can still make small fixes itself.
+- **Cross-session memory (legacy `/manager` only):**
+  - `.pcode/manager/decisions.md` stores shared choices ("exports use CSV",
+    "keep the old flag as an alias") passed into worker briefs. You can edit
+    that file yourself between turns.
+  - `.pcode/manager/lessons.md` records what worked and what went wrong when
+    manager mode ends, stored in the project's main checkout and read back on
+    future `/manager` turns across sessions and worktrees.
+  - Regular [sub-agent](subagents.md) runs do not create or read these memory
+    files by default.
+- **Review gates and coordination:** linked plan steps require review and
+  acceptance before being checked off (automatic for linked sub-agent work even
+  without `/manager`), and independent workers run in parallel in clean contexts
+  while dependent steps receive earlier workers' reports.
 
-Watch workers live, answer their questions, or steer them mid-turn from
+Watch workers live, answer their questions, or steer them mid-turn from bare
 `/agents` (see [parallel agents](guide/parallel.md#see-and-steer-every-worker-live-agents)
 and [talking to workers](tools.md#talking-to-workers)).
-
-## When to use it
-
-Manager mode shines on multi-service migrations, features spanning API/CLI/docs,
-or broad investigations that would otherwise trigger heavy compaction. Skip it
-for small fixes or tightly coupled edits where one agent working straight
-through is faster.
 
 ## Workers in their own worktrees
 
@@ -55,9 +48,12 @@ resumed, so rejected work goes to a fresh worker briefed with the review notes.
 With `worktree` off, workers share the session's checkout, and `/manager status`
 says so.
 
-## Cost controls
+## Legacy cost controls and `agents.json`
 
-Parallel workers burn tokens quickly. Two settings keep spend predictable:
+New setups should configure `token_budget` and `model` in
+[Settings → Agents](app/settings.md#agents) (`agents.json`) or via `/agents`.
+The legacy preferences remain supported and apply when the corresponding keys in
+`agents.json` are unset:
 
 ```sh
 pcode config set manager_token_budget 2000000                     # stop delegating after ~2M worker tokens
@@ -69,9 +65,9 @@ what it has, and tells you so you can raise the cap if needed. Both settings are
 read on each delegation with no reload required (see
 [configuration](configuration.md#tools-and-sub-agents)).
 
-[Model teams](model-teams.md#model-teams) (`team:NAME`) pair a lead and worker
-model without manager mode's review gates or budget. When you use `/manager` on
-top of a team, the team's worker model wins over `manager_worker_model`.
+When you use `/manager` on top of a legacy [model team](model-teams.md#model-teams)
+and `agents.json` leaves `model` unset, the team's worker model takes precedence
+over `manager_worker_model`.
 
 ## Commands
 
@@ -79,11 +75,10 @@ top of a team, the team's worker model wins over `manager_worker_model`.
   optionally sends the first request.
 - `/manager status` shows why it's on, every worker's state, review status, and
   tokens, budget used, worker model, and worktree isolation.
-- `/manager off` turns it off for the current session. To disable manager mode
-  and automatic self-entry permanently, run `/extensions off manager` and
-  `/reload`.
+- `/manager off` turns it off for the current session. To disable the `manager`
+  extension permanently, run `/extensions off manager` and `/reload`.
 
 Manager mode persists in `.pcode/manager/` across `/reload` and restarts until
 turned off (the live worker list and token counter reset on reload/restart). It
-pairs cleanly with [`/plan`](commands.md): plan first, then let manager mode
-execute it. Side questions and workers themselves are unaffected.
+pairs cleanly with [`/plan`](commands.md): plan first, then execute it. Side
+questions and workers themselves are unaffected.

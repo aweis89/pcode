@@ -12,7 +12,7 @@ Sign in once under **Settings > Profiles > AI Logins** (`⌘,`) or with `/login`
 | **Antigravity** | `antigravity:` | Google's unmodified `agy acp` CLI over ACP (`/login antigravity`); scrubs Gemini and Google Cloud API keys. |
 | **OpenAI Codex** | `openai-codex:` | ChatGPT OAuth PKCE (`/login openai-codex`), with read-only fallback to Codex CLI auth on the Default profile. |
 
-API and local providers (`anthropic:`, `openai:`, `google:`, `openrouter:`, `bedrock:`, Ollama, and others) sit in the same picker. Switch models mid-conversation with `⌘L`, route a single prompt inline with `$provider:model+effort`, pair models into [teams or `/advisor`](../model-teams.md), or configure automatic **Rate-Limit Backups** across providers.
+API and local providers (`anthropic:`, `openai:`, `google:`, `openrouter:`, `bedrock:`, Ollama, and others) sit in the same picker. Switch models mid-conversation with `⌘L`, route a single prompt inline with `$provider:model+effort`, configure [Sub-agents](../subagents.md) or [`/advisor`](../model-teams.md#advisor), or set automatic **Rate-Limit Backups** across providers.
 
 ![Title-bar usage meters and Plan Usage panel showing Claude Code, Codex, and Antigravity limits side by side](../assets/screenshots/app/usage-popover-light.png#only-light){ .shot-compact }
 ![Title-bar usage meters and Plan Usage panel showing Claude Code, Codex, and Antigravity limits side by side](../assets/screenshots/app/usage-popover-dark.png#only-dark){ .shot-compact }
@@ -38,7 +38,7 @@ Delegate two workers in parallel:
 2. Have openai-codex:gpt-6.2-sol review the diff in acme_api/pricing.py for rounding bugs and report any issues without editing files.
 ```
 
-To let the agent choose among extra models on its own without naming them every time, register a standing list with `/subagents antigravity:gemini-4-neon openai-codex:gpt-6.2-sol`. For parallel editing without collisions, turn on worktrees and worker isolation (`pcode config project set worktree on` and `worker_isolation on`) so each worker gets its own branch for review and merge. See [worker worktrees](../tools.md#worker-worktrees).
+Configure global sub-agent defaults in **Settings → Agents** (`⌘,`) or override usage (`off`, `auto`, `prefer`) and worker model (`same`, `auto`, or a specific model) independently for a single session from the composer's **Agents** control or `/agents`. Pcode does not route workers across providers without opt-in. You can also register a standing list of extra models with `/subagents antigravity:gemini-4-neon openai-codex:gpt-6.2-sol`. For parallel editing without collisions, turn on worktrees and worker isolation (`pcode config project set worktree on` and `worker_isolation on`) so each worker gets its own branch for review and merge. See [Sub-agents](../subagents.md) and [worker worktrees](../tools.md#worker-worktrees).
 
 ### Watch and steer workers live in Activity
 
@@ -51,7 +51,7 @@ Open **Activity** (`⌥⌘2`, or `/agents`) to watch every worker's live stream,
 
 - **Answer or steer directly:** use the input box on any worker card to answer a question or redirect the worker without interrupting the parent turn.
 - **Nest up to three levels deep:** workers can spawn sub-agents of their own (`w1.1`, `w1.1.1`), shown indented under their parent and folded once settled.
-- **Review gates:** use [Manager mode](../manager.md) when you want the main agent to coordinate workers and review each diff before a plan step can be checked off.
+- **Automatic review gates:** when a plan step is linked to a worker, pcode automatically enforces diff and verification review before that step can be checked off, with no extra setup or memory files by default. Legacy [Manager mode](../manager.md) remains available only if you want `.pcode/manager/` project memory files.
 
 See [activity and sub-agents](activity.md) and [talking to workers](../tools.md#talking-to-workers).
 

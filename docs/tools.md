@@ -15,7 +15,7 @@
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
 | `sandbox` | Loaded, enforcement off by default | Write policy, OS shell sandbox, `/allow-writes`, and `run_unsandboxed` | `/sandbox on\|off` (or `/sandbox default on\|off`, `--sandbox`) |
-| `manager` | On | Multi-worker coordination and review ([Manager mode](manager.md)) | `/extensions off manager` |
+| `manager` | On | Automatic review gates for linked worker plan steps and legacy `/manager` memory ([Sub-agents](subagents.md), [Manager mode](manager.md)) | `/extensions off manager` |
 | `workflows` | Opt-in | `run_workflow` scripted sub-agent fan-out ([below](#workflows-opt-in)) | `/extensions on workflows` |
 | `ponytail` | Opt-in | `/ponytail` minimal-diff discipline ruleset | `/extensions on ponytail` |
 
@@ -78,9 +78,9 @@ What the sandbox does not cover:
 
 ## Sub-agents
 
-The built-in `worker` sub-agent is a full tool-using agent (file tools, shell, web tools, enabled MCP servers, and extensions) that starts with fresh context and its own plan. For patterns and workflows across workers and sessions, see [Parallel agents](guide/parallel.md).
+The built-in `worker` sub-agent is a full tool-using agent (file tools, shell, web tools, enabled MCP servers, and extensions) that starts with fresh context and its own plan. See [Sub-agents](subagents.md) for usage/model policy (`Settings → Agents`, composer **Agents**, `/agents`), automatic review gates, token budgets, and `allowed_models`, and [Parallel agents](guide/parallel.md) for patterns across workers and sessions.
 
-Workers are launched via `delegate_task`, can nest up to three levels deep (`w1.1`), and have no request cap or timeout. Steering the parent while it waits on a sub-agent moves that sub-agent to the background so your message reaches the parent immediately; Ctrl+C cancels active sub-agents with the turn. Concurrency is unlimited by default (`worker_concurrency=0`; set a positive integer and `/reload` to cap it).
+Workers are launched via `delegate_task`, can nest up to three levels deep (`w1.1`), and have no request cap or timeout. Steering the parent while it waits on a sub-agent moves that sub-agent to the background so your message reaches the parent immediately; Ctrl+C cancels active sub-agents with the turn. Concurrency defaults to `max_concurrent: 3` in `agents.json` (`0` for unlimited; legacy `worker_concurrency` still applies when unset).
 
 ### Talking to workers
 
@@ -92,11 +92,13 @@ Every worker gets a short ID (`w1`, `w2`, ...) for the life of the session:
 - Workers ask instead of guessing: when a brief is genuinely ambiguous, a worker finishes independent steps, then calls `ask_parent` and waits (falling back to a stated assumption if unanswered in time).
 - Stepping in yourself: open `/agents` (`? asks parent` marks waiting workers) and press `a` to answer, `m` to message any worker, or `r` to read its report, or simply tell the agent in chat ("stop w2", "tell w1 to skip the migration").
 
-[Manager mode](manager.md) (`/manager`) builds on this for large tasks where the lead reviews every worker's result before accepting it.
+Plan steps linked to workers automatically enforce review gates before being checked off, without writing extra memory files by default. Legacy [Manager mode](manager.md) (`/manager`) remains available if you also want `.pcode/manager/` memory across turns.
 
 ### Sub-agents on other models
 
-Workers inherit the session's model by default, or any delegation can specify another `provider:model`:
+Workers default to `same` (the session's current model, with no cross-provider routing without opt-in). Configure a default worker model or quota-aware `auto` routing globally in **Settings → Agents** (`agents.json`), or override it for the current session with `/agents model same|auto|inherit|SPEC` (and optionally restrict worker models with `allowed_models`). See [Sub-agents](subagents.md#usage-and-model-policies).
+
+Any delegation can also specify a `provider:model` on demand (unless restricted by `allowed_models`):
 
 ```text
 ❯ ask openai-codex:gpt-6-astra to review this diff
@@ -111,7 +113,7 @@ To give the model a standing list of extra models it can choose from on its own:
 - Bare `/subagents` lists configured models and checks that each still resolves; `/subagents off` clears the list.
 - Changes save `subagent_models` and `/reload` automatically. A repository's [`.pcode/preferences.json`](configuration.md#per-repository-overrides) overrides your user list (edit with `pcode config project`).
 - Delegations on another model start without the parent's prompt cache.
-- For a fixed lead-plus-worker pair, see [Model teams and advisor](model-teams.md).
+- Legacy [model teams](model-teams.md#model-teams) (`team:NAME`) also remain supported for compatibility, and [`/advisor`](model-teams.md#advisor) consults a stronger model without spawning workers.
 
 ### Worker worktrees
 

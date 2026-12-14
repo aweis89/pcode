@@ -1,6 +1,6 @@
 # Settings, profiles and usage
 
-**Pcode Settings** (`⌘,` or `/config`) lets you isolate work and personal credentials by folder tree, configure automatic cross-provider rate-limit backups, and customize typography, sandboxing, and language servers. Right in the title bar, live **Plan Usage** meters (`⇧⌘U`) track your Claude, Codex, and Antigravity subscription limits side by side.
+**Pcode Settings** (`⌘,` or `/config`) lets you isolate work and personal credentials by folder tree, configure global sub-agent defaults under **Agents**, set automatic cross-provider rate-limit backups, and customize typography, sandboxing, and language servers. Right in the title bar, live **Plan Usage** meters (`⇧⌘U`) track your Claude, Codex, and Antigravity subscription limits side by side.
 
 ## Profiles: isolated logins, secrets, MCP, and browser per folder
 
@@ -33,7 +33,7 @@ On **Default**, **Sign Out** is hidden for shared CLI credentials so Pcode never
 
 Under **Rate-Limit Backups**, build an ordered fallback list of models (`provider:model`, such as `claude:claude-opus-5-5`, `antigravity:gemini-4-neon`, or `openai-codex:gpt-6.2-sol`) or named `/chain`s (`chain:NAME`). Whenever a turn hits a rate limit or quota wall, pcode automatically rolls over to the next backup in order, skipping the model that just failed.
 
-Under **Model Teams**, pair a lead model (which plans and reviews) with a faster or cheaper worker model under one name (`team:NAME`), even across providers. Saved teams are shared across profiles, while picking a model or team (`⌘L` or `/model`) inside a non-default profile saves that profile's model preferences without touching **Default** (see [Model teams and advisor](../model-teams.md)).
+Under **Model Teams** (compatibility), you can still pair a lead model with a worker model under one name (`team:NAME`), even across providers. Saved teams are shared across profiles, while picking a model or team (`⌘L` or `/model`) inside a non-default profile saves that profile's model preferences without touching **Default**. For most setups, configuring worker behavior in **Settings → Agents** (below) is simpler; see [Sub-agents](../subagents.md) and [Advisor and model teams](../model-teams.md).
 
 ### MCP servers, secrets, and browser isolation
 
@@ -43,15 +43,27 @@ MCP server definitions live in one shared `mcp.json`, while OAuth sign-ins and *
 
 Each profile also owns a separate WebKit cookie store, site storage, and browsing history. You can turn off **Allow agent to control this profile's browser tabs** per profile to keep signed-in tabs off-limits to agent browser tools, or clear browsing history without touching cookies (see [the built-in browser](browser.md)).
 
-## Implementation Routing
+## Agents
 
-To conserve Codex while keeping Astra as your lead, open **Plan Usage** (`⇧⌘U`) and choose **Auto**. Routing starts off, with Antigravity's Gemini 4 Neon and Claude Code's Opus 5.5 ready to use. Click **Configure…** or open **Settings → Routing** to switch to Hydrogen and Sonnet 5 or build your own list. You can also switch modes from the branching icon beside the title-bar meters. This setting applies to **all existing and new sessions**, not just the focused pane.
+Open **Settings → Agents** (`⌘,`) to configure global defaults for [sub-agents](../subagents.md) across every session. Settings are stored in `~/.config/pcode/agents.json` (shared with the `pcode` CLI), and any session can override usage or worker model from the composer's **Agents** control or `/agents` without changing global defaults.
 
-- **Manual** uses the first model in your list for new worker delegations. Set an end time to turn routing off automatically.
-- **Auto** conserves the lead's subscription when usage is ahead of pace or remaining quota reaches your reserve. It picks the worker with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order only breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line, so it doesn't flip back and forth. Each profile uses its own quota data, and the app keeps syncing it while the window is hidden, for up to an hour after you last used that profile. Without recent usage for the lead, normal session defaults apply.
-- **Off** restores normal delegation immediately, including any [model team](../model-teams.md) or manager worker default.
+**Usage** and **Model** are configured independently:
 
-Routing never switches the lead or changes workers already running, and it doesn't change how much the lead delegates. On the next turn, the lead is told which model its workers default to, and that it can still pick a stronger one for work like code reviews. An explicit model on a delegation wins; specialized agents, nested workers and side questions are unaffected. If the routed model can't be used (for example, you're logged out), delegations fall back to the normal default. Choose only providers you trust with work from every project.
+- **Usage:**
+  - **Auto (default):** practical delegation. The main agent handles small, tightly coupled work directly and delegates separable, parallel, or context-heavy pieces when it helps.
+  - **Prefer:** lean toward delegating implementation, exploration, and separable work to workers while the main session plans and reviews.
+  - **Off:** disable sub-agent delegation.
+- **Model:**
+  - **Same:** workers run on the session's current model. Pcode does not route workers across providers without opt-in.
+  - **Auto:** quota-aware selection using your opted-in worker list in `implementation-routing.json`, falling back to **Same** when no alternative applies.
+  - **Specific model:** default workers to a chosen `provider:model` spec.
+- **Limits and allowed models:** set `max_concurrent` (default `3`, `0` for unlimited), an optional worker `token_budget` (`0` for unlimited), and an optional `allowed_models` list of exact `provider:model` specs that restricts which models delegated workers may run on.
+
+### Quota-aware worker routing (`Model: Auto`)
+
+When **Model** is set to **Auto** in **Settings → Agents** (or per session via the composer's **Agents** control or `/agents model auto`), pcode conserves a lead subscription when usage is ahead of pace or remaining quota reaches your reserve. It picks the opted-in worker in your configured list (`implementation-routing.json`) with the most quota to spare, as long as it has more headroom than the lead and is outside its own reserve, even if that worker is a little ahead of pace too. List order breaks ties and ranks models without usage data. Once a route starts, it stays until the lead is comfortably back under the line so it does not flip back and forth.
+
+Each profile uses its own quota data, and the app keeps syncing it while the window is hidden for up to an hour after you last used that profile. Without recent usage for the lead, or when no worker has headroom (or you are logged out of it), delegations fall back to **Same** (or legacy team/manager defaults if `agents.json` leaves `model` unset). Quota-aware routing never switches the lead or changes workers already running, and it does not change how much the lead delegates. Only add providers to your worker list that you want workers to use.
 
 ## Live Plan Usage meters (`⇧⌘U`)
 

@@ -34,6 +34,33 @@ Names match exactly (`openai-codex` does not match `openai` or `openai-responses
 
 `/model` sorts recently used providers first (tracked as `recent_providers` in `preferences.json`; delete that key to reset).
 
+## Sub-agents (`agents.json`)
+
+Sub-agent policy is stored outside `preferences.json` so Pcode.app (**Settings → Agents** and the composer's **Agents** control) and the CLI (`/agents`) share one contract:
+
+- Global defaults: `~/.config/pcode/agents.json` (or `$PCODE_CONFIG_DIR/agents.json`)
+- Per-session overrides: `<saved session directory>/agents.json`
+
+All keys are optional. Missing keys in a session file inherit from global `agents.json`, and unset global keys preserve legacy routing, team, or manager defaults:
+
+```json
+{
+  "usage": "auto",
+  "model": "same",
+  "max_concurrent": 3,
+  "token_budget": 0,
+  "allowed_models": []
+}
+```
+
+- `usage`: `"off"`, `"auto"` (default, practical delegation), or `"prefer"`.
+- `model` (independent of `usage`): `"same"`, `"auto"` (quota-aware selection via `implementation-routing.json`, falling back to `"same"` with no cross-provider routing without opt-in), or a `provider:model` spec.
+- `max_concurrent`: max concurrent workers per session (default `3`; `0` unlimited).
+- `token_budget`: optional worker token cap per session (default `0`, unlimited).
+- `allowed_models`: optional list of exact `provider:model` specs restricting which models workers may run on.
+
+See [Sub-agents](subagents.md) for `/agents` commands and Pcode.app controls.
+
 ## Keybindings
 
 Prompt shortcuts are user-wide and stored separately in `bindings.json` (never in `.pcode/preferences.json`). Use `/bind` and `/unbind` to customize keys, or set `key_prefix` and `editing_mode` for leader keys and vi mode. See [Keybindings](keybindings.md) and [Vi editing in Pcode.app](keybindings.md#vi-editing-in-pcodeapp).
@@ -99,7 +126,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | Key | Built-in default | Values |
 | --- | --- | --- |
 | `model` | `null` (offline preview) | Model name, normally `provider:model` |
-| `team` | unset | Name of a [`/team`](model-teams.md#model-teams) new sessions start on; set by `/model team:NAME` |
+| `team` | unset | Compatibility: [`/team`](model-teams.md#model-teams) new sessions start on; set by `/model team:NAME` (prefer [Sub-agents](subagents.md)) |
 | `effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` (fallback for models `/effort` hasn't set) |
 | `conductor_model` | empty | Model for Pcode.app's global Conductor (`⌥⌘K`); empty falls back to `model`. User-only |
 | `conductor_effort` | `default` | `low`, `medium`, `high`, `xhigh`, `default` for global Conductor. User-only |
@@ -190,9 +217,9 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `strict_tools` | `on` | `on`, `off` (Anthropic strict tool use on `edit_file`) |
 | `subagent_models` | empty | `,`-separated models suggested to `delegate_task` ([`/subagents`](tools.md#sub-agents-on-other-models); `/reload` to apply) |
 | `advisor_model` | unset | Stronger model the session can consult ([`/advisor`](model-teams.md#advisor)) |
-| `worker_concurrency` | `0` | Max concurrent built-in workers per session (`0` = unlimited; `/reload` to apply) |
-| `manager_worker_model` | unset | Default worker model in [manager mode](manager.md) |
-| `manager_token_budget` | `0` | Worker token cap in [manager mode](manager.md) (`0` = unlimited) |
+| `worker_concurrency` | `0` | Legacy fallback for max concurrent built-in workers when `max_concurrent` in [`agents.json`](#sub-agents-agentsjson) is unset (`0` = unlimited; `/reload` to apply) |
+| `manager_worker_model` | unset | Legacy fallback worker model for [manager mode](manager.md) when `model` in [`agents.json`](#sub-agents-agentsjson) is unset |
+| `manager_token_budget` | `0` | Legacy fallback worker token cap for [manager mode](manager.md) when `token_budget` in [`agents.json`](#sub-agents-agentsjson) is unset (`0` = unlimited) |
 | `tool_output_mode` | `spill` | `spill`, `truncate`, `off` (see [tool output limits](context.md#tool-output-limits)) |
 | `tool_output_threshold` | `10000` | Characters that trigger spill or truncation |
 | `tool_output_preview_chars` | `1000` | Preview characters shown for spilled output |

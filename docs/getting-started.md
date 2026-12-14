@@ -62,8 +62,8 @@ pcode -m anthropic:claude-sonnet-5       # API key (ANTHROPIC_API_KEY, etc.)
 ```
 
 `Ctrl+L` (or `/model`) switches models anytime and saves your choice for future
-launches. See [providers and models](providers.md) for the full list, fallback
-chains, and model teams.
+launches. See [providers and models](providers.md) for the full list and
+fallback chains, and [sub-agents](subagents.md) for delegation controls.
 
 ## Your first session
 

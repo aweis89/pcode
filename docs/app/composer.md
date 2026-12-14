@@ -1,6 +1,6 @@
 # The composer
 
-The native composer sits at the bottom of every session pane. You can type immediately before a waking session finishes attaching, override the model or thinking effort inline for a single turn, steer or interrupt a running agent mid-turn, and toggle sandboxing live.
+The native composer sits at the bottom of every session pane. You can type immediately before a waking session finishes attaching, override the model, thinking effort, or sub-agent policy for the session, steer or interrupt a running agent mid-turn, and toggle sandboxing live.
 
 ![Native composer card with status strip above and toolbar controls below](../assets/screenshots/app/composer-light.png#only-light){ .shot-medium }
 ![Native composer card with status strip above and toolbar controls below](../assets/screenshots/app/composer-dark.png#only-dark){ .shot-medium }
@@ -45,6 +45,15 @@ When sandboxed, writes are restricted to the workspace, caches, and temp directo
 
 Beside the access pill, the context meter tracks input tokens against the model's working window, turning orange at 75% and red at 90% ahead of compaction (see [context](../context.md)).
 
+## Session Agents override
+
+Use the composer's **Agents** control to override [sub-agent](../subagents.md) settings for the active session without changing your global defaults in **Settings → Agents**:
+
+- **Usage:** choose **Off**, **Auto** (practical delegation), **Prefer**, or **Inherit** (use the global setting from `~/.config/pcode/agents.json`).
+- **Model:** choose **Same** (match the session model), **Auto** (quota-aware routing via `implementation-routing.json`, falling back to Same), a specific `provider:model`, or **Inherit**.
+
+Usage and model are independent. Session overrides save to `<saved session directory>/agents.json`, and any field left unset inherits from global `agents.json`. You can set or inspect the same overrides from the composer with `/agents off|auto|prefer|inherit`, `/agents model same|auto|inherit|SPEC`, and `/agents status`.
+
 ## Side threads
 
 Press `Ctrl+Q`, click **`Side`** in the status strip, or send `/side QUESTION` (or `/btw`) to open a side thread beside the active session without interrupting the running turn. It starts from a snapshot of the conversation, can run on another model (or fan out to up to four models at once), and lets you **Summarize** back into main as steering or **Merge** when idle. See [Side threads](../side-questions.md) for the full workflow, tool access, and multi-model fan-out.
@@ -58,7 +67,7 @@ Press `Ctrl+Q`, click **`Side`** in the status strip, or send `/side QUESTION` (
 
 Start a line with `!` (such as `!uv run pytest tests/test_discounts.py`) to run a command directly in your shell instead of sending it to the model; the border tints orange with a **Shell** badge (see [`!command`](../commands.md#running-a-command-yourself-command)). Start a line with `/` for built-in app commands, session commands, and installed skills (absolute paths like `/tmp/trace.log` stay normal prompts).
 
-Many slash commands open native UI directly: `/diffs` jumps to [Files](files.md), `/agents` and `/tools` jump to [Activity](activity.md), `/tree` opens the conversation tree, `/switch` opens session search, `/usage` opens Plan Usage, and `/config` opens Settings. See [slash commands](../commands.md#slash-commands) for the full list.
+Many slash commands open native UI directly: `/diffs` jumps to [Files](files.md), bare `/agents` and `/tools` jump to [Activity](activity.md) (while `/agents off|auto|prefer|model|status` adjusts session sub-agent policy), `/tree` opens the conversation tree, `/switch` opens session search, `/usage` opens Plan Usage, and `/config` opens Settings. See [slash commands](../commands.md#slash-commands) for the full list.
 
 ![Composer slash-command completion popup anchored above the caret](../assets/screenshots/app/slash-menu-light.png#only-light){ .shot-medium }
 ![Composer slash-command completion popup anchored above the caret](../assets/screenshots/app/slash-menu-dark.png#only-dark){ .shot-medium }

@@ -98,7 +98,7 @@ model team (`team:NAME`), or type any `provider:model-id` directly.
   `--continue` override for one launch without changing saved defaults;
   `pcode config unset KEY` resets a default.
 
-## Fallback chains, model teams, and advisor
+## Fallback chains, sub-agents, and advisor
 
 **Fallback chains (`chain:NAME`)** let a session roll over automatically when a
 provider hits a rate limit or quota wall:
@@ -109,21 +109,25 @@ provider hits a rate limit or quota wall:
 ```
 
 Use a chain anywhere you pick a model (`/model chain:NAME`, `-m chain:NAME`,
-`$chain:NAME`, or as the lead or worker of a model team). You can also set
-profile-wide **Rate-Limit Backups** with `/chain backup set MODEL1 MODEL2 ...`
-or in Pcode.app under **Settings > Profiles** ([details](app/settings.md)).
+`$chain:NAME`, or in a legacy model team).
+You can also set profile-wide **Rate-Limit Backups** with
+`/chain backup set MODEL1 MODEL2 ...` or in Pcode.app under
+**Settings > Profiles** ([details](app/settings.md)).
 
-**Model teams and `/advisor`** pair a stronger model with a faster or cheaper
-one inside a single session:
+**Sub-agents and `/advisor`** combine models inside a single session in two
+different ways:
 
-- A [model team](model-teams.md#model-teams) (`team:NAME`) puts the stronger
-  model in charge as lead (planning, delegating, checking diffs) while workers
-  default to the faster model, without breaking prompt cache when you toggle it.
-- [`/advisor`](model-teams.md#advisor) keeps the cheaper model driving and lets
-  it consult a stronger model only when stuck (zero advisor tokens until asked).
+- [Sub-agents](subagents.md) let you configure delegation usage (`off`, `auto`,
+  `prefer`) and worker model policy (`same`, quota-aware `auto`, or a specific
+  `provider:model`) independently, globally in
+  **Settings → Agents** or per session via the composer **Agents** control or
+  `/agents`. Pcode does not route workers across providers without opt-in.
+- [`/advisor`](model-teams.md#advisor) keeps one model driving and lets it
+  consult a stronger model only when stuck (zero advisor tokens until asked).
 
-See [Model teams and advisor](model-teams.md#teams-vs-advisor) for setup,
-tradeoffs, and Anthropic's built-in advisor support.
+Legacy [model teams](model-teams.md#model-teams) (`team:NAME`) also remain
+supported for compatibility. See [Sub-agents](subagents.md) and
+[Advisor and model teams](model-teams.md#teams-vs-advisor) for details.
 
 ## Reasoning effort
 

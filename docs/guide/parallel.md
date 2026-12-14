@@ -84,19 +84,26 @@ main conversation:
 ```
 
 Workers can nest up to three levels deep (`w1.1`, `w1.1.1`) and can ask the
-parent questions when blocked.
+parent questions when blocked. Control how readily the agent delegates
+(`off`, `auto`, `prefer`) and which model workers run on (`same`, `auto`, or a
+specific model) independently in **Settings → Agents**, the composer's
+**Agents** control, or `/agents`. See [Sub-agents](../subagents.md).
 
 ### See and steer every worker live: `/agents`
 
-Sub-agents in most tools are a black box until they return. In pcode, `/agents`
-opens a live dashboard of every worker's plan, streamed output, tool calls, and
-reasoning (`Ctrl+T`), even mid-turn:
+Sub-agents in most tools are a black box until they return. In pcode, bare
+`/agents` opens a live dashboard of every worker's plan, streamed output, tool
+calls, and reasoning (`Ctrl+T`), even mid-turn:
 
 ![The /agents live dashboard showing running workers, their plans, and tool calls](../assets/screenshots/agents.svg)
 
 Press **`a`** to answer a worker's question directly, **`m`** to steer it
 before its next step without interrupting the parent, or **`r`** to read its
 full report ([talking to workers](../tools.md#talking-to-workers)).
+
+To inspect or override sub-agent policy for the active session from the prompt,
+use `/agents status`, `/agents off|auto|prefer|inherit`, and
+`/agents model same|auto|inherit|SPEC` (see [Sub-agents](../subagents.md)).
 
 ### Delegate across providers
 
@@ -106,8 +113,11 @@ the worker runs on that subscription or API login. This works across
 subscriptions in either direction, including Antigravity sessions delegating to
 Claude or Codex workers and vice versa.
 
-Register a standing list of models the agent can pick from on its own with
-`/subagents`:
+To default workers to another model (or enable quota-aware routing with
+`model: auto`), configure **Model** in **Settings → Agents** or run
+`/agents model ...` (pcode never routes across providers without opt-in). You
+can also register a standing list of extra models the agent can pick from on
+its own with `/subagents`:
 
 ```text
 ❯ /subagents openai-codex:gpt-5.6-sol antigravity:gemini-4-neon
@@ -115,8 +125,9 @@ Register a standing list of models the agent can pick from on its own with
 
 In Pcode.app, the activity strip above the composer shows which models are working while a delegation runs. Each worker's transcript row keeps its model badge after completion. Hover over the badge for the full provider and model, the lead, and how the worker was selected. Older sessions without recorded model information don't show a badge.
 
-For a standing pairing of a stronger model with a faster or cheaper one, see
-[model teams and `/advisor`](../model-teams.md).
+For keeping one model driving while consulting a stronger model only when
+stuck, see [`/advisor`](../model-teams.md#advisor) (legacy
+[model teams](../model-teams.md#model-teams) also remain supported).
 
 ### Isolated worker worktrees
 
@@ -132,9 +143,11 @@ Each editing worker gets its own branch from the parent commit, and the main
 agent reviews and merges or discards the branch instead of letting workers
 overwrite each other. See [worker worktrees](../tools.md#worker-worktrees).
 
-### Review gates: `/manager`
+### Automatic review gates
 
-For larger multi-worker tasks, `/manager` turns the main agent into a
-coordinator that briefs workers, enforces diff review gates before a plan step
-can be checked off, tracks shared contracts in `decisions.md` and cross-session
-`lessons.md`, and caps token spend. See [manager mode](../manager.md).
+When a plan step is linked to a worker, pcode automatically enforces review
+gates: the lead reviews the worker's diff and verification before accepting it
+and checking off that plan step, with no extra setup or memory files written by
+default. See [Sub-agents](../subagents.md#automatic-review-gates). If you
+specifically want cross-session `.pcode/manager/` memory (`decisions.md` and
+`lessons.md`), legacy [`/manager`](../manager.md) remains available.
