@@ -93,6 +93,7 @@ enum PCodeMenu {
                 PCodeSessionSearchMenu.shared.install(in: fileMenu)
                 PCodeForkMenu.shared.install(in: fileMenu)
                 PCodeBoardMenu.shared.installInFileMenu(fileMenu)
+                PCodeBrowserWindowMenu.shared.installInFileMenu(fileMenu)
                 PCodeBrowserPrintMenu.shared.installInFileMenu(fileMenu)
                 // After the installs above, which anchor on New Tab.
                 removeItems(in: fileMenu, actions: ["newTab:"])

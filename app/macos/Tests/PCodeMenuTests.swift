@@ -432,6 +432,36 @@ struct PCodeMenuTests {
     }
 
     @Test @MainActor
+    func mainMenuAddsNewBrowserWindowAfterSessionItemsOnce() throws {
+        let menu = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+
+        let file = try #require(menu.items.first { $0.title == "File" }?.submenu)
+        let matches = file.items.filter { $0.title == PCodeBrowserWindowMenu.title }
+        #expect(matches.count == 1)
+        let item = try #require(matches.first)
+        #expect(item.keyEquivalent == "n")
+        #expect(item.keyEquivalentModifierMask == [.command, .option, .shift])
+        let index = try #require(file.items.firstIndex(of: item))
+        #expect(file.items[index - 1].action.map(NSStringFromSelector) == "forkSession:")
+
+        let terminal = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(terminal, replacesTerminalWindows: false)
+        let terminalFile = try #require(terminal.items.first { $0.title == "File" }?.submenu)
+        #expect(!terminalFile.items.contains { $0.title == PCodeBrowserWindowMenu.title })
+    }
+
+    @Test
+    func browserWindowDigitShortcutsPickTabsLikeSafari() {
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 1, count: 3) == 0)
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 3, count: 3) == 2)
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 4, count: 3) == nil)
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 9, count: 3) == 2)
+        #expect(PCodeBrowserWindowController.tabIndex(forDigit: 9, count: 0) == nil)
+    }
+
+    @Test @MainActor
     func mainMenuAddsStandardTextEditingItemsInMacOSOrderOnce() throws {
         let menu = Self.makeMainMenu()
         PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
