@@ -2,13 +2,16 @@
 
 Saved workflows persist in `$XDG_STATE_HOME/pcode/browser-workflows.json`, shared by
 every session: the side-pane browser is app-wide and a workflow binds to pages, not to
-a project. A step on disk is only its action, a SHA-256 target digest and two flags;
-replay always asks for fresh type/select values.
+a project. A step on disk is only its action, a target digest and two flags; replay
+always asks for fresh type/select values. Digests are HMAC-SHA256 under a random
+per-install key kept beside the file (`browser-workflows.key`), so the file alone
+can't confirm a guessed page or label.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import tempfile
@@ -25,11 +28,41 @@ MAX_STEPS = 20
 MAX_NAME = 64
 _RECORDABLE = frozenset({"click", "type", "check", "select", "hover", "scroll_to"})
 _FORMAT_VERSION = 1
+_KEY_BYTES = 32
 
 
 def workflows_path() -> Path:
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
     return state / "pcode" / "browser-workflows.json"
+
+
+def _digest_key(path: Path) -> bytes:
+    """The per-install HMAC key beside `path`, created on first use.
+
+    Without a usable key file, a random key for this process only: workflows then
+    don't replay in later sessions, which is the safe failure.
+    """
+    key_path = path.with_suffix(".key")
+    for _ in range(2):
+        try:
+            key = key_path.read_bytes()
+            return key if len(key) == _KEY_BYTES else os.urandom(_KEY_BYTES)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            break
+        key = os.urandom(_KEY_BYTES)
+        try:
+            key_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except FileExistsError:
+            continue  # Another session created it first; read theirs.
+        except OSError:
+            break
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(key)
+        return key
+    return os.urandom(_KEY_BYTES)
 
 
 @dataclass(frozen=True)
@@ -67,12 +100,17 @@ def _valid_name(name: Any) -> bool:
     return isinstance(name, str) and bool(name.strip()) and len(name) <= MAX_NAME
 
 
-def _load(path: Path) -> dict[str, tuple[_Step, ...]]:
-    """Saved workflows; a missing, unreadable or corrupt file (or entry) is skipped."""
+def _load(path: Path) -> dict[str, tuple[_Step, ...]] | None:
+    """Saved workflows; a missing, unreadable or corrupt file (or entry) is skipped.
+
+    None for a file from another format version, which must not be overwritten.
+    """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, UnicodeDecodeError, ValueError:
+    except OSError, ValueError, RecursionError:
         return {}
+    if isinstance(data, dict) and data.get("version", _FORMAT_VERSION) != _FORMAT_VERSION:
+        return None
     entries = data.get("workflows") if isinstance(data, dict) else None
     if not isinstance(entries, dict):
         return {}
@@ -103,6 +141,8 @@ def _save(path: Path, saved: dict[str, tuple[_Step, ...]]) -> None:
             temporary = Path(handle.name)
             os.fchmod(handle.fileno(), 0o600)
             json.dump(payload, handle, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temporary, path)
         temporary = None
     finally:
@@ -110,7 +150,7 @@ def _save(path: Path, saved: dict[str, tuple[_Step, ...]]) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def _targets(page: Result) -> dict[str, bytes]:
+def _targets(page: Result, key: bytes) -> dict[str, bytes]:
     """Bind a target to its exact page and semantic row, never a reusable ref number."""
     if (
         not page.get("ok")
@@ -127,8 +167,8 @@ def _targets(page: Result) -> dict[str, bytes]:
             label = label.removesuffix(" focused").replace(" focused ", " ")
             destination = page.get("target_ids", {}).get(ref)
             if destination:
-                key = f"{page['url']}\0{label}\0{destination}"
-                targets[ref] = hashlib.sha256(key.encode()).digest()
+                bound = f"{page['url']}\0{label}\0{destination}"
+                targets[ref] = hmac.digest(key, bound.encode(), "sha256")
     return targets
 
 
@@ -136,7 +176,10 @@ class PaneWorkflows:
     def __init__(self, rpc: RPC, path: Path | None = None):
         self.rpc = rpc
         self.path = path or workflows_path()
-        self.saved = _load(self.path)
+        self.key = _digest_key(self.path)
+        self.saved: dict[str, tuple[_Step, ...]] = {}
+        self.writable = True
+        self._reload()
         self.recording = ""
         self.steps: list[_Step] = []
         self.busy = False
@@ -152,7 +195,7 @@ class PaneWorkflows:
             if action not in _RECORDABLE or len(self.steps) >= MAX_STEPS or args.get("wait_for"):
                 return {"ok": False, "error": "Stop recording before this action (max 20 steps)."}
             page = await self.rpc("snapshot", {"workflow": True})
-            targets = _targets(page)
+            targets = _targets(page, self.key)
             ref = "@" + str(args.get("ref", "")).lstrip("@")
             target = targets.get(ref)
             if not target or list(targets.values()).count(target) != 1:
@@ -184,8 +227,7 @@ class PaneWorkflows:
         """
         if self.busy:
             return "Error: Workflow busy."
-        # Another session may have saved or deleted workflows since.
-        self.saved = _load(self.path)
+        self._reload()
         if operation == "list":
             return (
                 "\n".join(f"{n}: {len(s)} steps" for n, s in self.saved.items()) or "No workflows."
@@ -195,10 +237,12 @@ class PaneWorkflows:
                 return "Error: No recording."
             current, self.recording = self.recording, ""
             if operation == "stop" and self.steps:
-                if current not in self.saved and len(self.saved) >= MAX_WORKFLOWS:
+                if current in self.saved:
+                    return f"Error: Another session saved {current}; recording discarded."
+                if len(self.saved) >= MAX_WORKFLOWS:
                     return "Error: Too many workflows (max 20); recording discarded."
-                self.saved[current] = tuple(self.steps)
-                return self._persist(f"Saved {current}: {len(self.steps)} steps.")
+                saved = dict(self.saved, **{current: tuple(self.steps)})
+                return self._persist(saved, f"Saved {current}: {len(self.steps)} steps.")
             return "Recording discarded."
         if self.recording:
             return "Error: Stop or cancel recording first."
@@ -211,8 +255,8 @@ class PaneWorkflows:
         if not steps:
             return "Error: Unknown workflow."
         if operation == "delete":
-            del self.saved[name]
-            return self._persist("Deleted.")
+            saved = {n: s for n, s in self.saved.items() if n != name}
+            return self._persist(saved, "Deleted.")
         if operation != "replay":
             return "Error: Unknown workflow operation."
         inputs = values or []
@@ -238,7 +282,7 @@ class PaneWorkflows:
                 page = await self.rpc("snapshot", {"workflow": True, "tab_id": approved_tab})
                 if page.get("tab_id") != approved_tab:
                     return f"Stopped before step {i}: tab changed."
-                targets = _targets(page)
+                targets = _targets(page, self.key)
                 matches = [ref for ref, digest in targets.items() if digest == step.target]
                 if len(matches) != 1:
                     return f"Stopped before step {i}: page or target changed."
@@ -256,9 +300,18 @@ class PaneWorkflows:
         finally:
             self.busy = False
 
-    def _persist(self, message: str) -> str:
+    def _reload(self) -> None:
+        """Re-read the file: another session may have saved or deleted workflows."""
+        loaded = _load(self.path)
+        self.saved, self.writable = loaded or {}, loaded is not None
+
+    def _persist(self, saved: dict[str, tuple[_Step, ...]], message: str) -> str:
+        """Write `saved` and adopt it, or leave everything as it was and say why."""
+        if not self.writable:
+            return f"Error: {self.path} is from another pcode version; not changed."
         try:
-            _save(self.path, self.saved)
+            _save(self.path, saved)
         except OSError as error:
-            return f"{message} Warning: not saved to disk ({error.strerror or error})."
+            return f"Error: could not save workflows to {self.path} ({error})."
+        self.saved = saved
         return message

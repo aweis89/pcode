@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 from unittest.mock import AsyncMock, call
 
@@ -158,9 +159,52 @@ def test_corrupt_missing_or_invalid_file_is_tolerated(tmp_path):
     assert not any(n.startswith(("bad", "short")) or n in {"empty", "too-long", " "} for n in saved)
 
 
-def test_unwritable_state_still_saves_in_memory(tmp_path):
+def test_failed_save_reports_an_error_and_keeps_nothing(tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("")
     workflows = PaneWorkflows(AsyncMock(side_effect=[_PAGE, {"ok": True}]), blocker / "wf.json")
-    message = _record(workflows, _PAGE)
-    assert message.startswith("Saved sample") and "not saved to disk" in message
+    assert _record(workflows, _PAGE).startswith("Error: could not save")
+    assert asyncio.run(workflows.browser_workflow("list")) == "No workflows."
+
+
+def test_digests_are_keyed_per_install(tmp_path):
+    path = tmp_path / "wf.json"
+    rpc = AsyncMock(side_effect=[_PAGE, {"ok": True}])
+    _record(PaneWorkflows(rpc, path), _PAGE)
+    key = path.with_suffix(".key")
+    assert len(key.read_bytes()) == 32 and oct(key.stat().st_mode & 0o777) == "0o600"
+    target = json.loads(path.read_text())["workflows"]["sample"][0]["target"]
+    plain = hashlib.sha256(b'https://example.org/private?token=abc\0[input] "Name"\0a')
+    assert target != plain.hexdigest()
+
+    # A different key (another install, or a lost key file) can't rebind the target.
+    key.write_bytes(b"x" * 32)
+    rpc2 = AsyncMock(side_effect=[{"ok": True, "status": "resumed", "tab_id": "A"}, _PAGE])
+    result = asyncio.run(PaneWorkflows(rpc2, path).browser_workflow("replay", "sample", ["v"]))
+    assert result == "Stopped before step 1: page or target changed."
+
+
+def test_sessions_see_each_other_and_never_overwrite_a_name(tmp_path):
+    path = tmp_path / "wf.json"
+    mine = PaneWorkflows(AsyncMock(side_effect=[_PAGE, {"ok": True}]), path)
+    other = PaneWorkflows(AsyncMock(side_effect=[_PAGE, {"ok": True}]), path)
+
+    async def start():
+        await mine.browser_workflow("start", "sample")
+        await mine.call("type", {"ref": "e1", "text": "x"})
+
+    async def finish():
+        assert "Another session saved sample" in await mine.browser_workflow("stop")
+        assert "sample: 1 steps" in await mine.browser_workflow("list")
+
+    asyncio.run(start())
+    assert "Saved" in _record(other, _PAGE)
+    asyncio.run(finish())
+
+
+def test_file_from_another_version_is_never_overwritten(tmp_path):
+    path = tmp_path / "wf.json"
+    path.write_text('{"version": 2, "workflows": {}}')
+    message = _record(PaneWorkflows(AsyncMock(side_effect=[_PAGE, {"ok": True}]), path), _PAGE)
+    assert "another pcode version" in message
+    assert path.read_text() == '{"version": 2, "workflows": {}}'
