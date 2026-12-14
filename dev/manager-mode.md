@@ -93,9 +93,8 @@ workspace mode, with a pending-question panel. Keys: enter transcript,
 
 - On by default since it left experimental; `/extensions off manager` (the
   `extensions_off` preference) removes its tools and instructions.
-- `/manager [on|off|status]`; tools `enter_manager_mode(reason)` and
-  `exit_manager_mode()` are always registered (stable tool list), so the model
-  can switch the mode on itself for large, separable work and tell the user.
+- `/manager [on|off|status]` is a user-controlled compatibility preset.
+  Review is automatic even without the preset. Model-facing mode switches are gone.
 - State in `.pcode/manager/.active`, survives `/reload` and restarts.
 - Reminder once per run (like plan mode, but not repeated on the run's later
   requests: background results and questions arrive as prompts too).
@@ -112,5 +111,5 @@ workspace mode, with a pending-question panel. Keys: enter transcript,
   are loaded into the reminder.
 - `force_isolation` is reset by `load_extensions` and set again by the
   extension's setup, so `/extensions off manager` + reload clears it.
-- Review gate: any running worker linked to the step blocks it; otherwise the
-  newest attempt (by `WorkerHandle.claimed`) must be accepted.
+- Every linked worker blocks completion until accepted, except failed or rejected
+  attempts superseded by a later retry. Parallel siblings need separate reviews.

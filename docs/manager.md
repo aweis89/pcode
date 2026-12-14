@@ -14,8 +14,7 @@ under `.pcode/manager/`.
 ❯ /manager on migrate the billing, auth and search services to the new config loader
 ```
 
-Saying "don't use manager mode for this" or running `/manager off` exits it for
-the current session.
+Run `/manager off` to leave this preset. Use `/agents off` to stop new delegations.
 
 ## What legacy `/manager` adds
 
