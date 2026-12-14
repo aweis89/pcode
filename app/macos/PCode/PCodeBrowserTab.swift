@@ -194,6 +194,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var committedMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
     var activity = PCodeBrowserDiagnostics()
     @Published var pageHasLoginForm = false
+    /// Active WebAuthn passkey Safari-handoff banner for the current page.
+    @Published var passkeyFallbackPrompt: PCodeBrowserPasskey.Prompt?
+    /// Page keys that already showed a passkey banner in this document, for per-page rate limiting.
+    var passkeyOfferedPageKeys: Set<String> = []
+    /// Guards against overlapping print sheets on the same tab.
+    var isPrinting = false
 
     var activeAgentBlockReasons: Set<AgentBlockReason> {
         var reasons = Set(agentBlocks.values.map(\.token.reason))
@@ -331,6 +337,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var hasWebView: Bool { _webView != nil }
     private var messageProxy: ScriptMessageProxy?
     private var frameMessageProxy: ScriptMessageProxy?
+    private var passkeyMessageProxy: ScriptMessageProxy?
     var contentBlockingSubscription: AnyCancellable?
     var attachedContentRuleList: WKContentRuleList?
     var popupAttachedRuleLists: [ObjectIdentifier: WKContentRuleList] = [:]
@@ -402,6 +409,21 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         return NSWorkspace.shared.open(url)
     }
+    /// Opens a URL explicitly in Safari (used by the WebAuthn passkey fallback).
+    var safariURLOpener: (URL) -> Bool = { PCodeBrowserPasskey.openInSafari($0) }
+    /// Optional test hook overriding web-page print sheet presentation.
+    var printRequestHandler: (@MainActor (
+        _ webView: WKWebView,
+        _ frame: AnyObject?,
+        _ jobTitle: String?,
+        _ finish: @escaping @MainActor (Bool) -> Void
+    ) -> Void)?
+    /// Optional test hook overriding native-PDF print sheet presentation.
+    var printPDFRequestHandler: (@MainActor (
+        _ document: PDFDocument,
+        _ jobTitle: String?,
+        _ finish: @escaping @MainActor (Bool) -> Void
+    ) -> Void)?
     /// Optional test hook overriding the native external-app confirmation sheet.
     var externalAppPrompt: (@MainActor (_ url: URL, _ appName: String, _ source: String, _ window: NSWindow?) async -> ExternalAppChoice)?
     /// Resolves a client certificate credential for mTLS challenges (e.g. Okta Device Trust).
@@ -773,6 +795,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         self.frameMessageProxy = frameProxy
         controller.add(frameProxy, contentWorld: PCodeInspectorBrowserStore.agentWorld, name: Self.frameHandlerName)
 
+        let passkeyProxy = ScriptMessageProxy { [weak self] message in
+            MainActor.assumeIsolated {
+                _ = self?.handlePasskeyScriptMessage(message)
+            }
+        }
+        self.passkeyMessageProxy = passkeyProxy
+        controller.add(passkeyProxy, name: PCodeBrowserPasskey.messageHandlerName)
+
         // Page-world hook: console output, uncaught errors, validation and fetch/XHR metadata.
         let consoleScript = WKUserScript(
             source: PCodeInspectorBrowserStore.consoleHookJS,
@@ -781,6 +811,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             in: .page
         )
         controller.addUserScript(consoleScript)
+
+        // Page-world passkey fallback observer: watches `navigator.credentials.create/get`
+        // with `publicKey` without altering errors or breaking password fallbacks.
+        controller.addUserScript(WKUserScript(
+            source: PCodeBrowserPasskey.scriptJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false,
+            in: .page
+        ))
 
         // Extensions can write into fields without any event the bridge could see, so a tab
         // that runs them treats every editable value the agent didn't type as private.
@@ -911,6 +950,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 forName: Self.frameHandlerName,
                 contentWorld: PCodeInspectorBrowserStore.agentWorld
             )
+            view.configuration.userContentController.removeScriptMessageHandler(
+                forName: PCodeBrowserPasskey.messageHandlerName
+            )
             view.removeFromSuperview()
             _webView = nil
         }
@@ -920,8 +962,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         isContentBlockingActive = false
         lastDesiredContentBlocking = false
         isPictureInPictureActive = false
+        isPrinting = false
+        printRequestHandler = nil
+        printPDFRequestHandler = nil
         messageProxy = nil
         frameMessageProxy = nil
+        passkeyMessageProxy = nil
         registeredFrames.removeAll()
         activeAgentActions = 0
         isAgentDriving = false

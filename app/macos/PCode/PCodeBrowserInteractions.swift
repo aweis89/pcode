@@ -18,6 +18,7 @@ enum PCodeBrowserShortcut: Equatable {
     /// 1–8 pick that row of the sidebar; 9 is always the last row, as in Safari.
     case selectTab(Int)
     case find
+    case print
     case zoom(PCodeFontSizeShortcut)
 
     static func match(charactersIgnoringModifiers chars: String?, modifierFlags: NSEvent.ModifierFlags) -> Self? {
@@ -32,6 +33,7 @@ enum PCodeBrowserShortcut: Equatable {
         }
         guard mods == .command else { return nil }
         if chars == "f" { return .find }
+        if chars == "p" { return .print }
         if chars.count == 1, let digit = Int(chars), (1...9).contains(digit) { return .selectTab(digit) }
         return nil
     }
@@ -70,6 +72,26 @@ enum PCodeBrowserKeyFocus {
         // Buttons, sidebar rows and SwiftUI hosting views leave the keyboard to the Browser.
         return true
     }
+
+    /// Returns the open browser tab whose page (`WKWebView` or `PDFView`) directly owns `responder`,
+    /// or `nil` when focus is outside a browser page (e.g. terminal, composer, sidebar).
+    @MainActor
+    static func focusedBrowserTab(for responder: NSResponder?) -> PCodeBrowserTab? {
+        var ancestor = responder as? NSView
+        while let current = ancestor {
+            if let webView = current as? PCodeBrowserWebView {
+                guard let tab = webView.browserTab, !tab.isClosed else { return nil }
+                return tab
+            }
+            if let pdfView = current as? PCodeBrowserPDFKitView {
+                guard let tab = pdfView.browserTab, !tab.isClosed else { return nil }
+                return tab
+            }
+            if current is Ghostty.SurfaceView { return nil }
+            ancestor = current.superview
+        }
+        return nil
+    }
 }
 
 @MainActor
@@ -92,10 +114,37 @@ extension PCodeWorkspace {
         return tab.isClosed ? nil : tab
     }
 
+    /// The tab that `⌘P` / `File > Print Page…` should print, or `nil` when a browser tab does
+    /// not have focus (so `⌘P` continues to open the Quick File Picker in workspaces).
+    func printableBrowserTab(in window: NSWindow?) -> PCodeBrowserTab? {
+        guard let window, window.attachedSheet == nil, browserPalette == nil else { return nil }
+        if window === self.window {
+            guard !showingBoard, !peek.isShowing, !showingQuickAddTask,
+                  !showingDirectoryPicker, editingTask == nil,
+                  !isConductorFocused, !isConductorSplitOverlay else { return nil }
+            if let focused = PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) {
+                return focused
+            }
+            return browserKeyTab(in: window)
+        }
+        if isGlobalBrowserPoppedOut, window.windowController is PCodeGlobalBrowserWindowController {
+            if let focused = PCodeBrowserKeyFocus.focusedBrowserTab(for: window.firstResponder) {
+                return focused
+            }
+            return browserKeyTab(in: window)
+        }
+        return nil
+    }
+
     /// Handles a Browser shortcut; false leaves the event to the rest of the app.
     func handleBrowserShortcut(_ event: NSEvent) -> Bool {
-        guard let shortcut = PCodeBrowserShortcut.match(event), let tab = browserKeyTab(in: event.window)
-        else { return false }
+        guard let shortcut = PCodeBrowserShortcut.match(event) else { return false }
+        if shortcut == .print {
+            guard let tab = printableBrowserTab(in: event.window) else { return false }
+            if !tab.printPage() { NSSound.beep() }
+            return true
+        }
+        guard let tab = browserKeyTab(in: event.window) else { return false }
         switch shortcut {
         case .reopenClosedTab:
             if !reopenClosedBrowserTab() { NSSound.beep() }
@@ -110,6 +159,8 @@ extension PCodeWorkspace {
         case .find:
             // PDFs keep their own find field; a web page gets the find bar.
             tab.find.show(in: tab.pdfDocument == nil ? tab.loadedWebView : nil)
+        case .print:
+            break
         case .zoom(let action):
             tab.zoom(action)
         }

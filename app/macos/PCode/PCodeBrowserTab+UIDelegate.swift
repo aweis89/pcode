@@ -67,6 +67,12 @@ extension PCodeBrowserTab: WKUIDelegate {
                 onOpenInBrowser: { [weak self] url in
                     _ = self?.externalURLOpener(url)
                 },
+                onOpenInSafari: { [weak self] url in
+                    self?.safariURLOpener(url) ?? PCodeBrowserPasskey.openInSafari(url)
+                },
+                onPrint: { [weak self] popupWebView in
+                    self?.printWebView(popupWebView, frame: nil, initiatedByPage: false) ?? false
+                },
                 onClose: { [weak self] popup in
                     self?.removePopup(popup, closeWindow: false)
                 }
@@ -93,6 +99,37 @@ extension PCodeBrowserTab: WKUIDelegate {
         Task { @MainActor [weak self] in
             guard let self, webView === self._webView, self.isPictureInPictureActive != hasVideo else { return }
             self.isPictureInPictureActive = hasVideo
+        }
+    }
+
+    /// WebKit private `WKUIDelegatePrivate` callback invoked by a page's `window.print()`.
+    /// WebKit waits on `completionHandler` before resuming script execution.
+    @objc(_webView:printFrame:pdfFirstPageSize:completionHandler:)
+    nonisolated func _webView(
+        _ webView: WKWebView,
+        printFrame frame: AnyObject,
+        pdfFirstPageSize: CGSize,
+        completionHandler: @escaping () -> Void
+    ) {
+        MainActor.assumeIsolated {
+            var completed = false
+            let finish = {
+                guard !completed else { return }
+                completed = true
+                completionHandler()
+            }
+            _ = self.printWebView(webView, frame: frame, initiatedByPage: true) { _ in
+                finish()
+            }
+        }
+    }
+
+    /// Legacy 2-argument `WKUIDelegatePrivate` print callback for WebKit builds that invoke it
+    /// instead of `_webView:printFrame:pdfFirstPageSize:completionHandler:`.
+    @objc(_webView:printFrame:)
+    nonisolated func _webView(_ webView: WKWebView, printFrame frame: AnyObject) {
+        MainActor.assumeIsolated {
+            _ = self.printWebView(webView, frame: frame, initiatedByPage: true)
         }
     }
 

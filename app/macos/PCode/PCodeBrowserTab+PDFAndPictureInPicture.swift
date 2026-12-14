@@ -9,11 +9,13 @@ extension PCodeBrowserTab {
     /// Whether "Ask Agent About Selection" can go anywhere from this tab.
     var canAskAgent: Bool { !isClosed && onAskAgent != nil }
 
-    /// A new document (or a closed tab): the PDF overlay belongs to the old one.
+    /// A new document (or a closed tab): the PDF overlay and passkey banner belong to the old one.
     func resetPageTools() {
         documentSerial += 1
         if pdfDocument != nil { pdfDocument = nil }
         if pdfView != nil { pdfView = nil }
+        if passkeyFallbackPrompt != nil { passkeyFallbackPrompt = nil }
+        if !passkeyOfferedPageKeys.isEmpty { passkeyOfferedPageKeys.removeAll() }
     }
 
     /// The text the user selected on screen: in the PDF or the page.
