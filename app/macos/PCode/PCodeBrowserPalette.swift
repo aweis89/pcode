@@ -27,10 +27,50 @@ struct PCodeBrowserPalette: Equatable {
         var details: [String] = []
     }
 
+    /// A Browser action listed when the typed text names it ("mute", "history", "import").
+    enum Command: Equatable {
+        /// Mutes or unmutes the current tab; `muted` is its state now.
+        case toggleMute(muted: Bool)
+        case showHistory
+        case importBookmarks(PCodeBrowserBookmarkLocation)
+        case importBookmarksFile
+        case exportBookmarks
+
+        var title: String {
+            switch self {
+            case .toggleMute(let muted): return PCodeBrowserAudio.toggleTitle(muted: muted)
+            case .showHistory: return "Show History"
+            case .importBookmarks(let location): return "Import Bookmarks from \(location.displayName)"
+            case .importBookmarksFile: return "Import Bookmarks from HTML File…"
+            case .exportBookmarks: return "Export Bookmarks…"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .toggleMute(let muted): return muted ? "speaker.wave.2" : "speaker.slash"
+            case .showHistory: return "clock"
+            case .importBookmarks, .importBookmarksFile: return "square.and.arrow.down"
+            case .exportBookmarks: return "square.and.arrow.up"
+            }
+        }
+
+        /// Extra words the command matches besides its title.
+        var keywords: [String] {
+            switch self {
+            case .toggleMute: return ["audio", "sound", "silence", "volume"]
+            case .showHistory: return ["visited", "timeline", "recent"]
+            case .importBookmarks, .importBookmarksFile: return ["favourites", "favorites", "pinned"]
+            case .exportBookmarks: return ["favourites", "favorites", "pinned", "html", "save"]
+            }
+        }
+    }
+
     enum Item: Equatable {
         case tab(Tab)
         case favorite(Favorite)
         case history(PCodeBrowserHistoryEntry)
+        case command(Command)
         /// The typed text names a URL.
         case open(URL)
         /// Search the configured engine for the typed text.
@@ -45,7 +85,7 @@ struct PCodeBrowserPalette: Equatable {
             case .favorite(let fav): return URL(string: fav.url).flatMap { $0.scheme == nil ? nil : $0 }
             case .history(let entry): return URL(string: entry.url)
             case .open(let url), .search(_, _, let url): return url
-            case .ask, .newBlankTab: return nil
+            case .ask, .newBlankTab, .command: return nil
             }
         }
 
@@ -54,6 +94,7 @@ struct PCodeBrowserPalette: Equatable {
             case .tab(let tab): return tab.pinned ? "Pinned" : "Open Tabs"
             case .favorite: return "Favourites"
             case .history: return "History"
+            case .command: return "Commands"
             case .open, .search, .ask, .newBlankTab: return nil
             }
         }
@@ -70,6 +111,7 @@ struct PCodeBrowserPalette: Equatable {
         /// Open the browser agent on the current tab with this prompt prefilled.
         case ask(prompt: String)
         case newBlankTab
+        case command(Command)
     }
 
     struct Modifiers: OptionSet {
@@ -100,7 +142,7 @@ struct PCodeBrowserPalette: Equatable {
     /// `tabs` in their display priority (the registry's recency, session first beside a
     /// pane); `history` already filtered for `query` (`PCodeBrowserHistory.suggestions`).
     init(query: String, mode: Mode, tabs: [Tab], favorites: [Favorite] = [],
-         history: [PCodeBrowserHistoryEntry], engine: PCodeBrowserSearchEngine) {
+         history: [PCodeBrowserHistoryEntry], engine: PCodeBrowserSearchEngine, commands: [Command] = []) {
         self.query = query
         self.mode = mode
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -168,11 +210,15 @@ struct PCodeBrowserPalette: Equatable {
             case .search(let query, let engineName, let url): web.append(.search(query: query, engineName: engineName, url: url))
             }
         }
+        // Commands match their title or keywords as substrings only, so stray letters never list them.
+        let matchedCommands = commands.filter {
+            Self.isStrong(terms: terms, texts: [$0.title] + $0.keywords)
+        }.map(Item.command)
         // A typed URL is what the user meant, even if a tab mentions it.
         let isURL = web.contains { if case .open = $0 { return true } else { return false } }
         let leading = isURL
-            ? web + strongTabs + strongFavorites + strongHistory
-            : strongTabs + strongFavorites + strongHistory + web
+            ? web + strongTabs + strongFavorites + strongHistory + matchedCommands
+            : strongTabs + strongFavorites + strongHistory + matchedCommands + web
         items = leading + weakTabs + weakFavorites + weakHistory + [.ask(prompt: trimmed), .newBlankTab]
         selection = 0
     }
@@ -216,6 +262,8 @@ struct PCodeBrowserPalette: Equatable {
             return .ask(prompt: prompt)
         case .newBlankTab:
             return .newBlankTab
+        case .command(let command):
+            return .command(command)
         }
     }
 
@@ -226,6 +274,7 @@ struct PCodeBrowserPalette: Equatable {
         case .favorite: return "Open"
         case .history, .open, .search, .newBlankTab: return "New Tab"
         case .ask: return "Ask Agent"
+        case .command: return "Run"
         case nil: return "Open"
         }
     }
@@ -237,7 +286,7 @@ struct PCodeBrowserPalette: Equatable {
         case .history, .open, .search: return "Current Tab"
         case .tab: return selectedItem?.url == nil ? nil : "New Tab"
         case .favorite: return "New Tab"
-        case .ask, .newBlankTab, nil: return nil
+        case .ask, .newBlankTab, .command, nil: return nil
         }
     }
 
@@ -361,9 +410,16 @@ struct PCodeBrowserPaletteView: View {
         } : []
         let history = current == .all ? store.history.suggestions(
             for: query, profileID: tab.historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit) : []
+        var commands: [PCodeBrowserPalette.Command] = []
+        if current == .all, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !tab.isClosed { commands.append(.toggleMute(muted: tab.isAudioMuted)) }
+            commands.append(.showHistory)
+            commands += PCodeBrowserBookmarkLocation.detected().map { .importBookmarks($0) }
+            commands += [.importBookmarksFile, .exportBookmarks]
+        }
         return PCodeBrowserPalette(
             query: query, mode: current, tabs: visibleEntries.map { PCodeBrowserPalette.Tab($0) },
-            favorites: favorites, history: history, engine: store.settings.searchEngine)
+            favorites: favorites, history: history, engine: store.settings.searchEngine, commands: commands)
     }
 
     var body: some View {
@@ -412,6 +468,24 @@ struct PCodeBrowserPaletteView: View {
             workspace.askBrowserAgent(tabIDs: [current.id], prompt: prompt)
         case .newBlankTab:
             newTab(url: nil)
+        case .command(let command):
+            run(command, on: current)
+        }
+    }
+
+    private func run(_ command: PCodeBrowserPalette.Command, on tab: PCodeBrowserTab) {
+        switch command {
+        case .toggleMute:
+            tab.toggleAudioMuted()
+        case .showHistory:
+            PCodeBrowserHistoryWindow.show(workspace: workspace, profileID: tab.historyProfileID)
+        case .importBookmarks(let location):
+            // After the sheet closes, so the alert isn't stacked on a dismissing sheet.
+            DispatchQueue.main.async { PCodeBrowserBookmarksController.importBookmarks(from: location) }
+        case .importBookmarksFile:
+            DispatchQueue.main.async { PCodeBrowserBookmarksController.importHTMLFile() }
+        case .exportBookmarks:
+            DispatchQueue.main.async { PCodeBrowserBookmarksController.exportBookmarks() }
         }
     }
 
@@ -610,6 +684,7 @@ private struct PaletteRow: View {
         case .search: return "magnifyingglass"
         case .ask: return "sparkles"
         case .newBlankTab: return "plus.square.on.square"
+        case .command(let command): return command.icon
         }
     }
 
@@ -623,6 +698,7 @@ private struct PaletteRow: View {
             return PCodeBrowserAddressSuggestions.Row.search(query: query, engineName: engine, url: url).title
         case .ask(let prompt): return "Ask Agent: \u{201C}\(prompt)\u{201D}"
         case .newBlankTab: return "New Blank Tab"
+        case .command(let command): return command.title
         }
     }
 
@@ -636,7 +712,8 @@ private struct PaletteRow: View {
             return PCodeBrowserHistory.displayURL(fav.url)
         case .history(let entry): return PCodeBrowserHistory.displayURL(entry.url)
         case .ask: return "About the current tab"
-        case .open, .search, .newBlankTab: return nil
+        case .command(.showHistory): return "⌘Y"
+        case .open, .search, .newBlankTab, .command: return nil
         }
     }
 
@@ -648,6 +725,7 @@ private struct PaletteRow: View {
         case .search: return "Search in New Tab"
         case .ask: return "Ask  ⇧↩"
         case .newBlankTab: return "New Tab"
+        case .command: return "Command"
         }
     }
 }
