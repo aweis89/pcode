@@ -98,6 +98,7 @@ OWN_HELPERS = {
         "_events",
         "_finish",
         "_flush_all_steers",
+        "_flush_pending_banner",
         "_has_blocking_tools",
         "_has_outliving_tools",
         "_has_running_tools",
