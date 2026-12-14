@@ -663,7 +663,10 @@ struct PCodeBrowserPageMenuItems: View {
         PCodeBrowserContentBlockingMenuItem(tab: tab, settings: tab.settings)
 
         Button {
-            if !tab.isConsoleOpen { tab.consoleErrorsOnly = false }
+            if !tab.isConsoleOpen {
+                tab.consoleErrorsOnly = false
+                tab.drawerShowsNetwork = false
+            }
             tab.isConsoleOpen.toggle()
         } label: {
             let title = tab.isConsoleOpen
@@ -1077,7 +1080,9 @@ private struct PCodeBrowserConsoleDrawer: View {
             header(shown)
             Divider()
             if tab.drawerShowsNetwork {
+                // Keyed by tab: entry ids are per-tab sequence numbers, so expand state mustn't carry over.
                 PCodeBrowserNetworkPane(entries: tab.networkEntries)
+                    .id(tab.id)
             } else if shown.isEmpty {
                 Text(errorsOnly ? "No errors" : "No console messages")
                     .font(.system(size: 11))
@@ -1268,7 +1273,6 @@ private struct PCodeBrowserNetworkPane: View {
                             .id(entry.id)
                     }
                 }
-                .textSelection(.enabled)
             }
             .onHover { isHovering = $0 }
             .onAppear {
@@ -1346,6 +1350,8 @@ private struct PCodeBrowserNetworkPane: View {
             }
         }
         .font(.system(size: 10.5, design: .monospaced))
+        // Selection only here: on the summary row it would swallow the expand click.
+        .textSelection(.enabled)
         .padding(.leading, 18)
         .frame(maxWidth: .infinity, alignment: .leading)
     }

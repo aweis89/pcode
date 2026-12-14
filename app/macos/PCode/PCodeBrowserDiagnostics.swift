@@ -22,7 +22,12 @@ struct PCodeBrowserDiagnostics {
     private static let limit = 100
     /// Total bytes of `details` kept across the network buffer; oldest details go first.
     static let detailsBudget = 32_768
-    private var network: [Event] = []
+    private var network: [Event] = [] {
+        didSet { networkRevision &+= 1 }
+    }
+    /// Changes whenever the request log does, so observers can skip rebuilding `localRequests`
+    /// on console, action and timeline-only mutations.
+    private(set) var networkRevision = 0
     private var timeline: [Event] = []
     private var sequence = 0
     private var actions: [(date: Date, label: String)] = []

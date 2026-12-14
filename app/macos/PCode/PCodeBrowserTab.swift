@@ -199,10 +199,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var committedMainFrameResponse: PCodeBrowserPDF.ResponseInfo?
     var activity = PCodeBrowserDiagnostics() {
         didSet {
+            guard activity.networkRevision != publishedNetworkRevision else { return }
+            publishedNetworkRevision = activity.networkRevision
             let requests = activity.localRequests
             if requests != networkEntries { networkEntries = requests }
         }
     }
+    private var publishedNetworkRevision = 0
     /// Local dev requests from `activity`, published so the drawer's Network tab updates live.
     @Published private(set) var networkEntries: [PCodeBrowserNetworkEntry] = []
     @Published var pageHasLoginForm = false

@@ -375,6 +375,24 @@ struct PCodeBrowserDiagnosticsTests {
         _ = log.read("network", params: ["clear": true])
         #expect(log.localRequests.isEmpty)
     }
+
+    @Test
+    func networkRevisionMovesOnlyWithTheRequestLog() {
+        var log = PCodeBrowserDiagnostics()
+        var revision = log.networkRevision
+        log.console("error")
+        log.action("click")
+        log.navigation(byAgent: false)
+        _ = log.read("network", params: [:])
+        _ = log.read("timeline", params: ["clear": true])
+        #expect(log.networkRevision == revision)
+
+        _ = log.receive(Self.richRequest("http://localhost:3000/a"), localDev: true)
+        #expect(log.networkRevision != revision)
+        revision = log.networkRevision
+        log.clearNetwork()
+        #expect(log.networkRevision != revision)
+    }
 }
 
 extension PCodeBrowserTabTests {
@@ -601,6 +619,10 @@ extension PCodeBrowserTabTests {
         tab.activity.action("click")
         #expect(tab.networkEntries.count == 1)
         tab.activity.clearNetwork()
+        #expect(tab.networkEntries.isEmpty)
+        _ = tab.activity.receive(PCodeBrowserDiagnosticsTests.richRequest("http://localhost:3000/api/b"), localDev: true)
+        #expect(tab.networkEntries.count == 1)
+        tab.activity.clear()
         #expect(tab.networkEntries.isEmpty)
     }
 }
