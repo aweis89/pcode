@@ -17,6 +17,10 @@ extension PCodeInspectorBrowserStore {
         for key in strings where conditions[key] != nil {
             guard let value = conditions[key] as? String, !value.isEmpty else { return "Invalid wait condition: \(key)." }
         }
+        // The page probe runs in the main frame only; a frame ref there would read as "hidden".
+        if let ref = conditions["ref"] as? String, PCodeBrowserAgentReach.Ref(ref)?.frameID != nil {
+            return "wait_for refs must be main-frame refs (@eN). Wait on text for content inside a frame."
+        }
         if let state = conditions["state"], conditions["ref"] == nil || !["visible", "enabled", "hidden"].contains(state as? String ?? "") {
             return "Use a ref with state visible, enabled or hidden."
         }

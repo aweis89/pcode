@@ -891,7 +891,8 @@ def _head(text: str, max_chars: int) -> str:
 PANE_BROWSER_INSTRUCTIONS = (
     "You have access to Pcode.app's embedded side-pane browser (`WKWebView`), visible "
     "next to the conversation. Use `browser_navigate` to load a URL, `browser_snapshot` "
-    "to inspect interactive elements with stable `@eN` refs, `browser_click` and "
+    "to inspect interactive elements with stable `@eN` refs (`@f2:e5` for elements in "
+    "cross-origin frames), `browser_click` and "
     "`browser_type` to act by ref, `browser_scroll` to move through the page, "
     "`browser_screenshot` to see the rendered page, and `browser_console_logs` to "
     "inspect console output, JS errors, and failed network requests. Use `browser_find` "
@@ -1428,8 +1429,11 @@ def pane_browser_capability(pcode: Any):
     ) -> str:
         """Click an element identified by its `@eN` ref from `browser_snapshot`.
 
+        Uses real, trusted input when it can; the result says when it fell back to
+        synthetic JS events.
+
         Args:
-            ref: Element ref such as `@e3` (or `e3`).
+            ref: Element ref such as `@e3` (or `e3`), or `@f2:e3` inside a frame.
             wait_for: Optional browser_wait_for conditions. A timeout does not undo the click.
             return_snapshot: Include the resulting interactive elements.
         """
@@ -1445,9 +1449,10 @@ def pane_browser_capability(pcode: Any):
         """Type text into an input or textarea identified by its `@eN` ref.
 
         Refuses password, OTP, and tainted fields — use `browser_request_human` for logins.
+        Types with real key events when it can; the result says which input path ran.
 
         Args:
-            ref: Element ref such as `@e5`.
+            ref: Element ref such as `@e5`, or `@f2:e5` inside a frame.
             text: Text to enter into the field.
             submit: Press Enter / submit the enclosing form when True.
         """

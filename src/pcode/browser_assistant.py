@@ -104,7 +104,9 @@ BROWSER_ASSISTANT_INSTRUCTIONS = (
     "page tool takes a `tab_id`, which must be one of those ids. `browser_tabs` lists "
     "them with their titles and URLs. You cannot open, switch to, or close other tabs.\n"
     "Use `browser_snapshot` to read a page and get stable `@eN` refs, then act with "
-    "`browser_click`, `browser_type` and the other ref-based tools. Prefer refs over "
+    "`browser_click`, `browser_type` and the other ref-based tools. Elements inside "
+    "cross-origin frames appear under a `[frame fN origin]` header with refs like "
+    "`@f2:e5`; use them like any other ref. Prefer refs over "
     "`browser_click_at`. Use `browser_wait_for` or a click's `wait_for` instead of "
     "sleeping; a timeout after a click doesn't undo it, so inspect before retrying.\n"
     "Password, OTP and sensitive fields are redacted from snapshots and masked in "
@@ -275,7 +277,11 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
         wait_for: _WaitConditions | None = None,
         return_snapshot: bool = False,
     ) -> str:
-        """Click an element by its `@eN` ref. A wait_for timeout does not undo the click."""
+        """Click an element by its `@eN` (or framed `@fN:eM`) ref.
+
+        Uses real, trusted input when it can and says when it fell back to synthetic
+        JS events. A wait_for timeout does not undo the click.
+        """
         waits = {k: v for k, v in (wait_for or {}).items() if v is not None} or None
         return await _action(
             "click",

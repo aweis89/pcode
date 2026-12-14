@@ -429,16 +429,11 @@ struct PCodeBrowserTabTests {
         #expect(maskedIDs.contains("user"))
         #expect(maskedIDs.contains("pass"))
 
-        // Agent actions don't exist in subframes; the main-frame snapshot never reads the frame.
-        let agentAPI = await tab.evalBridge(
-            "typeof window.__pcodeBrowser.snapshot + ',' + typeof window.__pcodeBrowser.click",
-            arguments: [:],
-            in: frame.frameInfo
-        )
-        #expect(agentAPI["value"] as? String == "undefined,undefined")
+        // The snapshot merges the cross-origin frame in, with the filled fields redacted.
         let snapshot = await store.performRPCAction("snapshot", params: [:])
         let snapshotText = ((snapshot["elements"] as? String) ?? "") + ((snapshot["text"] as? String) ?? "")
         #expect(snapshotText.contains("Shop"))
+        #expect(snapshotText.contains("[frame f") && snapshotText.contains("value=[REDACTED]"), "\(snapshotText)")
         #expect(!snapshotText.contains("octocat"))
         #expect(!snapshotText.contains("hunter2-frame"))
 
