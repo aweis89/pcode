@@ -966,6 +966,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Update `showThinking`, optionally without row-shift animation (used when
     /// syncing a newly attached transcript to its host's mode).
     func setShowThinking(_ shown: Bool, animate: Bool) {
+        flushPendingProjection()
         guard shown != showThinking else { return }
         let previous = animateShowThinkingChanges
         animateShowThinkingChanges = animate
@@ -1104,6 +1105,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var bottomSlack: CGFloat = 0
     /// Set while `reloadHistory` replays a conversation into `rawItems`.
     private var isReloadingHistory = false
+    /// Nesting depth of `coalescingProjection`; while above zero, unrevealed upserts change
+    /// only `rawItems` and leave one projection pending.
+    private var projectionBatchDepth = 0
+    /// `rawItems` changed under `coalescingProjection` without a projection; displayed
+    /// `items` (and the maps derived from them) are stale until `flushPendingProjection`.
+    private var projectionPending = false
     /// Set while `settlingAtTrueBottom` runs: shrinks then leave no slack.
     private var isSettlingBottom = false
     /// Content height (without slack) at the last `applyDocumentHeight`, to tell shrink from growth.
@@ -1726,6 +1733,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             activeSinceByRawID[item.id] = loadNow
         }
         clearActiveFoldGhostLayers()
+        // A wholesale replace projects everything itself.
+        projectionPending = false
         rawItems = newItems
         resetBottomSlack()
         rebuildRawItemIndexMap()
@@ -1825,6 +1834,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         setItems(staging.rawItems, pinToBottom: true)
         scrollToBottomAndPin()
         revealNewDivider()
+    }
+
+    /// Apply a burst of live changes (a host's catch-up on connect) with at most one
+    /// projection per run of upserts instead of one per upsert. Each projection re-groups
+    /// every row, so per-upsert it made catching up on a long busy turn quadratic and held
+    /// the main thread for seconds. Unlike `reloadHistory`, live state (streaming message,
+    /// held cards, expanded groups, scroll position) carries through.
+    func coalescingProjection(_ body: () -> Void) {
+        projectionBatchDepth += 1
+        defer {
+            projectionBatchDepth -= 1
+            if projectionBatchDepth == 0 { flushPendingProjection() }
+        }
+        body()
+    }
+
+    /// Bring displayed `items` up to date with `rawItems` after batched upserts. Every
+    /// change other than an unrevealed upsert calls this first, so it sees current rows.
+    private func flushPendingProjection() {
+        guard projectionPending else { return }
+        projectionPending = false
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil)
     }
 
     /// Replace the transcript with a whole conversation that `replay` builds through the usual
@@ -2334,12 +2365,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         insertAt: Int? = nil,
         reveal: Bool = false
     ) -> Int {
+        // A revealed change may be held back against the rows on screen: make them current.
+        if reveal { flushPendingProjection() }
         if let shownAt = deferSettleIfTooSoon(item, reveal: reveal) {
             return shownAt
         }
         let index = applyUpsert(item, insertAt: insertAt, reveal: reveal)
         // A tool call after a held answer makes it narration (folded or not): follow again.
         if heldAnswerID != nil, PCodeNarration.isToolLike(item) {
+            flushPendingProjection()
             resumeFollowingIfHeldAnswerBecameNarration()
         }
         return index
@@ -2556,6 +2590,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         insertAt: Int?,
         reveal: Bool
     ) -> Int {
+        // A revealed change animates against the rows on screen, so they must be current.
+        if reveal { flushPendingProjection() }
         let existingRawIdx = rawItemIndexByID[item.id]
         if isReloadingHistory {
             if let rawIdx = existingRawIdx {
@@ -2695,6 +2731,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Hidden thinking lives only in `rawItems` until the preference changes.
         if item.kind == .thinking && !showThinking {
             return max(0, items.count - 1)
+        }
+
+        // Batched: project once when the batch (or the next non-upsert change) needs it. The
+        // fast path below reads display maps that are stale while a projection is pending.
+        if projectionBatchDepth > 0 && !reveal {
+            projectionPending = true
+            return displayIndex(ofRawItemID: item.id)
         }
 
         // A parent heading nested calls (e.g. a sub-agent) drives both its tucked child
@@ -2852,6 +2895,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// the turn ended. A card the reader has expanded or selected text in stays, and is
     /// looked at again later, rather than vanishing into the pill under them.
     func flushHeldOpenToolFolds() {
+        flushPendingProjection()
         heldFoldToken = 0
         guard !heldOpenIDs.isEmpty else {
             heldBatchStartedAt = nil
@@ -3058,6 +3102,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
+        // Any projection (a presentation toggle too) covers batched upserts.
+        projectionPending = false
         defer {
             // A peek whose row changed shape (expanded, regrouped, gone) is stale.
             validateRowPeek()
@@ -3686,6 +3732,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Put `item` where the row `oldID` is, in one step: the row changes identity (an edit
     /// preview becoming its call's row) without an instant where it is gone.
     func replaceItem(id oldID: String, with item: PCodeTranscriptItem) {
+        flushPendingProjection()
         guard oldID != item.id, let rawIdx = rawItemIndexByID[oldID], rawItemIndexByID[item.id] == nil else {
             upsertItem(item, reveal: false)
             return
@@ -3715,6 +3762,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Remove an item by stable `id`, recycling its mounted view and updating layout.
     func removeItem(id: String) {
+        flushPendingProjection()
         if let rawIdx = rawItemIndexByID.removeValue(forKey: id) {
             rawItems.remove(at: rawIdx)
             for idx in rawIdx..<rawItems.count {
@@ -3766,6 +3814,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         fromSide: Bool = false,
         promptSource: String = ""
     ) {
+        flushPendingProjection()
         finishStreamingMessage(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
@@ -3798,6 +3847,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         forcePin: Bool = true,
         reveal: Bool = true
     ) {
+        flushPendingProjection()
         finishStreamingMessage(reveal: reveal)
         lastTurnAnswer = nil
         streamingTurnCounter += 1
@@ -3820,6 +3870,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Append a complete assistant Markdown message in a single parse pass (used for settled
     /// history replay and non-delta `Message` events instead of streaming settle + reconcile).
     func appendCompleteMessage(id: String, markdown: String, reveal: Bool = true) {
+        flushPendingProjection()
         finishStreamingMessage(reveal: reveal)
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
@@ -3865,6 +3916,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
 
     /// Begin streaming a new assistant Markdown message at the tail of the transcript.
     func beginStreamingMessage(id: String) {
+        flushPendingProjection()
         finishStreamingMessage()
         activeStream = ActiveStreamingMessage(
             id: id,
@@ -3876,6 +3928,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// Append a token delta to the active streaming message. Only settled top-level blocks
     /// are committed to the layout and reveal queue (zero raw `**bold` snapping).
     func appendStreamingDelta(_ delta: String, reveal: Bool = true) {
+        flushPendingProjection()
         guard !delta.isEmpty else { return }
         if activeStream == nil {
             streamingMessageCounter += 1
@@ -3893,6 +3946,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// queue (never abruptly snapping/flushing active reveals), reconcile emitted blocks against
     /// the authoritative final parse, and attach Copy Markdown.
     func finishStreamingMessage(reveal: Bool = true) {
+        flushPendingProjection()
         guard var stream = activeStream else { return }
         let remaining = stream.settler.finish()
         activeStream = stream
@@ -4288,6 +4342,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// gap moves below the newest note instead of splitting the block in two. Only the bottom
     /// row changes, so nothing above it moves.
     func upsertNote(_ item: PCodeTranscriptItem, reveal: Bool) {
+        flushPendingProjection()
         if isReloadingHistory {
             if let tail = failedTurnTail,
                rawItems.last?.id == tail.id,
@@ -4319,6 +4374,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// changes, never the text or font, so the rows keep their height and the answer below
     /// them stays put.
     func markErrorNotesResolved(_ ids: [String]) {
+        flushPendingProjection()
         for id in ids {
             guard let rawIdx = rawItemIndexByID[id],
                   case .note(let text, .error) = rawItems[rawIdx].payload
@@ -4333,6 +4389,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         reveal: Bool = true,
         suppressStatusBadge: Bool = false
     ) {
+        flushPendingProjection()
         flushDeferredSettles()
         flushHeldOpenToolFolds()
         finishStreamingMessage(reveal: reveal)

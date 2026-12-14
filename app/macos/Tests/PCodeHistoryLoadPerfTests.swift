@@ -213,6 +213,75 @@ extension PCodeTranscriptTests {
         }
     }
 
+    /// A connect's catch-up (the unsettled turn, applied live) projects once at the end
+    /// under `coalescingProjection`, and must land on the same rows as projecting per call.
+    @Test @MainActor func coalescedCatchUpMatchesPerEventProjection() {
+        // The last turn stays open, as a catch-up's does: its calls are still running.
+        var events = Self.nestedHistory(parents: 3, childrenPerParent: 4)
+        events.append(.turnStarted(prompt: "live", isSide: false, runID: "live"))
+        events.append(.toolStarted(
+            callID: "live-d", parentCallID: "", name: "delegate_task", detail: "agent live",
+            command: "", purpose: ""))
+        events.append(.toolStarted(
+            callID: "live-c", parentCallID: "live-d", name: "shell", detail: "make test",
+            command: "make test", purpose: ""))
+        events.append(.textDelta("Working on it"))
+        // Ends on an upsert, so the batch's own closing flush is what projects it.
+        events.append(.toolStarted(
+            callID: "live-c2", parentCallID: "live-d", name: "read_file", detail: "a.swift",
+            command: "", purpose: ""))
+
+        let perEvent = Self.makeDoc()
+        let perEventReducer = PCodeTranscriptEventReducer(documentView: perEvent)
+        for event in events {
+            perEventReducer.apply(event, reveal: false, isLive: true)
+        }
+
+        let coalesced = Self.makeDoc()
+        let coalescedReducer = PCodeTranscriptEventReducer(documentView: coalesced)
+        coalesced.coalescingProjection {
+            for event in events {
+                coalescedReducer.apply(event, reveal: false, isLive: true)
+            }
+        }
+
+        #expect(coalesced.rawItems.map(\.id) == perEvent.rawItems.map(\.id))
+        #expect(coalesced.items.map(\.id) == perEvent.items.map(\.id))
+        for (idx, item) in coalesced.items.enumerated() {
+            #expect(coalesced.indexOfItem(id: item.id) == idx, "stale index for \(item.id)")
+        }
+
+        // Live events after the catch-up apply on current rows.
+        let next: PCodeHostEvent = .toolSummary(
+            callID: "live-c", parentCallID: "live-d", name: "shell", detail: "make test",
+            command: "make test", failed: false, elapsedSeconds: 1, error: "", result: "ok",
+            isBackgroundJob: false)
+        perEventReducer.apply(next, reveal: false, isLive: true)
+        coalescedReducer.apply(next, reveal: false, isLive: true)
+        #expect(coalesced.items.map(\.id) == perEvent.items.map(\.id))
+    }
+
+    /// Projection copies every delegate row; a background call without a job marker has a
+    /// nil `jobID`, and the copies must not rescan its output for one each time.
+    @Test func toolCallCopiesKeepJobIDWithoutRescanningOutput() {
+        let output = String(repeating: "worker report line\n", count: 200_000)
+        let call = PCodePeekToolCall(
+            id: 1, name: "delegate_task", detail: "agent", failed: false, elapsedSeconds: nil,
+            command: "", output: output, isRunning: true, isBackgroundJob: true)
+        #expect(call.jobID == nil)
+        let started = Date()
+        var copy = call
+        for _ in 0..<200 {
+            copy = copy.withNestedSummary(nil).withStreamsOutput(false).withFrozenClock(elapsedSeconds: 1)
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(copy.jobID == nil)
+        #expect(copy.output == output)
+        #expect(copy.elapsedSeconds == 1)
+        // Rescanning ~3.8 MB 600 times takes seconds; plain copies take microseconds.
+        #expect(elapsed < 0.5, "copies took \(elapsed)s")
+    }
+
     // MARK: - Job marker scanning
 
     private static func referenceLastJobMarker(_ result: String?) -> (id: String, outcome: String)? {

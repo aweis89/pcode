@@ -655,11 +655,15 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     self.onHostEvent?(.sessionContext(welcome.sessionContext))
                 }
                 var state = PCodeHostSessionState(welcome: welcome)
-                for event in welcome.catchUpCalls {
-                    state.apply(event)
-                    self.consumeEcho(event)
-                    reducer.apply(event, reveal: false, isLive: true)
-                    self.onHostEvent?(event)
+                // Catch-up replays the whole unsettled turn (thousands of calls in a long busy
+                // one): project its rows once rather than once per call.
+                documentView.coalescingProjection {
+                    for event in welcome.catchUpCalls {
+                        state.apply(event)
+                        self.consumeEcho(event)
+                        reducer.apply(event, reveal: false, isLive: true)
+                        self.onHostEvent?(event)
+                    }
                 }
                 if (self.attachedSessionID ?? "").isEmpty, !state.sessionID.isEmpty {
                     self.attachedSessionID = state.sessionID
