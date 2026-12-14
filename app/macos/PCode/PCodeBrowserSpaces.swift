@@ -45,10 +45,39 @@ struct PCodeBrowserArchivedTab: Codable, Equatable, Identifiable, Sendable {
     var profileID: UUID
     var spaceID: UUID?
     var customTitle: String?
-    /// The page title while this process runs; stripped before saving.
+    /// The page title, sanitized (control characters stripped, length capped) before saving.
     var pageTitle: String?
     var folder: String?
     var archivedAt: Date
+
+    static let maxTitleLength = 200
+
+    /// Sanitizes a page title for persistence: replaces line breaks and tabs with single spaces,
+    /// strips control characters, trims whitespace, and truncates to `maxTitleLength` characters.
+    static func sanitizedTitle(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var scalars = String.UnicodeScalarView()
+        var lastWasSpace = true
+        for scalar in raw.unicodeScalars {
+            if CharacterSet.newlines.contains(scalar) || scalar == "\t" || scalar == " " {
+                if !lastWasSpace {
+                    scalars.append(" ")
+                    lastWasSpace = true
+                }
+            } else if CharacterSet.controlCharacters.contains(scalar) {
+                continue
+            } else {
+                scalars.append(scalar)
+                lastWasSpace = false
+            }
+        }
+        var cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.count > maxTitleLength {
+            cleaned = String(cleaned.prefix(maxTitleLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return cleaned.isEmpty ? nil : cleaned
+    }
 
     var displayTitle: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
@@ -147,7 +176,7 @@ struct PCodeBrowserSpacesState: Codable, Equatable {
     var spaces: [PCodeBrowserSpace] = [.personal()]
     var activeSpaceID: UUID?
     var favorites: [PCodeBrowserFavorite] = []
-    /// Newest first, capped at `archiveCap`. Page titles are stripped before saving.
+    /// Newest first, capped at `archiveCap`. Page titles are sanitized before saving.
     var archive: [PCodeBrowserArchivedTab] = []
 
     init(spaces: [PCodeBrowserSpace] = [.personal()], activeSpaceID: UUID? = nil,
@@ -176,19 +205,26 @@ struct PCodeBrowserSpacesState: Codable, Equatable {
         normalize()
     }
 
-    /// At least one space, unique ids, and an active space that exists.
+    /// At least one space, unique ids, an active space that exists, and sanitized archive titles.
     mutating func normalize() {
         var seen = Set<UUID>()
         spaces = spaces.filter { seen.insert($0.id).inserted }
         if spaces.isEmpty { spaces = [.personal()] }
         if activeSpaceID.map(seen.contains) != true { activeSpaceID = spaces[0].id }
         if archive.count > Self.archiveCap { archive.removeLast(archive.count - Self.archiveCap) }
+        for index in archive.indices {
+            archive[index].pageTitle = PCodeBrowserArchivedTab.sanitizedTitle(archive[index].pageTitle)
+        }
     }
 
-    /// What reaches disk: no page titles.
+    /// What reaches disk: archive page titles are sanitized (control chars stripped, capped at
+    /// `PCodeBrowserArchivedTab.maxTitleLength`). Archive entries stay UI-only and are never
+    /// sent to agents or logs.
     var saved: PCodeBrowserSpacesState {
         var copy = self
-        for index in copy.archive.indices { copy.archive[index].pageTitle = nil }
+        for index in copy.archive.indices {
+            copy.archive[index].pageTitle = PCodeBrowserArchivedTab.sanitizedTitle(copy.archive[index].pageTitle)
+        }
         return copy
     }
 

@@ -6,14 +6,67 @@ import WebKit
 @MainActor
 struct PCodeBrowserDownloadTests {
     @Test
-    func savePanelRejectsExistingPathsAndDetachedPrompts() async {
+    func savePanelAllowsExistingFilesRejectsDirectoriesAndDetachedPrompts() async throws {
         let downloads = PCodeBrowserDownloads()
         let panel = NSSavePanel()
+        // Directories are rejected.
         #expect(throws: CocoaError.self) {
             try downloads.panel(panel, validate: FileManager.default.temporaryDirectory)
         }
+        // Existing regular files are allowed (NSSavePanel already confirms replacement).
+        let existing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        try Data("old".utf8).write(to: existing)
+        defer { try? FileManager.default.removeItem(at: existing) }
+        try downloads.panel(panel, validate: existing)
+
         let choice = await downloads.chooseDestination(panel, nil)
         #expect(choice == nil)
+    }
+
+    @Test
+    func uniqueDestinationUsesFinderStyleNumberingAndSanitizesFilenames() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        #expect(PCodeBrowserDownloads.sanitizedFilename("../../etc/passwd") == "passwd")
+        #expect(PCodeBrowserDownloads.sanitizedFilename(".env") == "Download")
+        #expect(PCodeBrowserDownloads.sanitizedFilename("/") == "Download")
+        #expect(PCodeBrowserDownloads.sanitizedFilename("..") == "Download")
+        #expect(PCodeBrowserDownloads.sanitizedFilename("") == "Download")
+        #expect(PCodeBrowserDownloads.sanitizedFilename("a:b\n\u{0000}.pdf") == "a-b.pdf")
+
+        let first = PCodeBrowserDownloads.uniqueDestination(for: "file.pdf", in: folder)
+        #expect(first.lastPathComponent == "file.pdf")
+        try Data("0".utf8).write(to: first)
+
+        let second = PCodeBrowserDownloads.uniqueDestination(for: "file.pdf", in: folder)
+        #expect(second.lastPathComponent == "file (1).pdf")
+        try Data("1".utf8).write(to: second)
+
+        let third = PCodeBrowserDownloads.uniqueDestination(for: "file.pdf", in: folder)
+        #expect(third.lastPathComponent == "file (2).pdf")
+
+        // Reserved in-flight destinations are also skipped.
+        let skipped = PCodeBrowserDownloads.uniqueDestination(
+            for: "file.pdf",
+            in: folder,
+            excluding: [third.standardizedFileURL]
+        )
+        #expect(skipped.lastPathComponent == "file (3).pdf")
+
+        // Extensionless files also get Finder-style numbering.
+        let bare0 = PCodeBrowserDownloads.uniqueDestination(for: "README", in: folder)
+        #expect(bare0.lastPathComponent == "README")
+        try Data("r".utf8).write(to: bare0)
+        let bare1 = PCodeBrowserDownloads.uniqueDestination(for: "README", in: folder)
+        #expect(bare1.lastPathComponent == "README (1)")
+
+        // Dangling symlinks are treated as occupied so auto-save never fails with EEXIST.
+        let dangling = folder.appendingPathComponent("link.txt")
+        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: "/nonexistent-target")
+        let aroundSymlink = PCodeBrowserDownloads.uniqueDestination(for: "link.txt", in: folder)
+        #expect(aroundSymlink.lastPathComponent == "link (1).txt")
     }
 
     @Test
@@ -54,38 +107,44 @@ struct PCodeBrowserDownloadTests {
         #expect(files as? Int == 0)
     }
 
-    enum Scenario: CaseIterable { case blob, attachment, popup, cancel, collision }
+    enum AutoSaveScenario: CaseIterable { case blob, attachment, popup, collision }
 
-    @Test(arguments: Scenario.allCases)
-    func download(_ scenario: Scenario) async throws {
+    @Test(arguments: AutoSaveScenario.allCases)
+    func humanDownloadAutoSavesWithUniqueNaming(_ scenario: AutoSaveScenario) async throws {
         let payload = #"{"fixture":true}"#
         let server = try await LocalHTTPServer(pages: ["/": "<title>Fixture</title><a href='/file'>Save</a>"])
         defer { server.stop() }
         // A renderable response must still download when marked as an attachment.
         server.setPage("/file", payload, headers: "Content-Disposition: attachment; filename=fixture.json")
-        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        #expect(settings.autoSaveDownloads == true)
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer {
             tab.teardown()
             try? FileManager.default.removeItem(at: folder)
         }
-        let target = folder.appendingPathComponent("chosen.json")
-        if scenario == .collision { try Data("original".utf8).write(to: target) }
-        var suggestions: [String] = []
+        let existing = folder.appendingPathComponent("fixture.json")
+        if scenario == .collision { try Data("original".utf8).write(to: existing) }
+
+        let list = PCodeBrowserDownloadList()
+        tab.downloads.list = list
+        tab.downloads.downloadsDirectory = { folder }
+        var panelPrompted = 0
         var errors: [String] = []
-        tab.downloads.chooseDestination = { [weak tab] panel, _ in
-            #expect((tab?.downloads.status()["message"] as? String)?.contains("awaiting save approval") == true)
-            suggestions.append(panel.nameFieldStringValue)
-            return scenario == .cancel ? nil : target
+        tab.downloads.chooseDestination = { _, _ in
+            panelPrompted += 1
+            return nil
         }
         tab.downloads.reportFailure = { errors.append($0) }
+
         let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/"))
         tab.webView.load(URLRequest(url: url))
         for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
             try await Task.sleep(for: .milliseconds(50))
         }
-        let script = scenario == .attachment ? "document.querySelector('a').click()" : """
+        let script = scenario == .attachment || scenario == .collision ? "document.querySelector('a').click()" : """
             const a = document.createElement('a');
             a.download = 'fixture.json';
             a.href = URL.createObjectURL(new Blob(['\(payload)'], {type:'application/json'}));
@@ -103,26 +162,153 @@ struct PCodeBrowserDownloadTests {
             }
         }
         _ = try await view.callAsyncJavaScript(script, contentWorld: .page)
+        for _ in 0..<100 where list.items.first?.state != .completed || tab.downloads.isActive {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        #expect(panelPrompted == 0)
+        #expect(errors.isEmpty)
+        #expect(view.url == url)
+        #expect(!tab.downloads.isActive)
+
+        let savedItem = try #require(list.items.first)
+        #expect(savedItem.state == .completed)
+        #expect(savedItem.byteCount == Int64(payload.utf8.count))
+        let savedURL = try #require(savedItem.destination)
+        if scenario == .collision {
+            #expect(savedURL.lastPathComponent == "fixture (1).json")
+            #expect(try String(contentsOf: existing, encoding: .utf8) == "original")
+            #expect(try String(contentsOf: savedURL, encoding: .utf8) == payload)
+        } else {
+            #expect(savedURL.lastPathComponent == "fixture.json")
+            #expect(try String(contentsOf: savedURL, encoding: .utf8) == payload)
+        }
+
+        // Agent-facing status still leaks no filenames or paths.
+        let status = await tab.transferAction("downloads", params: [:])
+        #expect(status["completed"] as? Int == 1)
+        let message = try #require(status["message"] as? String)
+        #expect(message.contains("completed"))
+        #expect(!message.contains("fixture") && !message.contains(folder.path))
+        #expect(PCodeBrowserDownloads().status()["completed"] as? Int == 0)
+    }
+
+    enum SavePanelScenario: CaseIterable { case save, cancel, overwrite }
+
+    @Test(arguments: SavePanelScenario.allCases)
+    func savePanelAllowsOverwriteAndHandlesCancel(_ scenario: SavePanelScenario) async throws {
+        let payload = #"{"fixture":true}"#
+        let server = try await LocalHTTPServer(pages: ["/": "<title>Fixture</title><a href='/file'>Save</a>"])
+        defer { server.stop() }
+        server.setPage("/file", payload, headers: "Content-Disposition: attachment; filename=fixture.json")
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        settings.setAutoSaveDownloads(false)
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent(), settings: settings)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            tab.teardown()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let target = folder.appendingPathComponent("chosen.json")
+        if scenario == .overwrite || scenario == .cancel {
+            try Data("original".utf8).write(to: target)
+        }
+        let list = PCodeBrowserDownloadList()
+        tab.downloads.list = list
+        var suggestions: [String] = []
+        var errors: [String] = []
+        tab.downloads.chooseDestination = { [weak tab] panel, _ in
+            #expect((tab?.downloads.status()["message"] as? String)?.contains("awaiting save approval") == true)
+            suggestions.append(panel.nameFieldStringValue)
+            return scenario == .cancel ? nil : target
+        }
+        tab.downloads.reportFailure = { errors.append($0) }
+
+        let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/"))
+        tab.webView.load(URLRequest(url: url))
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        _ = try await tab.webView.callAsyncJavaScript("document.querySelector('a').click()", contentWorld: .page)
         for _ in 0..<100 where suggestions.isEmpty || tab.downloads.isActive {
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(suggestions.count == 1)
-        #expect(suggestions.first?.hasPrefix("fixture.json") == true)
-        #expect(view.url == url)
+
+        #expect(suggestions == ["fixture.json"])
+        #expect(errors.isEmpty)
         #expect(!tab.downloads.isActive)
-        #expect(errors.count == (scenario == .collision ? 1 : 0))
         let status = await tab.transferAction("downloads", params: [:])
-        let expected = scenario == .collision ? "failed" : scenario == .cancel ? "cancelled" : "completed"
-        #expect(status["completed"] as? Int == (expected == "completed" ? 1 : 0))
+        let expected = scenario == .cancel ? "cancelled" : "completed"
+        #expect(status["completed"] as? Int == (scenario == .cancel ? 0 : 1))
         let message = try #require(status["message"] as? String)
         #expect(message.contains(expected))
         #expect(!message.contains("fixture") && !message.contains("chosen") && !message.contains(folder.path))
-        #expect(PCodeBrowserDownloads().status()["completed"] as? Int == 0)
-        if scenario == .cancel {
-            #expect(!FileManager.default.fileExists(atPath: target.path))
-        } else {
-            let contents = try String(contentsOf: target, encoding: .utf8)
-            #expect(contents == (scenario == .collision ? "original" : payload))
+
+        let contents = try String(contentsOf: target, encoding: .utf8)
+        #expect(contents == (scenario == .cancel ? "original" : payload))
+    }
+
+    @Test
+    func agentTriggeredDownloadRequiresSavePanelEvenWhenAutoSaveIsEnabled() async throws {
+        let payload = #"{"agent":true}"#
+        let server = try await LocalHTTPServer(pages: ["/": "<title>Fixture</title><a href='/file'>Save</a>"])
+        defer { server.stop() }
+        server.setPage("/file", payload, headers: "Content-Disposition: attachment; filename=fixture.json")
+
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        #expect(settings.autoSaveDownloads == true)
+        let store = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            store.teardown()
+            try? FileManager.default.removeItem(at: folder)
         }
+
+        let tab = store.activeTab
+        let list = PCodeBrowserDownloadList()
+        tab.downloads.list = list
+        tab.downloads.downloadsDirectory = { folder }
+        let approvedTarget = folder.appendingPathComponent("approved.json")
+        var panelCount = 0
+        var panelMessages: [String] = []
+        tab.downloads.chooseDestination = { panel, _ in
+            panelCount += 1
+            panelMessages.append(panel.message ?? "")
+            return approvedTarget
+        }
+        tab.downloads.reportFailure = { Issue.record("Unexpected download error: \($0)") }
+
+        // Load the page via agent RPC and click the download link via agent RPC.
+        let baseURL = "http://127.0.0.1:\(server.port)/"
+        let nav = await store.performRPCAction("navigate", params: ["url": baseURL])
+        #expect(nav["ok"] as? Bool == true)
+        _ = await store.performRPCAction("snapshot", params: [:])
+        let click = await store.performRPCAction("click", params: ["ref": "@e1"])
+        #expect(click["ok"] as? Bool == true)
+        for _ in 0..<100 where panelCount == 0 || tab.downloads.isActive {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(panelCount == 1)
+        #expect(panelMessages.first?.contains("agent") == true)
+        #expect(try String(contentsOf: approvedTarget, encoding: .utf8) == payload)
+
+        // Direct agent navigate to an attachment URL also requires save-panel approval.
+        _ = await store.performRPCAction("navigate", params: ["url": "http://127.0.0.1:\(server.port)/file"])
+        for _ in 0..<100 where panelCount < 2 || tab.downloads.isActive {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(panelCount == 2)
+        #expect(try String(contentsOf: approvedTarget, encoding: .utf8) == payload)
+
+        // After the agent action finishes, a human click on the same tab auto-saves without a panel.
+        _ = try await tab.webView.callAsyncJavaScript("document.querySelector('a').click()", contentWorld: .page)
+        for _ in 0..<100 where list.items.count < 3 || tab.downloads.isActive {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(panelCount == 2)
+        let autoSaved = folder.appendingPathComponent("fixture.json")
+        #expect(try String(contentsOf: autoSaved, encoding: .utf8) == payload)
     }
 }

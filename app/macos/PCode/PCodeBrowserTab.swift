@@ -414,7 +414,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var userLoadInFlight = false
 
     /// Whether the agent is acting on this tab right now.
-    private var agentIsActing: Bool { activeAgentActions > 0 || isInAgentScope() }
+    fileprivate var agentIsActing: Bool { activeAgentActions > 0 || isInAgentScope() }
+
+    /// Whether a download starting now was initiated by an agent action rather than the user.
+    private func isAgentTriggeredDownload(isMainFrame: Bool) -> Bool {
+        if isMainFrame {
+            return mainFrameNavigationByAgent || (agentIsActing && !mainFrameNavigationByUser)
+        }
+        return agentIsActing
+    }
 
     init(
         dataStore: WKWebsiteDataStore = .default(),
@@ -429,6 +437,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         self.history = history ?? .shared
         self.settings = settings ?? .shared
         super.init()
+        self.downloads.autoSaveEnabled = { [weak self] in
+            self?.settings.autoSaveDownloads ?? true
+        }
     }
 
     /// The profile history is kept under (`nil` is the built-in default).
@@ -2700,11 +2711,16 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        MainActor.assumeIsolated { self.downloads.start(download) }
+        MainActor.assumeIsolated {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            self.downloads.start(download, triggeredByAgent: self.isAgentTriggeredDownload(isMainFrame: isMainFrame))
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        MainActor.assumeIsolated { self.downloads.start(download) }
+        MainActor.assumeIsolated {
+            self.downloads.start(download, triggeredByAgent: self.isAgentTriggeredDownload(isMainFrame: navigationResponse.isForMainFrame))
+        }
     }
 
     /// Trusted-sites gate for navigations the agent causes. Only the main frame is checked;
@@ -3797,15 +3813,23 @@ private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        MainActor.assumeIsolated { self.tab?.downloads.start(download) }
+        MainActor.assumeIsolated {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            let byAgent = (isMainFrame && self.mainFrameNavigationByAgent) || (self.tab?.agentIsActing ?? false)
+            self.tab?.downloads.start(download, triggeredByAgent: byAgent)
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        MainActor.assumeIsolated { self.tab?.downloads.start(download) }
+        MainActor.assumeIsolated {
+            let byAgent = (navigationResponse.isForMainFrame && self.mainFrameNavigationByAgent) || (self.tab?.agentIsActing ?? false)
+            self.tab?.downloads.start(download, triggeredByAgent: byAgent)
+        }
     }
 
     weak var tab: PCodeBrowserTab?
     weak var popup: PCodeBrowserPopupWindow?
+    @MainActor private var mainFrameNavigationByAgent = false
 
     init(tab: PCodeBrowserTab?, popup: PCodeBrowserPopupWindow) {
         self.tab = tab
@@ -3821,6 +3845,9 @@ private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
             guard let tab, !tab.isClosed else {
                 decisionHandler(.cancel)
                 return
+            }
+            if navigationAction.targetFrame?.isMainFrame ?? true {
+                self.mainFrameNavigationByAgent = tab.agentIsActing
             }
             tab.decideNavigation(navigationAction, in: webView, popup: self.popup, decisionHandler: decisionHandler)
         }

@@ -622,4 +622,22 @@ struct PCodeBrowserSettingsTests {
         }
         #expect(FileManager.default.fileExists(atPath: file.path))
     }
+
+    @Test @MainActor func autoSaveDownloadsDefaultsToTrueAndRoundTrips() throws {
+        // Legacy JSON without autoSaveDownloads decodes as true.
+        let legacy = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data(#"{"openLinksIn":"pcode"}"#.utf8))
+        #expect(legacy.autoSaveDownloads == true)
+
+        let suite = "pcode.test.downloads.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = PCodeBrowserSettingsStore(defaults: defaults)
+        #expect(store.autoSaveDownloads == true)
+        store.setAutoSaveDownloads(false)
+        #expect(store.autoSaveDownloads == false)
+        #expect(PCodeBrowserSettingsStore(defaults: defaults).autoSaveDownloads == false)
+        store.setAutoSaveDownloads(true)
+        #expect(PCodeBrowserSettingsStore(defaults: defaults).autoSaveDownloads == true)
+    }
 }

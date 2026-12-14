@@ -472,6 +472,9 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var openLinksIn: PCodeBrowserLinkTarget = .system
     /// When idle Browser tabs close into the Archive.
     var autoArchive: PCodeBrowserAutoArchive = .twelveHours
+    /// When true, human-initiated downloads save straight to ~/Downloads with unique names.
+    /// Agent-triggered downloads always prompt with a save panel.
+    var autoSaveDownloads: Bool = true
 
     init(
         profiles: [PCodeBrowserProfile] = [.defaultProfile],
@@ -479,7 +482,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         trust: PCodeBrowserTrust = PCodeBrowserTrust(),
         searchEngine: PCodeBrowserSearchEngine = PCodeBrowserSearchEngine(),
         openLinksIn: PCodeBrowserLinkTarget = .system,
-        autoArchive: PCodeBrowserAutoArchive = .twelveHours
+        autoArchive: PCodeBrowserAutoArchive = .twelveHours,
+        autoSaveDownloads: Bool = true
     ) {
         self.profiles = profiles
         self.projectDefaults = projectDefaults
@@ -487,6 +491,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         self.searchEngine = searchEngine
         self.openLinksIn = openLinksIn
         self.autoArchive = autoArchive
+        self.autoSaveDownloads = autoSaveDownloads
         normalize()
     }
 
@@ -508,6 +513,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
         autoArchive = ((try? container.decodeIfPresent(PCodeBrowserAutoArchive.self, forKey: .autoArchive)) ?? nil)
             ?? .twelveHours
+        autoSaveDownloads = (try? container.decodeIfPresent(Bool.self, forKey: .autoSaveDownloads)) ?? true
         normalize()
     }
 
@@ -582,6 +588,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
     var openLinksIn: PCodeBrowserLinkTarget { settings.openLinksIn }
     var autoArchive: PCodeBrowserAutoArchive { settings.autoArchive }
+    var autoSaveDownloads: Bool { settings.autoSaveDownloads }
 
     private let defaults: UserDefaults
     private let profileStore: PCodeProfileStore?
@@ -846,6 +853,12 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setAutoArchive(_ value: PCodeBrowserAutoArchive) {
         update { $0.autoArchive = value }
+    }
+
+    // MARK: Downloads
+
+    func setAutoSaveDownloads(_ value: Bool) {
+        update { $0.autoSaveDownloads = value }
     }
 
     // MARK: Search

@@ -226,6 +226,7 @@ struct PCodeBrowserSpacesTests {
             let favorite = tab(global, "https://example.org/favorite")
             let named = tab(global, "https://example.org/named")
             let archived = tab(global, "https://example.org/archived")
+            archived.pageTitle = "Archived Docs"
             _ = tab(global, "https://example.org/last")
             await settle()
             workID = registry.addSpace(name: "Work", color: .green).id
@@ -259,7 +260,8 @@ struct PCodeBrowserSpacesTests {
         #expect(named.spaceID == workID)
         #expect(named.title == "Named")
         #expect(registry.archive.map(\.url) == [PCodeBrowserRegistry.safeURL("https://example.org/archived")])
-        #expect(registry.archive.first?.pageTitle == nil)
+        #expect(registry.archive.first?.pageTitle == "Archived Docs")
+        #expect(registry.archive.first?.displayTitle == "Archived Docs")
         #expect(!registry.entries.contains { $0.url.hasSuffix("/archived") })
     }
 
@@ -352,9 +354,15 @@ struct PCodeBrowserSpacesTests {
         #expect(empty.activeSpaceID == empty.spaces.first?.id)
 
         var full = PCodeBrowserSpacesState()
+        let longTitle = "  Hello\nWorld\u{0000}\u{001B}\t" + String(repeating: "a", count: 250)
         full.archive = [PCodeBrowserArchivedTab(url: "https://example.org", profileID: PCodeBrowserProfile.defaultID,
-                                                pageTitle: "Secret title", archivedAt: Date())]
-        #expect(full.saved.archive.first?.pageTitle == nil)
+                                                pageTitle: longTitle, archivedAt: Date())]
+        let savedTitle = try #require(full.saved.archive.first?.pageTitle)
+        #expect(savedTitle.hasPrefix("Hello World "))
+        #expect(!savedTitle.contains("\n") && !savedTitle.contains("\u{0000}") && !savedTitle.contains("\u{001B}"))
+        #expect(savedTitle.count == PCodeBrowserArchivedTab.maxTitleLength)
+        #expect(PCodeBrowserArchivedTab.sanitizedTitle("  \n\t\u{0007}  ") == nil)
+        #expect(PCodeBrowserArchivedTab.sanitizedTitle(nil) == nil)
     }
 
     @Test func autoArchiveSettingDefaultsToTwelveHoursAndRoundTrips() throws {

@@ -797,7 +797,8 @@ final class PCodeBrowserRegistry: ObservableObject {
             guard let url = Self.safeURL(entry.url), entry.store.canTransferTab(entry.id) else { continue }
             archived.append(PCodeBrowserArchivedTab(
                 url: url, profileID: entry.tab.historyProfileID, spaceID: entry.spaceID,
-                customTitle: entry.customTitle, pageTitle: entry.tab.pageTitle.isEmpty ? nil : entry.tab.pageTitle,
+                customTitle: entry.customTitle,
+                pageTitle: PCodeBrowserArchivedTab.sanitizedTitle(entry.tab.pageTitle),
                 folder: entry.folder, archivedAt: time))
             // Not reopened as a closed pin or ⇧⌘T entry: archiving is a deliberate close.
             metadata[entry.id]?.pinned = false
