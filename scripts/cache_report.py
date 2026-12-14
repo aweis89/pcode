@@ -419,16 +419,29 @@ def _group_by_run(requests: Sequence[Request]) -> list[tuple[str, list[Request]]
 def _delegated_findings(
     delegated: Sequence[Request], *, timeline: Sequence[Request] | None = None
 ) -> list[Finding]:
-    """Score delegated runs individually so concurrent workers cannot mask pinned reads."""
+    """Score delegated runs individually so concurrent workers cannot mask pinned reads.
+
+    Direct-request providers are grouped by `run_id` so concurrent workers never
+    interleave. Turn-aggregated providers (e.g. Antigravity) are scored across
+    the full timeline because `_turn_aggregated_reuse_finding` already isolates
+    concurrent workers by `(session_id, model)` while linking resumed runs that
+    share one provider session across distinct `run_id`s.
+    """
     full = delegated if timeline is None else timeline
-    billed_by_run = _group_by_run(delegated)
-    timeline_by_run = dict(_group_by_run(full))
-    if len(billed_by_run) <= 1:
-        findings = [
+    direct_billed = [r for r in delegated if r.provider not in TURN_AGGREGATED_PROVIDERS]
+    aggregated_timeline = [r for r in full if r.provider in TURN_AGGREGATED_PROVIDERS]
+    billed_by_run = _group_by_run(direct_billed)
+
+    findings: list[Finding] = []
+    per_run_alerts: list[Finding] = []
+    if len(billed_by_run) == 1:
+        _, run_requests = billed_by_run[0]
+        findings.extend(
             Finding(finding.level, f"delegated: {finding.message}")
-            for finding in _reuse_findings(delegated, timeline=full)
-        ]
-        streak, value = _pinned_streak(delegated)
+            for finding in _reuse_findings(run_requests, timeline=run_requests)
+            if finding.level != "info" or not aggregated_timeline
+        )
+        streak, value = _pinned_streak(run_requests)
         if streak > MAX_PINNED_READS:
             findings.append(
                 Finding(
@@ -438,62 +451,73 @@ def _delegated_findings(
                     "of reused.",
                 )
             )
-        return findings
-
-    findings: list[Finding] = []
-    total_direct_eligible = 0
-    total_direct_reused = 0
-    per_run_alerts: list[Finding] = []
-    for index, (run_id, run_requests) in enumerate(billed_by_run, start=1):
-        run_timeline = timeline_by_run.get(run_id, run_requests)
-        label = run_id[:13] if run_id else f"#{index}"
-        pairs = [
-            (prev, curr)
-            for prev, curr in zip(run_requests, run_requests[1:])
-            if prev.total_input >= MIN_CACHEABLE_INPUT
-            and curr.model == prev.model
-            and curr.provider not in TURN_AGGREGATED_PROVIDERS
-            and prev.provider not in TURN_AGGREGATED_PROVIDERS
-        ]
-        total_direct_eligible += len(pairs)
-        total_direct_reused += sum(
-            1 for prev, curr in pairs if curr.read >= prev.total_input * REUSE_RATIO
-        )
-        for finding in _reuse_findings(run_requests, timeline=run_timeline):
-            if finding.level in ("warn", "fail"):
+    elif len(billed_by_run) > 1:
+        total_direct_eligible = 0
+        total_direct_reused = 0
+        for index, (run_id, run_requests) in enumerate(billed_by_run, start=1):
+            label = run_id[:13] if run_id else f"#{index}"
+            pairs = [
+                (prev, curr)
+                for prev, curr in zip(run_requests, run_requests[1:])
+                if prev.total_input >= MIN_CACHEABLE_INPUT and curr.model == prev.model
+            ]
+            total_direct_eligible += len(pairs)
+            total_direct_reused += sum(
+                1 for prev, curr in pairs if curr.read >= prev.total_input * REUSE_RATIO
+            )
+            for finding in _reuse_findings(run_requests, timeline=run_requests):
+                if finding.level in ("warn", "fail"):
+                    per_run_alerts.append(
+                        Finding(finding.level, f"delegated run {label}: {finding.message}")
+                    )
+            streak, value = _pinned_streak(run_requests)
+            if streak > MAX_PINNED_READS:
                 per_run_alerts.append(
-                    Finding(finding.level, f"delegated run {label}: {finding.message}")
+                    Finding(
+                        "fail",
+                        f"delegated run {label}: Reads pinned at {value:,} tokens for {streak} "
+                        "consecutive requests while the conversation grew: the tail was rewritten "
+                        "instead of reused.",
+                    )
                 )
-        streak, value = _pinned_streak(run_requests)
-        if streak > MAX_PINNED_READS:
-            per_run_alerts.append(
+        if total_direct_eligible:
+            share = total_direct_reused / total_direct_eligible
+            level = "ok" if share >= 0.9 else "warn" if share >= 0.5 else "fail"
+            findings.append(
                 Finding(
-                    "fail",
-                    f"delegated run {label}: Reads pinned at {value:,} tokens for {streak} "
-                    "consecutive requests while the conversation grew: the tail was rewritten "
-                    "instead of reused.",
+                    level,
+                    f"delegated: {total_direct_reused}/{total_direct_eligible} eligible requests "
+                    f"reused at least {REUSE_RATIO:.0%} of the previous request's input "
+                    f"across {len(billed_by_run)} runs.",
                 )
             )
-    if total_direct_eligible:
-        share = total_direct_reused / total_direct_eligible
-        level = "ok" if share >= 0.9 else "warn" if share >= 0.5 else "fail"
-        findings.append(
-            Finding(
-                level,
-                f"delegated: {total_direct_reused}/{total_direct_eligible} eligible requests "
-                f"reused at least {REUSE_RATIO:.0%} of the previous request's input "
-                f"across {len(billed_by_run)} runs.",
-            )
-        )
-    elif not per_run_alerts:
-        findings.append(
-            Finding(
-                "info",
-                f"delegated: No request followed a same-model prefix of at least "
-                f"{MIN_CACHEABLE_INPUT} tokens across {len(billed_by_run)} runs.",
-            )
-        )
+
+    if aggregated_timeline:
+        turn_finding = _turn_aggregated_reuse_finding(aggregated_timeline)
+        if turn_finding is not None:
+            findings.append(Finding(turn_finding.level, f"delegated: {turn_finding.message}"))
+
     findings.extend(per_run_alerts)
+    if not findings:
+        all_aggregated = bool(delegated) and all(
+            r.provider in TURN_AGGREGATED_PROVIDERS for r in delegated
+        )
+        if all_aggregated:
+            findings.append(
+                Finding(
+                    "info",
+                    f"delegated: No turn had at least {MIN_CACHEABLE_INPUT} cacheable tokens, "
+                    "so the provider had nothing it was obliged to cache.",
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    "info",
+                    f"delegated: No request followed a same-model prefix of at least "
+                    f"{MIN_CACHEABLE_INPUT} tokens across {max(1, len(billed_by_run))} runs.",
+                )
+            )
     return findings
 
 

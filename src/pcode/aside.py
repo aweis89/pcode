@@ -54,7 +54,8 @@ ASIDE_FRAMING = (
 )
 
 ASIDE_SEND_TO_MAIN_HINT = (
-    " Only when the user asks to message or collaborate with the main conversation: "
+    " Only when the user asks to message or collaborate with the main conversation "
+    "(load `ext.conductor` via `load_capability` first if those tools aren't loaded yet): "
     "call send_to_host(target='self', prompt=..., wait=False) to send a handoff or summary "
     "after your reply, or wait=True to send immediately and receive the main session's reply "
     "for a back-and-forth discussion (up to 6 self-round-trips per turn). "
@@ -62,7 +63,10 @@ ASIDE_SEND_TO_MAIN_HINT = (
     "wait_for_hosts(['self']), or ask_host('self', ...)."
 )
 
-ASIDE_READ_SELF_HINT = " You can also call read_session('self') to inspect newer saved main turns."
+ASIDE_READ_SELF_HINT = (
+    " You can also call read_session('self') (load `ext.session_history` first if needed) "
+    "to inspect newer saved main turns."
+)
 
 
 # The first question's framing is already in the history a follow-up re-sends,
@@ -74,8 +78,8 @@ FOLLOW_UP_FRAMING = (
 
 FOLLOW_UP_SEND_TO_MAIN_HINT = (
     " Your conversation snapshot is from when this side thread started, so the main thread "
-    "may have moved on; if asked about newer main-thread progress, check inspect_host('self'), "
-    "wait_for_hosts(['self']), or ask_host('self', ...). "
+    "may have moved on; if asked about newer main-thread progress (load `ext.conductor` first "
+    "if needed), check inspect_host('self'), wait_for_hosts(['self']), or ask_host('self', ...). "
     "When asked to message or go back and forth with main, call "
     "send_to_host(target='self', prompt=..., wait=False) for a handoff after your reply "
     "or wait=True for a live round-trip."
@@ -83,7 +87,8 @@ FOLLOW_UP_SEND_TO_MAIN_HINT = (
 
 FOLLOW_UP_READ_SELF_ONLY_HINT = (
     " Your conversation snapshot is from when this side thread started, so the main thread "
-    "may have moved on; if asked about newer main-thread turns, call read_session('self')."
+    "may have moved on; if asked about newer main-thread turns, call read_session('self') "
+    "(load `ext.session_history` first if needed)."
 )
 
 

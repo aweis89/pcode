@@ -98,7 +98,7 @@ class SessionPool:
                         replay(
                             delta,
                             open_ids,
-                            tool_prefix=TOOL_PREFIX,
+                            tool_prefix=TOOL_PREFIX if session._tool_names else "",
                             excluded_tools=CLI_WEB_TOOLS,
                         )
                     )

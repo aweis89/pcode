@@ -110,7 +110,7 @@ KEEP_WARM_SETTING = "pcode_claude_keep_warm"
 TOOL_PREFIX_NOTE = (
     "All pcode tools are exposed under the `mcp__pcode__` prefix "
     "(for example `mcp__pcode__shell`, `mcp__pcode__write_plan`, `mcp__pcode__read_file`). "
-    "Always invoke tools using their exact declared `mcp__pcode__<name>` names, "
+    "Always invoke pcode tools using their exact declared `mcp__pcode__<name>` names, "
     "not the bare names mentioned in instructions."
 )
 

@@ -61,11 +61,17 @@ def _isolate_env(monkeypatch, tmp_path: Path) -> Path:
     workspace = tmp_path / "workspace"
     config = tmp_path / "config"
     state = tmp_path / "state"
-    for path in (home, workspace, config, state):
+    data = tmp_path / "data"
+    cache = tmp_path / "cache"
+    for path in (home, workspace, config, state, data, cache):
         path.mkdir(parents=True, exist_ok=True)
+    for var in ("PCODE_SCHEDULED_RUN", "PCODE_MCP_CONFIG", "PCODE_LLM_PROXY"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
     monkeypatch.setenv("PCODE_CONFIG_DIR", str(config / "pcode"))
     monkeypatch.setenv("PCODE_SESSION_DIR", str(state / "pcode" / "sessions"))
     return workspace
@@ -202,3 +208,31 @@ def test_shared_worker_keeps_deferred_capabilities_hidden_and_strips_parent_only
     # Worker sees read/create tools once loaded, never parent-only mutators.
     assert {"task_create", "task_list", "list_hosts", "inspect_host"} <= after
     assert not ({"task_update", "task_delete", "ask_host", "send_to_host", "start_session"} & after)
+
+
+def test_conductor_mode_keeps_extensions_eager_and_isolated_workers_defer(tmp_path, monkeypatch):
+    from pcode.conductor_tools import load_conductor_extensions
+    from pcode.ext import ExtensionUI
+
+    workspace = _isolate_env(monkeypatch, tmp_path)
+    conductor_loaded = load_conductor_extensions(workspace, ExtensionUI(), session_dir=tmp_path)
+    conductor_caps = {getattr(cap, "id", None): cap for cap in conductor_loaded.capabilities}
+    for cap_id in ("ext.conductor", "ext.session_history", "ext.schedules"):
+        assert cap_id in conductor_caps
+        assert getattr(conductor_caps[cap_id], "defer_loading", False) is False
+
+    exts = load_extensions(workspace)
+    child_ws = tmp_path / "isolated-worker"
+    child_ws.mkdir()
+
+    async def check_isolated() -> dict[str | None, bool]:
+        async with exts.capabilities.for_workspace(child_ws) as child_caps:
+            return {
+                getattr(cap, "id", None): getattr(cap, "defer_loading", False) for cap in child_caps
+            }
+
+    isolated_flags = asyncio.run(check_isolated())
+    for cap_id in ("ext.conductor", "ext.session_history", "ext.tasks"):
+        assert isolated_flags.get(cap_id) is True
+    assert "ext.notify" not in isolated_flags
+    assert "ext.schedules" not in isolated_flags

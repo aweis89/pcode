@@ -963,11 +963,11 @@ class ToolBridge:
         manager = ctx.tool_manager
         if name not in self._exposed(ctx) or manager.get_tool_def(name) is None:
             raise RuntimeError(f"pcode offers no tool named {name!r} here.")
-        # Only MCP tools: a capability's deferred tools still wait for it to load.
-        from pcode.mcp_notice import enabled_server_names
-
-        if name in _mcp_tool_names(ctx, enabled_server_names(self._context)):
-            manager = _revealed(manager, name)
+        # Both deferred MCP tools and deferred bridged extensions (tasks,
+        # schedules, notify, conductor, session_history) are already listed and
+        # instructed to agy without exposing `load_capability`, so reveal any
+        # explicitly exposed tool before executing it.
+        manager = _revealed(manager, name)
         arguments = dict(arguments)
         if name == "delegate_task":
             arguments = _delegation_arguments(arguments)

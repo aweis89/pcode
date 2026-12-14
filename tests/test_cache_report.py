@@ -589,3 +589,79 @@ def test_antigravity_legacy_short_first_turn_still_scores_later_turns(tmp_path):
     report = cache_report.analyze(directory)
     assert [f.level for f in report.findings] == ["ok"]
     assert "1/1 eligible turns" in report.findings[0].message
+
+
+def test_antigravity_multi_run_and_resumed_delegated_workers(tmp_path):
+    """Distinct Antigravity delegated run_ids still score both healthy runs and resumed misses."""
+    # 1. Two healthy delegated workers under separate run_ids must report [ok], not [info].
+    healthy_dir = _write_antigravity_session(
+        tmp_path,
+        "aa000012",
+        [_ag_response(0, session_id="parent", read=300_000, total=350_000, context_used=80_000)],
+    )
+    store = PrivateStepStore(database=healthy_dir / "steps.sqlite3")
+
+    async def write_healthy() -> None:
+        for idx, (rid, sid) in enumerate((("child-1", "w-1"), ("child-2", "w-2"))):
+            msgs = [
+                ModelRequest(parts=[UserPromptPart(content=rid)]),
+                _ag_response(
+                    10 + idx,
+                    session_id=sid,
+                    turn=1,
+                    read=180_000,
+                    total=220_000,
+                    context_used=40_000,
+                ),
+            ]
+            await store.save_snapshot(
+                ContinuableSnapshot(run_id=rid, step_index=0, messages=msgs, parent_run_id="run")
+            )
+
+    asyncio.run(write_healthy())
+    healthy_report = cache_report.analyze(healthy_dir)
+    delegated = [f for f in healthy_report.findings if f.message.startswith("delegated:")]
+    assert len(delegated) == 1
+    assert delegated[0].level == "ok"
+    assert "2/2 eligible turns" in delegated[0].message
+
+    # 2. A resumed worker (same session_id, new run_id) with read=0 on turn 2 must fail.
+    resumed_dir = _write_antigravity_session(
+        tmp_path,
+        "aa000013",
+        [_ag_response(0, session_id="parent", read=300_000, total=350_000, context_used=80_000)],
+    )
+    store2 = PrivateStepStore(database=resumed_dir / "steps.sqlite3")
+
+    async def write_resumed() -> None:
+        turn1 = [
+            ModelRequest(parts=[UserPromptPart(content="start")]),
+            _ag_response(
+                20, session_id="w-resumed", turn=1, read=0, total=40_000, context_used=40_000
+            ),
+        ]
+        turn2 = [
+            *turn1,
+            ModelRequest(parts=[UserPromptPart(content="continue")]),
+            _ag_response(
+                21, session_id="w-resumed", turn=2, read=0, total=45_000, context_used=45_000
+            ),
+        ]
+        await store2.save_snapshot(
+            ContinuableSnapshot(
+                run_id="child-r1", step_index=0, messages=turn1, parent_run_id="run"
+            )
+        )
+        await store2.save_snapshot(
+            ContinuableSnapshot(
+                run_id="child-r2", step_index=0, messages=turn2, parent_run_id="run"
+            )
+        )
+
+    asyncio.run(write_resumed())
+    resumed_report = cache_report.analyze(resumed_dir)
+    resumed_delegated = [f for f in resumed_report.findings if f.message.startswith("delegated:")]
+    assert len(resumed_delegated) == 1
+    assert resumed_delegated[0].level == "fail"
+    assert "0/1 eligible turns" in resumed_delegated[0].message
+    assert cache_report.main([str(resumed_dir.name), "--root", str(tmp_path), "--check"]) == 1

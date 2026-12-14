@@ -1281,6 +1281,41 @@ def test_replay_keeps_open_results_structured_and_answers_missing_ones():
     assert content[3]["type"] == "image"
 
 
+def test_replay_prefixes_only_unprefixed_non_excluded_tools_and_toolless_omits_note():
+    from pcode.claude_sdk.model import TOOL_PREFIX_NOTE, ClaudeModel
+    from pcode.claude_sdk.web import CLI_WEB_TOOLS
+
+    delta = [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "t1", "name": "shell", "input": {"command": "ls"}},
+                {
+                    "type": "tool_use",
+                    "id": "t2",
+                    "name": "mcp__pcode__read_file",
+                    "input": {"path": "a"},
+                },
+                {"type": "tool_use", "id": "t3", "name": "WebSearch", "input": {"query": "q"}},
+            ],
+        },
+        {"role": "user", "content": [{"type": "text", "text": "go"}]},
+    ]
+    [block] = claude.replay(delta, tool_prefix=claude.TOOL_PREFIX, excluded_tools=CLI_WEB_TOOLS)
+    assert "[Called tool mcp__pcode__shell (id t1)" in block["text"]
+    assert "[Called tool mcp__pcode__read_file (id t2)" in block["text"]
+    assert "mcp__pcode__mcp__pcode__" not in block["text"]
+    assert "[Called tool WebSearch (id t3)" in block["text"]
+
+    model = ClaudeModel("claude-opus-5-5", provider=claude.ClaudeProvider())
+    toolless = model.session_config("Be brief.", [], {})
+    with_tools = model.session_config(
+        "Be brief.", [{"name": "shell", "description": "Run", "input_schema": {}}], {}
+    )
+    assert TOOL_PREFIX_NOTE not in toolless.system_prompt
+    assert TOOL_PREFIX_NOTE in with_tools.system_prompt
+
+
 def test_resume_index_persists_and_prunes(tmp_path, monkeypatch):
     path = tmp_path / "index.jsonl"
     index = claude.ResumeIndex(path)
