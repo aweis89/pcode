@@ -470,19 +470,23 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
     var trust = PCodeBrowserTrust()
     var searchEngine = PCodeBrowserSearchEngine()
     var openLinksIn: PCodeBrowserLinkTarget = .system
+    /// When idle Browser tabs close into the Archive.
+    var autoArchive: PCodeBrowserAutoArchive = .twelveHours
 
     init(
         profiles: [PCodeBrowserProfile] = [.defaultProfile],
         projectDefaults: [String: UUID] = [:],
         trust: PCodeBrowserTrust = PCodeBrowserTrust(),
         searchEngine: PCodeBrowserSearchEngine = PCodeBrowserSearchEngine(),
-        openLinksIn: PCodeBrowserLinkTarget = .system
+        openLinksIn: PCodeBrowserLinkTarget = .system,
+        autoArchive: PCodeBrowserAutoArchive = .twelveHours
     ) {
         self.profiles = profiles
         self.projectDefaults = projectDefaults
         self.trust = trust
         self.searchEngine = searchEngine
         self.openLinksIn = openLinksIn
+        self.autoArchive = autoArchive
         normalize()
     }
 
@@ -502,6 +506,8 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
             ?? PCodeBrowserSearchEngine()
         openLinksIn = (try? container.decodeIfPresent(PCodeBrowserLinkTarget.self, forKey: .openLinksIn)) ?? .system
+        autoArchive = ((try? container.decodeIfPresent(PCodeBrowserAutoArchive.self, forKey: .autoArchive)) ?? nil)
+            ?? .twelveHours
         normalize()
     }
 
@@ -575,6 +581,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var trust: PCodeBrowserTrust { settings.trust }
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
     var openLinksIn: PCodeBrowserLinkTarget { settings.openLinksIn }
+    var autoArchive: PCodeBrowserAutoArchive { settings.autoArchive }
 
     private let defaults: UserDefaults
     private let profileStore: PCodeProfileStore?
@@ -818,6 +825,12 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     func setOpenLinksIn(_ target: PCodeBrowserLinkTarget) {
         update { $0.openLinksIn = target }
+    }
+
+    // MARK: Archive
+
+    func setAutoArchive(_ value: PCodeBrowserAutoArchive) {
+        update { $0.autoArchive = value }
     }
 
     // MARK: Search
