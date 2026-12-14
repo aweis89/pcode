@@ -286,6 +286,9 @@ final class PCodeComposerSession: ObservableObject {
     /// The draft's first line, for a blank pane's sidebar row. Its own object, so typing
     /// redraws only that row rather than everything observing this session.
     let draftTitle = PCodeComposerDraftTitle()
+    /// The draft's leading `/word` while `draftMode` is a command one, for the toolbar
+    /// badge. Its own object for the same reason as `draftTitle`.
+    let draftCommand = PCodeComposerDraftCommand()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
     /// Stabilized phase text shown by the status strip (debounced on entry, held briefly).
@@ -1943,6 +1946,9 @@ final class PCodeComposerSession: ObservableObject {
         let mode = PCodeComposerDraftMode.classify(text, catalog: completion.catalog)
         if editorMade { editor.updateCommandColor(for: mode) }
         if draftMode != mode { draftMode = mode }
+        let word = mode.isCommand
+            ? text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init) : nil
+        if draftCommand.word != word { draftCommand.word = word }
     }
 
     // MARK: Status strip

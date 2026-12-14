@@ -6,6 +6,11 @@ final class PCodeComposerDraftTitle: ObservableObject {
     @Published var title: String?
 }
 
+/// The leading `/word` of a composer's command draft, nil otherwise.
+final class PCodeComposerDraftCommand: ObservableObject {
+    @Published var word: String?
+}
+
 /// A brand-new native session pane that nothing has been sent from yet: the
 /// empty-pane block shows in it (`PCodeEmptyPaneView`), and the sidebar lists it
 /// as a draft rather than a session. Pure rules, so they can be tested apart from
