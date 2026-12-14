@@ -555,9 +555,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 guard let self, self.acceptsConsoleMessage(from: message), !self.isAuthBlocked else { return }
                 let body = message.body
                 let epoch = self.consoleEpoch
+                // Read now, while WebKit's view of the poster still matches this message.
+                let localDev = self.postsFromLocalDevPage(message)
                 Task { @MainActor [weak self] in
                     guard let self, epoch == self.consoleEpoch, !self.isAuthBlocked else { return }
-                    self.handleConsoleMessage(body)
+                    self.handleConsoleMessage(body, localDev: localDev)
                 }
             }
         }
@@ -2450,14 +2452,31 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return message.frameInfo.isMainFrame && message.webView === view
     }
 
+    /// Whether request diagnostics from `message` may be relaxed for local development: both
+    /// the posting frame's security origin (as WebKit reports it) and this tab's committed URL
+    /// must be loopback. Never decided from anything the page put in the message.
+    func postsFromLocalDevPage(_ message: WKScriptMessage) -> Bool {
+        guard let view = _webView, message.webView === view else { return false }
+        let origin = message.frameInfo.securityOrigin
+        return Self.isLocalDevOrigin(protocol: origin.protocol, host: origin.host, pageURL: view.url)
+    }
+
+    /// Both the frame's security origin (`protocol`, `host`) and the page URL are loopback.
+    static func isLocalDevOrigin(protocol scheme: String, host: String, pageURL: URL?) -> Bool {
+        guard PCodeBrowserFixBrief.isLocalDevPage(pageURL), !host.isEmpty,
+              !host.contains(where: { "/?#@[] ".contains($0) || $0.isNewline }) else { return false }
+        let bracketed = host.contains(":") ? "[\(host)]" : host
+        return PCodeBrowserFixBrief.isLocalDevPage(URL(string: "\(scheme)://\(bracketed)/"))
+    }
+
     func diagnostics(_ action: String, params: [String: Any]) -> [String: Any] {
         activity.read(action, params: params)
     }
 
-    private func handleConsoleMessage(_ body: Any) {
+    private func handleConsoleMessage(_ body: Any, localDev: Bool = false) {
         guard !isAuthBlocked, let dict = body as? [String: Any] else { return }
         if dict["kind"] != nil {
-            if let failure = activity.receive(dict) {
+            if let failure = activity.receive(dict, localDev: localDev) {
                 let display = PCodeBrowserDiagnostics.consoleDisplaySummary(for: dict)
                 appendConsoleEntry(level: "network", message: failure, displayMessage: display)
             }

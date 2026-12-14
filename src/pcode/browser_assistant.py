@@ -376,7 +376,11 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
     async def browser_network(
         tab_id: str, failed_only: bool = False, clear: bool = False, preview: bool = False
     ) -> str:
-        """Inspect a shared tab's buffered requests; filter failures, preview or clear."""
+        """Inspect a shared tab's buffered requests; filter failures, preview or clear.
+
+        On a localhost/loopback dev page, loopback requests also show the full path, redacted
+        query and headers, and a short response body excerpt (failures and JSON/text).
+        """
         return await _action(
             "network", tab_id, "Done.", failed_only=failed_only, clear=clear, preview=preview
         )

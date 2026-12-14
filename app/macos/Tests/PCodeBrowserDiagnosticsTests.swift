@@ -128,6 +128,177 @@ struct PCodeBrowserDiagnosticsTests {
         }
     }
 
+    private static func richRequest(_ full: String, status: Int = 500, contentType: String = "application/json",
+                                    body: String = #"{"error":"boom","access_token":"tok-123"}"#) -> [String: Any] {
+        [
+            "kind": "fetch", "method": "POST", "ms": 12, "status": status, "route": "api/*/*",
+            "full": full, "contentType": contentType, "body": body,
+            "reqHeaders": [["Content-Type", "application/json"], ["Authorization", "Bearer abc.def"]],
+            "resHeaders": [["content-type", contentType], ["x-request-id", "req-7"]],
+        ]
+    }
+
+    @Test
+    func loopbackRequestsFromLocalDevPageGetFullDetail() {
+        var log = PCodeBrowserDiagnostics()
+        let full = "http://localhost:3000/api/items/42?id=3&token=abc&apiKey=zz&author=me#frag"
+        let failure = log.receive(Self.richRequest(full), localDev: true)
+        // The console / Fix-in-project summary keeps the strict route shape.
+        #expect(failure == "fetch POST 500 12ms /api/*/*")
+
+        let network = log.read("network", params: [:])["message"] as? String ?? ""
+        #expect(network.contains("fetch POST 500 12ms /api/items/42?id=3&token=[redacted]&apiKey=[redacted]&author=me"))
+        #expect(!network.contains("abc&") && !network.contains("zz") && !network.contains("frag"))
+        #expect(network.contains("    content-type: application/json"))
+        #expect(network.contains("    authorization: [redacted]"))
+        #expect(network.contains("    x-request-id: req-7"))
+        #expect(network.contains("  response body (application/json):\n    {\"error\":\"boom\""))
+        #expect(!network.contains("tok-123"))
+        #expect(network.contains("1 events"))
+
+        // Timeline gets the path but not the headers or body.
+        let timeline = log.read("timeline", params: [:])["message"] as? String ?? ""
+        #expect(timeline.contains("/api/items/42?id=3"))
+        #expect(!timeline.contains("x-request-id") && !timeline.contains("boom"))
+
+        for loopback in ["http://127.0.0.1:8000/x", "http://[::1]:8000/x", "http://app.localhost/x"] {
+            var other = PCodeBrowserDiagnostics()
+            _ = other.receive(Self.richRequest(loopback), localDev: true)
+            #expect((other.read("network", params: [:])["message"] as? String ?? "").contains("ms /x"), "\(loopback)")
+        }
+    }
+
+    @Test
+    func remotePagesAndRemoteTargetsKeepStrictDiagnostics() {
+        let cases: [(String, Bool)] = [
+            ("http://localhost:3000/api/items/42?token=abc", false), // page not local dev
+            ("https://api.example.com/api/items/42?token=abc", true), // remote target from a local page
+            ("http://10.0.0.5/api/items/42", true),
+            ("javascript:alert(1)", true),
+            ("http://localhost:3000/a b", true),
+        ]
+        for (full, localDev) in cases {
+            var log = PCodeBrowserDiagnostics()
+            let failure = log.receive(Self.richRequest(full), localDev: localDev)
+            #expect(failure == "fetch POST 500 12ms /api/*/*")
+            let network = log.read("network", params: [:])["message"] as? String ?? ""
+            let lines = network.split(separator: "\n")
+            #expect(lines.count == 2, "\(full)")
+            #expect(lines.last?.hasSuffix(" fetch POST 500 12ms /api/*/*") == true, "\(full)")
+            for leak in ["items", "token", "example", "boom", "request-id", "authorization", "Bearer"] {
+                #expect(!network.contains(leak), "\(full) leaked \(leak)")
+            }
+        }
+    }
+
+    @Test
+    func localDetailHeadersRedactSecrets() {
+        var log = PCodeBrowserDiagnostics()
+        var data = Self.richRequest("http://localhost:5173/api")
+        data["reqHeaders"] = [
+            ["Authorization", "Basic dXNlcjpwYXNz"], ["Cookie", "sid=1"], ["Proxy-Authorization", "x"],
+            ["X-Api-Key", "k1"], ["X-CSRF-Token", "c1"], ["X-Session-Id", "s1"], ["X-Client-Secret", "s2"],
+            ["Accept", "application/json"], ["X-Trace", "Bearer sk-abcdefghijklmnopqrstuvwxyz"],
+            ["Bad Name", "dropped"], ["X-Newline", "a\r\nInjected: yes"],
+        ]
+        data["resHeaders"] = [["Set-Cookie", "sid=2"], ["WWW-Authenticate", "Digest realm=\"dev\""],
+                              ["Content-Type", "application/json"]]
+        _ = log.receive(data, localDev: true)
+        let network = log.read("network", params: [:])["message"] as? String ?? ""
+        for name in ["authorization", "cookie", "proxy-authorization", "x-api-key", "x-csrf-token",
+                     "x-session-id", "x-client-secret", "set-cookie"] {
+            #expect(network.contains("    \(name): [redacted]"), "\(name)")
+        }
+        for secret in ["dXNlcjpwYXNz", "sid=1", "sid=2", "k1", "c1", "s1", "s2", "sk-abcdefghijklmnop", "dropped"] {
+            #expect(!network.contains(secret), "\(secret)")
+        }
+        #expect(network.contains("    accept: application/json"))
+        #expect(network.contains("    www-authenticate: Digest realm=\"dev\""))
+        #expect(network.contains("    x-newline: aInjected: yes"))
+        #expect(!network.contains("\nInjected"))
+    }
+
+    @Test
+    func localDetailBodiesAreCappedTextOnlyAndBudgeted() {
+        typealias Local = PCodeBrowserDiagnostics.LocalDetails
+        var log = PCodeBrowserDiagnostics()
+        let long = String(repeating: "é", count: 3_000) // 6000 UTF-8 bytes
+        _ = log.receive(Self.richRequest("http://localhost/a", contentType: "text/plain", body: long), localDev: true)
+        var network = log.read("network", params: ["clear": true])["message"] as? String ?? ""
+        #expect(network.contains("response body (text/plain, truncated):"))
+        let bodyLine = network.split(separator: "\n").last.map(String.init) ?? ""
+        #expect(bodyLine.utf8.count <= Local.maxBodyBytes + 4)
+        #expect(bodyLine.hasSuffix("…"))
+
+        // Binary, unknown-type successes, and binary-looking text never show a body.
+        let skipped: [(Int, String, String)] = [
+            (500, "image/png", "PNGDATA"), (200, "application/octet-stream", "BINDATA"),
+            (200, "", "UNTYPED"), (200, "text/event-stream", "STREAMDATA"), (500, "text/plain", "NUL\u{0}DATA"),
+        ]
+        for (status, type, body) in skipped {
+            _ = log.receive(Self.richRequest("http://localhost/b", status: status, contentType: type, body: body),
+                            localDev: true)
+        }
+        // Successful JSON/text responses and failures with no type do show one.
+        _ = log.receive(Self.richRequest("http://localhost/c", status: 200, contentType: "text/html", body: "<p>OK200</p>"),
+                        localDev: true)
+        var untypedFailure = Self.richRequest("http://localhost/d", status: 404, contentType: "", body: "NOT_FOUND")
+        untypedFailure["contentType"] = nil
+        _ = log.receive(untypedFailure, localDev: true)
+        network = log.read("network", params: ["clear": true])["message"] as? String ?? ""
+        for hidden in ["PNGDATA", "BINDATA", "UNTYPED", "STREAMDATA", "NUL"] {
+            #expect(!network.contains(hidden), "\(hidden)")
+        }
+        #expect(network.contains("<p>OK200</p>"))
+        #expect(network.contains("NOT_FOUND"))
+
+        // Multi-line bodies are indented so they can't forge event lines.
+        _ = log.receive(Self.richRequest("http://localhost/e", body: "line1\n#99 0 fetch GET 200 1ms /forged"),
+                        localDev: true)
+        network = log.read("network", params: ["clear": true])["message"] as? String ?? ""
+        #expect(network.contains("\n    #99 0 fetch GET 200 1ms /forged"))
+        #expect(!network.split(separator: "\n").contains(where: { $0.hasPrefix("#99") }))
+
+        // The total details budget drops the oldest details first; summaries stay.
+        let big = String(repeating: "x", count: 4_000)
+        for i in 0..<40 {
+            _ = log.receive(Self.richRequest("http://localhost/n\(i)", contentType: "text/plain", body: big + "\(i)"),
+                            localDev: true)
+        }
+        network = log.read("network", params: [:])["message"] as? String ?? ""
+        #expect(network.contains("40 events"))
+        #expect(network.contains(" /n0"))
+        let bodies = network.components(separatedBy: "response body").count - 1
+        #expect(bodies > 0 && bodies < 40)
+        #expect(network.utf8.count < PCodeBrowserDiagnostics.detailsBudget + 40 * 120)
+        #expect(network.range(of: "/n39[^\\n]*\\n  request headers", options: .regularExpression) != nil)
+        #expect(network.range(of: "/n0[^\\n]*\\n  request headers", options: .regularExpression) == nil)
+
+        // A secret straddling the 2 KB cut is scrubbed before cutting, not half shown.
+        let padding = String(repeating: "a", count: 2_030)
+        let straddle = #"{"pad":""# + padding + #"","accessToken":"eyJSECRETSECRETSECRET"}"#
+        _ = log.receive(Self.richRequest("http://localhost/s", body: straddle), localDev: true)
+        // camelCase secret keys are redacted, a bare error `code` is kept, and an unterminated
+        // secret value at the end of the excerpt is still redacted.
+        _ = log.receive(Self.richRequest("http://localhost/k", body:
+            #"{"code":"NOT_FOUND","sessionToken":"st-1","csrfToken":"ct-1","privateKey":"pk-1","jwt":"j.w.t","authCode":4242,"refreshToken":"#
+            + #""rt-unterminated"#), localDev: true)
+        // Unicode line breaks and bidi overrides can't start an unindented line or reorder text.
+        _ = log.receive(Self.richRequest("http://localhost/u",
+                                         body: "a\u{2028}#98 forged\u{0085}#97 forged\u{202E}x"), localDev: true)
+        network = log.read("network", params: ["clear": true])["message"] as? String ?? ""
+        for secret in ["eyJ", "SECRET", "st-1", "ct-1", "pk-1", "j.w.t", "4242", "rt-unterminated"] {
+            #expect(!network.contains(secret), "\(secret)")
+        }
+        #expect(network.contains(#""code":"NOT_FOUND""#))
+        #expect(network.contains("a#98 forged#97 forgedx"))
+        for scalar in ["\u{2028}", "\u{0085}", "\u{202E}"] { #expect(!network.contains(scalar)) }
+        #expect(Local.redactedJSONValues(#"{"refreshToken":"rt-unterminated"#) == #"{"refreshToken":"[redacted]""#)
+
+        #expect(Local.truncated("abcdef", bytes: 5) == "ab…")
+        #expect(Local.redactedQuery("q=1&session_id=2&authCode=3&page=4") == "q=1&session_id=[redacted]&authCode=[redacted]&page=4")
+    }
+
     @Test
     func fixInProjectBriefUsesAgentMessageNotDisplayMessage() {
         let entry = PCodeBrowserConsoleEntry(
@@ -143,6 +314,24 @@ struct PCodeBrowserDiagnosticsTests {
 }
 
 extension PCodeBrowserTabTests {
+    @Test @MainActor
+    func localDevTrustNeedsLoopbackOriginAndPage() {
+        let local = URL(string: "http://localhost:3000/")
+        #expect(PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "localhost", pageURL: local))
+        #expect(PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "127.0.0.1", pageURL: local))
+        #expect(PCodeBrowserTab.isLocalDevOrigin(protocol: "https", host: "::1", pageURL: URL(string: "https://[::1]:8443/")))
+        #expect(PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "app.localhost", pageURL: local))
+        // A remote origin, a remote page, an opaque (empty) origin, odd schemes and smuggled hosts.
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "https", host: "example.com", pageURL: local))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "localhost",
+                                                  pageURL: URL(string: "https://example.com/")))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "localhost", pageURL: nil))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "", host: "", pageURL: local))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "file", host: "localhost", pageURL: local))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "evil.com/@localhost", pageURL: local))
+        #expect(!PCodeBrowserTab.isLocalDevOrigin(protocol: "http", host: "localhost.evil.com", pageURL: local))
+    }
+
     @Test @MainActor
     func captureValidationAndFetchWithoutContent() async throws {
         let store = Self.makeStore()
@@ -238,20 +427,24 @@ extension PCodeBrowserTabTests {
         #expect(timeline.contains("fetch PUT aborted"))
         #expect(timeline.contains("xhr GET aborted"))
         #expect(!timeline.contains("xhr GET 0"))
-        #expect(!timeline.contains("private-endpoint"))
+        // A localhost page gets the real path for loopback requests, with secret query values redacted.
+        #expect(timeline.contains("/private-endpoint?token=[redacted]"))
         #expect(!timeline.contains("leak"))
+        #expect(!timeline.contains("frag"))
 
         let networkRPC = await store.performRPCAction("network", params: ["failed_only": true])
         let networkMsg = networkRPC["message"] as? String ?? ""
         #expect(networkMsg.contains("fetch GET 401"))
         #expect(!networkMsg.contains("aborted"))
         #expect(!networkMsg.contains("xhr GET 0"))
-        #expect(!networkMsg.contains("private-endpoint"))
+        #expect(networkMsg.contains("/private-endpoint?token=[redacted]"))
+        #expect(!networkMsg.contains("leak"))
 
         // Only the real 401 fetch enters consoleEntries; UI shows scrubbed URL while agent gets route shape.
         let networkEntries = tab.consoleEntries.filter { $0.level == "network" }
         #expect(networkEntries.count == 1)
         let entry = try #require(networkEntries.first)
+        // Console entries (and the Fix-in-project brief) keep the strict route shape.
         #expect(entry.message.contains("fetch GET 401"))
         #expect(entry.message.contains("/*"))
         #expect(!entry.message.contains("private-endpoint"))
@@ -273,5 +466,64 @@ extension PCodeBrowserTabTests {
         }
         #expect(tab.consoleEntries.contains(where: { $0.message == "second-page-log" }))
         #expect(!tab.consoleEntries.contains(where: { $0.level == "network" }))
+    }
+
+    @Test @MainActor
+    func localDevPageReportsHeadersAndBodiesForLoopbackRequests() async throws {
+        let server = try await LocalHTTPServer(pages: ["/": "<title>Dev</title>"])
+        server.setPage("/api/fail", #"{"error":"db down","password":"hunter2"}"#,
+                       headers: "X-Request-Id: r-42\r\nSet-Cookie: sid=topsecret", status: "500 Internal Server Error")
+        server.setPage("/api/ok", "<p>all good</p>")
+        defer { server.stop() }
+
+        let store = Self.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let pageURL = URL(string: "http://127.0.0.1:\(server.port)/")!
+        tab.webView.load(URLRequest(url: pageURL))
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url != pageURL {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let text = try await tab.webView.callAsyncJavaScript("""
+            const failed = await fetch('/api/fail?q=1&api_key=k9', {
+                method: 'POST', headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer t0k'}, body: '{}'
+            });
+            const body = await failed.text();
+            await new Promise(resolve => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('GET', '/api/ok');
+                xhr.setRequestHeader('X-Csrf-Token', 'csrf1');
+                xhr.setRequestHeader('Accept', 'text/html');
+                xhr.onloadend = resolve;
+                xhr.send();
+            });
+            return body;
+            """, contentWorld: .page) as? String
+        // The page still reads the whole body after the hook's excerpt copy.
+        #expect(text?.contains("db down") == true)
+
+        var network = ""
+        for _ in 0..<100 {
+            network = await store.performRPCAction("network", params: [:])["message"] as? String ?? ""
+            if network.contains("xhr GET 200") && network.contains("fetch POST 500") { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(network.contains("fetch POST 500"))
+        #expect(network.contains("/api/fail?q=1&api_key=[redacted]"))
+        #expect(network.contains("    authorization: [redacted]"))
+        #expect(network.contains("    content-type: application/json"))
+        #expect(network.contains("    x-request-id: r-42"))
+        #expect(network.contains("    set-cookie: [redacted]") || !network.contains("set-cookie"))
+        #expect(network.contains("db down"))
+        #expect(network.contains("xhr GET 200"))
+        #expect(network.contains("/api/ok"))
+        #expect(network.contains("    x-csrf-token: [redacted]"))
+        #expect(network.contains("    accept: text/html"))
+        #expect(network.contains("<p>all good</p>"))
+        for secret in ["k9", "t0k", "hunter2", "topsecret", "csrf1"] {
+            #expect(!network.contains(secret), "\(secret)")
+        }
     }
 }
