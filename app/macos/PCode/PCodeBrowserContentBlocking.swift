@@ -1202,7 +1202,8 @@ enum PCodeBrowserContentBlockingRules {
     /// The full rule list: bundled rules, then each filter list, then the user's custom
     /// rules (so their exceptions override everything and their blocks can't be undone by
     /// a list exception), then the loopback safeguards. If WebKit's rule cap is exceeded,
-    /// filter-list element hiding is trimmed first, then filter-list blocks.
+    /// filter-list element hiding is trimmed first, then filter-list blocks, filter-list
+    /// exceptions, and finally custom rules.
     static func assembledRules(
         lists: [PCodeBrowserFilterRuleConverter.Output],
         custom: PCodeBrowserFilterRuleConverter.Output

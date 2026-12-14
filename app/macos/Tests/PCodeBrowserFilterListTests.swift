@@ -427,6 +427,7 @@ struct PCodeBrowserFilterListTests {
 
         broken.value = false
         blocker.reload()
+        #expect(blocker.isLoading)
         let recovered = try #require(await blocker.loadRuleList())
         #expect(recovered.identifier == "test.recovered")
         #expect(blocker.lastError == nil)

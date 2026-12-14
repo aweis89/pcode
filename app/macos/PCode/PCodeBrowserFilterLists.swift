@@ -119,6 +119,7 @@ final class PCodeBrowserFilterListStore: ObservableObject {
         cancellables.removeAll()
         refreshLoop?.cancel()
         refreshLoop = nil
+        self.blocker?.onLoadFinished = nil
         self.blocker = blocker
         self.settings = settings
         blocker.onLoadFinished = { [weak self] error in
