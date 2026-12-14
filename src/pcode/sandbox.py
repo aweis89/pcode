@@ -208,6 +208,10 @@ DEFAULT_DENY_READ = (
     "~/.local/state/pcode/sessions",
     "~/.local/state/pcode/tool-results",
     "~/.local/state/pcode/library.log*",
+    "~/.local/state/pcode/resources.sqlite3*",
+    "~/.local/state/pcode/conductor/coordination.sqlite3*",
+    "~/.local/state/pcode/conductor/profiles/*/coordination.sqlite3*",
+    "~/.local/state/pcode/jobs/*/registry*",
     "~/Library/WebKit",
     "~/Library/Cookies",
     "~/.git-credentials",
@@ -475,6 +479,50 @@ def _expand_pattern(pattern: str) -> str:
     return str(real(head or "/")).rstrip("/") + "/" + tail + pattern[match.start() :]
 
 
+def _state_pcode_dirs() -> list[Path]:
+    """Both active (`XDG_STATE_HOME`) and default `~/.local/state` `pcode` dirs."""
+    active = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state").expanduser()
+    default = Path.home() / ".local" / "state"
+    return _unique([real(active / "pcode"), real(default / "pcode")])
+
+
+def _private_metadata_paths(base: Sequence[Path]) -> tuple[list[str], list[str]]:
+    """Pcode state metadata that sandboxed commands must not read or tamper with.
+
+    Covers both active (`XDG_STATE_HOME`) and default `~/.local/state/pcode`
+    locations, plus ephemeral job directories (`pcode-job-*`) under temp roots.
+    When Conductor itself runs with its state directory as its workspace, keep
+    that directory usable as cwd while still protecting the coordination
+    databases and session pointers inside it.
+    """
+    real_base = [real(root) for root in base]
+    read_deny: list[str] = []
+    write_deny: list[str] = []
+    for state in _state_pcode_dirs():
+        conductor = state / "conductor"
+        conductor_workspace = any(within(root, conductor) for root in real_base)
+        resources_db = f"{state}/resources.sqlite3*"
+        coord_dbs = (
+            f"{conductor}/coordination.sqlite3*",
+            f"{conductor}/profiles/*/coordination.sqlite3*",
+        )
+        read_deny.extend([resources_db, f"{state}/jobs/*/registry*"])
+        write_deny.extend([resources_db, str(state / "jobs")])
+        if conductor_workspace:
+            pointers = (
+                f"{conductor}/current-session.json",
+                f"{conductor}/profiles/*/current-session.json",
+            )
+            read_deny.extend([*coord_dbs, *pointers])
+            write_deny.extend([*coord_dbs, *pointers])
+        else:
+            read_deny.append(str(conductor))
+            write_deny.append(str(conductor))
+    for temp_dir in _unique([real(tempfile.gettempdir()), real("/tmp"), real("/var/tmp")]):
+        write_deny.append(f"{temp_dir}/pcode-job-*")
+    return read_deny, write_deny
+
+
 @dataclass
 class Policy:
     write: list[Path]
@@ -486,6 +534,10 @@ class Policy:
     # command may not connect to: session hosts take commands (shell mode among
     # them) over theirs. Linux hides directories only; the files are macOS's.
     deny_connect: list[Path] = field(default_factory=list)
+    # Glob patterns (expanded like `deny_read`) that stay read-only even under
+    # a writable root (private SQLite state and job directories). A non-resource
+    # job's own `extra_write` directory reopens only that specific path.
+    deny_write: list[str] = field(default_factory=list)
 
     @classmethod
     def build(
@@ -504,6 +556,8 @@ class Policy:
         from pcode.tool_output_limits import tool_results_path
 
         config = load_config() if config is None else config
+        base_list = list(base)
+        private_read, private_write = _private_metadata_paths(base_list)
         home = config_dir()
         deny = config.get("deny_read")
         if deny is None:
@@ -520,6 +574,7 @@ class Policy:
                 str(session_root()),
                 str(tool_results_path()),
                 f"{library_log_path()}*",
+                *private_read,
             ]
         else:
             deny = list(deny)
@@ -551,18 +606,20 @@ class Policy:
                     *profile.deny_read,
                     str(home / "profiles"),
                     str(home / "accounts"),
+                    *private_read,
                 ]
             )
             sockets.extend(real(path) for path in profile.deny_read)
-            protected += profile_protected(base)
+            protected += profile_protected(base_list)
         return cls(
             write=_unique(
-                [*base, *(real(entry) for entry in (config.get("write") or [])), *grants]
+                [*base_list, *(real(entry) for entry in (config.get("write") or [])), *grants]
             ),
             protected=_unique(protected),
             deny_read=list(dict.fromkeys(_expand_pattern(str(entry)) for entry in deny)),
             deny_services=list(dict.fromkeys(services)),
             deny_connect=_unique(sockets),
+            deny_write=list(dict.fromkeys(_expand_pattern(str(entry)) for entry in private_write)),
         )
 
     # -- decisions -----------------------------------------------------------
@@ -577,9 +634,13 @@ class Policy:
                     found.append(Path(*parts[: index + len(names)]))
         return found
 
+    def _write_denied(self, path: Path) -> bool:
+        text = str(path)
+        return any(re.match(glob_regex(pattern), text) for pattern in self.deny_write)
+
     def can_write(self, path: Path) -> bool:
         roots = [root for root in self.write if within(path, root)]
-        if not roots:
+        if not roots or self._write_denied(path):
             return False
         # A guarded zone is writable only through a root granted inside it.
         return all(any(within(root, zone) for root in roots) for zone in self.guards(path))
@@ -595,8 +656,13 @@ class Policy:
     # -- OS sandboxes --------------------------------------------------------
 
     def seatbelt_profile(self, extra_write: Sequence[Path] = ()) -> str:
-        roots = [*self.write, *(real(path) for path in extra_write)]
-        reopened = [root for root in roots if self.guards(root)]
+        extra = [real(path) for path in extra_write]
+        roots = [*self.write, *extra]
+        reopened = _unique(
+            root
+            for root in roots
+            if self.guards(root) or (root in extra and self._write_denied(root))
+        )
         lines = [
             "(version 1)",
             "(allow default)",
@@ -607,6 +673,7 @@ class Policy:
                 [
                     *(f"(subpath {_quote(zone)})" for zone in self.protected),
                     *(f'(regex #"{regex}")' for regex in _GUARDED_REGEXES),
+                    *(f'(regex #"{glob_regex(pattern)}")' for pattern in self.deny_write),
                 ],
             ),
         ]
@@ -640,7 +707,8 @@ class Policy:
 
     def bwrap_args(self, extra_write: Sequence[Path] = ()) -> list[str]:
         """Linux equivalent. Guarded names are only protected where they exist now."""
-        roots = [path for path in (*self.write, *map(real, extra_write)) if path.exists()]
+        extra = [real(path) for path in extra_write]
+        roots = [path for path in (*self.write, *extra) if path.exists()]
         args = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--proc", "/proc"]
         for root in roots:
             args += ["--bind", str(root), str(root)]
@@ -648,14 +716,17 @@ class Policy:
         for root in roots:
             if root.is_dir():
                 zones += [zone for names in GUARDED if (zone := root.joinpath(*names)).exists()]
-        for zone in zones:
+        for pattern in self.deny_write:
+            zones += [Path(match) for match in sorted(glob.glob(pattern))]
+        for zone in _unique(zones):
             args += ["--ro-bind", str(zone), str(zone)]
         for root in roots:
-            if self.guards(root):
+            if self.guards(root) or (root in extra and self._write_denied(root)):
                 args += ["--bind", str(root), str(root)]
         # A tmpfs over a socket directory hides its sockets, so none can be reached;
         # an existing socket file is masked with /dev/null.
         hidden: set[str] = set()
+        hidden_dirs: list[Path] = []
         for path in self.deny_connect:
             text = str(path)
             if text in hidden:
@@ -663,18 +734,25 @@ class Policy:
             if path.is_dir():
                 args += ["--tmpfs", text]
                 hidden.add(text)
+                hidden_dirs.append(path)
             elif path.exists():
                 args += ["--ro-bind", "/dev/null", text]
                 hidden.add(text)
-        for pattern in self.deny_read:
-            for match in sorted(glob.glob(pattern)):
-                if match in hidden:
-                    continue
-                if os.path.isdir(match):
-                    args += ["--tmpfs", match]
-                else:
-                    args += ["--ro-bind", "/dev/null", match]
-                hidden.add(match)
+        matches = _unique(
+            Path(match) for pattern in self.deny_read for match in sorted(glob.glob(pattern))
+        )
+        # Mask directories before files beneath them so a tmpfs hides the whole
+        # tree without redundant child bind mounts underneath.
+        for path in sorted(matches, key=lambda p: (not p.is_dir(), len(p.parts), str(p))):
+            text = str(path)
+            if text in hidden or any(within(path, masked) for masked in hidden_dirs):
+                continue
+            if path.is_dir():
+                args += ["--tmpfs", text]
+                hidden_dirs.append(path)
+            else:
+                args += ["--ro-bind", "/dev/null", text]
+            hidden.add(text)
         return args
 
 

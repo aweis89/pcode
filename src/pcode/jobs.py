@@ -240,8 +240,8 @@ class JobRegistry:
         self._released = 0
         self._counter = 0
         self._waited: set[str] = set()
-        # Jobs sent SIGTERM, by the time they get SIGKILL instead.
-        self._terminating: dict[str, float] = {}
+        # Jobs sent SIGTERM, by (deadline, children_killed) for SIGKILL escalation.
+        self._terminating: dict[str, tuple[float, bool]] = {}
         # Ctrl+C means "stop what you are doing"; a typed follow-up means "stop
         # waiting, keep working". Only an abandoned wait consults this, so a
         # job the model explicitly backgrounded is never caught by either.
@@ -288,12 +288,15 @@ class JobRegistry:
                 os.chmod(directory, 0o700)
         try:
             sandbox = COMMAND_SANDBOX.get()
-            prefix = [] if sandbox is None else sandbox(directory)
+            unsandboxed_supervisor = bool(resource or owner_pid is not None)
+            prefix = (
+                [] if sandbox is None else sandbox(None if unsandboxed_supervisor else directory)
+            )
             argv = [sys.executable, str(_SUPERVISOR), str(directory), command]
-            if resource or owner_pid is not None:
+            if unsandboxed_supervisor:
                 argv.insert(1, "-I")
                 # Only the runner needs queue access. Sandbox the command as usual,
-                # without making the shared database writable by the command.
+                # without making the shared database or job directory writable by the command.
                 argv.append(
                     json.dumps(
                         {
@@ -528,7 +531,7 @@ class JobRegistry:
             if not job.running:
                 continue
             status = self._read_status(job)
-            if job.resource and not _alive(job.supervisor_pid):
+            if job.supervisor_pid > 0 and not _alive(job.supervisor_pid):
                 # Re-read after observing death to avoid missing a final rename.
                 status = self._read_status(job) or {}
                 if status.get("exit_code") is None:
@@ -551,14 +554,20 @@ class JobRegistry:
 
     def _escalate(self) -> None:
         """SIGKILL a stopped job that outlived its SIGTERM grace period."""
-        for job_id, deadline in list(self._terminating.items()):
+        now = time.time()
+        for job_id, (deadline, killed_children) in list(self._terminating.items()):
             job = self.jobs.get(job_id)
-            status = self._read_status(job) if job is not None else None
-            if job is None or (status is not None and status.get("exit_code") is not None):
+            if job is None or not _session_alive(job.supervisor_pid):
                 del self._terminating[job_id]
-            elif time.time() >= deadline:
-                _kill_session(job.supervisor_pid)
-                del self._terminating[job_id]
+            elif now >= deadline:
+                if not killed_children:
+                    # Kill descendants first so the supervisor can release any
+                    # resource ticket and publish status before exiting.
+                    _kill_session_children(job.supervisor_pid)
+                    self._terminating[job_id] = (now + STOP_GRACE_SECONDS, True)
+                else:
+                    _kill_session(job.supervisor_pid)
+                    del self._terminating[job_id]
 
     def _read_status(self, job: Job) -> dict | None:
         try:
@@ -637,7 +646,7 @@ class JobRegistry:
             _terminate_session(job.supervisor_pid)
             job.stopped = True
             job.ended_at = time.time()
-            self._terminating[job.id] = time.time() + STOP_GRACE_SECONDS
+            self._terminating[job.id] = (time.time() + STOP_GRACE_SECONDS, False)
             stopped.append(job)
         if stopped:
             self._save()
@@ -696,18 +705,35 @@ def _kill_session(pid: int) -> None:
     _signal_session(pid, signal.SIGKILL)
 
 
+def _kill_session_children(pid: int) -> None:
+    _signal_session(pid, signal.SIGKILL, include_leader=False)
+
+
 def _terminate_session(pid: int) -> None:
     _signal_session(pid, signal.SIGTERM)
 
 
-def _signal_session(pid: int, signum: int) -> None:
+def _signal_session(pid: int, signum: int, *, include_leader: bool = True) -> None:
+    if pid <= 0:
+        return
     if os.name == "nt":  # pragma: no cover -- no Windows CI.
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check=False, capture_output=True)
         return
-    try:
-        os.killpg(pid, signum)
-    except ProcessLookupError, PermissionError:
-        pass
+    from pcode.resources import signal_session
+
+    signal_session(pid, signum, include_leader=include_leader)
+
+
+def _session_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if _alive(pid):
+        return True
+    if os.name != "posix":  # pragma: no cover -- no Windows CI.
+        return False
+    from pcode.resources import session_pids
+
+    return bool(session_pids(pid, include_leader=True))
 
 
 def _alive(pid: int) -> bool:
@@ -794,10 +820,12 @@ def _remove_if_empty(directory: Path) -> None:
 
 
 # Set around one tool call by a sandboxing extension (the bundled `sandbox`):
-# given a job's directory, the argv that runs its supervisor inside a sandbox.
-# For a resource job the prefix wraps just the command; the supervisor needs
-# access to the queue. A stop signals the whole group in either case.
-COMMAND_SANDBOX: ContextVar[Callable[[Path], list[str]] | None] = ContextVar(
+# given a job's directory (or None when the supervisor runs outside the sandbox
+# and only the child command is wrapped), the argv that runs inside a sandbox.
+# For a resource or owned job the prefix wraps just the command; the supervisor
+# needs access to the queue and owns the job directory. A stop signals the whole
+# group in either case.
+COMMAND_SANDBOX: ContextVar[Callable[[Path | None], list[str]] | None] = ContextVar(
     "command_sandbox", default=None
 )
 

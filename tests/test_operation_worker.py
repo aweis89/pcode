@@ -140,6 +140,20 @@ async def test_multiple_origins_rejected(inbox, tmp_path):
         await worker.execute_operation(batch[0]["batch_id"], "true", workspace="origin")
 
 
+async def test_prelaunch_failure_can_be_retried(inbox, monkeypatch):
+    store, row = inbox
+
+    def failed_launch(*args, **kwargs):
+        raise OSError("launch refused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker.JobRegistry, "launch", failed_launch)
+        with pytest.raises(OSError, match="launch refused"):
+            await worker.execute_operation(row["batch_id"], "true")
+    assert not store.list_requests()[0]["executor_id"]
+    assert (await worker.execute_operation(row["batch_id"], "true"))["exit_code"] == 0
+
+
 async def test_attach_failure_cleans_up_before_release(inbox, monkeypatch):
     store, row = inbox
     bind = worker.Coordination.bind_executor

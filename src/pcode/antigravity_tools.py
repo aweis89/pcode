@@ -549,9 +549,7 @@ def _is_operation_worker_ctx(ctx: RunContext[Any] | None) -> bool:
     """Whether `ctx` belongs to Conductor's single-purpose `operation` sub-agent."""
     if ctx is None:
         return False
-    return getattr(
-        getattr(ctx, "agent", None), "name", None
-    ) == "operation" or "conductor_operation" in (ctx.capabilities or {})
+    return "conductor_operation" in (ctx.capabilities or {})
 
 
 def _in_worker_ctx(
@@ -561,7 +559,10 @@ def _in_worker_ctx(
     """Whether `ctx` is running inside a delegated worker (even behind a failover chain)."""
     if ctx is None:
         return False
-    if getattr(getattr(ctx, "agent", None), "name", None) in ("worker", "operation"):
+    if (
+        _is_operation_worker_ctx(ctx)
+        or getattr(getattr(ctx, "agent", None), "name", None) == "worker"
+    ):
         return True
     from pcode.worker_channel import current_worker
 

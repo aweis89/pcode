@@ -325,6 +325,25 @@ class Coordination:
             raise ValueError("unknown or inactive batch")
         return rows
 
+    def abandon_reservation(self, batch_id: str, executor_id: str) -> None:
+        """Only before launch: make an unstarted batch eligible for another reservation."""
+        with self._db(write=True) as db:
+            row = self._open_batch(db, batch_id)[0]
+            if (
+                not executor_id
+                or executor_id != row["executor_id"]
+                or row["job_id"]
+                or row["released_at"]
+            ):
+                raise ValueError("cannot abandon a launched or unowned execution")
+            db.execute(
+                """UPDATE requests SET executor_id='', started_at='',
+                   status=CASE WHEN status='cancelling' THEN 'cancelled' ELSE status END,
+                   finished_at=CASE WHEN status='cancelling' THEN ? ELSE finished_at END
+                   WHERE batch_id=? AND status IN ('active','cancelling')""",
+                (_now(), batch_id),
+            )
+
     def release_executor(self, batch_id: str, executor_id: str) -> list[dict]:
         """Record confirmed executor shutdown. Never infer it from elapsed time."""
         batch_id = _text(batch_id, "batch_id")

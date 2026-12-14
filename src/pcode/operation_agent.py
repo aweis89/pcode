@@ -128,7 +128,11 @@ class _ConductorOperationDelegation(AbstractCapability):
     """
 
     id: str | None = "conductor_operation_delegation"
-    _grants: dict[str, _OperationGrant] = field(default_factory=dict, repr=False, compare=False)
+    # Providers can repeat a tool_call_id. Keep the actual call alive until dispatch
+    # so neither duplicate IDs nor object ID reuse can transfer a grant.
+    _grants: dict[int, tuple[object, _OperationGrant]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     async def for_run(self, ctx):
         return _ConductorOperationDelegation()
@@ -177,7 +181,7 @@ class _ConductorOperationDelegation(AbstractCapability):
                         "Cannot pass `operation` with `continue_worker`; follow-ups on an "
                         "existing operation worker are read-only over its captured result."
                     )
-                self._grants.pop(call.tool_call_id, None)
+                self._grants.pop(id(call), None)
             else:
                 if not has_op:
                     raise ModelRetry(
@@ -187,8 +191,9 @@ class _ConductorOperationDelegation(AbstractCapability):
                         "`delegate_operation` directly."
                     )
                 fallback_purpose = str(parsed.get("purpose") or "").strip()
-                self._grants[call.tool_call_id] = _parse_operation_grant(
-                    raw_op, fallback_purpose=fallback_purpose
+                self._grants[id(call)] = (
+                    call,
+                    _parse_operation_grant(raw_op, fallback_purpose=fallback_purpose),
                 )
             return {key: value for key, value in parsed.items() if key != "operation"}
         if has_op:
@@ -199,13 +204,14 @@ class _ConductorOperationDelegation(AbstractCapability):
 
     async def on_tool_validate_error(self, ctx, *, call, tool_def, args, error):
         if call.tool_name == "delegate_task":
-            self._grants.pop(call.tool_call_id, None)
+            self._grants.pop(id(call), None)
         raise error
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if call.tool_name != "delegate_task":
             return await handler(args)
-        grant = self._grants.pop(call.tool_call_id, None)
+        pending = self._grants.pop(id(call), None)
+        grant = pending[1] if pending is not None else None
         if args.get("agent_name") == _OPERATION_AGENT_NAME:
             if not str(args.get("continue_worker") or "").strip() and grant is None:
                 raise ModelRetry(

@@ -74,13 +74,28 @@ def _signal_group(job: Job, signum: int) -> bool:
 def _stop(job: Job) -> None:
     # JobRegistry.stop refreshes status (which itself may have failed) and
     # skips exited shells, even when their children are still running.
-    _signal_group(job, signal.SIGTERM)
+    from pcode.resources import session_pids, signal_session
+
+    leader = job.supervisor_pid
+    signal_session(leader, signal.SIGTERM, include_leader=True)
     deadline = time.monotonic() + STOP_GRACE_SECONDS
-    while _signal_group(job, 0):
-        if time.monotonic() >= deadline:
-            _signal_group(job, signal.SIGKILL)
-            if time.monotonic() >= deadline + STOP_GRACE_SECONDS:
-                raise OSError("Could not verify operation stopped; executor remains bound")
+    hard_deadline = deadline + STOP_GRACE_SECONDS / 2
+    fail_deadline = deadline + STOP_GRACE_SECONDS
+    killed_children = False
+    killed_all = False
+    while _signal_group(job, 0) or session_pids(leader, include_leader=True):
+        now = time.monotonic()
+        if now >= deadline:
+            if not killed_children or now < hard_deadline:
+                # Kill descendants first so the supervisor can release its
+                # resource ticket and publish status before exiting cleanly.
+                signal_session(leader, signal.SIGKILL, include_leader=False)
+                killed_children = True
+            else:
+                signal_session(leader, signal.SIGKILL, include_leader=True)
+                if killed_all and now >= fail_deadline:
+                    raise OSError("Could not verify operation stopped; executor remains bound")
+                killed_all = True
         time.sleep(0.025)
     job.stopped = job.running
 
@@ -154,10 +169,14 @@ def _run(batch_id: str, command: str, purpose: str, workspace: str, stop: Event)
             bound = [r for r in store.list_requests() if r["batch_id"] == batch_id]
         output, truncated = jobs.read_output(job)
     finally:
-        for launched in jobs.jobs.values():
+        launched_jobs = list(jobs.jobs.values())
+        for launched in launched_jobs:
             _stop(launched)
         jobs.shutdown()
-        released = store.release_executor(batch_id, executor)
+        if launched_jobs:
+            released = store.release_executor(batch_id, executor)
+        else:
+            store.abandon_reservation(batch_id, executor)
     return {
         "batch_id": batch_id,
         "executor_id": executor,

@@ -769,7 +769,10 @@ async def test_conductor_operation_delegation_cleans_up_grant_on_validation_erro
     tool_def = ToolDefinition(name="delegate_task", description="")
     cleaned = await gate.before_tool_validate(ctx, call=call, tool_def=tool_def, args=call.args)
     assert "operation" not in cleaned
-    assert "c-err" in gate._grants
+    assert id(call) in gate._grants
+    duplicate = ToolCallPart("delegate_task", call.args, tool_call_id="c-err")
+    await gate.before_tool_validate(ctx, call=duplicate, tool_def=tool_def, args=duplicate.args)
+    assert len(gate._grants) == 2
     with pytest.raises(ModelRetry, match="bad arg"):
         await gate.on_tool_validate_error(
             ctx,
@@ -778,4 +781,4 @@ async def test_conductor_operation_delegation_cleans_up_grant_on_validation_erro
             args=cleaned,
             error=ModelRetry("bad arg"),
         )
-    assert "c-err" not in gate._grants
+    assert list(gate._grants) == [id(duplicate)]

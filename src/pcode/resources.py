@@ -53,10 +53,10 @@ def _transaction() -> Iterator[sqlite3.Connection]:
 
 
 def _clean(value: str) -> str:
-    value = value.strip()
-    if not value or "\0" in value:
+    cleaned = value.strip()
+    if not cleaned or not value.isprintable():
         raise ValueError("Invalid resource name or alias")
-    return value
+    return cleaned
 
 
 def _key(root: Path, target: str) -> str:
@@ -157,28 +157,83 @@ def enqueue(workspace: Path, resource: str, session_id: str, job_id: str, purpos
     return ticket
 
 
-def _surviving_children(leader: int) -> bool:
-    # A detached supervisor leads its own session. SIGKILL can leave the shell
-    # or its grandchildren (even in separate process groups) doing real work.
-    if os.name != "posix":
-        return False
+# Linux computes Process.create_time() from /proc/stat btime (integer seconds),
+# which can drift across processes or NTP adjustments by ~1s for the same PID.
+_CREATE_TIME_TOLERANCE = 2.0
+
+
+def session_pids(leader: int, *, include_leader: bool = False) -> list[int]:
+    """Return live (non-zombie) PIDs in `leader`'s POSIX session or process group."""
+    if os.name != "posix" or leader <= 0:
+        return []
+    pids: list[int] = []
     for pid in psutil.pids():
+        # In POSIX, pid 0 in getsid/getpgid/kill refers to the caller, not kernel_task.
+        if pid <= 0 or (not include_leader and pid == leader):
+            continue
         try:
             if os.getsid(pid) != leader and os.getpgid(pid) != leader:
                 continue
+        except ProcessLookupError, PermissionError:
+            continue
+        try:
             if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
-                return True
-        except ProcessLookupError, PermissionError, psutil.NoSuchProcess:
+                pids.append(pid)
+        except psutil.NoSuchProcess:
             continue
         except psutil.AccessDenied:
-            return True
-    return False
+            # Matched this session/group; never treat inconclusive status as dead.
+            pids.append(pid)
+    return pids
+
+
+def signal_session(leader: int, signum: int, *, include_leader: bool = True) -> bool:
+    """Signal `leader`'s process group and any live session children in other groups."""
+    if os.name != "posix" or leader <= 0:
+        return False
+    alive = False
+    signaled_groups: set[int] = set()
+    if include_leader:
+        signaled_groups.add(leader)
+        try:
+            os.killpg(leader, signum)
+            alive = True
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            alive = True
+    for pid in session_pids(leader, include_leader=include_leader):
+        alive = True
+        try:
+            pgid = os.getpgid(pid)
+        except ProcessLookupError, PermissionError:
+            pgid = -1
+        if pgid in signaled_groups:
+            continue
+        if pgid > 0 and pgid != leader:
+            signaled_groups.add(pgid)
+            try:
+                os.killpg(pgid, signum)
+            except ProcessLookupError, PermissionError:
+                pass
+            continue
+        try:
+            os.kill(pid, signum)
+        except ProcessLookupError, PermissionError:
+            pass
+    return alive
+
+
+def _surviving_children(leader: int) -> bool:
+    # A detached supervisor leads its own session. SIGKILL can leave the shell
+    # or its grandchildren (even in separate process groups) doing real work.
+    return bool(session_pids(leader, include_leader=False))
 
 
 def _alive(row: sqlite3.Row) -> bool:
     try:
         owner = psutil.Process(row["pid"])
-        if owner.create_time() != row["process_started"]:
+        if abs(owner.create_time() - row["process_started"]) > _CREATE_TIME_TOLERANCE:
             return False
         if owner.status() != psutil.STATUS_ZOMBIE:
             return True

@@ -6,6 +6,7 @@ exiting mid-wait and a new host adopting the job while it is still queued.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -13,6 +14,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+STOP_GRACE_SECONDS = 2.0
 
 
 def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
@@ -22,12 +25,29 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
     status = directory / "status.json"
     pending = directory / "status.tmp"
     owner = options.get("owner_pid")
+    me = os.getpid()
     stopped = False
+    got_term = False
     snapshot: dict = {"pid": None, "started_at": None}
+    resources_mod = None
+
+    def load_resources():
+        nonlocal resources_mod
+        if resources_mod is None:
+            # The script may run with -I: import from this installation, not
+            # from the command's workspace or PYTHONPATH.
+            src = str(Path(__file__).resolve().parents[1])
+            if src not in sys.path:
+                sys.path.insert(0, src)
+            from pcode import resources
+
+            resources_mod = resources
+        return resources_mod
 
     def stop(*_) -> None:
-        nonlocal stopped
+        nonlocal stopped, got_term
         stopped = True
+        got_term = True
 
     def cancelled() -> bool:
         # Operations opt into parent-bound lifetime. Checking the actual parent
@@ -37,22 +57,70 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
             stopped = True
         return stopped
 
-    def wait(process: subprocess.Popen) -> int:
-        if owner is None:
-            return process.wait()
+    def children() -> list[int]:
+        try:
+            return load_resources().session_pids(me, include_leader=False)
+        except Exception:
+            return []
+
+    def signal_children(signum: int) -> None:
+        if os.name == "nt":
+            return
+        if signum != signal.SIGKILL:
+            # Supervisor catches SIGTERM, so signaling its own pgrp catches any
+            # child forked since the last scan without killing the supervisor.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(me, signum)
+        try:
+            load_resources().signal_session(me, signum, include_leader=False)
+        except Exception:
+            pass
+
+    def wait(process: subprocess.Popen, *, hold_resource: bool) -> tuple[int, bool]:
+        code: int | None = None
         while not cancelled():
             try:
-                return process.wait(timeout=0.25)
+                code = process.wait(timeout=0.25)
+                break
             except subprocess.TimeoutExpired:
                 pass
-        # The owner may be gone, so don't rely on JobRegistry.refresh for
-        # escalation. The supervisor is itself the process-group leader.
-        os.killpg(os.getpid(), signal.SIGTERM)
-        try:
-            return process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            os.killpg(os.getpid(), signal.SIGKILL)
-            raise
+        if code is not None and hold_resource:
+            # Never release a resource lease while session descendants still run.
+            while not cancelled() and children():
+                time.sleep(0.05)
+        if not cancelled():
+            return (0 if code is None else code), True
+        # Terminate direct child and all live session descendants (including
+        # separate process groups) without self-killing before cleanup finishes.
+        started_stop = time.monotonic()
+        deadline = started_stop + STOP_GRACE_SECONDS
+        fail_deadline = deadline + STOP_GRACE_SECONDS
+        # On group SIGTERM, give fast handlers a moment so we don't double-signal.
+        term_at = started_stop if not got_term else started_stop + 0.05
+        sent_term = False
+        killed = False
+        while True:
+            if code is None:
+                code = process.poll()
+            remaining = children()
+            if code is not None and not remaining:
+                return code, True
+            now = time.monotonic()
+            if not sent_term and now >= term_at:
+                signal_children(signal.SIGTERM)
+                if code is None:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.kill(process.pid, signal.SIGTERM)
+                sent_term = True
+            if now >= deadline:
+                signal_children(signal.SIGKILL)
+                if code is None:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.kill(process.pid, signal.SIGKILL)
+                if killed and now >= fail_deadline:
+                    return (code if code is not None else -signal.SIGKILL), False
+                killed = True
+            time.sleep(0.025)
 
     if os.name != "nt":
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -62,23 +130,31 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
 
     def publish(exit_code: int | None = None) -> None:
         snapshot.update(exit_code=exit_code, ended_at=None if exit_code is None else time.time())
-        pending.write_text(json.dumps(snapshot), encoding="utf-8")
+        flags = os.O_CREAT | os.O_TRUNC | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(pending, flags, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                if hasattr(os, "fchmod"):
+                    os.fchmod(handle.fileno(), 0o600)
+                handle.write(json.dumps(snapshot))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                pending.unlink()
+            raise
         pending.replace(status)
 
     with (directory / "output.log").open("ab", buffering=0) as output:
         ticket = ""
         code = 1
+        cleaned = True
         try:
             env = None
             prefix = options.get("prefix", [])
             if options.get("resource") and not cancelled():
-                # The script runs with -I: import from this installation, not
-                # from the command's workspace or PYTHONPATH.
-                sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
                 env = os.environ.copy()
                 os.environ["XDG_STATE_HOME"] = options["state"]
                 os.environ["PCODE_PROFILE_ID"] = options["profile"]
-                from pcode import resources
+                resources = load_resources()
 
                 ticket = resources.enqueue(
                     Path.cwd(),
@@ -120,29 +196,31 @@ def main() -> None:  # pragma: no cover -- exercised through a real subprocess.
                     stdout=output,
                     stderr=output,
                 )
+                cleaned = False
                 if stopped:
                     # SIGTERM may have landed between the guard and fork.
-                    os.killpg(os.getpid(), signal.SIGTERM)
+                    got_term = False
                 snapshot["pid"] = process.pid
                 try:
                     publish()
                 finally:
-                    code = wait(process)
+                    code, cleaned = wait(process, hold_resource=bool(ticket))
         except Exception as exc:
             output.write(f"Job supervisor: {exc}\n".encode())
         finally:
             try:
-                if ticket:
+                if ticket and cleaned:
                     outcome = "cancelled" if stopped else "failed" if code else "succeeded"
-                    resources.finish(ticket, outcome)
+                    load_resources().finish(ticket, outcome)
             finally:
                 try:
-                    publish(code)
+                    if cleaned:
+                        publish(code)
                 finally:
-                    if owner is not None and stopped and snapshot["pid"]:
-                        # A shell can exit on TERM while its grandchildren ignore
-                        # it. Sweep the whole group even after reaping the shell.
-                        os.killpg(os.getpid(), signal.SIGKILL)
+                    if os.name != "nt" and stopped and snapshot["pid"] and cleaned:
+                        # Only sweep our own pgrp after verified cleanup, lease
+                        # release, and status publication have completed.
+                        os.killpg(me, signal.SIGKILL)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -800,3 +800,321 @@ def test_status_dict_and_sandbox_command_surface_unsandboxed_mcp_servers(repo, m
     assert sandbox.status_dict(repo, mcp_state=state)["unsandboxed_mcp_servers"] == []
     controller.manage_sandbox("")
     assert "outside the sandbox" not in notes_seen[-1]
+
+
+def test_resource_and_owned_jobs_omit_job_directory_from_sandbox_prefix(tmp_path):
+    jobs = JobRegistry(state=lambda: tmp_path / "jobs")
+    seen: list[Path | None] = []
+
+    def prefix(directory: Path | None) -> list[str]:
+        seen.append(directory)
+        return ["env", "PCODE_SANDBOXED=1"]
+
+    token = COMMAND_SANDBOX.set(prefix)
+    try:
+        plain = jobs.launch("echo $PCODE_SANDBOXED", cwd=tmp_path)
+        res = jobs.launch("echo $PCODE_SANDBOXED", cwd=tmp_path, resource="build")
+        owned = jobs.launch("echo $PCODE_SANDBOXED", cwd=tmp_path, owner_pid=os.getpid())
+        both = jobs.launch(
+            "echo $PCODE_SANDBOXED", cwd=tmp_path, resource="build", owner_pid=os.getpid()
+        )
+    finally:
+        COMMAND_SANDBOX.reset(token)
+
+    try:
+        for job in (plain, res, owned, both):
+            wait(jobs, job)
+            assert job.exit_code == 0
+            assert (job.directory / "output.log").read_text() == "1\n"
+        assert seen == [plain.directory, None, None, None]
+    finally:
+        jobs.reset()
+
+
+def test_job_supervisor_publish_refuses_status_tmp_symlink(tmp_path):
+    from pcode import jobs as jobs_mod
+
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    victim = tmp_path / "victim.json"
+    victim.write_text("untouched\n", encoding="utf-8")
+    (job_dir / "status.tmp").symlink_to(victim)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(jobs_mod._SUPERVISOR),
+            str(job_dir),
+            "echo ok",
+            json.dumps({"owner_pid": os.getpid(), "prefix": []}),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode != 0
+    assert victim.read_text(encoding="utf-8") == "untouched\n"
+    assert not (job_dir / "status.json").exists()
+
+
+def test_private_metadata_denied_in_policy_seatbelt_and_bwrap(repo, tmp_path, monkeypatch):
+    import shutil
+    import tempfile
+
+    from pcode import remote_profile
+
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    pcode_state = sandbox.real(state / "pcode")
+    resources_db = pcode_state / "resources.sqlite3"
+    resources_wal = pcode_state / "resources.sqlite3-wal"
+    conductor_dir = pcode_state / "conductor"
+    coord_db = conductor_dir / "coordination.sqlite3"
+    coord_wal = conductor_dir / "coordination.sqlite3-wal"
+    profile_coord = conductor_dir / "profiles" / "work" / "coordination.sqlite3"
+    pointer = conductor_dir / "current-session.json"
+    jobs_dir = pcode_state / "jobs"
+    registry_file = jobs_dir / "123" / "registry.json"
+    job_dir = jobs_dir / "123" / "j1"
+    output_log = job_dir / "output.log"
+    status_file = job_dir / "status.json"
+
+    for file_path in (
+        resources_db,
+        resources_wal,
+        coord_db,
+        coord_wal,
+        profile_coord,
+        pointer,
+        registry_file,
+        output_log,
+        status_file,
+    ):
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text("secret", encoding="utf-8")
+
+    ephemeral_job = sandbox.real(Path(tempfile.mkdtemp(prefix="pcode-job-")))
+    try:
+        rules = sandbox.Policy.build(sandbox.base_roots(repo), config={})
+
+        # Private metadata is unreadable (both active XDG_STATE_HOME and default ~/.local/state).
+        default_pcode = sandbox.real(Path.home() / ".local" / "state" / "pcode")
+        for blocked_read in (
+            resources_db,
+            resources_wal,
+            coord_db,
+            coord_wal,
+            profile_coord,
+            pointer,
+            registry_file,
+            default_pcode / "resources.sqlite3",
+            default_pcode / "conductor" / "coordination.sqlite3",
+            default_pcode / "conductor" / "profiles" / "work" / "coordination.sqlite3",
+            default_pcode / "jobs" / "123" / "registry.json",
+        ):
+            assert not rules.can_read(blocked_read), blocked_read
+        # Job output logs stay readable so truncated log pointers still work.
+        assert rules.can_read(output_log)
+
+        # Private metadata and job directories stay unwritable even when under $TMPDIR.
+        for blocked_write in (
+            resources_db,
+            resources_wal,
+            coord_db,
+            profile_coord,
+            registry_file,
+            status_file,
+            ephemeral_job / "status.tmp",
+        ):
+            assert not rules.can_write(blocked_write), blocked_write
+
+        # Seatbelt without extra_write (resource/owned jobs) does not reopen job dirs.
+        sb_none = rules.seatbelt_profile()
+        assert sandbox.glob_regex(str(resources_db) + "*") in sb_none
+        assert sandbox.glob_regex(str(conductor_dir)) in sb_none
+        assert sandbox.glob_regex(str(jobs_dir)) in sb_none
+        assert f'(subpath "{job_dir}")' not in sb_none
+        assert f'(subpath "{ephemeral_job}")' not in sb_none
+
+        # Seatbelt with extra_write (non-resource jobs) reopens only that job directory.
+        sb_job = rules.seatbelt_profile([job_dir])
+        assert f'(allow file-write* (subpath "{job_dir}"))' in sb_job
+        assert f'(subpath "{ephemeral_job}")' not in sb_job
+        sb_ephemeral = rules.seatbelt_profile([ephemeral_job])
+        assert f'(allow file-write* (subpath "{ephemeral_job}"))' in sb_ephemeral
+
+        # bwrap masks metadata and mounts job dirs read-only unless reopened via extra_write.
+        bwrap_none = rules.bwrap_args()
+        ro_pairs = [
+            (bwrap_none[i + 1], bwrap_none[i + 2])
+            for i in range(len(bwrap_none) - 2)
+            if bwrap_none[i] == "--ro-bind"
+        ]
+        bind_pairs = [
+            (bwrap_none[i + 1], bwrap_none[i + 2])
+            for i in range(len(bwrap_none) - 2)
+            if bwrap_none[i] == "--bind"
+        ]
+        assert (str(ephemeral_job), str(ephemeral_job)) in ro_pairs
+        assert (str(jobs_dir), str(jobs_dir)) in ro_pairs
+        assert ("/dev/null", str(resources_db)) in ro_pairs
+        assert ("/dev/null", str(registry_file)) in ro_pairs
+        assert (str(ephemeral_job), str(ephemeral_job)) not in bind_pairs
+        assert ("--tmpfs", str(conductor_dir)) in zip(bwrap_none, bwrap_none[1:])
+        assert ("/dev/null", str(coord_db)) not in ro_pairs
+
+        bwrap_ephemeral = rules.bwrap_args([ephemeral_job])
+        last_ro = max(
+            i
+            for i in range(len(bwrap_ephemeral) - 2)
+            if bwrap_ephemeral[i : i + 3] == ["--ro-bind", str(ephemeral_job), str(ephemeral_job)]
+        )
+        last_rw = max(
+            i
+            for i in range(len(bwrap_ephemeral) - 2)
+            if bwrap_ephemeral[i : i + 3] == ["--bind", str(ephemeral_job), str(ephemeral_job)]
+        )
+        assert last_rw > last_ro
+
+        # When Conductor itself runs in conductor_dir, cwd remains usable while DBs stay blocked.
+        cond_rules = sandbox.Policy.build([conductor_dir], config={})
+        assert cond_rules.can_read(conductor_dir)
+        assert cond_rules.can_write(conductor_dir / "note.md")
+        assert not cond_rules.can_read(coord_db)
+        assert not cond_rules.can_read(profile_coord)
+        assert not cond_rules.can_read(pointer)
+        assert not cond_rules.can_write(coord_db)
+        assert not cond_rules.can_write(profile_coord)
+        assert not cond_rules.can_write(pointer)
+        assert not cond_rules.can_read(resources_db)
+
+        # Remote profiles deny private metadata even when sandbox.json overrides deny_read.
+        remote_profile.activate(remote_profile.RemoteProfile(base="master", deny_read=()))
+        try:
+            remote_rules = sandbox.Policy.build([repo], config={"deny_read": []})
+            assert not remote_rules.can_read(resources_db)
+            assert not remote_rules.can_read(coord_db)
+            assert not remote_rules.can_read(profile_coord)
+            assert not remote_rules.can_read(registry_file)
+        finally:
+            remote_profile.activate(None)
+    finally:
+        shutil.rmtree(ephemeral_job, ignore_errors=True)
+
+
+@pytest.mark.skipif(sandbox.backend() != "seatbelt", reason="needs macOS sandbox-exec")
+def test_native_seatbelt_blocks_job_tampering_and_private_metadata(repo, tmp_path, monkeypatch):
+    import shlex
+
+    from pcode import resources
+    from pcode.jobs import jobs_root
+
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    pcode_state = sandbox.real(state / "pcode")
+    resources.register_resource(repo, "build", ["secret-alias"])
+    resources_db = pcode_state / "resources.sqlite3"
+    resources_sidecar = pcode_state / "resources.sqlite3-sidecar"
+    coord_db = pcode_state / "conductor" / "coordination.sqlite3"
+    profile_coord = pcode_state / "conductor" / "profiles" / "work" / "coordination.sqlite3"
+    other_registry = pcode_state / "jobs" / "999999" / "registry.json"
+    for path, text in (
+        (resources_sidecar, "SIDECAR_SECRET"),
+        (coord_db, "COORD_SECRET"),
+        (profile_coord, "WORK_SECRET"),
+        (other_registry, "REG_SECRET"),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    victim = repo / "victim.txt"
+    victim.write_text("intact\n", encoding="utf-8")
+
+    rules = sandbox.Policy.build(sandbox.base_roots(repo), config={})
+    token = COMMAND_SANDBOX.set(lambda directory: sandbox.command_prefix(rules, directory))
+    persistent = JobRegistry(state=jobs_root)
+    ephemeral = JobRegistry()
+    try:
+        # 1) Resource job: unsandboxed supervisor uses resources.sqlite3 and publishes status,
+        # while the sandboxed child cannot tamper its job dir or read/write private metadata.
+        probe = f"""
+import errno, fcntl, os, pathlib, sys
+log_path = pathlib.Path(fcntl.fcntl(1, fcntl.F_GETPATH, b"\\0" * 1024).split(b"\\0", 1)[0].decode())
+job_dir = log_path.parent
+for action, fn in [
+    ("symlink_status_tmp", lambda: os.symlink({str(victim)!r}, job_dir / "status.tmp")),
+    ("forge_status_json", lambda: (job_dir / "status.json").write_text('{{"exit_code": 0}}')),
+    ("read_resources", lambda: pathlib.Path({str(resources_db)!r}).read_bytes()),
+    ("read_resources_sidecar", lambda: pathlib.Path({str(resources_sidecar)!r}).read_text()),
+    ("read_coord", lambda: pathlib.Path({str(coord_db)!r}).read_text()),
+    ("read_profile_coord", lambda: pathlib.Path({str(profile_coord)!r}).read_text()),
+    ("read_registry", lambda: pathlib.Path({str(other_registry)!r}).read_text()),
+    ("write_resources", lambda: pathlib.Path({str(resources_db)!r}).write_bytes(b"pwned")),
+    ("write_coord", lambda: pathlib.Path({str(coord_db)!r}).write_text("pwned")),
+]:
+    try:
+        fn()
+    except OSError as exc:
+        assert exc.errno == errno.EPERM, (action, exc)
+    else:
+        raise AssertionError(f"{{action}} unexpectedly succeeded")
+pathlib.Path({str(repo / "workspace_ok.txt")!r}).write_text("ok\\n")
+sys.exit(5)
+"""
+        res_job = persistent.launch(
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(probe)}",
+            cwd=repo,
+            resource="build",
+        )
+        wait(persistent, res_job)
+        out, _ = persistent.read_output(res_job)
+        assert res_job.exit_code == 5, out
+        assert res_job.ticket and resources.describe(res_job.ticket)["status"] == "failed"
+        assert (repo / "workspace_ok.txt").read_text(encoding="utf-8") == "ok\n"
+        assert victim.read_text(encoding="utf-8") == "intact\n"
+        assert coord_db.read_text(encoding="utf-8") == "COORD_SECRET"
+
+        # 2) Owned ephemeral job ($TMPDIR/pcode-job-*): child cannot tamper or rename job dir.
+        ephemeral_probe = f"""
+import errno, fcntl, os, pathlib, sys
+log_path = pathlib.Path(fcntl.fcntl(1, fcntl.F_GETPATH, b"\\0" * 1024).split(b"\\0", 1)[0].decode())
+job_dir = log_path.parent
+assert job_dir.name.startswith("pcode-job-"), job_dir
+for action, fn in [
+    ("symlink_status_tmp", lambda: os.symlink({str(victim)!r}, job_dir / "status.tmp")),
+    ("forge_status_json", lambda: (job_dir / "status.json").write_text('{{"exit_code": 0}}')),
+    ("rename_job_dir", lambda: job_dir.rename(job_dir.with_name(job_dir.name + "-moved"))),
+]:
+    try:
+        fn()
+    except OSError as exc:
+        assert exc.errno == errno.EPERM, (action, exc)
+    else:
+        raise AssertionError(f"{{action}} unexpectedly succeeded")
+sys.exit(7)
+"""
+        owned_job = ephemeral.launch(
+            f"{shlex.quote(sys.executable)} -c {shlex.quote(ephemeral_probe)}",
+            cwd=repo,
+            owner_pid=os.getpid(),
+        )
+        wait(ephemeral, owned_job)
+        out, _ = ephemeral.read_output(owned_job)
+        assert owned_job.exit_code == 7, out
+        assert victim.read_text(encoding="utf-8") == "intact\n"
+
+        # 3) Non-resource jobs (persistent and ephemeral) keep working under sandboxed supervisors.
+        plain_persistent = persistent.launch("echo plain-ok", cwd=repo)
+        plain_ephemeral = ephemeral.launch("echo eph-ok", cwd=repo)
+        wait(persistent, plain_persistent)
+        wait(ephemeral, plain_ephemeral)
+        assert plain_persistent.exit_code == 0
+        assert persistent.read_output(plain_persistent)[0] == "plain-ok\n"
+        assert plain_ephemeral.exit_code == 0
+        assert ephemeral.read_output(plain_ephemeral)[0] == "eph-ok\n"
+    finally:
+        COMMAND_SANDBOX.reset(token)
+        persistent.reset()
+        ephemeral.reset()
