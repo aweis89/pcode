@@ -509,10 +509,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         deferredURL = url
     }
 
-    /// Builds a restored tab's web view and starts its saved page loading. No-op otherwise.
+    /// Starts a restored tab's saved page loading, building its web view if needed. No-op otherwise.
     func hydrate() {
-        guard deferredURL != nil else { return }
-        _ = webView
+        guard let url = deferredURL else { return }
+        guard let view = _webView else {
+            _ = webView  // builds it and loads `deferredURL`
+            return
+        }
+        deferredURL = nil
+        pendingUserLoad = .load(url)
+        _ = view.load(URLRequest(url: url))
     }
 
     /// Builds this tab's web view from the configuration WebKit handed to an opener's
@@ -1435,17 +1441,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         await awaitPendingBridgeStateReset()
         guard !isClosed, !agentActionRevoked else { return Self.closedResult }
         guard !isAgentBlocked else { return agentBlockedResult(for: action) }
-        if deferredURL != nil {
-            // A restored background tab: a navigation replaces its saved page, anything
-            // else needs that page loaded first.
-            if action == "navigate", (params["url"] as? String).flatMap(PCodeInspectorBrowserStore.normalizeURL) != nil {
-                deferredURL = nil
-            } else {
-                hydrate()
-                await waitForPageToSettle()
-                guard !isClosed, !agentActionRevoked else { return Self.closedResult }
-                guard !isAgentBlocked else { return agentBlockedResult(for: action) }
-            }
+        // A restored background tab loads its saved page first (`navigate` replaces it instead).
+        if deferredURL != nil, action != "navigate" {
+            hydrate()
+            await waitForPageToSettle()
+            guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+            guard !isAgentBlocked else { return agentBlockedResult(for: action) }
         }
         markUsed()
         activeAgentActions += 1
@@ -1656,6 +1657,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     func navigate(to url: URL) async -> [String: Any] {
         markUsed()
+        // A restored tab's saved page is replaced, not loaded first; kept if this load fails.
+        let replacedURL = deferredURL
+        deferredURL = nil
         let view = webView
         resolveNavigation(.failure(BrowserError.superseded))
 
@@ -1680,6 +1684,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
 
         syncNavigationState()
+        if case .failure = outcome, let replacedURL, committedURL == nil, !isClosed {
+            currentURLString = replacedURL.absoluteString
+            addressBarText = replacedURL.absoluteString
+            deferredURL = replacedURL
+        }
         if isAgentBlocked {
             return agentBlockedResult(for: "navigate")
         }
@@ -2086,7 +2095,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             while !isClosed && pendingNavigationChecks > 0 {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
-            for _ in 0..<50 where !isClosed && webView.isLoading {
+            for _ in 0..<50 where !isClosed && _webView?.isLoading == true {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
             rounds += 1

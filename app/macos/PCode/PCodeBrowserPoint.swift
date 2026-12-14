@@ -554,7 +554,7 @@ private extension PCodeBrowserTab {
     /// The web view of an open tab that has a page. A blank tab returns nil rather than having
     /// `webView` build one just to be inspected.
     var _webViewIfLoaded: WKWebView? {
-        guard !isClosed, !currentURLString.isEmpty else { return nil }
+        guard !isClosed, !currentURLString.isEmpty, deferredURL == nil else { return nil }
         return webView
     }
 }
