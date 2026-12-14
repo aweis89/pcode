@@ -32,6 +32,38 @@ struct PCodeComposerTests {
         #expect(tooltip.contains("other:original"))
     }
 
+    @Test func modelPillDisplayIncludesProviderForSingleModels() {
+        #expect(
+            PCodeNativeSessionPaneContent.modelPillDisplay(model: "anthropic:claude-opus-4-6", team: nil)
+                == PCodeComposerModelPillDisplay(
+                    provider: "anthropic", model: "claude-opus-4-6", isTeam: false, worker: nil)
+        )
+        #expect(
+            PCodeNativeSessionPaneContent.modelPillDisplay(model: "openai-codex@work:gpt-5.4", team: nil)
+                == PCodeComposerModelPillDisplay(
+                    provider: "openai-codex@work", model: "GPT-5.4", isTeam: false, worker: nil)
+        )
+        #expect(
+            PCodeNativeSessionPaneContent.modelPillDisplay(model: "ollama:llama3:8b", team: nil)
+                == PCodeComposerModelPillDisplay(
+                    provider: "ollama", model: "llama3:8b", isTeam: false, worker: nil)
+        )
+        #expect(
+            PCodeNativeSessionPaneContent.modelPillDisplay(model: "custom-local", team: nil)
+                == PCodeComposerModelPillDisplay(
+                    provider: nil, model: "custom-local", isTeam: false, worker: nil)
+        )
+        #expect(PCodeNativeSessionPaneContent.modelPillDisplay(model: "   ", team: nil) == nil)
+
+        let team = PCodeModelTeamInfo(
+            name: "duo", lead: "claude:claude-opus-4-6", worker: "openai-codex:gpt-5.4")
+        #expect(
+            PCodeNativeSessionPaneContent.modelPillDisplay(model: team.lead, team: team)
+                == PCodeComposerModelPillDisplay(
+                    provider: nil, model: "claude-opus-4-6", isTeam: true, worker: "gpt-5.4")
+        )
+    }
+
     private func wire(_ line: String) throws -> [String: Any] {
         try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
     }
