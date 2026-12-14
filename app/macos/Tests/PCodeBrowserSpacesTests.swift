@@ -529,4 +529,64 @@ struct PCodeBrowserSpacesTests {
         #expect(reopenedEntry.spaceID == workID)
         #expect(reopenedEntry.projectPath == nil)
     }
+
+    @Test func sessionLinksAndExternalLinksMatchSpaceByProfile() async throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let work = try #require(settings.addProfile(name: "Work"))
+        settings.setDefaultProfile(work.id, forProject: "/tmp/work/repo")
+        let global = makeStore(settings)
+        let workSession = PCodeInspectorBrowserStore(projectPath: "/tmp/work/repo", settings: settings)
+        let personalSession = PCodeInspectorBrowserStore(projectPath: "/tmp/personal/repo", settings: settings)
+        defer {
+            global.teardown()
+            workSession.teardown()
+            personalSession.teardown()
+        }
+        let registry = PCodeBrowserRegistry(file: nil)
+        let workSessionID = UUID()
+        let personalSessionID = UUID()
+        registry.sync(global: global, sessions: [
+            (workSessionID, { "Work session" }, workSession),
+            (personalSessionID, { "Personal session" }, personalSession),
+        ])
+        let personalSpace = registry.activeSpaceID
+        let workSpace = registry.addSpace(name: "Work", profileID: work.id)
+
+        // Active space is Personal, but a link opened in the Work session gets Work's space.
+        registry.selectSpace(personalSpace)
+        let workLink = workSession.openUserLink(URL(string: "https://work.example/oauth")!)
+        await settle()
+        let workEntry = try #require(registry.entries.first { $0.id == workLink.id })
+        #expect(workEntry.spaceID == workSpace.id)
+
+        // When the Work space is active, a Default-profile session avoids landing in Work's space.
+        registry.selectSpace(workSpace.id)
+        let personalLink = personalSession.openUserLink(URL(string: "https://personal.example/docs")!)
+        await settle()
+        let personalEntry = try #require(registry.entries.first { $0.id == personalLink.id })
+        #expect(personalEntry.spaceID == personalSpace)
+
+        // Retiring the session keeps the tab in its matched space (not the active one).
+        registry.selectSpace(personalSpace)
+        workSession.retireTabs(to: global)
+        registry.sync(global: global, sessions: [(personalSessionID, { "Personal session" }, personalSession)])
+        await settle()
+        let retired = try #require(registry.entries.first { $0.id == workLink.id })
+        #expect(retired.sessionID == nil)
+        #expect(retired.spaceID == workSpace.id)
+        #expect(retired.belongs(to: workSpace.id) && !retired.belongs(to: personalSpace))
+
+        // External link opens in Global Browser, switches to the matched space, and uses its profile.
+        registry.selectSpace(personalSpace)
+        let ext = try #require(registry.openExternalLink(
+            URL(string: "https://accounts.google.com/o/oauth2/auth")!,
+            profileID: work.id
+        ))
+        await settle()
+        #expect(registry.activeSpaceID == workSpace.id)
+        let extEntry = try #require(registry.entries.first { $0.id == ext.id })
+        #expect(extEntry.spaceID == workSpace.id)
+        #expect(extEntry.tab.profileID == work.id)
+    }
 }

@@ -741,6 +741,11 @@ final class PCodeComposerSession: ObservableObject {
         let profilePath = self.directory
         let isConductorSession = self.isConductor
         let conductorProfile = self.conductorProfileID
+        let enableOpenURLShims = MainActor.assumeIsolated {
+            PCodeBrowserSettingsStore.shared.isTerminalOpenRoutingEnabled
+        }
+        let openURLSocket = PCodeOpenURLServer.shared.socketPath
+        let resolvedProjectPath = self.projectPath
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let stopping { Self.stopHost(id: stopping.id, pid: stopping.pid, wait: 5) }
             // Panes made right after launch take the direct command, not a login shell each.
@@ -751,6 +756,17 @@ final class PCodeComposerSession: ObservableObject {
                 ? PCodeProfileStore.resolvedEnvironment(forProfileID: conductorProfile)
                 : PCodeProfileStore.resolvedEnvironment(forProject: profilePath)
             mergedEnv.merge(profileEnv) { _, new in new }
+            var existingForShim = ProcessInfo.processInfo.environment
+            existingForShim.merge(mergedEnv) { _, new in new }
+            let openURLEnv = PCodeOpenURLServer.terminalEnvironment(
+                projectPath: isConductorSession ? nil : (resolvedProjectPath ?? profilePath),
+                socketPath: openURLSocket,
+                enableShims: enableOpenURLShims,
+                pcodeBinaryPath: PCodeWorkspaceMode.cachedCommandPath,
+                existingEnv: existingForShim,
+                prependPath: true
+            )
+            mergedEnv.merge(openURLEnv) { _, new in new }
             let result = Self.runSpawn(command: launch.command, env: mergedEnv, directory: directory, hostID: hostID)
             DispatchQueue.main.async {
                 guard let self else { return Self.abandon(result) }
@@ -788,7 +804,9 @@ final class PCodeComposerSession: ObservableObject {
     private static func runSpawn(command: String, env: [String: String], directory: String, hostID: String) -> SpawnResult {
         var environment = ProcessInfo.processInfo.environment.filter { key, _ in
             !key.hasPrefix("GHOSTTY_")
-                && !["PCODE_EDITOR_ONLY", "PCODE_DOCK", "PCODE_NATIVE_TRANSCRIPT", "TERM_PROGRAM"].contains(key)
+                && !["PCODE_EDITOR_ONLY", "PCODE_DOCK", "PCODE_NATIVE_TRANSCRIPT", "TERM_PROGRAM",
+                     "PCODE_OPEN_SHIM_IN_FLIGHT", "PCODE_OPEN_URL_SOCKET", "PCODE_OPEN_SHIM_DIR",
+                     "PCODE_BROWSER_HELPER", "PCODE_OPEN_URL_BIN", "PCODE_PROJECT_PATH", "PCODE_PANE_ID"].contains(key)
                 && !PCodeProfileStore.credentialEnvKeys.contains(key)
         }
         environment.merge(env) { _, new in new }

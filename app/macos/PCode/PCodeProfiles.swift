@@ -854,6 +854,32 @@ final class PCodeProfileStore: ObservableObject {
         return environment(for: profile)
     }
 
+    /// Reads the profile's shell-visible `BROWSER` variable from `env.json`, if set.
+    nonisolated static func shellVisibleBrowser(
+        forProfileID id: UUID,
+        configDirURL: URL = defaultConfigDirURL()
+    ) -> String? {
+        let envURL = configDirURL
+            .appendingPathComponent("profiles", isDirectory: true)
+            .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+            .appendingPathComponent("env.json")
+        let fd = open(envURL.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == getuid(),
+              info.st_size < 1 << 20,
+              let data = try? handle.readToEnd(),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let vars = root["vars"] as? [String: Any],
+              let entry = vars["BROWSER"] as? [String: Any],
+              (entry["shell"] as? Bool) == true,
+              let value = (entry["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty
+        else { return nil }
+        return value
+    }
+
     func environment(for profile: PCodeProfile) -> [String: String] {
         Self.environment(for: profile, configDirURL: configDirURL)
     }
