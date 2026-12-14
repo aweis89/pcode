@@ -539,6 +539,7 @@ struct PCodeBrowserSpacesTests {
         <LINK REL='shortcut icon' HREF='https://cdn.example/any.ico'>
         <link href="/favicon-48x48.png" rel="icon" type="image/png" sizes="48x48"/>
         <link rel="stylesheet" href="/site.css">
+        <link data-href="/wrong.png" rel="icon" href="http://insecure.example/i.png" sizes="32x32">
         """
         let urls = PCodeBrowserFavicons.iconURLs(in: html, base: base).map(\.absoluteString)
         #expect(urls == [

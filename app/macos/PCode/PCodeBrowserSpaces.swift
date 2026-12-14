@@ -258,12 +258,14 @@ final class PCodeBrowserFavicons: ObservableObject {
         guard !host.isEmpty, let page = URL(string: "https://\(host)/") else { return }
         let session = session
         Task {
-            let image = await Self.fetchIcon(page: page, session: session)
-            if let image { images[host] = image }
+            // Data, not NSImage, crosses back to the main actor (NSImage isn't Sendable).
+            guard let data = await Self.fetchIcon(page: page, session: session),
+                  let image = NSImage(data: data) else { return }
+            images[host] = image
         }
     }
 
-    private nonisolated static func fetchIcon(page: URL, session: URLSession) async -> NSImage? {
+    private nonisolated static func fetchIcon(page: URL, session: URLSession) async -> Data? {
         var candidates: [URL] = []
         if let (data, response) = try? await session.data(from: page),
            (response as? HTTPURLResponse)?.statusCode == 200,
@@ -275,12 +277,13 @@ final class PCodeBrowserFavicons: ObservableObject {
            !candidates.contains(fallback) {
             candidates.append(fallback)
         }
-        for url in candidates {
+        for url in candidates.prefix(5) {
             guard let (data, response) = try? await session.data(from: url),
                   (response as? HTTPURLResponse)?.statusCode == 200,
+                  data.count <= 2 * 1024 * 1024,
                   let image = NSImage(data: data), image.isValid,
                   image.size.width > 0 else { continue }
-            return image
+            return data
         }
         return nil
     }
@@ -301,7 +304,7 @@ final class PCodeBrowserFavicons: ObservableObject {
                   let href = attribute("href", in: tag), !href.isEmpty,
                   let url = URL(string: href.replacingOccurrences(of: "&amp;", with: "&"), relativeTo: base)?
                     .absoluteURL,
-                  url.scheme == "https" || url.scheme == "http" else { continue }
+                  url.scheme == "https" else { continue }
             let rels = Set(rel.split(separator: " ").map(String.init))
             let isTouch = rels.contains("apple-touch-icon") || rels.contains("apple-touch-icon-precomposed")
             guard rels.contains("icon") || isTouch else { continue }
@@ -323,7 +326,8 @@ final class PCodeBrowserFavicons: ObservableObject {
     }
 
     private nonisolated static func attribute(_ name: String, in tag: String) -> String? {
-        let pattern = "\\b\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+        // Not `\b`: that would also match `data-href=`.
+        let pattern = "(?<![\\w-])\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
               let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag))
         else { return nil }
