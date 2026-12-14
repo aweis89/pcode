@@ -590,6 +590,8 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// `PCodeBrowserExtensionHost` (macOS 15.4+) when extensions are opted in, else nil.
     /// Type-erased because a stored property can't carry newer availability.
     lazy var extensionHost: AnyObject? = PCodeBrowserExtensions.makeHost(defaults: defaults)
+    /// Remembered camera/microphone grants ("Always Allow"), by profile and origin.
+    lazy var mediaPermissions = PCodeBrowserMediaPermissionStore(defaults: defaults)
     private var cancellables: Set<AnyCancellable> = []
 
     /// - Parameter profileStore: When provided (as in `.shared`), profiles and
@@ -717,6 +719,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// longer in use when `profileDeleted` removes it.
     private func forgetProfile(_ id: UUID) {
         dataStores[id] = nil
+        mediaPermissions.forgetProfile(id)
         if #available(macOS 15.4, *), let host = extensionHost as? PCodeBrowserExtensionHost {
             host.removeController(for: id)
         }

@@ -319,7 +319,20 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// External app prompts currently queued or showing, so duplicate triggers don't stack sheets.
     private var pendingExternalAppKeys: Set<String> = []
     /// Serializes external-app confirmation sheets so different schemes never stack in AppKit.
+    /// Camera/microphone prompts queue on the same chain.
     private var lastExternalAppTask: Task<Void, Never>?
+    /// Camera/microphone prompts queued or showing, each with every WebKit decision handler
+    /// waiting on it, so a page asking repeatedly gets one sheet and one answer.
+    private var pendingMediaPrompts: [PendingMediaPrompt: [@MainActor @Sendable (WKPermissionDecision) -> Void]] = [:]
+    /// `origin|devices` the user said Don't Allow to, per web view, until its next page commits.
+    private var deniedMediaRequests: [ObjectIdentifier: Set<String>] = [:]
+    /// Optional test hook overriding the native camera/microphone sheet.
+    var mediaPermissionPrompt: (@MainActor (_ origin: String, _ request: PCodeBrowserMediaRequest, _ canAlwaysAllow: Bool) async -> PCodeBrowserMediaChoice)?
+
+    private struct PendingMediaPrompt: Hashable {
+        let view: ObjectIdentifier
+        let key: String
+    }
 
     /// Choice returned by an external-app confirmation prompt.
     struct ExternalAppChoice: Equatable, Sendable {
@@ -636,6 +649,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         lastExternalAppTask = nil
         allowedExternalApps.removeAll()
         pendingExternalAppKeys.removeAll()
+        let mediaHandlers = pendingMediaPrompts.values.flatMap { $0 }
+        pendingMediaPrompts.removeAll()
+        deniedMediaRequests.removeAll()
+        for handler in mediaHandlers { handler(.deny) }
         titleObservation?.invalidate()
         titleObservation = nil
         if let view = _webView {
@@ -2799,8 +2816,9 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         let (url, byAgent) = MainActor.assumeIsolated {
             self.cancelUpload()
             self.clearFrameRegistry()
-            // "Don't allow more dialogs" lasts for that page only.
+            // "Don't allow more dialogs" lasts for that page only, as does Don't Allow for media.
             self.suppressedDialogViews.remove(ObjectIdentifier(webView))
+            self.deniedMediaRequests[ObjectIdentifier(webView)] = nil
             self.userLoadInFlight = false
             self.committedURL = webView.url
             self.documentCommittedAt = Date()
@@ -3202,6 +3220,184 @@ extension PCodeBrowserTab: WKUIDelegate {
         }
     }
 
+    // MARK: Camera and microphone (getUserMedia)
+    //
+    // Who's asking comes from the requesting frame's security origin, never page data. A
+    // remembered "Always Allow" (per profile and origin) grants at once; otherwise the user gets
+    // one sheet per tab at a time, queued behind external-app prompts. While the agent acts on
+    // this tab's page every request is denied, so a page can't stall it or get the camera
+    // through it. Popups (a Meet window) are the human's and always ask.
+
+    nonisolated func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            let frameOrigin = frame.securityOrigin
+            self.handleMediaCaptureRequest(
+                origin: Self.originString(scheme: frameOrigin.protocol, host: frameOrigin.host, port: frameOrigin.port),
+                request: PCodeBrowserMediaRequest(type),
+                isMainFrame: frame.isMainFrame,
+                in: webView,
+                decisionHandler: decisionHandler
+            )
+        }
+    }
+
+    /// The decision behind the WebKit callback, with the origin already taken from the frame.
+    func handleMediaCaptureRequest(
+        origin: String?,
+        request: PCodeBrowserMediaRequest?,
+        isMainFrame: Bool,
+        in webView: WKWebView,
+        decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void
+    ) {
+        let viewID = ObjectIdentifier(webView)
+        let key = "\(origin ?? "")|\(request?.key ?? "")"
+        let permissions = settings.mediaPermissions
+        let profile = historyProfileID
+        let isAgentView = webView === _webView
+        let decision = PCodeBrowserMediaDecision.decide(
+            origin: origin,
+            request: request,
+            isClosed: isClosed,
+            agentActing: isAgentView && agentIsActing,
+            granted: origin.map { permissions.granted(origin: $0, profileID: profile) } ?? [],
+            deniedOnPage: deniedMediaRequests[viewID]?.contains(key) ?? false
+        )
+        switch decision {
+        case .grant:
+            decisionHandler(.grant)
+            return
+        case .deny(let reason):
+            if reason == .agentActing, let request {
+                appendConsoleEntry(level: "warn", message: "Page request for \(request.label) denied while the agent is acting")
+            }
+            decisionHandler(.deny)
+            return
+        case .prompt:
+            break
+        }
+        // `decide` only prompts with both present.
+        guard let origin, let request else { decisionHandler(.deny); return }
+
+        let pending = PendingMediaPrompt(view: viewID, key: key)
+        if pendingMediaPrompts[pending] != nil {
+            pendingMediaPrompts[pending]?.append(decisionHandler)
+            return
+        }
+        pendingMediaPrompts[pending] = [decisionHandler]
+        // Remembering a grant for an embedded frame would let any page that embeds it use the
+        // camera silently, so subframes only get a one-time Allow.
+        let canAlwaysAllow = isMainFrame
+
+        let previous = lastExternalAppTask
+        lastExternalAppTask = Task { @MainActor [weak self, weak webView] in
+            if let previous { _ = await previous.value }
+            guard let self else { return }
+            var choice = PCodeBrowserMediaChoice.deny
+            /// Only an explicit Don't Allow sticks for the page; a dismissed sheet asks again.
+            var userAnswered = false
+            defer {
+                // Every waiting handler runs exactly once (teardown answers and clears them first).
+                for handler in self.pendingMediaPrompts.removeValue(forKey: pending) ?? [] {
+                    handler(choice.allows ? .grant : .deny)
+                }
+            }
+            guard !self.isClosed, !Task.isCancelled, let webView else { return }
+            if request.devices.isSubset(of: permissions.granted(origin: origin, profileID: profile)) {
+                choice = .allow // An earlier queued prompt chose Always Allow.
+                return
+            }
+            if webView === self._webView, self.agentIsActing { return }
+
+            let promptBlock = self.beginAgentBlock(.permissionPrompt)
+            defer { self.endAgentBlock(promptBlock) }
+            if let customPrompt = self.mediaPermissionPrompt {
+                choice = await customPrompt(origin, request, canAlwaysAllow)
+                userAnswered = true
+            } else if let window = webView.window, window.isVisible,
+                      let answer = await self.presentMediaPermissionSheet(
+                          origin: origin, request: request, isMainFrame: isMainFrame,
+                          canAlwaysAllow: canAlwaysAllow, on: window, for: webView)
+            {
+                choice = answer
+                userAnswered = true
+            }
+            guard !self.isClosed else { choice = .deny; return }
+            switch choice {
+            case .alwaysAllow where canAlwaysAllow:
+                permissions.grant(request.devices, origin: origin, profileID: profile)
+            case .deny where userAnswered:
+                self.deniedMediaRequests[viewID, default: []].insert(key)
+            default:
+                break
+            }
+        }
+    }
+
+    private func presentMediaPermissionSheet(
+        origin: String,
+        request: PCodeBrowserMediaRequest,
+        isMainFrame: Bool,
+        canAlwaysAllow: Bool,
+        on window: NSWindow,
+        for webView: WKWebView
+    ) async -> PCodeBrowserMediaChoice? {
+        await withCheckedContinuation { cont in
+            let source = PCodeBrowserSitePermissionItems.display(origin)
+            let alert = NSAlert()
+            if isMainFrame {
+                alert.messageText = "\(source) wants to use your \(request.label)"
+            } else {
+                let top = webView.url?.host ?? "this page"
+                alert.messageText = "\(source), embedded in \(top), wants to use your \(request.label)"
+            }
+            alert.informativeText = canAlwaysAllow
+                ? "Always Allow remembers this for the site in this profile. Revoke it from the browser's More menu."
+                : "Embedded pages can only be allowed once."
+            // Don't Allow is the default (Return), so a stray keypress never turns on the camera.
+            alert.addButton(withTitle: "Don't Allow")
+            alert.addButton(withTitle: "Allow")
+            alert.buttons[0].keyEquivalent = "\r"
+            alert.buttons[1].keyEquivalent = ""
+            if canAlwaysAllow {
+                alert.addButton(withTitle: "Always Allow")
+                alert.buttons[2].keyEquivalent = ""
+            }
+            self.trackDialog(alert.window, on: window, for: webView)
+            alert.beginSheetModal(for: window) { response in
+                MainActor.assumeIsolated {
+                    self.untrackDialog(alert.window)
+                    switch response {
+                    case .alertSecondButtonReturn: cont.resume(returning: .allow)
+                    case .alertThirdButtonReturn where canAlwaysAllow: cont.resume(returning: .alwaysAllow)
+                    case .alertFirstButtonReturn: cont.resume(returning: .deny)
+                    default: cont.resume(returning: nil) // Ended for the agent, or the tab closed.
+                    }
+                }
+            }
+        }
+    }
+
+    /// The current page's http(s) origin, the key its media grants are remembered under.
+    var mediaPermissionOrigin: String? {
+        guard let url = URL(string: currentURLString), let scheme = url.scheme, let host = url.host else { return nil }
+        return Self.originString(scheme: scheme, host: host, port: url.port ?? 0)
+    }
+
+    /// Forgets the site's remembered camera/microphone grant in this tab's profile and stops
+    /// any capture this tab's page has running.
+    func revokeMediaPermissions(origin: String) {
+        settings.mediaPermissions.revoke(origin: origin, profileID: historyProfileID)
+        guard let view = _webView, mediaPermissionOrigin == origin else { return }
+        if view.cameraCaptureState != .none { view.setCameraCaptureState(.none, completionHandler: nil) }
+        if view.microphoneCaptureState != .none { view.setMicrophoneCaptureState(.none, completionHandler: nil) }
+    }
+
     // MARK: JavaScript dialogs and file uploads
     //
     // WKWebView drops these unless the UI delegate implements them. They show as sheets on the
@@ -3467,11 +3663,13 @@ extension PCodeBrowserTab: WKUIDelegate {
 
     func clearSuppressedDialogs(for webView: WKWebView) {
         suppressedDialogViews.remove(ObjectIdentifier(webView))
+        deniedMediaRequests[ObjectIdentifier(webView)] = nil
     }
 
     private func removePopup(_ popup: PCodeBrowserPopupWindow, closeWindow: Bool) {
         dismissDialogs(from: popup.webView)
         suppressedDialogViews.remove(ObjectIdentifier(popup.webView))
+        deniedMediaRequests[ObjectIdentifier(popup.webView)] = nil
         popups.removeAll(where: { $0 === popup })
         popup.teardown(closeWindow: closeWindow)
     }
