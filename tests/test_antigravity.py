@@ -5754,3 +5754,234 @@ def test_conductor_end_to_end_delegation_failover_worker_and_runtime_aside_on_an
     assert "Which project is selected?" in aside_blocks[-1]
     assert "<conductor-context>" not in aside_blocks[-1]
     assert sum(block.count("<conductor-context>") for block in aside_blocks) == 1
+
+
+def test_inline_404_raises_and_runtime_retries_on_live_session(fake_agy, tmp_path, monkeypatch):
+    from pcode import retries
+    from pcode.live import AgentRuntime
+    from pcode.runtime import Message, TextDelta
+
+    monkeypatch.setattr(retries, "RETRY_DELAY", 0.0)
+
+    async def go():
+        model = AntigravityModel("fake-neon")
+        runtime = AgentRuntime(agent_for(model, tmp_path))
+        notices: list[str] = []
+        runtime.retry_notice = notices.append
+        try:
+            async for _ in runtime.stream("turn one"):
+                pass
+            events = [event async for event in runtime.stream("INLINE_404_ONCE")]
+            third = [event async for event in runtime.stream("turn three")]
+            return events, third, notices, list(runtime.history)
+        finally:
+            runtime.close()
+
+    events, third, notices, history = run(go())
+    # Banner was withheld before raising, so the user never saw a fake `⚠` reply.
+    text_events = [e for e in events if isinstance(e, (TextDelta, Message))]
+    assert not any(
+        "NOT_FOUND" in getattr(e, "text", getattr(e, "markdown", "")) for e in text_events
+    )
+    assert any(
+        "got: Continue." in getattr(e, "markdown", "") for e in events if isinstance(e, Message)
+    )
+    assert any(
+        "got: turn three" in getattr(e, "markdown", "") for e in third if isinstance(e, Message)
+    )
+    assert len(notices) == 1
+    assert "Antigravity's backend returned a transient error." in notices[0]
+    assert "Retrying provider request 1/3" in notices[0]
+    # All three turns stayed on the same live `agy` session (prompt cache preserved).
+    assert len(fake_agy("session/new")) == 1
+    assert prompts(fake_agy) == [
+        [{"type": "text", "text": "turn one"}],
+        [{"type": "text", "text": "INLINE_404_ONCE"}],
+        [{"type": "text", "text": "Continue."}],
+        [{"type": "text", "text": "turn three"}],
+    ]
+    responses = [m for m in history if isinstance(m, ModelResponse)]
+    assert [r.provider_response_id for r in responses] == ["s-1#1", "s-1#3", "s-1#4"]
+
+
+def test_inline_404_multiple_retries_and_follow_up_keep_live_session(
+    fake_agy, tmp_path, monkeypatch
+):
+    from pcode import retries
+    from pcode.live import AgentRuntime
+    from pcode.preferences import save_preferences
+
+    monkeypatch.setattr(retries, "RETRY_DELAY", 0.0)
+
+    async def retry_twice():
+        runtime = AgentRuntime(agent_for(AntigravityModel("fake-neon"), tmp_path))
+        try:
+            async for _ in runtime.stream("turn one"):
+                pass
+            async for _ in runtime.stream("INLINE_404_TWICE"):
+                pass
+            return list(runtime.history)
+        finally:
+            runtime.close()
+
+    history = run(retry_twice())
+    assert len(fake_agy("session/new")) == 1
+    assert prompts(fake_agy) == [
+        [{"type": "text", "text": "turn one"}],
+        [{"type": "text", "text": "INLINE_404_TWICE"}],
+        [{"type": "text", "text": "Continue."}],
+        [{"type": "text", "text": "Continue."}],
+    ]
+    responses = [m for m in history if isinstance(m, ModelResponse)]
+    assert [r.provider_response_id for r in responses] == ["s-1#1", "s-1#4"]
+
+    # When retries are exhausted after retry_turns > 0, a different follow-up still stays live.
+    save_preferences(retry_attempts="1")
+
+    async def exhausted_after_retry_then_follow_up():
+        model = AntigravityModel("fake-neon")
+        runtime = AgentRuntime(agent_for(model, tmp_path))
+        try:
+            async for _ in runtime.stream("first"):
+                pass
+            with pytest.raises(AntigravityError, match="NOT_FOUND"):
+                async for _ in runtime.stream("INLINE_404_TWICE"):
+                    pass
+            assert model._session is not None
+            assert model._session.retry_turns == 1
+            async for _ in runtime.stream("different follow-up"):
+                pass
+            assert model._session.interrupted == []
+            assert model._session.retry_turns == 0
+            assert not model._still_needed(model._session)
+            return list(runtime.history)
+        finally:
+            runtime.close()
+
+    history2 = run(exhausted_after_retry_then_follow_up())
+    # One `session/new` from retry_twice() + one from exhausted_after_retry_then_follow_up().
+    assert len(fake_agy("session/new")) == 2
+    assert prompts(fake_agy)[-4:] == [
+        [{"type": "text", "text": "first"}],
+        [{"type": "text", "text": "INLINE_404_TWICE"}],
+        [{"type": "text", "text": "Continue."}],
+        [{"type": "text", "text": "different follow-up"}],
+    ]
+    responses2 = [m for m in history2 if isinstance(m, ModelResponse)]
+    assert [r.provider_response_id for r in responses2] == ["s-2#1", "s-2#4"]
+
+
+def test_inline_quota_raises_without_retrying_and_is_failover_eligible(fake_agy, tmp_path):
+    from pcode.accounts import should_rotate_account
+    from pcode.diagnostics import quota_exhausted, transient
+    from pcode.fallback_chains import is_rate_limit_error
+    from pcode.live import AgentRuntime
+
+    async def go():
+        runtime = AgentRuntime(agent_for(AntigravityModel("fake-neon"), tmp_path))
+        try:
+            with pytest.raises(AntigravityError) as caught:
+                async for _ in runtime.stream("INLINE_QUOTA"):
+                    pass
+            return caught.value, runtime.context.checkpoint.emitted_output
+        finally:
+            runtime.close()
+
+    error, emitted = run(go())
+    assert "Individual quota reached" in str(error)
+    assert emitted is False
+    assert transient(error) is False
+    assert quota_exhausted(error) is True
+    assert is_rate_limit_error(error) is True
+    assert should_rotate_account(error) is True
+    # Quota exhaustion is never retried in place.
+    assert len(prompts(fake_agy)) == 1
+
+
+def test_inline_banner_with_usage_or_follow_up_or_midturn_stays_prose(fake_agy, tmp_path):
+    async def go():
+        with_usage = await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
+            "INLINE_BANNER_WITH_USAGE"
+        )
+        then_text = await agent_for(AntigravityModel("fake-neon"), tmp_path).run(
+            "INLINE_BANNER_THEN_TEXT"
+        )
+        midturn = await agent_for(AntigravityModel("fake-neon"), tmp_path).run("INLINE_404_MIDTURN")
+        return with_usage, then_text, midturn
+
+    with_usage, then_text, midturn = run(go())
+    assert "NOT_FOUND (code 404)" in with_usage.output
+    assert then_text.output == "\n⚠ Warning\nreal follow-up"
+    midturn_parts = midturn.all_messages()[-1].parts
+    assert any(
+        isinstance(p, NativeToolReturnPart) and p.content == "Edited a.txt" for p in midturn_parts
+    )
+    assert "NOT_FOUND (code 404)" in midturn.output
+
+
+def test_inline_404_clears_interrupted_on_recovery_and_does_not_reuse_after_failover(
+    fake_agy, tmp_path, monkeypatch
+):
+    from pcode import retries
+    from pcode.live import AgentRuntime
+
+    monkeypatch.setattr(retries, "RETRY_DELAY", 0.0)
+
+    # First-turn inline 404 recovers cleanly and unblocks idle retirement (`_still_needed`).
+    async def first_turn_recover():
+        model = AntigravityModel("fake-neon")
+        runtime = AgentRuntime(agent_for(model, tmp_path))
+        try:
+            async for _ in runtime.stream("INLINE_404_ONCE"):
+                pass
+            assert model._session is not None
+            assert model._session.interrupted == []
+            assert model._session.retry_turns == 0
+            assert not model._still_needed(model._session)
+        finally:
+            runtime.close()
+
+    run(first_turn_recover())
+    assert len(fake_agy("session/new")) == 1
+
+    # If turn 1 fails with inline 404 and another provider answers instead (failover),
+    # a later identical prompt must NOT reuse the stale `agy` session that missed that reply.
+    async def stale_after_failover():
+        model = AntigravityModel("fake-neon")
+        agent = agent_for(model, tmp_path)
+        with pytest.raises(AntigravityError, match="NOT_FOUND"):
+            await agent.run("INLINE_404_ONCE")
+        failover_history = [
+            ModelRequest(parts=[UserPromptPart("INLINE_404_ONCE")]),
+            ModelResponse(parts=[TextPart("answered by fallback")], provider_name="anthropic"),
+        ]
+        # Sending the same prompt text again sees `earlier_responses != base_responses` and replays.
+        return await agent.run("INLINE_404_ONCE", message_history=failover_history)
+
+    with pytest.raises(AntigravityError, match="NOT_FOUND"):
+        run(stale_after_failover())
+    # 1 from first_turn_recover + 2 from stale_after_failover (dropped stale session & replayed).
+    assert len(fake_agy("session/new")) == 3
+    last_prompt = prompts(fake_agy)[-1]
+    assert len(last_prompt) == 2
+    assert "answered by fallback" in last_prompt[0]["text"]
+    assert last_prompt[1] == {"type": "text", "text": "INLINE_404_ONCE"}
+
+
+def test_cancelled_partial_turn_is_not_retried_in_place_with_continue(fake_agy, tmp_path):
+    async def go():
+        model = AntigravityModel("fake-neon")
+        agent = agent_for(model, tmp_path)
+        first = await agent.run("one")
+        with anyio.move_on_after(1):
+            await agent.run("SLOW", message_history=first.all_messages())
+        assert model._session is not None
+        assert model._session.retryable_interrupted is False
+        # Re-sending the exact same prompt text without `CANCELLED_MARKER` (e.g. a rewind or
+        # partial-output retry) must drop and replay rather than send `"Continue."`.
+        with anyio.move_on_after(0.5):
+            await agent.run("SLOW", message_history=first.all_messages())
+
+    run(go())
+    assert len(fake_agy("session/new")) == 2
+    assert prompts(fake_agy)[-1][-1] == {"type": "text", "text": "SLOW"}

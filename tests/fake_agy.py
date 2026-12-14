@@ -36,6 +36,7 @@ MODELS: dict[str, tuple[str | None, tuple[str, ...]]] = {
 DEFAULT_MODEL = "fake-neon"
 session_models: dict[str, str] = {}
 session_thoughts: dict[str, str | None] = {}
+inline_failures_left: dict[str, int] = {}
 
 
 def config_options(session_id: str) -> list[dict]:
@@ -248,6 +249,78 @@ def prompt(request):
         chunk(session, "agent_message_chunk", "about to fail")
         sys.stdout.flush()
         os._exit(3)
+    if "INLINE_404_ONCE" in trigger or "INLINE_404_TWICE" in trigger:
+        inline_failures_left[session] = 1 if "INLINE_404_TWICE" in trigger else 0
+        chunk(
+            session,
+            "agent_message_chunk",
+            "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+        )
+        send({"jsonrpc": "2.0", "id": request["id"], "result": {"stopReason": "end_turn"}})
+        running.remove(request["id"])
+        return
+    if trigger == "Continue." and inline_failures_left.get(session, 0) > 0:
+        inline_failures_left[session] -= 1
+        chunk(
+            session,
+            "agent_message_chunk",
+            "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+        )
+        send({"jsonrpc": "2.0", "id": request["id"], "result": {"stopReason": "end_turn"}})
+        running.remove(request["id"])
+        return
+    if "INLINE_QUOTA" in trigger:
+        chunk(
+            session,
+            "agent_message_chunk",
+            "\n⚠ Individual quota reached. Please upgrade your subscription to increase "
+            "your limits. Resets in 1h46m59s.\n",
+        )
+        send({"jsonrpc": "2.0", "id": request["id"], "result": {"stopReason": "end_turn"}})
+        running.remove(request["id"])
+        return
+    if "INLINE_BANNER_WITH_USAGE" in trigger:
+        chunk(
+            session,
+            "agent_message_chunk",
+            "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+        )
+        result = {"stopReason": "end_turn", "usage": {"inputTokens": 10, "outputTokens": 5}}
+        send({"jsonrpc": "2.0", "id": request["id"], "result": result})
+        running.remove(request["id"])
+        return
+    if "INLINE_BANNER_THEN_TEXT" in trigger:
+        chunk(session, "agent_message_chunk", "\n⚠ Warning\n")
+        chunk(session, "agent_message_chunk", "real follow-up")
+        send({"jsonrpc": "2.0", "id": request["id"], "result": {"stopReason": "end_turn"}})
+        running.remove(request["id"])
+        return
+    if "INLINE_404_MIDTURN" in trigger:
+        call = {
+            "toolCallId": "mid-1",
+            "name": "edit_file",
+            "kind": "edit",
+            "title": "File a.txt",
+            "rawInput": {"Path": "a.txt"},
+        }
+        update(session, {"sessionUpdate": "tool_call", "status": "in_progress", **call})
+        update(
+            session,
+            {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "mid-1",
+                "status": "completed",
+                "content": [{"type": "diff", "path": "a.txt", "newText": "ok"}],
+            },
+        )
+        chunk(
+            session,
+            "agent_message_chunk",
+            "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+        )
+        send({"jsonrpc": "2.0", "id": request["id"], "result": {"stopReason": "end_turn"}})
+        running.remove(request["id"])
+        return
     if (
         "SUBAGENT_HOLD" in trigger
         or "SUBAGENT_THEN_TOOL" in trigger

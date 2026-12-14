@@ -759,6 +759,17 @@ class _Session:
     # (cancelled, or failed partway): pcode keeps such a request but not its
     # partial response, so the history is that many stamps behind.
     interrupted: list[str] = field(default_factory=list)
+    # Extra `CONTINUE` turns sent while retrying `interrupted[-1]` in place
+    # (after an inline `agy` error that already recorded the prompt).
+    retry_turns: int = 0
+    # True only when `interrupted[-1]` ended with an inline `agy` error before
+    # producing any real output, so retrying it in place with `CONTINUE` won't
+    # split a partial reply across two turns.
+    retryable_interrupted: bool = False
+    # Number of `ModelResponse` messages in `earlier` when this session opened,
+    # so `behind == 0` never confuses a newer non-Antigravity response (e.g.
+    # after failover) with the original pre-session history.
+    base_responses: int = 0
     # The mode the session started in, when it offers `PLAN_MODE`, and whether
     # pcode's plan mode was last applied to it as on.
     first_mode: str | None = None
@@ -796,6 +807,22 @@ def _is_daemon_input(update: dict) -> bool:
     return isinstance(raw_input, dict) and (
         raw_input.get("IsDaemon") is True or raw_input.get("isDaemon") is True
     )
+
+
+def _inline_error_banner(text: str) -> str | None:
+    """Extract the message from an `agy acp` inline executor error chunk, or None.
+
+    `agy acp` surfaces agent-executor failures (transient 404/network errors,
+    quota exhaustion) as a single `agent_message_chunk` shaped `\\n⚠ <line>\\n`
+    followed by `stopReason: "end_turn"` and zero token usage, rather than as a
+    JSON-RPC error.
+    """
+    if not (text.startswith("\n⚠ ") and text.endswith("\n")):
+        return None
+    body = text[3:-1].strip()
+    if not body or "\n" in body:
+        return None
+    return body
 
 
 def _is_wake_update(
@@ -1261,10 +1288,11 @@ class AntigravityModel(Model):
                     on_title=self._title_update,
                 )
             else:
-                session, replay = await self._prepare(
+                session, replay, retrying_accepted = await self._prepare(
                     earlier,
                     _asked(interrupted),
                     cwd,
+                    prompt_text=_asked_blocks(prompt),
                     prompt_bytes=_text_bytes(prompt),
                     run_context=run_context,
                     allow_spill=not plain_side,
@@ -1272,12 +1300,18 @@ class AntigravityModel(Model):
                 await self._apply_effort(session, effort)
                 if not (self._side or self._worker):
                     await self._ready(session, compact=session.turns > 0)
+                stream_prompt = (
+                    [{"type": "text", "text": CONTINUE}]
+                    if retrying_accepted
+                    else [*replay, *prompt]
+                )
                 stream = AntigravityStream(
                     model_request_parameters=model_request_parameters,
                     model_id=self._model_name,
                     session=session,
-                    prompt=[*replay, *prompt],
-                    replayed=len(replay),
+                    prompt=stream_prompt,
+                    replayed=0 if retrying_accepted else len(replay),
+                    retrying_accepted=retrying_accepted,
                     run_context=run_context,
                     notify=self._show,
                     on_usage=self._usage_update,
@@ -1286,9 +1320,33 @@ class AntigravityModel(Model):
             try:
                 yield stream
             finally:
-                if stream.unfinished or (stream.failed and stream.events_seen):
-                    # As pcode keeps the request: the prompt, then any steering.
-                    session.interrupted.append("\n".join(t for t in stream.asked if t))
+                if stream.unfinished or (
+                    stream.failed and (stream.events_seen or stream.accepted_prompt)
+                ):
+                    inline_retryable = (
+                        not stream.unfinished
+                        and stream.failed
+                        and stream.accepted_prompt
+                        and not stream.events_seen
+                    )
+                    if stream.retrying_accepted:
+                        session.retry_turns += 1
+                        session.retryable_interrupted = inline_retryable
+                        if len(stream.asked) > 1 and session.interrupted:
+                            session.interrupted[-1] = "\n".join(
+                                t for t in [session.interrupted[-1], *stream.asked[1:]] if t
+                            )
+                    else:
+                        # As pcode keeps the request: the prompt, then any steering.
+                        session.interrupted.append("\n".join(t for t in stream.asked if t))
+                        session.retryable_interrupted = inline_retryable
+                elif not stream.failed and stream.provider_response_id is not None:
+                    # A completed response brings history up to `session.turns`, so
+                    # nothing remains unanswered (unblocks idle retirement and any
+                    # post-settle continuation turn).
+                    session.interrupted = []
+                    session.retry_turns = 0
+                    session.retryable_interrupted = False
                 if stream.unfinished:
                     # Quarantine trailing cancel updates so a user Ctrl+C never
                     # immediately spawns a post-settle continuation turn.
@@ -1439,7 +1497,7 @@ class AntigravityModel(Model):
         if earlier and isinstance(earlier[-1], ModelRequest):
             asked = _asked(earlier[-1].parts)
         async with self._lock:
-            session, replay = await self._prepare(earlier, asked, cwd, allow_spill=False)
+            session, replay, _ = await self._prepare(earlier, asked, cwd, allow_spill=False)
             if replay or not session.turns:
                 # A session that never saw this conversation holds none of it.
                 return None
@@ -1477,28 +1535,43 @@ class AntigravityModel(Model):
         interrupted: list[str],
         cwd: str,
         *,
+        prompt_text: str | None = None,
         prompt_bytes: int = 0,
         run_context: RunContext[Any] | None = None,
         allow_spill: bool = True,
-    ) -> tuple[_Session, list[dict]]:
-        """The session to prompt, and any replay to send before the new prompt.
+    ) -> tuple[_Session, list[dict], bool]:
+        """The session to prompt, any replay ahead of it, and whether it retries an accepted turn.
 
         `interrupted` holds the prompts of unanswered requests ending `earlier`.
         """
         last = next((m for m in reversed(earlier) if isinstance(m, ModelResponse)), None)
         stamp = _parse_stamp(last) if last is not None else None
+        earlier_responses = sum(1 for m in earlier if isinstance(m, ModelResponse))
         session = self._session
         current_tools = self.tools.signature() if self.tools is not None else None
         if session is not None:
             current = (session.session_id, session.turns)
             # The session's extra turns are the interrupted requests this
-            # history kept (with no reply before them when they were its first).
-            ahead = len(session.interrupted)
+            # history kept (with no reply before them when they were its first),
+            # plus any `CONTINUE` turns sent while retrying the newest one.
+            ahead = len(session.interrupted) + session.retry_turns
             behind = session.turns - ahead
+            behind_matches = (
+                stamp == (session.session_id, behind)
+                if behind > 0
+                else (stamp is None and earlier_responses == session.base_responses)
+            )
             same = stamp == current or (
-                ahead > 0
-                and interrupted == session.interrupted
-                and stamp == ((session.session_id, behind) if behind > 0 else None)
+                ahead > 0 and interrupted == session.interrupted and behind_matches
+            )
+            retrying_last = (
+                not same
+                and session.retryable_interrupted
+                and bool(session.interrupted)
+                and bool(prompt_text)
+                and interrupted == session.interrupted[:-1]
+                and prompt_text == session.interrupted[-1]
+                and behind_matches
             )
             # Another process (a fork resumed elsewhere) may have moved it on.
             # No entry at all means the ledger can't be kept, not that it moved.
@@ -1508,14 +1581,16 @@ class AntigravityModel(Model):
             if (
                 session.connection.alive
                 and session.connection.cwd == cwd
-                and same
+                and (same or retrying_last)
                 and ours
                 and tools_match
             ):
                 if stamp == current:
                     # A kept reply: nothing after it is unanswered any more.
                     session.interrupted = []
-                return session, []
+                    session.retry_turns = 0
+                    session.retryable_interrupted = False
+                return session, [], retrying_last
             await self._drop()
         resumable = (
             not (self._side or self._worker)
@@ -1584,7 +1659,13 @@ class AntigravityModel(Model):
         # `usage_update` for `session/new`'s default model isn't cached under it.
         connection.idle = self._idle_update
         turns = stamp[1] if not replay and stamp is not None else 0
-        self._session = _Session(connection, session_id, turns, tools_signature=current_tools)
+        self._session = _Session(
+            connection,
+            session_id,
+            turns,
+            base_responses=earlier_responses,
+            tools_signature=current_tools,
+        )
         self._sync_thought_config(self._session, config_source, record_default=True, fresh=replay)
         if replay:
             # A new session: nothing is known about its context yet.
@@ -1611,7 +1692,7 @@ class AntigravityModel(Model):
             )
             if text:
                 blocks = [{"type": "text", "text": text}]
-        return self._session, blocks
+        return self._session, blocks, False
 
 
 def _all_from(earlier: list[ModelMessage], session_id: str) -> bool:
@@ -2063,6 +2144,9 @@ class AntigravityStream(StreamedResponse):
     # True for a post-settle continuation turn: drains buffered wake updates
     # and listens for unsolicited `agy` updates without sending `session/prompt`.
     continuation: bool = False
+    # True when this stream sends `CONTINUE` to retry a prompt `agy` already
+    # recorded before failing with an inline error banner.
+    retrying_accepted: bool = False
     drain_wake: Callable[[], list[dict]] | None = None
     # The run, for the user's steering messages; None outside an agent run.
     run_context: RunContext[Any] | None = None
@@ -2096,6 +2180,8 @@ class AntigravityStream(StreamedResponse):
     tools: dict[str, _ToolState] = field(default_factory=dict, init=False)
     text_seen: bool = field(default=False, init=False)
     events_seen: bool = field(default=False, init=False)
+    accepted_prompt: bool = field(default=False, init=False)
+    pending_error_banner: str | None = field(default=None, init=False)
     failed: bool = field(default=False, init=False)
     context_used: int | None = field(default=None, init=False)
     # Deferred steering commits: sent to `agy` immediately, committed to the
@@ -2256,6 +2342,9 @@ class AntigravityStream(StreamedResponse):
             quiet_deadline = loop.time() + DEFERRED_FINALIZE_DEBOUNCE
         while True:
             if self.run_context is not None and steering_pending(self.run_context):
+                for event in self._flush_pending_banner():
+                    self.events_seen = True
+                    yield event
                 previous = self.reply
                 await self._steer(updates)
                 if self.reply is not previous:
@@ -2419,6 +2508,23 @@ class AntigravityStream(StreamedResponse):
                 _record_turn(session.session_id, session.turns)
             raise
         self._finish(result)
+        if self.pending_error_banner is not None:
+            banner = _inline_error_banner(self.pending_error_banner)
+            if (
+                banner is not None
+                and not self.events_seen
+                and not self.continuation
+                and len(self.replies) == 1
+                and result.get("stopReason") == "end_turn"
+                and self._usage.input_tokens == 0
+                and self._usage.output_tokens == 0
+            ):
+                self.pending_error_banner = None
+                self.accepted_prompt = True
+                raise AntigravityError(f"Antigravity: {banner}")
+            for event in self._flush_pending_banner():
+                self.events_seen = True
+                yield event
 
     def _send_prompt(
         self, blocks: list[dict], updates: asyncio.Queue, *, asked: str | None = None
@@ -2505,6 +2611,16 @@ class AntigravityStream(StreamedResponse):
             )
         self._usage = total
 
+    def _flush_pending_banner(self) -> Iterator[ModelResponseStreamEvent]:
+        banner = self.pending_error_banner
+        if banner is None:
+            return
+        self.pending_error_banner = None
+        self.text_seen = self.text_seen or bool(banner.strip())
+        yield from self._parts_manager.handle_text_delta(
+            vendor_part_id=self._vendor("text"), content=banner
+        )
+
     def _map(self, update: dict) -> Iterator[ModelResponseStreamEvent]:
         kind = update.get("sessionUpdate")
         content = update.get("content")
@@ -2517,15 +2633,27 @@ class AntigravityStream(StreamedResponse):
         elif kind == "session_info_update":
             self.on_title(update)
         elif kind == "agent_message_chunk" and text:
+            if (
+                self.pending_error_banner is None
+                and not self.events_seen
+                and not self.continuation
+                and len(self.replies) == 1
+                and _inline_error_banner(text) is not None
+            ):
+                self.pending_error_banner = text
+                return
+            yield from self._flush_pending_banner()
             self.text_seen = self.text_seen or bool(text.strip())
             yield from self._parts_manager.handle_text_delta(
                 vendor_part_id=self._vendor("text"), content=text
             )
         elif kind == "agent_thought_chunk" and text:
+            yield from self._flush_pending_banner()
             yield from self._parts_manager.handle_thinking_delta(
                 vendor_part_id=self._vendor("thinking"), content=text
             )
         elif kind in {"tool_call", "tool_call_update"}:
+            yield from self._flush_pending_banner()
             yield from self._tool(update)
 
     def _tool(self, update: dict) -> Iterator[ModelResponseStreamEvent]:
