@@ -12,6 +12,13 @@ extension PCodeBrowserTab {
         if view.customUserAgent != wanted { view.customUserAgent = wanted }
     }
 
+    /// The web view's frame, in points, that lays a page out at `viewport`'s CSS size:
+    /// page zoom makes one CSS px `pageZoom` points wide.
+    nonisolated static func viewportFrameSize(_ viewport: PCodeBrowserViewport, pageZoom: CGFloat) -> CGSize {
+        let zoom = pageZoom.isFinite && pageZoom > 0 ? pageZoom : 1
+        return CGSize(width: CGFloat(viewport.width) * zoom, height: CGFloat(viewport.height) * zoom)
+    }
+
     /// The agent's `resize_viewport`: applies `params` (a `preset`, or `width` and `height`)
     /// and reports the size the page now lays out at.
     func agentResizeViewport(_ params: [String: Any]) async -> [String: Any] {
@@ -47,11 +54,12 @@ extension PCodeBrowserTab {
             await settleLayout(of: view, to: nil)
             return result
         }
-        let target = CGSize(width: next.width, height: next.height)
+        setPageZoom(view.pageZoom, on: view) // the frame below must follow the same zoom
+        let target = Self.viewportFrameSize(next, pageZoom: view.pageZoom)
         // A view in no window has no SwiftUI layout to follow: size it directly, as the
         // offscreen stage that captures it keeps the view's own size.
         if view.window == nil { view.setFrameSize(target) }
-        let applied = await settleLayout(of: view, to: target)
+        let applied = await settleLayout(of: view, to: target, cssWidth: next.width)
         var message = "Viewport set to \(next.label) CSS px."
         if !applied {
             message += " It hasn't applied yet (the browser pane may be hidden); it applies when the tab is next shown."
@@ -63,12 +71,16 @@ extension PCodeBrowserTab {
         return result
     }
 
-    /// Waits up to ~1 s for `view` to reach `target` (or just for a layout pass when nil),
-    /// then for the page to report it. True when the page's CSS viewport matches.
+    /// Waits up to ~1 s for `view` to reach `target` points (or just for a layout pass when
+    /// nil), then for the page to report `cssWidth`. True when the page's CSS viewport matches.
     @discardableResult
-    private func settleLayout(of view: WKWebView, to target: CGSize?) async -> Bool {
+    private func settleLayout(of view: WKWebView, to target: CGSize?, cssWidth: Int = 0) async -> Bool {
+        // Zoomed frames are fractional and layout may snap them to the pixel grid.
+        func reached(_ target: CGSize) -> Bool {
+            abs(view.bounds.width - target.width) < 1 && abs(view.bounds.height - target.height) < 1
+        }
         if let target {
-            for _ in 0..<20 where view.bounds.size != target {
+            for _ in 0..<20 where !reached(target) {
                 guard canKeepSettling else { return false }
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
@@ -76,10 +88,8 @@ extension PCodeBrowserTab {
         // One more beat for SwiftUI and WebKit to finish the pass.
         try? await Task.sleep(nanoseconds: 50_000_000)
         guard let target else { return true }
-        guard view.bounds.size == target, canKeepSettling else { return false }
-        // Wait (briefly) until the page itself reports the new width. Page zoom scales CSS
-        // pixels, so compare only at 100%.
-        guard view.pageZoom == 1 else { return true }
+        guard reached(target), canKeepSettling else { return false }
+        // Wait (briefly) until the page itself reports the new CSS width.
         for _ in 0..<5 {
             guard canKeepSettling else { return false }
             let page = await evalBridge(
@@ -87,7 +97,7 @@ extension PCodeBrowserTab {
                 arguments: [:], in: nil, timeoutSeconds: 1
             )
             guard let width = (page["width"] as? NSNumber)?.doubleValue else { return false }
-            if Int(width.rounded()) == Int(target.width) { return true }
+            if abs(width - Double(cssWidth)) <= 1 { return true }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         return true
