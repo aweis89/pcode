@@ -57,8 +57,37 @@ extension PCodeBrowserTab {
         case "downloads", "upload":
             return await transferAction(action, params: params)
 
-        case "press", "select", "check", "hover", "drag", "scroll_to", "fill_form", "click_at":
+        case "select", "check", "scroll_to", "fill_form":
             return await routedInteract(action, params: params)
+
+        case "press":
+            guard let ref = params["ref"] as? String, !ref.isEmpty else {
+                return ["ok": false, "error": "Missing element ref."]
+            }
+            let key = (params["key"] as? String) ?? ""
+            return await agentPress(ref: ref, key: key)
+
+        case "hover":
+            guard let ref = params["ref"] as? String, !ref.isEmpty else {
+                return ["ok": false, "error": "Missing element ref."]
+            }
+            return await agentHover(ref: ref)
+
+        case "drag":
+            guard let ref = params["ref"] as? String, !ref.isEmpty,
+                  let target = params["target"] as? String, !target.isEmpty else {
+                return ["ok": false, "error": "Missing drag ref or target."]
+            }
+            return await agentDrag(ref: ref, target: target)
+
+        case "click_at":
+            guard !(params["x"] is Bool), !(params["y"] is Bool),
+                  let x = (params["x"] as? NSNumber)?.doubleValue,
+                  let y = (params["y"] as? NSNumber)?.doubleValue,
+                  x.isFinite, y.isFinite else {
+                return ["ok": false, "error": "Expected viewport CSS pixel coordinates."]
+            }
+            return await agentClickAt(x: x, y: y)
 
         case "history":
             // Do not set pendingUserLoad: this navigation belongs to the agent trust scope.
@@ -439,6 +468,15 @@ extension PCodeBrowserTab {
         guard validateAgentAccess?() ?? true else {
             return ["ok": false, "error": "Tab unavailable for agent control."]
         }
+        let view = webView
+        // A windowless background tab borrows a stage so layout and `takeSnapshot` work reliably.
+        if view.window == nil {
+            return await withNativeStage { _ in await takeScreenshotBody(annotate: annotate, rect: rect) }
+        }
+        return await takeScreenshotBody(annotate: annotate, rect: rect)
+    }
+
+    private func takeScreenshotBody(annotate: Bool, rect: CGRect?) async -> [String: Any] {
         let view = webView
         // If the Browser tab was just opened by this RPC call, give SwiftUI a brief moment to lay out.
         for _ in 0..<6 where view.bounds.width <= 0 || view.bounds.height <= 0 {
