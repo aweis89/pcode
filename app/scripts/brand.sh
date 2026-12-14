@@ -39,6 +39,34 @@ pb "Set :SUEnableAutomaticChecks false" 2>/dev/null || pb "Add :SUEnableAutomati
 # Upstream's "New Ghostty Tab/Window Here" Finder services open stock Ghostty windows.
 pb "Delete :NSServices" 2>/dev/null || true
 
+# Default web browser: System Settings only lists an app that claims the
+# http/https schemes *and* HTML documents. The HTML type ranks Alternate so it
+# never takes .html files from the user's editor. PCodeSystemURLHandler
+# receives the links. Appended (not replaced) so upstream entries survive;
+# skipped when already present so rerunning on the same bundle is harmless.
+array_count() { plutil -extract "$1" raw "$plist" 2>/dev/null || echo; }
+if ! plutil -p "$plist" | grep -q '"https"'; then
+    n=$(array_count CFBundleURLTypes)
+    [ -n "$n" ] || { pb "Add :CFBundleURLTypes array"; n=0; }
+    pb "Add :CFBundleURLTypes:$n dict"
+    pb "Add :CFBundleURLTypes:$n:CFBundleURLName string Web site URL"
+    pb "Add :CFBundleURLTypes:$n:CFBundleTypeRole string Viewer"
+    pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes array"
+    pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:0 string http"
+    pb "Add :CFBundleURLTypes:$n:CFBundleURLSchemes:1 string https"
+fi
+if ! plutil -p "$plist" | grep -q '"public.html"'; then
+    n=$(array_count CFBundleDocumentTypes)
+    [ -n "$n" ] || { pb "Add :CFBundleDocumentTypes array"; n=0; }
+    pb "Add :CFBundleDocumentTypes:$n dict"
+    pb "Add :CFBundleDocumentTypes:$n:CFBundleTypeName string HTML document"
+    pb "Add :CFBundleDocumentTypes:$n:CFBundleTypeRole string Viewer"
+    pb "Add :CFBundleDocumentTypes:$n:LSHandlerRank string Alternate"
+    pb "Add :CFBundleDocumentTypes:$n:LSItemContentTypes array"
+    pb "Add :CFBundleDocumentTypes:$n:LSItemContentTypes:0 string public.html"
+    pb "Add :CFBundleDocumentTypes:$n:LSItemContentTypes:1 string public.xhtml"
+fi
+
 # macOS shows these in its camera/microphone consent prompt. Upstream's text blames
 # "a program running within Ghostty"; in Pcode the usual asker is a Browser page (Meet, Zoom).
 camera_usage="$name or a page in its browser would like to use your camera."

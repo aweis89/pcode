@@ -157,6 +157,60 @@ struct PCodeOpenURLServerTests {
         #expect(onResp.ok && !onResp.fallback)
     }
 
+    /// A link macOS hands Pcode as the default browser opens whatever Open
+    /// Links In says: declining would send it back to Pcode in a loop.
+    @Test @MainActor func systemDefaultBrowserRequestIgnoresOpenLinksIn() {
+        let suite = "pcode.openurl.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
+        #expect(settings.openLinksIn != .pcode)
+        let url = URL(string: "https://example.com")!
+
+        let socketResp = PCodeOpenURLServer.handleWorkspaceRequest(
+            .init(url: url), settings: settings, workspace: nil)
+        #expect(socketResp.error == "Pcode Browser link handling is off")
+
+        let systemResp = PCodeOpenURLServer.handleWorkspaceRequest(
+            .init(url: url, fromSystem: true), settings: settings, workspace: nil)
+        #expect(systemResp.error == "no workspace window")
+    }
+
+    @Test func socketRequestsCannotClaimSystemOrigin() throws {
+        let line = Data(#"{"url":"https://example.com","from_system":true}"#.utf8)
+        let req = try #require(PCodeOpenURLServer.parseRequest(line))
+        #expect(!req.fromSystem)
+    }
+
+    @Test @MainActor func systemURLHandlerQueuesWebLinksUntilWorkspaceExists() {
+        let handler = PCodeSystemURLHandler()
+        handler.workspace = { nil }
+        var fallbacks: [URL] = []
+        handler.fallbackOpener = { fallbacks.append($0) }
+
+        handler.open(URL(string: "mailto:a@example.com")!, fromSelf: false)
+        handler.open(URL(string: "https://example.com/a")!, fromSelf: false)
+        #expect(handler.pending.map(\.url.absoluteString) == ["https://example.com/a"])
+        #expect(handler.pending.first?.fromSystem == true)
+
+        for i in 0..<(PCodeSystemURLHandler.maxPending + 5) {
+            handler.open(URL(string: "https://example.com/\(i)")!, fromSelf: false)
+        }
+        #expect(handler.pending.count == PCodeSystemURLHandler.maxPending)
+
+        // Still no workspace: flushing keeps them queued rather than dropping them.
+        handler.flushPending()
+        #expect(handler.pending.count == PCodeSystemURLHandler.maxPending)
+        #expect(fallbacks.isEmpty)
+    }
+
+    @Test func htmlDocumentsAreRecognized() {
+        #expect(PCodeSystemURLHandler.isHTMLDocument("/tmp/Index.HTML"))
+        #expect(PCodeSystemURLHandler.isHTMLDocument("/tmp/a.htm"))
+        #expect(!PCodeSystemURLHandler.isHTMLDocument("/tmp/run.sh"))
+        #expect(!PCodeSystemURLHandler.isHTMLDocument("/tmp/dir"))
+    }
+
     @Test func terminalEnvironmentSetsContextAlwaysAndShimsOnlyWhenEnabled() throws {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-shims-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmpDir) }

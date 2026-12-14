@@ -21,6 +21,10 @@ final class PCodeOpenURLServer {
         let hostID: String?
         let paneID: UUID?
         let fromShim: Bool
+        /// macOS handed the link to Pcode as the default browser
+        /// (`PCodeSystemURLHandler`). Opens even when Open Links In is the
+        /// system browser: that's Pcode, so declining would only loop it back.
+        let fromSystem: Bool
         let checkOnly: Bool
 
         init(
@@ -32,6 +36,7 @@ final class PCodeOpenURLServer {
             hostID: String? = nil,
             paneID: UUID? = nil,
             fromShim: Bool = false,
+            fromSystem: Bool = false,
             checkOnly: Bool = false
         ) {
             self.url = url
@@ -42,6 +47,7 @@ final class PCodeOpenURLServer {
             self.hostID = hostID
             self.paneID = paneID
             self.fromShim = fromShim
+            self.fromSystem = fromSystem
             self.checkOnly = checkOnly
         }
     }
@@ -586,7 +592,7 @@ final class PCodeOpenURLServer {
         workspace: PCodeWorkspace? = PCodeWorkspaceController.existing?.workspace,
         activateMainWindow: (() -> Void)? = nil
     ) -> Response {
-        guard settings.openLinksIn == .pcode else {
+        guard settings.openLinksIn == .pcode || request.fromSystem else {
             return Response(ok: false, fallback: true, error: "Pcode Browser link handling is off")
         }
         if request.fromShim && !settings.isTerminalOpenRoutingEnabled {

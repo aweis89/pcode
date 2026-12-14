@@ -10,6 +10,18 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
 
     var replacesTerminalWindows: Bool { PCodeWorkspaceMode.enabled }
 
+    func applicationWillFinishLaunching() {
+        MainActor.assumeIsolated { PCodeSystemURLHandler.shared.install() }
+    }
+
+    /// As the default browser Pcode is also macOS's handler for HTML files,
+    /// which upstream would offer to execute. Pass them to the next browser.
+    func openDocument(_ path: String) -> Bool {
+        guard PCodeSystemURLHandler.isHTMLDocument(path) else { return false }
+        PCodeSystemURLHandler.openInOtherBrowser(URL(fileURLWithPath: path))
+        return true
+    }
+
     func configureMainMenu(_ menu: NSMenu) {
         PCodeMenu.configureMainMenu(menu)
         // Start Keep Awake unconditionally on launch so it restores in non-workspace mode too.
@@ -71,6 +83,8 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
             PCodeOpenURLServer.shared.startIfNeeded()
         }
         PCodeWorkspaceController.show(ghostty)
+        // Links macOS handed over before the workspace existed (a cold launch by a link).
+        MainActor.assumeIsolated { PCodeSystemURLHandler.shared.flushPending() }
     }
 
     func newSession(_ ghostty: Ghostty.App) {

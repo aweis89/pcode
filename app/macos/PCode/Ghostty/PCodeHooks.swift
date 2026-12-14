@@ -16,6 +16,14 @@ protocol PCodeAppHooks: AnyObject {
     /// splits (and their state restoration).
     var replacesTerminalWindows: Bool { get }
 
+    /// End of `applicationWillFinishLaunching`: the last point to install Apple
+    /// event handlers that must catch the event that launched the app.
+    func applicationWillFinishLaunching()
+
+    /// A file Finder or `open` asked the app to open; return true if handled
+    /// instead of upstream's open-a-terminal-there / run-it.
+    func openDocument(_ path: String) -> Bool
+
     /// Show the workspace window: at launch, and on reopen with no windows.
     func showWorkspace(_ ghostty: Ghostty.App)
 
