@@ -45,10 +45,18 @@ final class PCodeModelAccess: ObservableObject {
         mode = UserDefaults.standard.string(forKey: Self.defaultsKey).flatMap(Mode.init) ?? .off
     }
 
-    static func socketPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    /// Any other bundle ID (e.g. `Pcode Dev.app`'s `com.pcode.terminal.dev`)
+    /// gets its own socket, `app-debug-dev.sock`, so it never replaces the real
+    /// app's, which is the one `pcode app-ui` reaches.
+    static func socketPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> String {
         let state = environment["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
             ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/state")
-        return (state as NSString).appendingPathComponent("pcode/app-debug.sock")
+        let name = PCodeOpenURLServer.sanitizedBundleSuffix(bundleIdentifier).map { "app-debug-\($0).sock" }
+            ?? "app-debug.sock"
+        return (state as NSString).appendingPathComponent("pcode/\(name)")
     }
 
     /// Open, change or close the socket to match `mode`. Idempotent, so it
