@@ -403,7 +403,7 @@ struct PCodeBrowserPaletteContent: View {
                     cancel: dismiss)
                 // Beside a session it stays a tab list: loads would land in the session's tab.
                 if showsModePicker {
-                    Picker("Show", selection: Binding(get: { current }, set: { chosenMode = $0; selection = nil })) {
+                    Picker("Show", selection: Binding(get: { chosenMode ?? mode }, set: { chosenMode = $0; selection = nil })) {
                         Text("All").tag(PCodeBrowserPalette.Mode.all)
                         Text("Tabs").tag(PCodeBrowserPalette.Mode.tabs)
                     }

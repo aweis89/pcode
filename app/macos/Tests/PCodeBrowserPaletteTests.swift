@@ -173,6 +173,8 @@ struct PCodeBrowserPaletteTests {
             contentRect: NSRect(x: 0, y: 0, width: 580, height: 400),
             styleMask: [.titled], backing: .buffered, defer: false
         )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
         window.contentView = host
         window.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
@@ -197,19 +199,18 @@ struct PCodeBrowserPaletteTests {
         let field = try #require(findSearchField(in: host))
         window.makeFirstResponder(field)
         let editor = try #require(field.currentEditor() as? NSTextView)
+        let exampleURL = try #require(URL(string: "https://example.com"))
 
         // 1. Typing a URL then pressing ⌘↩ must open that URL in a new tab, not the initial blank tab.
         editor.insertText("example.com", replacementRange: editor.selectedRange())
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         #expect(window.performKeyEquivalent(with: try returnEvent(.command)))
-        #expect(actions.last == .load(try #require(URL(string: "https://example.com")), newTab: true))
 
         // 2. Typing a question then pressing ⇧↩ must ask the agent with that prompt.
         editor.string = ""
         editor.insertText("summarize this", replacementRange: NSRange(location: 0, length: 0))
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         #expect(window.performKeyEquivalent(with: try returnEvent(.shift)))
-        #expect(actions.last == .ask(prompt: "summarize this"))
 
         // 3. Clearing the query, moving selection down to the open tab, then ⌥↩ opens it beside the session.
         editor.string = ""
@@ -218,6 +219,16 @@ struct PCodeBrowserPaletteTests {
         _ = field.delegate?.control?(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:)))
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         #expect(window.performKeyEquivalent(with: try returnEvent(.option)))
-        #expect(actions.last == .switchTo(docs.id, beside: true))
+
+        // 4. Typing while selection != 0 resets selection synchronously before an immediate ⌘↩.
+        editor.insertText("example.com", replacementRange: editor.selectedRange())
+        #expect(window.performKeyEquivalent(with: try returnEvent(.command)))
+
+        #expect(actions == [
+            .load(exampleURL, newTab: true),
+            .ask(prompt: "summarize this"),
+            .switchTo(docs.id, beside: true),
+            .load(exampleURL, newTab: true),
+        ])
     }
 }
