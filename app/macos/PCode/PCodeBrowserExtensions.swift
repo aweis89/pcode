@@ -13,6 +13,11 @@ import WebKit
 /// (`privateValuesJS`), so an editable value the agent didn't type itself, such as a login an
 /// extension filled without firing events, never reaches a snapshot or an unmasked screenshot.
 /// The controller is never reachable from the agent's tools.
+///
+/// Spike limits: no `WKWebExtensionTab`/`Window` adapters yet, so extensions that message tabs
+/// (most password managers: "Tab not found") don't fill; only content-script-driven filling
+/// works. Extension UI injected as ordinary or open-shadow page DOM (say, an inline username
+/// menu) is read like page content; extension iframes and closed shadow roots are not.
 enum PCodeBrowserExtensions {
     static let enabledKey = "PCodeBrowserExtensionsEnabled"
 
@@ -69,6 +74,16 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         return controller
     }
 
+    /// Unloads a deleted profile's extensions and lets go of its controller, which holds the
+    /// profile's data store (WebKit can't remove a store that is still in use). WebKit has no
+    /// API to wipe a persistent controller's extension storage, so that is left on disk.
+    func removeController(for profileID: UUID) {
+        guard let controller = controllers.removeValue(forKey: profileID) else { return }
+        for context in controller.extensionContexts {
+            try? controller.unload(context)
+        }
+    }
+
     /// Loads one unpacked extension into a controller. Spike policy: everything the manifest
     /// asks for is granted, since the user put it there on purpose behind an opt-in default.
     /// Real installs need per-permission consent.
@@ -96,8 +111,11 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         let entries = (try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         )) ?? []
-        for url in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            Task { @MainActor in
+        let urls = entries.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        // One at a time, in name order. A tab restored at launch may load its page before these
+        // finish and miss the first fill: a known spike limitation.
+        Task { @MainActor in
+            for url in urls {
                 do {
                     try await self.load(url, into: controller)
                 } catch {

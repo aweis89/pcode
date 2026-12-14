@@ -30,6 +30,8 @@ struct PCodeBrowserExtensionTests {
           document.querySelector('#pass').value = '\(password)';
           document.querySelector('#note').value = '\(note)';
           document.querySelector('#editor').textContent = '\(note)';
+          document.querySelector('#plain').textContent = '\(note)';
+          document.querySelector('#exp').value = '11';
           document.body.dataset.filled = '1';
         })();
         """
@@ -60,11 +62,21 @@ struct PCodeBrowserExtensionTests {
         <label>Password <input id="pass" type="password"></label>
         <label>Note <input id="note" name="memo"></label>
         <div id="editor" contenteditable="true" aria-label="Editor"></div>
+        <div id="plain" contenteditable="" aria-label="Plain"></div>
+        <label>Expiry <select id="exp" name="exp_month"><option value="">--</option>
+        <option value="07">07</option><option value="11">11</option></select></label>
         <label>Search <input id="search" name="q"></label>
-        <button type="button">Sign in</button></form>
+        <button type="button">Sign in</button></form><p id="chip"></p>
+        <script>
+        // Pages echo what was filled: a "Continue as" chip and the title.
+        setInterval(() => {
+          const user = document.querySelector('#user').value;
+          if (user) { document.querySelector('#chip').textContent = 'Continue as ' + user; document.title = user; }
+        }, 20);
+        </script>
         """)
         var filled = false
-        for _ in 0..<100 where !filled {
+        for _ in 0..<300 where !filled {
             filled = (try? await pageJS(tab, "return document.body.dataset.filled === '1';")) as? Bool == true
             if !filled { try await Task.sleep(nanoseconds: 50_000_000) }
         }
@@ -72,9 +84,14 @@ struct PCodeBrowserExtensionTests {
         let pageSees = try await pageJS(tab, "return document.querySelector('#note').value;") as? String
         #expect(pageSees == Self.note, "the fill really landed in the DOM")
 
+        try await Task.sleep(nanoseconds: 200_000_000)  // let the page's echo run
+        let echoed = try await pageJS(tab, "return document.querySelector('#chip').textContent;") as? String
+        #expect(echoed == "Continue as " + Self.user)
         let secrets = [Self.user, Self.password, Self.note]
         let snapshot = await store.performRPCAction("snapshot", params: [:])
-        let snapshotText = "\(snapshot)"
+        let snapshotText = [snapshot["title"], snapshot["elements"], snapshot["text"]]
+            .compactMap { $0 as? String }.joined(separator: "\n")
+        #expect(!snapshotText.contains("value=\"11\""), "the extension's select choice stays private")
         #expect(snapshotText.contains("Sign in"))
         for secret in secrets {
             #expect(!snapshotText.contains(secret), "snapshot leaked \(secret)")
@@ -85,7 +102,7 @@ struct PCodeBrowserExtensionTests {
             "return window.__pcodeBrowser.maskTargets().map(el => el.id).sort().join(',');",
             contentWorld: PCodeInspectorBrowserStore.agentWorld
         ) as? String
-        #expect(masked == "editor,note,pass,user")
+        #expect(masked == "editor,exp,note,pass,plain,user")
 
         // What the agent typed itself stays readable, until something else rewrites it.
         let elements = (snapshot["elements"] as? String) ?? ""
@@ -93,8 +110,8 @@ struct PCodeBrowserExtensionTests {
             .flatMap { $0.split(separator: " ").first }.map(String.init))
         let typed = await store.performRPCAction("type", params: ["ref": searchRef, "text": "cats"])
         #expect((typed["ok"] as? Bool) == true, "\(typed)")
-        let afterType = "\(await store.performRPCAction("snapshot", params: [:]))"
-        #expect(afterType.contains("value=\\\"cats\\\"") || afterType.contains("value=\"cats\""), "\(afterType)")
+        let afterType = (await store.performRPCAction("snapshot", params: [:]))["elements"] as? String ?? ""
+        #expect(afterType.contains("value=\"cats\""), "\(afterType)")
         _ = try await pageJS(tab, "document.querySelector('#search').value = 'rewritten-secret';")
         let afterRewrite = "\(await store.performRPCAction("snapshot", params: [:]))"
         #expect(!afterRewrite.contains("rewritten-secret"))
@@ -161,6 +178,18 @@ struct PCodeBrowserExtensionTests {
             lock.unlock()
             pending?.resume(returning: value)
         }
+    }
+
+    @Test func deletingAProfileReleasesItsController() throws {
+        guard #available(macOS 15.4, *) else { return }
+        let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        let id = UUID()
+        let store = WKWebsiteDataStore.nonPersistent()
+        #expect(host.controller(for: id, dataStore: store) == nil, "private tabs never run extensions")
+        let first = try #require(host.controller(for: id, dataStore: .default()))
+        #expect(host.controller(for: id, dataStore: .default()) === first)
+        host.removeController(for: id)
+        #expect(host.controller(for: id, dataStore: .default()) !== first)
     }
 
     @Test func extensionsStayOffUnlessOptedIn() async throws {

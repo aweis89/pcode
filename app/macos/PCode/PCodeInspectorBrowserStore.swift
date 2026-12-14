@@ -2192,6 +2192,12 @@ extension PCodeInspectorBrowserStore {
 
       function hasPrivateValue(el) {
         if (!privateValues || !el || el.nodeType !== 1) return false;
+        // A select an extension changed (card expiry, country) is private too; its untouched
+        // default isn't anyone's fill.
+        if (el.tagName === 'SELECT') {
+          var changed = Array.prototype.some.call(el.options, function(o) { return o.selected !== o.defaultSelected; });
+          return changed && agentValues.get(el) !== el.value;
+        }
         if (!el.matches('input,textarea') && !el.isContentEditable) return false;
         if (el.matches('input[type=checkbox],input[type=radio],input[type=file],input[type=submit],' +
             'input[type=button],input[type=reset],input[type=image],input[type=range],input[type=color]')) return false;
@@ -2211,6 +2217,34 @@ extension PCodeInspectorBrowserStore {
       }
       document.addEventListener('input', onTrustedEdit, true);
       document.addEventListener('change', onTrustedEdit, true);
+
+      // Current private text values here and in same-origin frames, so a copy the page made of
+      // one (a "Continue as ..." chip, the title, an error) is scrubbed too. A value copied and
+      // then cleared from its field can't be caught. Cached for one synchronous pass.
+      var privateCache = null;
+      function privateCopies() {
+        if (!privateValues) return [];
+        if (privateCache) return privateCache;
+        var out = [];
+        var all = queryAllDeep(document, editableSelector);
+        for (var i = 0; i < all.length; i++) {
+          var el = all[i];
+          if (el.tagName === 'IFRAME') {
+            try {
+              var child = el.contentWindow && el.contentWindow.__pcodeBrowser;
+              if (child && child.privateCopies) out = out.concat(child.privateCopies());
+            } catch (_) {}
+          } else if (el.tagName !== 'SELECT' && hasPrivateValue(el)) {
+            var v = editableValue(el);
+            if (v.length >= 3) out.push(v);
+          }
+        }
+        privateCache = out;
+        queueMicrotask(function() { privateCache = null; });
+        return out;
+      }
+
+      var editableSelector = 'input, textarea, select, [contenteditable]:not([contenteditable=false]), iframe';
 
       function queryAllDeep(root, selector) {
         var out = [];
@@ -2243,7 +2277,7 @@ extension PCodeInspectorBrowserStore {
       function redact(value) {
         var text = String(value || '');
         // Scrub before clipping or quoting. A truncation boundary can bisect a password.
-        filledValues().forEach(function(v) { text = text.split(v).join('[REDACTED]'); });
+        filledValues().concat(privateCopies()).forEach(function(v) { text = text.split(v).join('[REDACTED]'); });
         return text;
       }
 
@@ -2323,7 +2357,7 @@ extension PCodeInspectorBrowserStore {
         var line = '[' + redact(role).replace(/\s+/g, ' ').slice(0, 40) + '] ' + JSON.stringify(labelFor(el));
         if (disabled(el)) line += ' disabled';
         if (el.required) line += ' required';
-        if (!isSensitive(el) && el.matches('input,textarea,select') && el.matches(':user-invalid')) line += ' invalid';
+        if (!isSensitive(el) && !hasPrivateValue(el) && el.matches('input,textarea,select') && el.matches(':user-invalid')) line += ' invalid';
         if (el.tagName === 'SELECT' && !isSensitive(el)) {
           line += ' options=' + JSON.stringify(Array.from(el.options).slice(0, 12).map(o => redact(o.value).slice(0, 40)));
         }
@@ -2485,7 +2519,7 @@ extension PCodeInspectorBrowserStore {
 
       function collectMaskTargets(doc) {
         var targets = [];
-        var all = queryAllDeep(doc, 'input, textarea, [contenteditable="true"], iframe');
+        var all = queryAllDeep(doc, editableSelector);
         for (var i = 0; i < all.length; i++) {
           var el = all[i];
           if (!isVisible(el)) continue;
@@ -2988,6 +3022,7 @@ extension PCodeInspectorBrowserStore {
             el.selectedIndex = option.index;
             el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
+            if (el.value === option.value) agentValues.set(el, el.value);
           }
         } else {
           if (typeof value !== 'string' || !(el.isContentEditable || el.tagName === 'TEXTAREA' ||
@@ -3088,6 +3123,9 @@ extension PCodeInspectorBrowserStore {
         // Same-origin parent frames call these while masking a screenshot or redacting a snapshot.
         maskTargets: function() {
           return collectMaskTargets(document);
+        },
+        privateCopies: function() {
+          return privateCopies();
         },
         filledValues: function() {
           return filledValues();
