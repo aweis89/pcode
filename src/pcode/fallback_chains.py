@@ -616,15 +616,39 @@ def failover_notice(
     return f"{failed_spec} failed ({reason}). Falling back to {next_spec}…"
 
 
-_failover_observer: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar(
+_FailoverCallback = Callable[[str, Model | None], Awaitable[None]]
+_failover_observer: ContextVar[tuple[FailoverModel, _FailoverCallback] | None] = ContextVar(
     "pcode_failover_observer", default=None
+)
+_selected_model_box: ContextVar[list[Model] | None] = ContextVar(
+    "pcode_failover_selected_model", default=None
 )
 
 
+def _find_failover_model(model: object) -> FailoverModel | None:
+    seen: set[int] = set()
+    for _ in range(8):
+        if model is None or id(model) in seen:
+            break
+        if isinstance(model, FailoverModel):
+            return model
+        seen.add(id(model))
+        wrapped = getattr(model, "wrapped", None)
+        if wrapped is not None and wrapped is not model:
+            model = wrapped
+            continue
+        break
+    return None
+
+
 @contextmanager
-def observe_failover(callback: Callable[[str], Awaitable[None]]):
-    """Observe which candidate spec a `FailoverModel` selects in this task."""
-    token = _failover_observer.set(callback)
+def observe_failover(target: object, callback: _FailoverCallback):
+    """Observe which candidate a specific `FailoverModel` selects in this task."""
+    failover = _find_failover_model(target)
+    if failover is None:
+        yield
+        return
+    token = _failover_observer.set((failover, callback))
     try:
         yield
     finally:
@@ -682,17 +706,37 @@ class FailoverModel(FallbackModel):
             return self.models[self.active_index]
         return self.models[0]
 
+    def _candidate_entries(self) -> list[tuple[int, str, Model | None]]:
+        if self.prebound_models:
+            return [
+                (idx, self.candidates[idx].spec, self.prebound_models[idx])
+                for idx in range(len(self.candidates))
+                if idx in self.prebound_models
+            ]
+        return [
+            (idx, cand.spec, self.models[idx] if idx < len(self.models) else None)
+            for idx, cand in enumerate(self.candidates)
+        ]
+
     def _match_candidate(
-        self, provider_name: str | None, model_name: str | None
-    ) -> tuple[int, str] | None:
+        self,
+        provider_name: str | None,
+        model_name: str | None,
+        *,
+        selected_model: Model | None = None,
+    ) -> tuple[str, Model | None] | None:
+        raw_entries = self._candidate_entries()
+        if selected_model is not None:
+            for _idx, spec, model in raw_entries:
+                if model is selected_model:
+                    return spec, model
+
         if not provider_name and not model_name:
             return None
-        entries: list[tuple[int, str, set[str], set[str]]] = []
-        for idx, cand in enumerate(self.candidates):
-            if self.prebound_models and idx not in self.prebound_models:
-                continue
-            inner = _unwrap_inner_model(self.prebound_models.get(idx))
-            parsed = parse_model_spec(cand.spec)
+        entries: list[tuple[str, Model | None, set[str], set[str]]] = []
+        for _idx, spec, model in raw_entries:
+            inner = _unwrap_inner_model(model)
+            parsed = parse_model_spec(spec)
             providers = {
                 p
                 for p in (getattr(inner, "system", None), parsed.provider)
@@ -703,51 +747,79 @@ class FailoverModel(FallbackModel):
                 for m in (getattr(inner, "model_name", None), parsed.model_id)
                 if isinstance(m, str) and m
             }
-            entries.append((idx, cand.spec, providers, models))
+            entries.append((spec, model, providers, models))
 
         if model_name:
-            for idx, spec, providers, models in entries:
+            for spec, model, providers, models in entries:
                 if model_name in models and (not provider_name or provider_name in providers):
-                    return idx, spec
-            for idx, spec, providers, models in entries:
-                if (not provider_name or provider_name in providers) and any(
-                    model_name.startswith(f"{m}-") for m in models
-                ):
-                    return idx, spec
+                    return spec, model
+            best_prefix: tuple[int, str, Model | None] | None = None
+            for spec, model, providers, models in entries:
+                if provider_name and provider_name not in providers:
+                    continue
+                for candidate_name in models:
+                    if model_name.startswith(f"{candidate_name}-"):
+                        if best_prefix is None or len(candidate_name) > best_prefix[0]:
+                            best_prefix = (len(candidate_name), spec, model)
+            if best_prefix is not None:
+                return best_prefix[1], best_prefix[2]
 
         if provider_name:
             provider_matches = [
-                (idx, spec) for idx, spec, providers, _ in entries if provider_name in providers
+                (spec, model) for spec, model, providers, _ in entries if provider_name in providers
             ]
             if len(provider_matches) == 1:
                 return provider_matches[0]
         return None
 
-    async def _notify_selected(self, result) -> None:
+    def _set_span_attributes(self, model: Model, model_request_parameters) -> None:
+        if (box := _selected_model_box.get()) is not None:
+            box.append(model)
+        super()._set_span_attributes(model, model_request_parameters)
+
+    async def _notify_selected(self, result, *, selected_model: Model | None = None) -> None:
+        observer = _failover_observer.get()
+        if observer is None or observer[0] is not self:
+            return
         matched = self._match_candidate(
-            getattr(result, "provider_name", None), getattr(result, "model_name", None)
+            getattr(result, "provider_name", None),
+            getattr(result, "model_name", None),
+            selected_model=selected_model,
         )
         if matched is None:
             return
-        idx, spec = matched
-        self.active_index = idx
-        if (observer := _failover_observer.get()) is not None:
-            await observer(spec)
+        spec, inner_model = matched
+        await observer[1](spec, inner_model)
 
     async def request(self, messages, model_settings, model_request_parameters):
-        response = await super().request(messages, model_settings, model_request_parameters)
-        await self._notify_selected(response)
+        selected_box: list[Model] = []
+        token = _selected_model_box.set(selected_box)
+        try:
+            response = await super().request(messages, model_settings, model_request_parameters)
+        finally:
+            _selected_model_box.reset(token)
+        picked = selected_box[-1] if selected_box else None
+        await self._notify_selected(response, selected_model=picked)
         return response
 
     @asynccontextmanager
     async def request_stream(
         self, messages, model_settings, model_request_parameters, run_context=None
     ):
-        async with super().request_stream(
-            messages, model_settings, model_request_parameters, run_context=run_context
-        ) as streamed_response:
-            await self._notify_selected(streamed_response)
-            yield streamed_response
+        selected_box: list[Model] = []
+        token = _selected_model_box.set(selected_box)
+        try:
+            async with super().request_stream(
+                messages, model_settings, model_request_parameters, run_context=run_context
+            ) as streamed_response:
+                picked = selected_box[-1] if selected_box else None
+                _selected_model_box.reset(token)
+                token = None
+                await self._notify_selected(streamed_response, selected_model=picked)
+                yield streamed_response
+        finally:
+            if token is not None:
+                _selected_model_box.reset(token)
 
     def _unique_inner_models(self) -> list[Model]:
         seen: set[int] = set()

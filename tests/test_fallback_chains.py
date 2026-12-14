@@ -1732,6 +1732,266 @@ def test_subagent_exhausted_failover_model_keeps_profile_backup_label(tmp_path, 
     assert parsed[0]["model"] == "openai-codex:gpt-5.4"
 
 
+def test_subagent_account_rotation_and_sibling_isolation_on_shared_failover_model(
+    tmp_path, monkeypatch
+):
+    from pydantic_ai.messages import ToolReturnPart
+
+    from pcode.agent import create_coder
+    from pcode.live import AgentRuntime
+    from pcode.runtime import ToolSummary, WorkerStatus
+    from pcode.sessions import SavedSession
+    from pcode.worker_channel import parse_frontmatter
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+
+    # 1. Account rotation: two distinct inner models sharing identical (provider, model_name).
+    async def fail_default(_messages, _info):
+        raise ModelHTTPError(status_code=429, model_name="gpt-5.4")
+        yield ""
+
+    async def ok_work(_messages, _info):
+        yield "rotated to work profile"
+
+    default_m = FunctionModel(stream_function=fail_default, model_name="gpt-5.4")
+    default_m._system = "openai"
+    work_m = FunctionModel(stream_function=ok_work, model_name="gpt-5.4")
+    work_m._system = "openai"
+    rotated_chain = FailoverModel.from_models(
+        "openai-codex@*:gpt-5.4",
+        [
+            ("openai-codex@default:gpt-5.4", default_m),
+            ("openai-codex@work:gpt-5.4", work_m),
+        ],
+        account_rotation=True,
+    )
+
+    # 2. Shared chain used by two concurrent sibling workers: worker A stays on primary,
+    #    worker B fails over to backup; neither corrupts the other or `shared_chain.active_index`.
+    b_failed_over = asyncio.Event()
+    a_can_finish = asyncio.Event()
+
+    async def primary_for_siblings(messages, _info):
+        if "TASK_B" in str(messages):
+            raise ModelHTTPError(status_code=429, model_name="claude-opus-5-5")
+        await a_can_finish.wait()
+        yield "worker A stayed on primary"
+
+    async def backup_for_siblings(_messages, _info):
+        b_failed_over.set()
+        a_can_finish.set()
+        yield "worker B fell over to neon"
+
+    sib_m1 = FunctionModel(stream_function=primary_for_siblings, model_name="claude-opus-5-5")
+    sib_m1._system = "claude"
+    sib_m2 = FunctionModel(stream_function=backup_for_siblings, model_name="gemini-4-neon")
+    sib_m2._system = "antigravity"
+    shared_chain = FailoverModel.from_models(
+        "chain:shared",
+        [("claude:claude-opus-5-5", sib_m1), ("antigravity:gemini-4-neon", sib_m2)],
+    )
+
+    def fake_worker_model(name, _session=None):
+        if name == "openai-codex@*:gpt-5.4":
+            return SideModel(name, rotated_chain, None)
+        if name == "chain:shared":
+            return SideModel(name, shared_chain, None)
+        raise AssertionError(f"unexpected model {name}")
+
+    monkeypatch.setattr("pcode.agent.worker_model", fake_worker_model)
+
+    async def parent_stream(messages, _info):
+        if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "All three done."
+            return
+        yield {
+            0: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {
+                        "agent_name": "worker",
+                        "task": "Rotate account",
+                        "model": "openai-codex@*:gpt-5.4",
+                        "workspace_mode": "shared",
+                    }
+                ),
+                tool_call_id="call-rot",
+            ),
+            1: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {
+                        "agent_name": "worker",
+                        "task": "TASK_A",
+                        "model": "chain:shared",
+                        "workspace_mode": "shared",
+                    }
+                ),
+                tool_call_id="call-a",
+            ),
+            2: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {
+                        "agent_name": "worker",
+                        "task": "TASK_B",
+                        "model": "chain:shared",
+                        "workspace_mode": "shared",
+                    }
+                ),
+                tool_call_id="call-b",
+            ),
+        }
+
+    parent = FunctionModel(stream_function=parent_stream, model_name="claude-opus-5-5")
+    parent._system = "claude"
+    saved = SavedSession.create("claude:claude-opus-5-5", tmp_path, tmp_path / "sessions")
+    runtime = AgentRuntime(Agent(parent, capabilities=[create_coder(tmp_path)]), saved)
+    try:
+
+        async def run():
+            return [event async for event in runtime.stream("Run concurrent workers")]
+
+        events = asyncio.run(run())
+    finally:
+        runtime.close()
+
+    assert b_failed_over.is_set()
+    # Shared FailoverModel.active_index must never be mutated by sub-agent failover.
+    assert rotated_chain.active_index == 0
+    assert shared_chain.active_index == 0
+
+    def frontmatter_model(call_id: str) -> str:
+        summary = next(e for e in events if isinstance(e, ToolSummary) and e.call_id == call_id)
+        parsed = parse_frontmatter(summary.result or "")
+        assert parsed is not None
+        return parsed[0]["model"]
+
+    assert frontmatter_model("call-rot") == "openai-codex@work:gpt-5.4"
+    assert frontmatter_model("call-a") == "claude:claude-opus-5-5"
+    assert frontmatter_model("call-b") == "antigravity:gemini-4-neon"
+
+    rot_statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == "call-rot"]
+    assert any(
+        s.model == "openai-codex@work:gpt-5.4"
+        and s.reason == "Fallback from openai-codex@default:gpt-5.4"
+        for s in rot_statuses
+    )
+    a_statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == "call-a"]
+    resolved_a = [s for s in a_statuses if not (s.status == "running" and s.workspace is None)]
+    assert resolved_a
+    assert all(s.model == "claude:claude-opus-5-5" for s in resolved_a)
+
+
+def test_failover_model_match_candidate_longest_prefix_and_no_prebound():
+    from pcode.fallback_chains import FailoverCandidate
+
+    m_gpt5 = FunctionModel(lambda _m, _i: None, model_name="gpt-5")
+    m_gpt5._system = "openai"
+    m_mini = FunctionModel(lambda _m, _i: None, model_name="gpt-5-mini")
+    m_mini._system = "openai"
+    fm = FailoverModel(
+        "chain:sizes",
+        [
+            FailoverCandidate("openai-responses:gpt-5", group=0),
+            FailoverCandidate("openai-responses:gpt-5-mini", group=1),
+        ],
+        [m_gpt5, m_mini],
+        prebound_models=None,
+    )
+    matched = fm._match_candidate("openai", "gpt-5-mini-2025-08-07")
+    assert matched == ("openai-responses:gpt-5-mini", m_mini)
+
+
+def test_nested_subagent_failover_forwards_reason_and_journals(tmp_path, monkeypatch):
+    from pydantic_ai.messages import ToolReturnPart
+
+    from pcode.agent import create_coder
+    from pcode.live import AgentRuntime
+    from pcode.runtime import WorkerStatus
+    from pcode.sessions import SavedSession
+
+    _save_neon_backup(tmp_path, monkeypatch)
+
+    async def parent_and_nested(messages, _info):
+        text = str(messages)
+        if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "Done at this level."
+            return
+        if "LEAF_TASK" in text:
+            raise _five_hour_limit()
+        if "OUTER_TASK" in text:
+            yield {
+                0: DeltaToolCall(
+                    name="delegate_task",
+                    json_args=json.dumps(
+                        {
+                            "agent_name": "worker",
+                            "task": "LEAF_TASK",
+                            "workspace_mode": "shared",
+                        }
+                    ),
+                    tool_call_id="leaf-call",
+                )
+            }
+            return
+        yield {
+            0: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {
+                        "agent_name": "worker",
+                        "task": "OUTER_TASK",
+                        "workspace_mode": "shared",
+                    }
+                ),
+                tool_call_id="outer-call",
+            )
+        }
+
+    async def neon_leaf(_messages, _info):
+        yield "leaf completed on neon"
+
+    primary = FunctionModel(stream_function=parent_and_nested, model_name="claude-opus-5-5")
+    primary._system = "claude"
+    primary._pcode_model_spec = "claude:claude-opus-5-5"  # type: ignore[attr-defined]
+    backup = FunctionModel(stream_function=neon_leaf, model_name="gemini-4-neon")
+    backup._system = "antigravity"
+    monkeypatch.setattr(
+        "pcode.delegation._resolve_worker_backup",
+        lambda spec: (backup, None) if spec == "antigravity:gemini-4-neon" else (None, None),
+    )
+
+    saved = SavedSession.create("claude:claude-opus-5-5", tmp_path, tmp_path / "sessions")
+    runtime = AgentRuntime(Agent(primary, capabilities=[create_coder(tmp_path)]), saved)
+    try:
+
+        async def run():
+            return [event async for event in runtime.stream("Run nested")]
+
+        events = asyncio.run(run())
+    finally:
+        runtime.close()
+
+    nested_id = "outer-call:leaf-call"
+    nested_statuses = [e for e in events if isinstance(e, WorkerStatus) and e.call_id == nested_id]
+    assert any(
+        s.model == "antigravity:gemini-4-neon"
+        and s.reason == "Rate-limit fallback from claude:claude-opus-5-5"
+        for s in nested_statuses
+    )
+    records = [
+        r
+        for r in saved.active_records()
+        if r["kind"] == "WorkerStatus" and r["call_id"] == nested_id
+    ]
+    assert [r["model"] for r in records] == [
+        "claude:claude-opus-5-5",
+        "antigravity:gemini-4-neon",
+    ]
+    assert records[1]["reason"] == "Rate-limit fallback from claude:claude-opus-5-5"
+
+
 def test_chain_backup_slash_command_and_completions(tmp_path, monkeypatch):
     from pcode import profiles
 

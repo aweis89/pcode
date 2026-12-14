@@ -836,13 +836,6 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         try:
             return await super()._run_delegation(ctx, agent_name, resumable, **kwargs)
         finally:
-            if (
-                handle is not None
-                and not resumable_agent.switched_model
-                and getattr(effective, "active_model", None) is not None
-            ):
-                if updated := _model_label(effective):
-                    handle.model = updated
             _worker_model.reset(model_token)
             if override_model is not None and handle is None:
                 override_model.retire()

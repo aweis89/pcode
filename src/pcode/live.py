@@ -1848,7 +1848,7 @@ class AgentRuntime:
                     if (
                         isinstance(event, WorkerStatus)
                         and event.model
-                        and (event.workspace or event.call_id in resolved_workers)
+                        and (event.workspace or event.reason or event.call_id in resolved_workers)
                         and resolved_workers.get(event.call_id) != event.model
                     ):
                         # A fallback can change the final model after workspace selection.

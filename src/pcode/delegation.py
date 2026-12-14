@@ -204,7 +204,6 @@ class ResumableAgent(WrapperAgent):
         super().__init__(wrapped)
         self.override_model = model
         self.active_model = None
-        self.switched_model = False
 
     async def run(self, user_prompt=None, *, message_history=None, capabilities=None, **kwargs):
         from contextlib import nullcontext
@@ -243,14 +242,21 @@ class ResumableAgent(WrapperAgent):
         backups_loaded = False
         active_backup: tuple[object, dict | None] | None = None
         ephemeral_models: list = []
+        initial_model = handle.model if handle is not None else ""
 
-        async def _on_failover_selected(spec: str) -> None:
+        async def _on_failover_selected(spec: str, inner_model) -> None:
+            if inner_model is not None:
+                self.active_model = inner_model
             if handle is None or not spec or handle.model == spec:
                 return
             previous = handle.model
             handle.model = spec
-            self.switched_model = True
-            reason = f"Fallback from {previous}" if previous else "Model fallback"
+            if initial_model and spec == initial_model:
+                reason = f"Returned to {spec}"
+            elif previous:
+                reason = f"Fallback from {previous}"
+            else:
+                reason = "Model fallback"
             if (parent := _parent.get()) is not None:
                 await notify(handle, parent, model=spec, reason=reason)
 
@@ -267,11 +273,15 @@ class ResumableAgent(WrapperAgent):
                     override_ctx = self.wrapped.override(
                         model=backup_model, model_settings=backup_settings
                     )
+                    observed_target = backup_model
                 else:
                     override_ctx = nullcontext()
+                    observed_target = run_kwargs.get("model") or getattr(
+                        self.wrapped, "model", None
+                    )
                 with (
                     override_ctx,
-                    observe_failover(_on_failover_selected),
+                    observe_failover(observed_target, _on_failover_selected),
                     capture_run_messages() as captured,
                 ):
                     try:
@@ -330,7 +340,13 @@ class ResumableAgent(WrapperAgent):
                                 tried = _tried_model_specs(active)
                                 expanded = expand_profile_fallbacks(entries, exclude_specs=tried)
                                 if expanded:
-                                    primary = tried[0] if tried else "current model"
+                                    primary = (
+                                        handle.model
+                                        if handle is not None and handle.model
+                                        else tried[0]
+                                        if tried
+                                        else "current model"
+                                    )
                                     backup_candidates = [
                                         FailoverCandidate(primary, group=0),
                                         *expanded,
@@ -361,7 +377,6 @@ class ResumableAgent(WrapperAgent):
                                 ephemeral_models.append(backup_model)
                                 active_backup = (backup_model, backup_settings)
                                 self.active_model = backup_model
-                                self.switched_model = True
                                 attempt = waits = 0
                                 delay = 0.0
                                 rate_limited = is_rate_limit_error(error)
