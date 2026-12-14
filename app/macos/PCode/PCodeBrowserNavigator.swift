@@ -517,8 +517,13 @@ struct PCodeBrowserNavigator: View {
     }
 
     private func row(_ entry: PCodeBrowserEntry, _ ctx: Rows, reorderable: Bool) -> some View {
-        PCodeBrowserListRow(entry: entry, selected: selectedID == entry.id,
+        let profile = entry.store.profile(for: entry.tab)
+        let foreignProfile = PCodeBrowserTabPresentation.isForeignProfile(
+            profile.id, spaceProfileID: registry.activeSpaceProfileID
+        ) ? profile : nil
+        return PCodeBrowserListRow(entry: entry, selected: selectedID == entry.id,
                             marked: selection.ids.contains(entry.id),
+                            foreignProfile: foreignProfile,
                             showProject: !byProject || entry.pinned, projectLabel: ctx.tree.name(entry.projectPath),
                             open: { click(entry.id, ctx) },
                             pin: { registry.togglePin(entry.id) },
@@ -572,8 +577,12 @@ struct PCodeBrowserNavigator: View {
 
     /// A pinned tab whose page is closed: one click reopens it in place.
     private func dormantRow(_ tab: PCodeBrowserDormantTab) -> some View {
-        PCodeBrowserDormantRow(
-            tab: tab, profile: workspace.globalBrowserStore.settings.profile(id: tab.profileID),
+        let profile = workspace.globalBrowserStore.settings.profile(id: tab.profileID)
+        let foreignProfile = PCodeBrowserTabPresentation.isForeignProfile(
+            tab.profileID, spaceProfileID: registry.activeSpaceProfileID
+        ) ? profile : nil
+        return PCodeBrowserDormantRow(
+            tab: tab, profile: profile, foreignProfile: foreignProfile,
             open: { workspace.reopenPinnedBrowserTab(tab.id) },
             unpin: { registry.forgetDormant([tab.id]) })
             .id(tab.id)
@@ -744,6 +753,8 @@ private struct PCodeBrowserListRow: View {
     let selected: Bool
     /// Part of a multi-selection, as opposed to the tab on screen.
     var marked = false
+    /// Non-nil only when the tab's profile differs from the active space's profile.
+    var foreignProfile: PCodeBrowserProfile? = nil
     let showProject: Bool
     var projectLabel: String? = nil
     let open: () -> Void
@@ -757,13 +768,16 @@ private struct PCodeBrowserListRow: View {
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
+        let subtitle = detail
         HStack(spacing: 5) {
             Button(action: open) {
                 HStack(spacing: 7) {
-                    PCodeBrowserProfileBadge(profile: entry.store.profile(for: entry.tab))
+                    PCodeBrowserSiteIcon(url: entry.url, foreignProfile: foreignProfile)
                     VStack(alignment: .leading, spacing: 2) {
                         title
-                        Text(detail).font(.system(size: 10)).foregroundStyle(.secondary)
+                        if !subtitle.isEmpty {
+                            Text(subtitle).font(.system(size: 10)).foregroundStyle(.secondary)
+                        }
                     }
                     .lineLimit(1)
                     Spacer(minLength: 0)
@@ -774,7 +788,8 @@ private struct PCodeBrowserListRow: View {
                 }
                 .contentShape(Rectangle())
             }
-            .help([entry.title, entry.url, entry.profileName, entry.sessionName].compactMap { $0 }.joined(separator: "\n"))
+            .help([entry.title, entry.url.isEmpty ? nil : entry.url, entry.profileName, entry.sessionName]
+                .compactMap { $0 }.joined(separator: "\n"))
             if let pin, hovered || entry.pinned {
                 Button(action: pin) { Image(systemName: entry.pinned ? "pin.fill" : "pin") }
                     .help(entry.pinned ? "Unpin tab" : "Pin tab")
@@ -825,10 +840,12 @@ private struct PCodeBrowserListRow: View {
     }
 
     private var detail: String {
-        let host = URL(string: entry.url)?.host
         // An unassigned tab has nothing worth naming here.
         let project = entry.projectPath.map { projectLabel ?? browserProjectName($0) }
-        return [host, showProject ? project : nil, entry.profileName]
-            .compactMap { $0 }.joined(separator: " · ")
+        return PCodeBrowserTabPresentation.detail(
+            url: entry.url,
+            project: showProject ? project : nil,
+            foreignProfileName: foreignProfile?.name
+        )
     }
 }

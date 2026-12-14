@@ -231,30 +231,84 @@ enum PCodeBrowserAutoArchive: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
-/// Site icons for the Favourites grid. Fetched without cookies (an ephemeral session, not
-/// any profile's website data), cached for the process, and replaced by a letter on failure.
+/// Site icons for the Browser sidebar. Fetched without cookies (an ephemeral session, not
+/// any profile's website data), cached for the process, and replaced by a neutral fallback
+/// when unavailable.
 @MainActor
 final class PCodeBrowserFavicons: ObservableObject {
     static let shared = PCodeBrowserFavicons()
+    private static let maxImageBytes = 1_048_576
 
     @Published private(set) var images: [String: NSImage] = [:]
     private var requested = Set<String>()
-    private let session = URLSession(configuration: .ephemeral)
+    private let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        return URLSession(configuration: config)
+    }()
 
-    func image(for host: String) -> NSImage? {
-        if !requested.contains(host) { load(host) }
-        return images[host]
+    /// Origin key (`scheme://host[:port]`) for an `http` or `https` URL.
+    nonisolated static func cacheKey(for urlString: String) -> String? {
+        originComponents(for: urlString)?.url?.absoluteString
     }
 
-    private func load(_ host: String) {
-        requested.insert(host)
-        guard !host.isEmpty, let url = URL(string: "https://\(host)/favicon.ico") else { return }
+    /// `/favicon.ico` URL on the site's origin, for `http` and `https` URLs only.
+    nonisolated static func faviconURL(for urlString: String) -> URL? {
+        guard var components = originComponents(for: urlString) else { return nil }
+        components.path = "/favicon.ico"
+        return components.url
+    }
+
+    /// Single uppercase letter/digit from the site's host (ignoring `www.`), or `nil` for blank/hostless URLs.
+    nonisolated static func fallbackLetter(for urlString: String) -> String? {
+        guard let host = PCodeBrowserRegistry.siteFolder(urlString),
+              let first = host.first, first.isLetter || first.isNumber else { return nil }
+        return String(first).uppercased()
+    }
+
+    private nonisolated static func originComponents(for urlString: String) -> URLComponents? {
+        guard var components = URLComponents(string: urlString),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.percentEncodedHost?.lowercased(),
+              !host.isEmpty else { return nil }
+        components.scheme = scheme
+        components.percentEncodedHost = host
+        components.user = nil
+        components.password = nil
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        return components
+    }
+
+    func image(forURL urlString: String) -> NSImage? {
+        guard let key = Self.cacheKey(for: urlString) else { return nil }
+        if !requested.contains(key), let faviconURL = Self.faviconURL(for: urlString) {
+            load(key: key, url: faviconURL)
+        }
+        return images[key]
+    }
+
+    func image(for host: String) -> NSImage? {
+        guard !host.isEmpty else { return nil }
+        return image(forURL: "https://\(host)")
+    }
+
+    private func load(key: String, url: URL) {
+        requested.insert(key)
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         session.dataTask(with: url) { data, response, _ in
-            guard let data, (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            guard let data, data.count <= Self.maxImageBytes,
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let image = NSImage(data: data), image.isValid else { return }
-                    PCodeBrowserFavicons.shared.images[host] = image
+                    guard let image = NSImage(data: data),
+                          image.isValid,
+                          image.size.width > 0, image.size.height > 0 else { return }
+                    PCodeBrowserFavicons.shared.images[key] = image
                 }
             }
         }.resume()

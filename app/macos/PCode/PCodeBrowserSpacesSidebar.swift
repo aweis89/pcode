@@ -29,23 +29,134 @@ enum PCodeBrowserPinnedItem: Identifiable {
     }
 }
 
+/// Pure presentation rules for sidebar tab rows: whether a tab's profile differs from the
+/// active space's profile, and what secondary detail text to show under the title.
+enum PCodeBrowserTabPresentation {
+    /// A space with no explicit profile implies the built-in Default profile.
+    static func expectedProfileID(spaceProfileID: UUID?) -> UUID {
+        spaceProfileID ?? PCodeBrowserProfile.defaultID
+    }
+
+    /// True only when a tab belongs to a different profile than the space implies.
+    static func isForeignProfile(_ profileID: UUID, spaceProfileID: UUID?) -> Bool {
+        profileID != expectedProfileID(spaceProfileID: spaceProfileID)
+    }
+
+    /// Secondary text under an open tab's title. Omits the profile when the space implies it.
+    static func detail(url: String, project: String?, foreignProfileName: String?) -> String {
+        let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 }
+        return [host, project, foreignProfileName]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
+    /// Secondary text under a closed pinned tab's title.
+    static func dormantDetail(url: String, foreignProfileName: String?) -> String {
+        let host = URL(string: url)?.host.flatMap { $0.isEmpty ? nil : $0 } ?? url
+        return [host, foreignProfileName]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+}
+
+/// Cuts a small circular notch out of the bottom-trailing corner of a site icon so an
+/// overlaid foreign-profile dot has a clean transparent halo against any row background.
+private struct SiteIconDotCutout: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        let cutout = CGRect(x: rect.maxX - 6, y: rect.maxY - 6, width: 8, height: 8)
+        path.addEllipse(in: cutout)
+        return path
+    }
+}
+
+/// Site favicon for a sidebar tab row, falling back to a neutral site initial or globe.
+/// When `foreignProfile` is non-nil (the tab's profile differs from the active space's),
+/// a small coloured dot marks the exception in the bottom-trailing corner.
+@MainActor
+struct PCodeBrowserSiteIcon: View {
+    let url: String
+    var foreignProfile: PCodeBrowserProfile? = nil
+    @ObservedObject private var icons = PCodeBrowserFavicons.shared
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            iconContent
+            if let foreignProfile {
+                Circle()
+                    .fill(PCodeBrowserProfileBadge.color(for: foreignProfile.id))
+                    .frame(width: 6, height: 6)
+                    .offset(x: 1, y: 1)
+            }
+        }
+        .frame(width: 18, height: 18)
+    }
+
+    @ViewBuilder
+    private var iconContent: some View {
+        let hasDot = foreignProfile != nil
+        if let image = icons.image(forURL: url) {
+            let icon = Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 16, height: 16)
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+            if hasDot {
+                icon.clipShape(SiteIconDotCutout(), style: FillStyle(eoFill: true))
+            } else {
+                icon
+            }
+        } else if let letter = PCodeBrowserFavicons.fallbackLetter(for: url) {
+            // Clip only the backing shape: an even-odd clipShape on Text drops glyphs on macOS.
+            let tile = RoundedRectangle(cornerRadius: 4)
+                .fill(Color.primary.opacity(0.08))
+            ZStack {
+                if hasDot {
+                    tile.clipShape(SiteIconDotCutout(), style: FillStyle(eoFill: true))
+                } else {
+                    tile
+                }
+                Text(letter)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 16, height: 16)
+        } else {
+            Image(systemName: "globe")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 16, height: 16)
+        }
+    }
+}
+
 /// A pinned tab whose page is closed, dimmed until clicked.
 @MainActor
 struct PCodeBrowserDormantRow: View {
     let tab: PCodeBrowserDormantTab
     let profile: PCodeBrowserProfile?
+    var foreignProfile: PCodeBrowserProfile? = nil
     let open: () -> Void
     let unpin: () -> Void
     @State private var hovered = false
 
     var body: some View {
+        let subtitle = PCodeBrowserTabPresentation.dormantDetail(
+            url: tab.url, foreignProfileName: foreignProfile?.name
+        )
         HStack(spacing: 5) {
             Button(action: open) {
                 HStack(spacing: 7) {
-                    if let profile { PCodeBrowserProfileBadge(profile: profile).opacity(0.6) }
+                    PCodeBrowserSiteIcon(url: tab.url, foreignProfile: foreignProfile).opacity(0.6)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(tab.title).font(.system(size: 12))
-                        Text(URL(string: tab.url)?.host ?? tab.url).font(.system(size: 10))
+                        if !subtitle.isEmpty {
+                            Text(subtitle).font(.system(size: 10))
+                        }
                     }
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
@@ -53,7 +164,8 @@ struct PCodeBrowserDormantRow: View {
                 }
                 .contentShape(Rectangle())
             }
-            .help("\(tab.title)\n\(tab.url)\nClosed. Click to reopen.")
+            .help([tab.title, tab.url, profile?.name, "Closed. Click to reopen."]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
             Button(action: unpin) { Image(systemName: hovered ? "pin.slash" : "pin.fill") }
                 .foregroundStyle(.secondary)
                 .help("Unpin tab")
@@ -132,10 +244,12 @@ private struct PCodeBrowserFavoriteTile: View {
     var body: some View {
         Button(action: open) {
             ZStack {
-                if let image = icons.image(for: favorite.host) {
-                    Image(nsImage: image).resizable().interpolation(.high).frame(width: 18, height: 18)
+                if let image = icons.image(forURL: favorite.url) {
+                    Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                        .frame(width: 18, height: 18)
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
                 } else {
-                    Text(favorite.host.first.map { String($0).uppercased() } ?? "?")
+                    Text(PCodeBrowserFavicons.fallbackLetter(for: favorite.url) ?? "?")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 20, height: 20)
@@ -336,18 +450,24 @@ struct PCodeBrowserArchiveList: View {
     }
 
     private func row(_ item: PCodeBrowserArchivedTab) -> some View {
-        HStack(spacing: 6) {
+        let foreignProfile: PCodeBrowserProfile? = PCodeBrowserTabPresentation.isForeignProfile(
+            item.profileID, spaceProfileID: registry.activeSpaceProfileID
+        ) ? workspace.globalBrowserStore.settings.profile(id: item.profileID) : nil
+        return HStack(spacing: 6) {
             Button {
                 dismiss()
                 workspace.restoreArchivedBrowserTab(item.id)
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.displayTitle).font(.system(size: 12)).lineLimit(1)
-                    Text([PCodeBrowserRegistry.siteFolder(item.url), Self.age(item.archivedAt)]
-                        .compactMap { $0 }.joined(separator: " · "))
-                        .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 7) {
+                    PCodeBrowserSiteIcon(url: item.url, foreignProfile: foreignProfile)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.displayTitle).font(.system(size: 12)).lineLimit(1)
+                        Text([PCodeBrowserRegistry.siteFolder(item.url), foreignProfile?.name, Self.age(item.archivedAt)]
+                            .compactMap { $0 }.joined(separator: " · "))
+                            .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .help("Reopen \(item.url)")

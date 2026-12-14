@@ -73,4 +73,74 @@ struct PCodeBrowserNavigatorTests {
         let paths = PCodeBrowserTabOrder.projects(["/empty", "/second"], including: ["/third", "/second", "/third"])
         #expect(paths == ["/empty", "/second", "/third"])
     }
+
+    @Test
+    func faviconURLAndFallbackLetterHandleOriginsPortsAndHostlessURLs() {
+        #expect(PCodeBrowserFavicons.cacheKey(for: "HTTPS://GitHub.com/org/repo?tab=1#top") == "https://github.com")
+        #expect(
+            PCodeBrowserFavicons.faviconURL(for: "https://user:pass@github.com/org/repo?x=1")
+                == URL(string: "https://github.com/favicon.ico")
+        )
+        #expect(
+            PCodeBrowserFavicons.faviconURL(for: "http://localhost:3000/dashboard")
+                == URL(string: "http://localhost:3000/favicon.ico")
+        )
+        #expect(
+            PCodeBrowserFavicons.faviconURL(for: "http://[::1]:8080/health")
+                == URL(string: "http://[::1]:8080/favicon.ico")
+        )
+        for nonWeb in ["", "about:blank", "file:///tmp/page.html", "data:text/html,hi", "javascript:void(0)"] {
+            #expect(PCodeBrowserFavicons.cacheKey(for: nonWeb) == nil)
+            #expect(PCodeBrowserFavicons.faviconURL(for: nonWeb) == nil)
+            #expect(PCodeBrowserFavicons.fallbackLetter(for: nonWeb) == nil)
+        }
+        #expect(PCodeBrowserFavicons.fallbackLetter(for: "https://www.github.com/org") == "G")
+        #expect(PCodeBrowserFavicons.fallbackLetter(for: "http://localhost:3000") == "L")
+        #expect(PCodeBrowserFavicons.fallbackLetter(for: "https://127.0.0.1:8000") == "1")
+    }
+
+    @Test
+    func foreignProfileOnlyFlagsTabsOutsideSpaceDefault() {
+        let work = UUID()
+        let staging = UUID()
+        // A space with no explicit profile implies the built-in Default profile.
+        #expect(!PCodeBrowserTabPresentation.isForeignProfile(PCodeBrowserProfile.defaultID, spaceProfileID: nil))
+        #expect(PCodeBrowserTabPresentation.isForeignProfile(work, spaceProfileID: nil))
+        // A space bound to a profile implies that profile and flags every other, including Default.
+        #expect(!PCodeBrowserTabPresentation.isForeignProfile(work, spaceProfileID: work))
+        #expect(PCodeBrowserTabPresentation.isForeignProfile(PCodeBrowserProfile.defaultID, spaceProfileID: work))
+        #expect(PCodeBrowserTabPresentation.isForeignProfile(staging, spaceProfileID: work))
+    }
+
+    @Test
+    func tabDetailOmitsImpliedProfileAndEmptyFields() {
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: nil, foreignProfileName: nil)
+                == "github.com"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: "pcode", foreignProfileName: nil)
+                == "github.com · pcode"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "https://github.com/org/repo", project: "pcode", foreignProfileName: "Work")
+                == "github.com · pcode · Work"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "", project: nil, foreignProfileName: nil)
+                == ""
+        )
+        #expect(
+            PCodeBrowserTabPresentation.detail(url: "", project: nil, foreignProfileName: "Work")
+                == "Work"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.dormantDetail(url: "https://linear.app/issues", foreignProfileName: nil)
+                == "linear.app"
+        )
+        #expect(
+            PCodeBrowserTabPresentation.dormantDetail(url: "https://linear.app/issues", foreignProfileName: "Work")
+                == "linear.app · Work"
+        )
+    }
 }
