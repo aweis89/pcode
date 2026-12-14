@@ -91,7 +91,13 @@ def test_socket_path_matches_the_app(monkeypatch):
     assert app_ui.socket_path() == default
     monkeypatch.setenv("XDG_STATE_HOME", "~/state")
     assert app_ui.socket_path() == Path.home() / "state" / "pcode" / "app-debug.sock"
-    assert app_ui.socket_paths() == {app_ui.socket_path(), default}
+    # Pcode Dev.app's own socket is guarded too (PCodeModelAccess.socketPath).
+    assert app_ui.socket_paths() == {
+        app_ui.socket_path(),
+        default,
+        app_ui.socket_path().with_name("app-debug-dev.sock"),
+        default.with_name("app-debug-dev.sock"),
+    }
 
 
 def test_ghostty_socket_paths_and_sandbox_message(monkeypatch):
