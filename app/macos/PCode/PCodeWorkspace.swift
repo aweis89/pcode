@@ -1441,7 +1441,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     @MainActor
     @discardableResult
     func openWebLink(_ url: URL, checkSetting: Bool = true) -> Bool {
-        guard !checkSetting || PCodeBrowserSettingsStore.shared.openLinksIn == .pcode,
+        guard !checkSetting || PCodeBrowserSettingsStore.shared.opensWebLinksInPcode,
               PCodeBrowserLinkTarget.isWebLink(url),
               let workspace = PCodeWorkspaceController.existing?.workspace,
               workspace.panes.contains(where: { $0 === self })

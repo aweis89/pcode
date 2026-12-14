@@ -601,6 +601,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
     var openLinksIn: PCodeBrowserLinkTarget { settings.openLinksIn }
     var routeTerminalOpen: Bool { settings.routeTerminalOpen }
+    /// Whether a link clicked in a session opens in Pcode Browser. Also true when
+    /// Pcode is the macOS default browser: handing the link to the system would
+    /// bring it straight back without the session's profile.
+    var opensWebLinksInPcode: Bool { openLinksIn == .pcode || PCodeSystemURLHandler.isDefaultBrowser }
     /// True when terminal CLI routing (`$BROWSER` + `open` shim) is active.
     var isTerminalOpenRoutingEnabled: Bool { settings.openLinksIn == .pcode && settings.routeTerminalOpen }
     var autoArchive: PCodeBrowserAutoArchive { settings.autoArchive }

@@ -394,7 +394,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Resolves the macOS application that handles an external URL scheme (`slack://`, etc.).
     var externalURLAppResolver: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
     /// Opens an external app URL (or "Open in Default Browser" from a popup).
-    var externalURLOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    /// Web links skip Pcode when it's the default browser, so "Open in Default
+    /// Browser" doesn't reopen the page here under whichever session is selected.
+    var externalURLOpener: (URL) -> Bool = { url in
+        if PCodeBrowserLinkTarget.isWebLink(url), PCodeSystemURLHandler.isDefaultBrowser {
+            return PCodeSystemURLHandler.openInOtherBrowser(url)
+        }
+        return NSWorkspace.shared.open(url)
+    }
     /// Optional test hook overriding the native external-app confirmation sheet.
     var externalAppPrompt: (@MainActor (_ url: URL, _ appName: String, _ source: String, _ window: NSWindow?) async -> ExternalAppChoice)?
     /// Resolves a client certificate credential for mTLS challenges (e.g. Okta Device Trust).

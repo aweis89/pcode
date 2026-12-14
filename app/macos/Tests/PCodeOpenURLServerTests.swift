@@ -184,6 +184,7 @@ struct PCodeOpenURLServerTests {
 
     @Test @MainActor func systemURLHandlerQueuesWebLinksUntilWorkspaceExists() {
         let handler = PCodeSystemURLHandler()
+        handler.workspaceModeEnabled = { true }
         handler.workspace = { nil }
         var fallbacks: [URL] = []
         handler.fallbackOpener = { fallbacks.append($0) }
@@ -193,15 +194,30 @@ struct PCodeOpenURLServerTests {
         #expect(handler.pending.map(\.url.absoluteString) == ["https://example.com/a"])
         #expect(handler.pending.first?.fromSystem == true)
 
-        for i in 0..<(PCodeSystemURLHandler.maxPending + 5) {
+        for i in 0..<(PCodeSystemURLHandler.maxPending + 4) {
             handler.open(URL(string: "https://example.com/\(i)")!, fromSelf: false)
         }
         #expect(handler.pending.count == PCodeSystemURLHandler.maxPending)
+        // Overflow goes to another browser instead of being dropped.
+        #expect(fallbacks.count == 5)
 
         // Still no workspace: flushing keeps them queued rather than dropping them.
         handler.flushPending()
         #expect(handler.pending.count == PCodeSystemURLHandler.maxPending)
-        #expect(fallbacks.isEmpty)
+        #expect(fallbacks.count == 5)
+    }
+
+    /// Without workspace mode no window ever flushes the queue.
+    @Test @MainActor func systemURLHandlerFallsBackWithoutWorkspaceMode() {
+        let handler = PCodeSystemURLHandler()
+        handler.workspaceModeEnabled = { false }
+        handler.workspace = { nil }
+        var fallbacks: [URL] = []
+        handler.fallbackOpener = { fallbacks.append($0) }
+
+        handler.open(URL(string: "https://example.com/a")!, fromSelf: false)
+        #expect(handler.pending.isEmpty)
+        #expect(fallbacks.map(\.absoluteString) == ["https://example.com/a"])
     }
 
     @Test func htmlDocumentsAreRecognized() {

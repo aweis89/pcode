@@ -41,8 +41,11 @@ pb "Delete :NSServices" 2>/dev/null || true
 
 # Default web browser: System Settings only lists an app that claims the
 # http/https schemes *and* HTML documents. The HTML type ranks Alternate so it
-# never takes .html files from the user's editor. PCodeSystemURLHandler
-# receives the links. Appended (not replaced) so upstream entries survive;
+# doesn't take .html files until the user picks Pcode as default browser; then
+# PCodeAppHooksImpl.openDocument passes them on to the next browser.
+# PCodeSystemURLHandler receives the links. Test builds with their own
+# BUNDLE_ID declare these too, so they and the real app see each other as
+# "another browser". Appended (not replaced) so upstream entries survive;
 # skipped when already present so rerunning on the same bundle is harmless.
 array_count() { plutil -extract "$1" raw "$plist" 2>/dev/null || echo; }
 if ! plutil -p "$plist" | grep -q '"https"'; then

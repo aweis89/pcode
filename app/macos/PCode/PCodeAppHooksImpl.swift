@@ -158,7 +158,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     func openWebLink(_ url: URL, from view: Ghostty.SurfaceView) -> Bool {
         let surface = pane(forOverlay: view) ?? view
         return MainActor.assumeIsolated {
-            guard PCodeBrowserSettingsStore.shared.openLinksIn == .pcode,
+            guard PCodeBrowserSettingsStore.shared.opensWebLinksInPcode,
                   PCodeBrowserLinkTarget.isWebLink(url),
                   let workspace = PCodeWorkspaceController.existing?.workspace,
                   let pane = workspace.pane(for: surface),
