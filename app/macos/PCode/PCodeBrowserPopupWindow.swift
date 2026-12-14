@@ -319,6 +319,7 @@ final class PCodeBrowserPopupWindow {
         let size = Self.resolvedSize(for: windowFeatures, visibleFrame: screen?.visibleFrame)
         configuration.preferences.isElementFullscreenEnabled = true
         PCodeBrowserTab.enablePictureInPicture(on: configuration.preferences)
+        PCodeBrowserTab.enableScreenCapture(on: configuration.preferences)
         configuration.userContentController.addUserScript(WKUserScript(
             source: PCodeBrowserPasskey.scriptJS,
             injectionTime: .atDocumentStart,

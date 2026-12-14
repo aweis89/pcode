@@ -372,6 +372,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var deniedMediaRequests: [ObjectIdentifier: Set<String>] = [:]
     /// Optional test hook overriding the native camera/microphone sheet.
     var mediaPermissionPrompt: (@MainActor (_ origin: String, _ request: PCodeBrowserMediaRequest, _ canAlwaysAllow: Bool) async -> PCodeBrowserMediaChoice)?
+    /// Whether macOS lets Pcode know the location, asked once a site may (test hook).
+    var locationAuthorization: @MainActor () async -> Bool = { await PCodeBrowserLocationAuthorization.shared.authorize() }
+    /// The origin the user allowed notifications for once, on the tab's current page.
+    var notificationsAllowedOnPage: String?
+    var notificationRateLimiter = PCodeBrowserNotificationRateLimiter()
+    /// Hands a page notification to macOS (test hook).
+    lazy var deliverWebNotification: @MainActor (PCodeBrowserNotificationContent, String) -> Void = { [weak self] content, origin in
+        guard let self else { return }
+        PCodeBrowserWebNotificationCenter.shared.post(content, origin: origin, from: self)
+    }
 
     struct PendingMediaPrompt: Hashable {
         let view: ObjectIdentifier
@@ -764,6 +774,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         config.preferences.isElementFullscreenEnabled = true
         // Native `<video>` PiP controls, right-click "Enter Picture in Picture", and `requestPictureInPicture()`.
         Self.enablePictureInPicture(on: config.preferences)
+        // `getDisplayMedia` for screen sharing (Meet, Zoom, Loom).
+        Self.enableScreenCapture(on: config.preferences)
 
         let controller = WKUserContentController()
         let proxy = ScriptMessageProxy { [weak self] message in
@@ -863,6 +875,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             in: PCodeBrowserSelection.world
         ))
 
+        // `window.Notification`, which WKWebView doesn't provide on macOS.
+        installWebNotifications(in: controller)
+
         config.userContentController = controller
 
         let view = PCodeBrowserWebView(frame: .zero, configuration: config)
@@ -925,6 +940,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let mediaWaiters = Array(pendingMediaPrompts.values)
         pendingMediaPrompts.removeAll()
         deniedMediaRequests.removeAll()
+        notificationsAllowedOnPage = nil
         for waiters in mediaWaiters { waiters.answer(.deny) }
         titleObservation?.invalidate()
         titleObservation = nil

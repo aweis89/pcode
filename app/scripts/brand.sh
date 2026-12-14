@@ -76,6 +76,10 @@ camera_usage="$name or a page in its browser would like to use your camera."
 mic_usage="$name or a page in its browser would like to use your microphone."
 pb "Set :NSCameraUsageDescription $camera_usage" 2>/dev/null || pb "Add :NSCameraUsageDescription string $camera_usage"
 pb "Set :NSMicrophoneUsageDescription $mic_usage" 2>/dev/null || pb "Add :NSMicrophoneUsageDescription string $mic_usage"
+# A page's navigator.geolocation needs Pcode's own Location Services access too.
+location_usage="$name or a page in its browser would like to use your location."
+pb "Set :NSLocationUsageDescription $location_usage" 2>/dev/null || pb "Add :NSLocationUsageDescription string $location_usage"
+pb "Set :NSLocationWhenInUseUsageDescription $location_usage" 2>/dev/null || pb "Add :NSLocationWhenInUseUsageDescription string $location_usage"
 
 # Icon. CFBundleIconName selects Ghostty's Icon Composer asset in Assets.car,
 # which beats any .icns, so drop it. The dock tile plugin repaints Ghostty's

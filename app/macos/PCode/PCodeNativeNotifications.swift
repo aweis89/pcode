@@ -123,6 +123,8 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
         let info = notification.request.content.userInfo
         if info["pcode_test"] as? Bool == true {
             completionHandler([.banner, .sound])
+        } else if PCodeBrowserWebNotificationCenter.isWebNotification(info) {
+            completionHandler([.list, .banner, .sound]) // A page's own notification, like Safari's.
         } else if info["pcode_notify"] as? Bool == true {
             DispatchQueue.main.async { [weak self] in
                 let settings = PCodeNotificationSettings()
@@ -148,6 +150,15 @@ final class PCodeNativeNotifications: NSObject, UNUserNotificationCenterDelegate
         let info = response.notification.request.content.userInfo
         if info["pcode_test"] as? Bool == true {
             completionHandler()
+            return
+        }
+        if PCodeBrowserWebNotificationCenter.isWebNotification(info) {
+            let clicked = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+            nonisolated(unsafe) let info = info
+            DispatchQueue.main.async {
+                if clicked { PCodeBrowserWebNotificationCenter.shared.handleClick(userInfo: info) }
+                completionHandler()
+            }
             return
         }
         guard info["pcode_notify"] as? Bool == true else {
