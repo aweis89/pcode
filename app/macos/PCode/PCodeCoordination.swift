@@ -398,7 +398,7 @@ struct PCodeCoordinationLedger: Sendable {
         defer { sqlite3_close(db) }
         guard sqlite3_open_v2(resource ? resourcesPath : requestsPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK
         else { return [] }
-        sqlite3_busy_timeout(db, 40)
+        sqlite3_busy_timeout(db, 250)
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
@@ -423,6 +423,13 @@ struct PCodeCoordinationLedger: Sendable {
         var result: [Item] = []
         while sqlite3_step(statement) == SQLITE_ROW {
             guard !text("id").isEmpty, !text("workspace").isEmpty else { continue }
+            // A killed supervisor may leave a stale row until the next queue access.
+            // The ledger is read-only here; only the Python runner can release a lease.
+            if resource, ["waiting", "running"].contains(text("status")),
+               let pid = Int32(text("pid")), pid > 1,
+               kill(pid, 0) < 0, errno == ESRCH, kill(-pid, 0) < 0, errno == ESRCH {
+                continue
+            }
             result.append(Item(
                 kind: kind, key: text("id"), project: text("workspace"), session: text("session_id"),
                 status: text("status"), target: text(resource ? "resource" : "target"),
@@ -456,7 +463,7 @@ actor PCodeCoordinationReader {
             all = entry.rows
         } else {
             all = ledger.active()
-            cache[profileID] = (Date().addingTimeInterval(2), all)
+            cache[profileID] = (Date().addingTimeInterval(2.9), all)
         }
         guard detail || !all.isEmpty || !watching.isEmpty else { return [] }
         let project = PCodeFolderTrust.shared.resolveScope(for: path).path
@@ -554,7 +561,7 @@ struct PCodeCoordinationView: View {
             .padding(.horizontal, 12).frame(height: 26).contentShape(Rectangle())
         }.buttonStyle(.plain)
         if expanded {
-            TimelineView(.periodic(from: .now, by: 1)) { tick in
+            TimelineView(.animation(minimumInterval: 1, paused: active.isEmpty)) { tick in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 7) {
                         ForEach(items) { item in
@@ -566,6 +573,22 @@ struct PCodeCoordinationView: View {
             }.frame(maxHeight: 220)
         }
         Divider()
+    }
+
+    private func openOwner(_ id: String) {
+        // Ledger IDs are exact, not selectors. Never fall back to a prefix in another profile.
+        let profiles = PCodeProfileStore.shared
+        if let pane = workspace.panes.first(where: {
+            $0.sessionID == id && profiles.profile(forProject: workspace.projectPath(for: $0)).id == profileID
+        }) {
+            workspace.select(pane)
+        } else if let saved = workspace.allHistory.first(where: {
+            $0.id == id && profiles.profile(forProject: $0.normalizedProjectPath).id == profileID
+        }) {
+            _ = workspace.open(saved, select: true)
+        } else {
+            workspace.conductorPane?.composer?.showToast("Session unavailable in this profile.")
+        }
     }
 
     private func record(_ item: PCodeCoordinationItem, now: Date) -> some View {
@@ -581,7 +604,7 @@ struct PCodeCoordinationView: View {
             HStack {
                 if let owner = item.ownerSessionLink {
                     Button("\(item.kind == .request ? "Requester" : "Session") \(owner.prefix(8))") {
-                        _ = workspace.openSessionByID(owner)
+                        openOwner(owner)
                     }.buttonStyle(.link).help(owner)
                 } else if item.kind == .resource, !item.session.isEmpty {
                     Text("Worker \(item.session.prefix(8))").help(item.session)
@@ -594,7 +617,7 @@ struct PCodeCoordinationView: View {
                     Text(item.linkedRequesterSessions.count == 1 ? "Requester" : "Requesters")
                     ForEach(item.linkedRequesterSessions, id: \.self) { sid in
                         Button(String(sid.prefix(8))) {
-                            _ = workspace.openSessionByID(sid)
+                            openOwner(sid)
                         }.buttonStyle(.link).help(sid)
                     }
                 }

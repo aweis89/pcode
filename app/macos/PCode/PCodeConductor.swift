@@ -2441,6 +2441,7 @@ private struct PCodeConductorCardBorder: View {
 }
 
 private struct PCodeConductorCardBody: View {
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
@@ -2474,7 +2475,9 @@ private struct PCodeConductorCardBody: View {
                 )
             }
 
-            if workspace.conductorScope == .currentProject, let path = workspace.conductorFocusedProjectPath {
+            if (isPoppedOut || workspace.showingConductor), workspace.conductorScope == .currentProject,
+               let path = workspace.conductorFocusedProjectPath,
+               profileStore.profile(forProject: path).id == workspace.effectiveConductorProfileID() {
                 let profileID = workspace.effectiveConductorProfileID()
                 PCodeCoordinationView(workspace: workspace, path: path, profileID: profileID, detail: true)
                     .id("\(profileID):\(path)")

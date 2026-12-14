@@ -25,7 +25,7 @@ struct PCodeCoordinationTests {
         let alias = root.appendingPathComponent("alias")
         try fm.createDirectory(at: project, withIntermediateDirectories: true)
         try fm.createSymbolicLink(at: alias, withDestinationURL: project)
-        let path = project.resolvingSymlinksInPath().path
+        let path = PCodeFolderTrust.shared.resolvePath(project.path)
         let pid = profile.uuidString.lowercased()
         #expect(ledger.requestsPath.hasSuffix("/pcode/conductor/profiles/\(pid)/coordination.sqlite3"))
         #expect(ledger.resourcesPath.hasSuffix("/pcode/resources.sqlite3"))
@@ -82,7 +82,7 @@ struct PCodeCoordinationTests {
         let ledger = PCodeCoordinationLedger(profileID: profile, environment: env)
         let project = root.appendingPathComponent("repo")
         try fm.createDirectory(at: project, withIntermediateDirectories: true)
-        let path = project.resolvingSymlinksInPath().path
+        let path = PCodeFolderTrust.shared.resolvePath(project.path)
         let pid = profile.uuidString.lowercased()
 
         let execHex = "0123456789abcdef0123456789abcdef"
@@ -165,7 +165,7 @@ struct PCodeCoordinationTests {
         let ledger = PCodeCoordinationLedger(profileID: profile, environment: env)
         let project = root.appendingPathComponent("repo")
         try fm.createDirectory(at: project, withIntermediateDirectories: true)
-        let path = project.resolvingSymlinksInPath().path
+        let path = PCodeFolderTrust.shared.resolvePath(project.path)
         let pid = profile.uuidString.lowercased()
 
         let execVerifying = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
