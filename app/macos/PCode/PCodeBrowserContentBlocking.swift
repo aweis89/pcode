@@ -1,11 +1,13 @@
+import Combine
 import Foundation
 import WebKit
 
 // Built-in WebKit ad/tracker blocking for the embedded browser.
-// A curated set of third-party ad/tracker rules is compiled once asynchronously
-// into `WKContentRuleListStore` (keyed by identifier + version) and attached to
-// each tab's `WKUserContentController` when blocking is active for that tab.
-// Loopback / localhost pages are never blocked.
+// A curated set of third-party ad/tracker rules, merged with any enabled filter lists
+// (EasyList etc., see PCodeBrowserFilterLists.swift) and the user's custom rules, is
+// compiled asynchronously into `WKContentRuleListStore` (keyed by a hash of its inputs)
+// and attached to each tab's `WKUserContentController` when blocking is active for that
+// tab. Loopback / localhost pages are never blocked.
 
 // MARK: - Settings Model
 
@@ -16,10 +18,22 @@ struct PCodeBrowserContentBlocking: Codable, Equatable, Sendable {
     /// Normalized host entries where blocking is disabled (each covers its subdomains,
     /// except bare IP literals and bare shared-hosting suffixes which match exactly).
     var allowlistedHosts: [String] = []
+    /// IDs of subscribed `PCodeBrowserFilterList`s. Stored as strings so a list removed in
+    /// a later version doesn't fail decoding the whole settings blob.
+    var enabledFilterLists: [String] = PCodeBrowserFilterList.enabledByDefault.map(\.rawValue)
+    /// User-written rules in Adblock Plus syntax (bare host names block that domain).
+    var customRules: String = ""
 
-    init(enabled: Bool = true, allowlistedHosts: [String] = []) {
+    init(
+        enabled: Bool = true,
+        allowlistedHosts: [String] = [],
+        enabledFilterLists: [String] = PCodeBrowserFilterList.enabledByDefault.map(\.rawValue),
+        customRules: String = ""
+    ) {
         self.enabled = enabled
         self.allowlistedHosts = allowlistedHosts
+        self.enabledFilterLists = enabledFilterLists
+        self.customRules = customRules
         normalize()
     }
 
@@ -27,7 +41,15 @@ struct PCodeBrowserContentBlocking: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         allowlistedHosts = try container.decodeIfPresent([String].self, forKey: .allowlistedHosts) ?? []
+        enabledFilterLists = try container.decodeIfPresent([String].self, forKey: .enabledFilterLists)
+            ?? PCodeBrowserFilterList.enabledByDefault.map(\.rawValue)
+        customRules = try container.decodeIfPresent(String.self, forKey: .customRules) ?? ""
         normalize()
+    }
+
+    /// Subscribed filter lists, in display order.
+    var filterLists: [PCodeBrowserFilterList] {
+        PCodeBrowserFilterList.allCases.filter { enabledFilterLists.contains($0.rawValue) }
     }
 
     /// Normalizes and deduplicates `allowlistedHosts`, dropping unusable or loopback entries.
@@ -41,6 +63,7 @@ struct PCodeBrowserContentBlocking: Codable, Equatable, Sendable {
             }
         }
         allowlistedHosts = cleaned
+        enabledFilterLists = filterLists.map(\.rawValue)
     }
 
     /// True for loopback hosts (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`,
@@ -189,13 +212,44 @@ struct PCodeBrowserContentBlocking: Codable, Equatable, Sendable {
 
 // MARK: - Rule Compiler & Cache
 
-/// Compiles and caches the bundled WebKit `WKContentRuleList` asynchronously off the critical
-/// path, and notifies tabs created before compilation finishes so they attach it once ready.
+/// What a `PCodeBrowserContentBlocker` compiles: a cache identifier plus the rule JSON.
+struct PCodeBrowserContentRuleSource: Sendable {
+    struct Prepared: Sendable {
+        /// `WKContentRuleListStore` key; equal identifiers must mean equal rules.
+        let identifier: String
+        let json: @Sendable () -> String
+    }
+
+    /// Runs off the main actor: reads inputs and derives the identifier, deferring the
+    /// (expensive) JSON until a cache miss needs it.
+    let prepare: @Sendable () -> Prepared
+    /// Compiled instead when the prepared rules fail to compile.
+    let fallback: Prepared?
+
+    /// A fixed rule list with no fallback.
+    static func fixed(identifier: String, json: @escaping @Sendable () -> String) -> Self {
+        Self(prepare: { Prepared(identifier: identifier, json: json) }, fallback: nil)
+    }
+}
+
+/// Compiles and caches the WebKit `WKContentRuleList` asynchronously off the critical path,
+/// notifies tabs created before compilation finishes so they attach it once ready, and
+/// recompiles when its source changes (filter-list updates, custom rules), publishing the
+/// replacement on `ruleListChanged` so attached tabs swap it in.
 @MainActor
 final class PCodeBrowserContentBlocker {
-    static let shared = PCodeBrowserContentBlocker()
+    static let shared: PCodeBrowserContentBlocker = {
+        let filterLists = PCodeBrowserFilterListStore.shared
+        let settings = PCodeBrowserSettingsStore.shared
+        let blocker = PCodeBrowserContentBlocker(sourceProvider: {
+            filterLists.ruleSource(for: settings.contentBlocking)
+        })
+        filterLists.attach(to: blocker, settings: settings)
+        return blocker
+    }()
+
     nonisolated static let identifierPrefix = "com.pcode.browser.content-blocker"
-    nonisolated static let rulesVersion = 1
+    nonisolated static let rulesVersion = 2
     nonisolated static var defaultIdentifier: String { "\(identifierPrefix).v\(rulesVersion)" }
 
     private struct Registration {
@@ -205,14 +259,19 @@ final class PCodeBrowserContentBlocker {
     }
 
     private let ruleListStore: WKContentRuleListStore
-    let identifier: String
     private let cleanupPrefix: String?
-    private let rulesJSONProvider: @Sendable () -> String
+    private let sourceProvider: @MainActor () -> PCodeBrowserContentRuleSource
 
     /// The compiled rule list once ready; nil until lookup/compilation completes.
     private(set) var compiledRuleList: WKContentRuleList?
     /// Number of times this instance compiled rules (exposed for cache tests).
     private(set) var compileCount = 0
+    /// Why the last load didn't produce the requested rules (nil when it did).
+    private(set) var lastError: String?
+    /// Fires with the new list whenever a compiled list is replaced by a recompile.
+    let ruleListChanged = PassthroughSubject<WKContentRuleList, Never>()
+    /// Called after every load attempt finishes, with `lastError`.
+    var onLoadFinished: (@MainActor (String?) -> Void)?
 
     private struct ReadyWaiter {
         let id: UUID
@@ -220,22 +279,31 @@ final class PCodeBrowserContentBlocker {
     }
 
     private var loadTask: Task<WKContentRuleList?, Never>?
+    private var reloadPending = false
     private var registrations: [Registration] = []
     private var readyWaiters: [ReadyWaiter] = []
 
     /// True while rule lookup or compilation is currently in flight.
     var isLoading: Bool { loadTask != nil }
 
-    init(
+    convenience init(
         store: WKContentRuleListStore? = nil,
         identifier: String = PCodeBrowserContentBlocker.defaultIdentifier,
         cleanupPrefix: String? = PCodeBrowserContentBlocker.identifierPrefix + ".v",
         rulesJSONProvider: @escaping @Sendable () -> String = { PCodeBrowserContentBlockingRules.json }
     ) {
+        let source = PCodeBrowserContentRuleSource.fixed(identifier: identifier, json: rulesJSONProvider)
+        self.init(store: store, cleanupPrefix: cleanupPrefix, sourceProvider: { source })
+    }
+
+    init(
+        store: WKContentRuleListStore? = nil,
+        cleanupPrefix: String? = PCodeBrowserContentBlocker.identifierPrefix + ".v",
+        sourceProvider: @escaping @MainActor () -> PCodeBrowserContentRuleSource
+    ) {
         self.ruleListStore = store ?? .default()
-        self.identifier = identifier
         self.cleanupPrefix = cleanupPrefix
-        self.rulesJSONProvider = rulesJSONProvider
+        self.sourceProvider = sourceProvider
     }
 
     /// Registers `owner` to receive the compiled rule list. If already compiled, `onReady`
@@ -264,17 +332,31 @@ final class PCodeBrowserContentBlocker {
         _ = startLoadTask()
     }
 
-    /// Looks up the cached compiled list by `identifier`, compiling and caching it on a miss.
-    /// Concurrent callers share a single in-flight task.
+    /// Re-reads the source and recompiles if its identifier changed. The current list stays
+    /// in use until the replacement is ready. Does nothing if rules were never requested
+    /// (the first `prepareIfNeeded` will read the current source anyway).
+    func reload() {
+        if loadTask != nil {
+            reloadPending = true
+        } else if compiledRuleList != nil || lastError != nil || !registrations.isEmpty {
+            _ = startLoadTask()
+        }
+    }
+
+    /// Looks up the cached compiled list by identifier, compiling and caching it on a miss.
+    /// Concurrent callers share a single in-flight task; if a reload is queued mid-compile,
+    /// callers receive the latest list once the reload settles.
     @discardableResult
     func loadRuleList() async -> WKContentRuleList? {
-        if let existing = compiledRuleList {
+        if loadTask == nil, let existing = compiledRuleList {
             return existing
         }
-        if let inFlight = loadTask {
-            return await inFlight.value
+        var task = loadTask ?? startLoadTask()
+        while true {
+            let result = await task.value
+            guard let next = loadTask else { return result }
+            task = next
         }
-        return await startLoadTask().value
     }
 
     /// Waits up to `timeout` seconds for the compiled rule list to become ready, without
@@ -326,40 +408,79 @@ final class PCodeBrowserContentBlocker {
 
     private func startLoadTask() -> Task<WKContentRuleList?, Never> {
         let store = ruleListStore
-        let identifier = self.identifier
         let cleanupPrefix = self.cleanupPrefix
-        let provider = self.rulesJSONProvider
 
         let task = Task<WKContentRuleList?, Never> { @MainActor [weak self] in
-            // 1. Fast path: reuse the previously compiled bytecode cached in WKContentRuleListStore.
-            if let cached = await Self.lookUp(in: store, identifier: identifier) {
-                self?.finishLoading(cached)
-                return cached
+            // Read the source on the next MainActor turn so a `reload()` fired from a
+            // `@Published` `willSet` observer sees the newly assigned settings.
+            guard let source = self?.sourceProvider() else { return nil }
+            let current = self?.compiledRuleList
+            let prepared = await Task.detached(priority: .utility) { source.prepare() }.value
+            if let current, current.identifier == prepared.identifier {
+                self?.finishLoading(current, error: nil)
+                return current
             }
 
-            // 2. Miss (first launch or bumped rulesVersion): serialize JSON off the main actor,
-            //    then hand it to WebKit's asynchronous compiler.
-            let json = await Task.detached(priority: .utility) { provider() }.value
-            do {
-                let compiled = try await Self.compile(in: store, identifier: identifier, json: json)
-                self?.compileCount += 1
-                self?.finishLoading(compiled)
-                if let cleanupPrefix {
-                    await Self.pruneOldVersions(in: store, prefix: cleanupPrefix, keeping: identifier)
-                }
-                return compiled
-            } catch {
-                NSLog("PCodeBrowserContentBlocker: failed to compile %@: %@", identifier, "\(error)")
-                self?.finishLoadingFailed()
-                return nil
+            var fallbackReason: String?
+            var lastFailure: String?
+            var candidates = [prepared]
+            if let fallback = source.fallback, fallback.identifier != prepared.identifier {
+                candidates.append(fallback)
             }
+            for (index, candidate) in candidates.enumerated() {
+                do {
+                    let (list, compiled) = try await Self.lookUpOrCompile(candidate, in: store)
+                    if compiled {
+                        self?.compileCount += 1
+                    }
+                    // Prune before `finishLoading` starts any queued reload so we can't
+                    // delete a newer list compiled by the next task.
+                    if compiled, let cleanupPrefix {
+                        await Self.pruneOldVersions(in: store, prefix: cleanupPrefix, keeping: list.identifier)
+                    }
+                    let error = index > 0
+                        ? fallbackReason.map { "Filter rules failed to compile (\($0)); using the built-in rules." }
+                        : nil
+                    self?.finishLoading(list, error: error)
+                    return list
+                } catch let failure {
+                    NSLog("PCodeBrowserContentBlocker: failed to compile %@: %@", candidate.identifier, "\(failure)")
+                    if index == 0 {
+                        fallbackReason = failure.localizedDescription
+                    }
+                    lastFailure = failure.localizedDescription
+                }
+            }
+            let message = lastFailure.map { "Content-blocking rules failed to compile (\($0))." }
+                ?? "Content-blocking rules failed to compile."
+            self?.finishLoadingFailed(error: message)
+            return nil
         }
         loadTask = task
         return task
     }
 
-    private func finishLoading(_ ruleList: WKContentRuleList) {
+    /// The cached list for `prepared`, compiling (and caching) it on a miss.
+    private static func lookUpOrCompile(
+        _ prepared: PCodeBrowserContentRuleSource.Prepared,
+        in store: WKContentRuleListStore
+    ) async throws -> (WKContentRuleList, compiled: Bool) {
+        // 1. Fast path: reuse the previously compiled bytecode cached in WKContentRuleListStore.
+        if let cached = await lookUp(in: store, identifier: prepared.identifier) {
+            return (cached, false)
+        }
+        // 2. Miss (first launch or changed inputs): build JSON off the main actor, then hand it
+        //    to WebKit's asynchronous compiler.
+        let json = await Task.detached(priority: .utility) { prepared.json() }.value
+        return (try await compile(in: store, identifier: prepared.identifier, json: json), true)
+    }
+
+    private func finishLoading(_ ruleList: WKContentRuleList, error: String?) {
+        let previous = compiledRuleList
+        let shouldReload = reloadPending
+        reloadPending = false
         compiledRuleList = ruleList
+        lastError = error
         loadTask = nil
         let pending = registrations
         registrations.removeAll()
@@ -371,14 +492,28 @@ final class PCodeBrowserContentBlocker {
         for waiter in waiters {
             waiter.resume(ruleList)
         }
+        if let previous, previous !== ruleList {
+            ruleListChanged.send(ruleList)
+        }
+        onLoadFinished?(error)
+        if shouldReload, loadTask == nil {
+            _ = startLoadTask()
+        }
     }
 
-    private func finishLoadingFailed() {
+    private func finishLoadingFailed(error: String) {
+        let shouldReload = reloadPending
+        reloadPending = false
         loadTask = nil
+        lastError = error
         let waiters = readyWaiters
         readyWaiters.removeAll()
         for waiter in waiters {
-            waiter.resume(nil)
+            waiter.resume(compiledRuleList)
+        }
+        onLoadFinished?(error)
+        if shouldReload, loadTask == nil {
+            _ = startLoadTask()
         }
     }
 
@@ -435,51 +570,18 @@ final class PCodeBrowserContentBlocker {
 // MARK: - Bundled Rule List
 
 /// Curated WebKit content-blocker rules for high-volume third-party ad networks, tracking
-/// pixels, analytics/session-replay scripts, and ad exchanges. All domain rules require
-/// `load-type: ["third-party"]` so visiting a domain directly still works, and trailing
-/// `ignore-previous-rules` entries guarantee loopback/localhost traffic is never blocked.
+/// pixels, analytics/session-replay scripts, and ad exchanges, plus generic element hiding
+/// for common ad slots. All domain rules require `load-type: ["third-party"]` so visiting a
+/// domain directly still works, and trailing `ignore-previous-rules` entries guarantee
+/// loopback/localhost traffic is never blocked. Downloaded filter lists and custom rules are
+/// merged in by `assembledRules`.
 enum PCodeBrowserContentBlockingRules {
-    struct Rule: Encodable {
-        let trigger: Trigger
-        let action: Action
-    }
+    typealias Rule = PCodeContentRule
+    typealias Trigger = PCodeContentRuleTrigger
+    typealias Action = PCodeContentRuleAction
 
-    struct Trigger: Encodable {
-        let urlFilter: String
-        let loadType: [String]?
-        let resourceType: [String]?
-        let ifDomain: [String]?
-        let ifTopURL: [String]?
-
-        enum CodingKeys: String, CodingKey {
-            case urlFilter = "url-filter"
-            case loadType = "load-type"
-            case resourceType = "resource-type"
-            case ifDomain = "if-domain"
-            case ifTopURL = "if-top-url"
-        }
-
-        init(
-            urlFilter: String,
-            loadType: [String]? = nil,
-            resourceType: [String]? = nil,
-            ifDomain: [String]? = nil,
-            ifTopURL: [String]? = nil
-        ) {
-            self.urlFilter = urlFilter
-            self.loadType = loadType
-            self.resourceType = resourceType
-            self.ifDomain = ifDomain
-            self.ifTopURL = ifTopURL
-        }
-    }
-
-    struct Action: Encodable {
-        let type: String
-
-        static let block = Action(type: "block")
-        static let ignorePreviousRules = Action(type: "ignore-previous-rules")
-    }
+    /// WebKit refuses to compile a rule list with more rules than this.
+    static let maxRuleCount = 150_000
 
     /// High-value third-party ad, tracker, analytics, and session-replay domains.
     /// Deliberately excludes CDNs, auth/SSO providers, payment gateways, CAPTCHA services,
@@ -995,11 +1097,43 @@ enum PCodeBrowserContentBlockingRules {
         "^https?://([^/?#]*\\.)?bing\\.com/action/",
     ]
 
-    /// Builds the structured WebKit content-blocker rule list.
-    static func buildRules() -> [Rule] {
+    /// Generic selectors for common ad slots, hidden on every page. Kept to markup that
+    /// only ad tags produce, so ordinary page content never matches.
+    static let cosmeticSelectors: [String] = [
+        "ins.adsbygoogle",
+        "[id^=\"google_ads_iframe\"]",
+        "[id^=\"div-gpt-ad\"]",
+        "div[data-google-query-id]",
+        "iframe[src*=\"doubleclick.net\"]",
+        "iframe[src*=\"googlesyndication.com\"]",
+        "iframe[src*=\"amazon-adsystem.com\"]",
+        "a[href^=\"https://ad.doubleclick.net/\"]",
+        "a[href*=\"googleadservices.com/pagead/aclk\"]",
+        ".GoogleActiveViewElement",
+        "amp-ad",
+        "amp-embed[type=\"taboola\"]",
+        "amp-embed[type=\"outbrain\"]",
+        "[id^=\"taboola-\"]",
+        ".trc_related_container",
+        ".OUTBRAIN",
+        ".ob-widget",
+        "[data-widget-id^=\"AR_\"][data-src*=\"outbrain\"]",
+        "#carbonads",
+        "#bsa-zone_",
+        "[id^=\"bsa-zone_\"]",
+        ".adthrive-ad",
+        "[id^=\"AdThrive_\"]",
+        ".mv-ad-box",
+        "[data-freestar-ad]",
+        "[id^=\"ezoic-pub-ad\"]",
+        ".ezoic-ad",
+    ]
+
+    /// The bundled rules without the loopback safeguards.
+    static func bundledRules() -> [Rule] {
         var seen: Set<String> = []
         var rules: [Rule] = []
-        rules.reserveCapacity(thirdPartyDomains.count + thirdPartyPathFilters.count + 7)
+        rules.reserveCapacity(thirdPartyDomains.count + thirdPartyPathFilters.count + 1)
 
         for rawDomain in thirdPartyDomains {
             let domain = rawDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1017,19 +1151,17 @@ enum PCodeBrowserContentBlockingRules {
         }
 
         for filter in thirdPartyPathFilters {
-            rules.append(
-                Rule(
-                    trigger: Trigger(
-                        urlFilter: filter,
-                        loadType: ["third-party"]
-                    ),
-                    action: .block
-                )
-            )
+            rules.append(Rule(trigger: Trigger(urlFilter: filter, loadType: ["third-party"]), action: .block))
         }
 
-        // Loopback / localhost safeguard: never block requests targeting loopback hosts or
-        // originating from loopback pages.
+        rules.append(Rule(trigger: Trigger(urlFilter: ".*"), action: .hide(cosmeticSelectors.joined(separator: ", "))))
+        return rules
+    }
+
+    /// Loopback / localhost safeguard: never block requests targeting loopback hosts or
+    /// originating from loopback pages. Must come last: `ignore-previous-rules` only
+    /// overrides earlier rules.
+    static func loopbackSafeguards() -> [Rule] {
         let loopbackTargetFilters = [
             "^https?://localhost[:/?#]",
             "^https?://[^/?#]+\\.localhost[:/?#]",
@@ -1038,20 +1170,10 @@ enum PCodeBrowserContentBlockingRules {
             "^https?://\\[::ffff:127\\.[0-9]+\\.[0-9]+\\.[0-9]+\\][:/?#]",
             "^https?://\\[::ffff:7f[0-9a-f][0-9a-f]:[0-9a-f]+\\][:/?#]",
         ]
-        for filter in loopbackTargetFilters {
-            rules.append(
-                Rule(
-                    trigger: Trigger(urlFilter: filter),
-                    action: .ignorePreviousRules
-                )
-            )
-        }
+        var rules = loopbackTargetFilters.map { Rule(trigger: Trigger(urlFilter: $0), action: .ignorePreviousRules) }
         rules.append(
             Rule(
-                trigger: Trigger(
-                    urlFilter: ".*",
-                    ifDomain: ["localhost", "*.localhost", "127.0.0.1"]
-                ),
+                trigger: Trigger(urlFilter: ".*", ifDomain: ["localhost", "*.localhost", "127.0.0.1"]),
                 action: .ignorePreviousRules
             )
         )
@@ -1069,19 +1191,54 @@ enum PCodeBrowserContentBlockingRules {
                 action: .ignorePreviousRules
             )
         )
-
         return rules
     }
 
-    /// JSON representation of the bundled WebKit content-blocker rule list.
-    static let json: String = {
+    /// Builds the bundled WebKit content-blocker rule list.
+    static func buildRules() -> [Rule] {
+        bundledRules() + loopbackSafeguards()
+    }
+
+    /// The full rule list: bundled rules, then each filter list, then the user's custom
+    /// rules (so their exceptions override everything and their blocks can't be undone by
+    /// a list exception), then the loopback safeguards. If WebKit's rule cap is exceeded,
+    /// filter-list element hiding is trimmed first, then filter-list blocks, filter-list
+    /// exceptions, and finally custom rules.
+    static func assembledRules(
+        lists: [PCodeBrowserFilterRuleConverter.Output],
+        custom: PCodeBrowserFilterRuleConverter.Output
+    ) -> [Rule] {
+        let bundled = bundledRules()
+        let safeguards = loopbackSafeguards()
+        var listBlocks = lists.flatMap(\.blocks)
+        var listHides = lists.flatMap(\.hides)
+        var listExceptions = lists.flatMap(\.exceptions)
+        var customRules = custom.ordered
+        var overflow = bundled.count + listBlocks.count + listHides.count + listExceptions.count
+            + customRules.count + safeguards.count - maxRuleCount
+        func trim(_ rules: inout [Rule]) {
+            guard overflow > 0 else { return }
+            let trimmed = min(overflow, rules.count)
+            rules.removeLast(trimmed)
+            overflow -= trimmed
+        }
+        trim(&listHides)
+        trim(&listBlocks)
+        trim(&listExceptions)
+        trim(&customRules)
+        return bundled + listBlocks + listHides + listExceptions + customRules + safeguards
+    }
+
+    /// JSON for a WebKit content-blocker rule list.
+    static func encode(_ rules: [Rule]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
-        guard let data = try? encoder.encode(buildRules()),
-              let text = String(data: data, encoding: .utf8)
-        else {
+        guard let data = try? encoder.encode(rules), let text = String(data: data, encoding: .utf8) else {
             return "[]"
         }
         return text
-    }()
+    }
+
+    /// JSON representation of the bundled WebKit content-blocker rule list.
+    static let json: String = encode(buildRules())
 }

@@ -9,11 +9,16 @@ import UniformTypeIdentifiers
 /// (`PCodeBrowserSettingsStore`). Profiles are managed in the unified Profiles pane.
 struct PCodeBrowserSettingsPane: View {
     @ObservedObject var store: PCodeBrowserSettingsStore = .shared
+    @ObservedObject var filterLists: PCodeBrowserFilterListStore = .shared
     var onManageProfiles: () -> Void = {}
 
     @State private var newTrusted = ""
     @State private var newBlocked = ""
     @State private var newAllowlistedSite = ""
+    /// Unapplied edits to the custom rules; nil shows the saved rules.
+    @State private var customRulesDraft: String?
+    /// Parsed rule/skipped counts for the custom-rules editor, updated off the main thread.
+    @State private var customRulesSummary: (ruleCount: Int, skipped: Int) = (0, 0)
 
     var body: some View {
         Form {
@@ -83,11 +88,13 @@ struct PCodeBrowserSettingsPane: View {
                 )) {
                     PCodeSettingLabel(
                         "Block ads and trackers",
-                        detail: "Blocks common third-party ad networks and trackers using WebKit content rules. "
-                            + "Localhost and loopback pages are never blocked.")
+                        detail: "Blocks third-party ad networks and trackers and hides ad slots using WebKit content rules, "
+                            + "plus any filter lists and custom rules below. Localhost and loopback pages are never blocked.")
                 }
             }
             if store.contentBlocking.enabled {
+                filterListsSection
+                customRulesSection
                 hostSection(
                     "Blocking Disabled on Sites",
                     entries: store.contentBlocking.allowlistedHosts,
@@ -135,6 +142,108 @@ struct PCodeBrowserSettingsPane: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: Content blocking
+
+    private var filterListsSection: some View {
+        let subscribed = store.contentBlocking.filterLists
+        let updating = subscribed.contains { filterLists.status[$0]?.isUpdating == true }
+        return Section {
+            ForEach(PCodeBrowserFilterList.allCases) { list in
+                Toggle(isOn: Binding(
+                    get: { store.contentBlocking.enabledFilterLists.contains(list.rawValue) },
+                    set: { store.setFilterList(list, enabled: $0) }
+                )) {
+                    PCodeSettingLabel(list.title, detail: filterListDetail(list))
+                }
+            }
+            LabeledContent {
+                Button(updating ? "Updating…" : "Update Now") {
+                    filterLists.updateNow(subscribed)
+                }
+                .disabled(updating || subscribed.isEmpty)
+            } label: {
+                PCodeSettingLabel(
+                    "Update filter lists",
+                    detail: "Subscribed lists also update automatically every few days.")
+            }
+        } header: {
+            Text("Filter Lists")
+        } footer: {
+            if let error = filterLists.compileError {
+                Text(error)
+                    .settingsFooter(color: .red)
+            } else {
+                Text("Lists add to the built-in rules and also hide empty ad slots on the page.")
+                    .settingsFooter()
+            }
+        }
+    }
+
+    private func filterListDetail(_ list: PCodeBrowserFilterList) -> String {
+        let status = filterLists.status[list]
+        var parts = [list.detail]
+        if status?.isUpdating == true {
+            parts.append("Downloading…")
+        } else if let error = status?.error {
+            parts.append("Last update failed: \(error)")
+        } else if let updated = status?.lastUpdated {
+            parts.append("Updated \(RelativeDateTimeFormatter().localizedString(for: updated, relativeTo: Date())).")
+        } else if store.contentBlocking.enabledFilterLists.contains(list.rawValue) {
+            parts.append("Not downloaded yet.")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private var customRulesSection: some View {
+        let saved = store.contentBlocking.customRules
+        let text = customRulesDraft ?? saved
+        return Section {
+            TextEditor(text: Binding(get: { text }, set: { customRulesDraft = $0 }))
+                .font(.callout.monospaced())
+                .frame(minHeight: 90)
+                .accessibilityLabel("Custom content-blocking rules")
+            HStack {
+                if customRulesSummary.skipped > 0 {
+                    Text("\(customRulesSummary.ruleCount) rules, \(customRulesSummary.skipped) not supported")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("\(customRulesSummary.ruleCount) rules")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Revert") { customRulesDraft = nil }
+                    .disabled(text == saved)
+                Button("Apply") {
+                    store.setCustomContentRules(text)
+                    customRulesDraft = nil
+                }
+                .disabled(text == saved)
+            }
+        } header: {
+            Text("Custom Rules")
+        } footer: {
+            Text("Adblock Plus syntax, one rule per line: example.com or ||example.com^ blocks a domain, "
+                + "@@||example.com^ allows it, example.com##.banner hides elements on a site, ##.banner hides them everywhere.")
+                .settingsFooter()
+        }
+        .task(id: text) {
+            let snapshot = text
+            let isDraft = customRulesDraft != nil
+            if isDraft {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                if Task.isCancelled { return }
+            }
+            let summary = await Task.detached(priority: .utility) { () -> (Int, Int) in
+                let output = PCodeBrowserFilterRuleConverter.convert(snapshot, bareHostsAsDomains: true)
+                return (output.ruleCount, output.skipped)
+            }.value
+            guard !Task.isCancelled else { return }
+            customRulesSummary = (ruleCount: summary.0, skipped: summary.1)
+        }
     }
 
     // MARK: Trusted sites
