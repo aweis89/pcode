@@ -5101,6 +5101,10 @@ final class PCodeWorkspace: ObservableObject {
     /// Whether the auto-hiding sidebar is currently slid open.
     @Published var sidebarRevealed = false
 
+    var sidebarVisible: Bool {
+        PCodeDestinationLayout.sidebarVisible(autoHide: sidebarAutoHide, revealed: sidebarRevealed)
+    }
+
     /// True while the user is dragging the sidebar's right resize handle.
     var isResizingSidebar = false {
         didSet {
@@ -9646,7 +9650,7 @@ struct PCodeWorkspaceView: View {
                     let panelWidth = workspace.sessionSearchActive
                         ? PCodeSidebarLayout.searchWidth(sidebarWidth, totalWidth: totalWidth)
                         : sidebarWidth
-                    let sidebarVisible = !workspace.sidebarAutoHide || workspace.sidebarRevealed
+                    let sidebarVisible = workspace.sidebarVisible
                     let detailLeadingInset: CGFloat = sidebarVisible
                         ? sidebarWidth
                         : PCodeChromeStyle.panelOuterInset
@@ -13927,6 +13931,19 @@ struct PCodeSessionPaneView: View {
     }
 }
 
+enum PCodeDestinationLayout {
+    static let toggleWidth: CGFloat = 30
+    static let dividerWidth: CGFloat = 13
+
+    static func sidebarVisible(autoHide: Bool, revealed: Bool) -> Bool {
+        !autoHide || revealed
+    }
+
+    static func compactWidth(sidebarVisible: Bool, boardEnabled: Bool) -> CGFloat {
+        sidebarVisible ? 0 : toggleWidth * (boardEnabled ? 3 : 2) + dividerWidth
+    }
+}
+
 /// Custom opaque top title bar that sits in the window's traffic-light strip
 /// (`.fullSizeContentView` + hidden system title, no NSToolbar / no glass).
 /// Uses a three-zone layout: project/worktree pill on the left, centered active
@@ -13946,23 +13963,14 @@ private struct PCodeWindowTitleBar: View {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
-    /// Room for toggles at each end: the sidebar's after the traffic lights, and the
-    /// views (shell, board, browser), Conductor and inspector toggles at the trailing edge.
-    private static let toggleWidth: CGFloat = 30
+    private static let toggleWidth = PCodeDestinationLayout.toggleWidth
     private static let trailingInset: CGFloat = 12
-    /// Gap around the divider between the views toggles and Conductor + inspector.
-    private static let dividerWidth: CGFloat = 13
 
-    /// Shell, Task Board (unless turned off) and Browser.
-    private var viewToggleCount: Int { taskBoard.enabled ? 3 : 2 }
-
-    /// Where the trailing titlebar content (the usage pill) ends before the right toggles.
     private var trailingClearance: CGFloat {
-        Self.trailingInset + Self.toggleWidth * CGFloat(viewToggleCount + 3) + Self.dividerWidth + 4
-    }
-
-    private var globalBrowserShowing: Bool {
-        workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut
+        // Notification bell, shell and inspector always remain in the title bar.
+        Self.trailingInset + 3 * Self.toggleWidth + 4 + PCodeDestinationLayout.compactWidth(
+            sidebarVisible: workspace.sidebarVisible, boardEnabled: taskBoard.enabled
+        )
     }
 
     private var showingGlobalBrowserTitle: Bool {
@@ -14030,6 +14038,17 @@ private struct PCodeWindowTitleBar: View {
                         .disabled(!workspace.canNavigateForward)
                 }
                 Spacer(minLength: 0)
+                if !workspace.sidebarVisible {
+                    PCodeWorkspaceDestinations(
+                        workspace: workspace, registry: workspace.browserRegistry,
+                        boardEnabled: taskBoard.enabled, compact: true
+                    )
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.22))
+                        .frame(width: 1, height: 14)
+                        .frame(width: PCodeDestinationLayout.dividerWidth)
+                        .accessibilityHidden(true)
+                }
                 PCodeNotificationBell(watcher: workspace.notificationWatcher)
                     .frame(width: Self.toggleWidth)
                     .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
@@ -14072,21 +14091,6 @@ private struct PCodeWindowTitleBar: View {
         }
         // Mirrors `toggleShell`'s guard; with the board up the shell would toggle unseen.
         .disabled(workspace.selectedPane == nil || !sessionVisible)
-        if taskBoard.enabled {
-            titleBarToggle("rectangle.split.3x1", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
-                workspace.toggleBoard()
-            }
-        }
-        titleBarToggle("globe", active: globalBrowserShowing, help: "Browse all tabs (⌥⌘G)") {
-            workspace.toggleGlobalBrowser()
-        }
-        Rectangle()
-            .fill(Color.secondary.opacity(0.22))
-            .frame(width: 1, height: 14)
-            .padding(.horizontal, (Self.dividerWidth - 1) / 2)
-            .accessibilityHidden(true)
-        conductorTitleBarToggle
-            .padding(.trailing, 2)
         titleBarToggle("sidebar.right", active: inspectorOpen && sessionVisible && !conductorDocked,
                        help: "Toggle Session Inspector (⌘I)") {
             workspace.toggleInspector()
@@ -14097,46 +14101,22 @@ private struct PCodeWindowTitleBar: View {
         .padding(.trailing, Self.trailingInset - 4)
     }
 
-    private var conductorTitleBarToggle: some View {
-        let isOpen = workspace.showingConductor || workspace.isConductorPoppedOut
-        let isRunning = workspace.isConductorRunning
-        let unread = workspace.unreadCount
-        let base = "Conductor (⌥⌘K): \(PCodeConductor.shortSummary)"
-        let help = unread > 0
-            ? "\(base) — \(PCodeUnread.countDescription(unread))"
-            : base
-        return titleBarToggle(
-            PCodeConductor.systemImage, active: isOpen, running: isRunning,
-            unread: unread > 0, help: help, label: "Toggle Conductor"
-        ) { workspace.toggleConductor() }
-    }
-
     private func titleBarToggle(
         _ systemName: String,
         active: Bool = false,
-        running: Bool = false,
-        unread: Bool = false,
         help: String,
-        label: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(active || running ? Color.accentColor : Color.secondary)
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
                 .frame(width: Self.toggleWidth, height: 26)
-                .overlay(alignment: .topTrailing) {
-                    if unread && !active {
-                        Circle().fill(Color.accentColor)
-                            .frame(width: 5, height: 5)
-                            .offset(x: -3, y: 3)
-                    }
-                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(ToggleStyle(active: active))
         .help(help)
-        .accessibilityLabel(label ?? PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
+        .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
     }
 
     private struct ToggleStyle: ButtonStyle {
