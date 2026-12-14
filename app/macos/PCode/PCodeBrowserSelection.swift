@@ -97,6 +97,13 @@ final class PCodeBrowserWebView: WKWebView, NSTextContent {
         Selector(("delete:")),
     ]
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil, #available(macOS 15.4, *), let tab = browserTab {
+            (tab.extensionWindow as? PCodeBrowserExtensionWindow)?.dismissPopup(for: tab)
+        }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if PCodeBrowserFocusGuard.shared.isGuarding(self) {
             if PCodeBrowserFocusGuard.shared.isFirstResponderGuarded(in: window) {

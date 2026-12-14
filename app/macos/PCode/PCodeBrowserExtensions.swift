@@ -159,6 +159,7 @@ final class PCodeBrowserExtensionHost: NSObject, WKWebExtensionControllerDelegat
         decisions.forgetProfile(profileID)
         loading[profileID] = nil
         guard let controller = controllers.removeValue(forKey: profileID) else { return }
+        dismissPopups(for: controller)
         controller.delegate = nil
         for context in controller.extensionContexts {
             try? controller.unload(context)
@@ -553,6 +554,7 @@ extension PCodeBrowserExtensionHost {
         isActive = false
         loading.removeAll()
         for controller in controllers.values {
+            dismissPopups(for: controller)
             for context in controller.extensionContexts { try? controller.unload(context) }
             refreshWindows(for: controller)
         }
@@ -570,9 +572,16 @@ extension PCodeBrowserExtensionHost {
     private func unload(_ id: String, profileID: UUID) {
         guard let controller = controllers[profileID] else { return }
         for context in controller.extensionContexts where context.uniqueIdentifier == id {
+            dismissPopups(for: controller, matching: context)
             try? controller.unload(context)
         }
         refreshWindows(for: controller)
+    }
+
+    private func dismissPopups(for controller: WKWebExtensionController, matching context: WKWebExtensionContext? = nil) {
+        for window in windows.allObjects where window.controller === controller {
+            window.dismissPopup(matching: context)
+        }
     }
 
     static func uniqueDestination(in folder: URL, for name: String) -> URL {
@@ -615,6 +624,9 @@ extension PCodeBrowserTab: WKWebExtensionTab {
         // popup web view, waits for its intrinsic size to stabilize (up to WebKit's short
         // timeout), and invokes `presentActionPopup` asynchronously on the main queue —
         // which also avoids racing with SwiftUI Menu dismissal.
+        if action.presentsPopup {
+            window.markPendingPopup(for: context, tab: self)
+        }
         context.performAction(for: self)
     }
 
@@ -636,7 +648,10 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
     private var movedActiveTab = false
     private var observations: [UUID: Set<AnyCancellable>] = [:]
     private var popup: NSPopover?
+    private weak var popupTab: PCodeBrowserTab?
     private weak var popupContext: WKWebExtensionContext?
+    private weak var pendingPopupContext: WKWebExtensionContext?
+    private weak var pendingPopupTab: PCodeBrowserTab?
     private var closeObservation: AnyCancellable?
     private var block: PCodeBrowserTab.AgentBlockToken?
 
@@ -734,48 +749,91 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         popup != nil && popupContext === context
     }
 
+    /// Records the latest user-initiated popup request so an earlier preload finishing late
+    /// can't steal or cancel a newer click.
+    func markPendingPopup(for context: WKWebExtensionContext, tab: PCodeBrowserTab) {
+        pendingPopupContext = context
+        pendingPopupTab = tab
+    }
+
     func present(_ popover: NSPopover, for tab: PCodeBrowserTab, context: WKWebExtensionContext? = nil) -> Bool {
-        guard active === tab, !tab.isClosed, popup == nil,
+        if let pending = pendingPopupContext, let context, pending !== context {
+            return false
+        }
+        if let pendingTab = pendingPopupTab, pendingTab !== tab {
+            return false
+        }
+        pendingPopupContext = nil
+        pendingPopupTab = nil
+        guard active === tab, !tab.isClosed,
               let view = tab.extensionView, view.window != nil, !view.visibleRect.isEmpty else { return false }
-        block = tab.beginAgentBlock(.extensionPopover)
-        popup = popover
-        popupContext = context
-        closeObservation = NotificationCenter.default.publisher(for: NSPopover.didCloseNotification, object: popover)
-            .sink { [weak self, weak tab] _ in
-                if let tab { self?.dismissPopup(for: tab) }
-            }
+        if popup != nil { dismissPopup() }
+        // A titled window can report a visibleRect extending into its title bar.
+        let bounds = view.visibleRect.intersection(view.bounds)
+        guard !bounds.isEmpty else { return false }
         // Match WebKit's default (.semitransient): clicking elsewhere in Pcode closes the popup,
         // while switching to another app (e.g. an authenticator for a 2FA code) keeps it open.
         popover.behavior = .semitransient
         popover.animates = false
         // WebKit initializes its popup popover to a 50×50 minimum before the document reports
-        // an intrinsic size; give it a usable default if the document hasn't sized itself yet.
-        let currentSize = popover.contentViewController?.preferredContentSize ?? popover.contentSize
-        if currentSize.width <= 60 || currentSize.height <= 60 {
+        // an intrinsic size; fall back only when an axis is unset or both axes remain at/below
+        // that floor, so compact popups (e.g. 300×48) keep their measured dimensions.
+        let vcSize = popover.contentViewController?.preferredContentSize ?? .zero
+        let measured = NSSize(width: max(vcSize.width, popover.contentSize.width),
+                              height: max(vcSize.height, popover.contentSize.height))
+        if measured.width <= 0 || measured.height <= 0 || (measured.width <= 60 && measured.height <= 60) {
             let fallback = NSSize(width: 380, height: 540)
             popover.contentViewController?.preferredContentSize = fallback
             popover.contentSize = fallback
         }
-        // A titled window can report a visibleRect extending into its title bar.
-        let bounds = view.visibleRect.intersection(view.bounds)
-        guard !bounds.isEmpty else { dismissPopup(for: tab); return false }
-        let anchor = NSRect(x: bounds.maxX - min(20, bounds.width / 2),
-                            y: view.isFlipped ? bounds.minY + 1 : bounds.maxY - 2, width: 1, height: 1)
+        let anchorX = min(max(bounds.maxX - min(20, bounds.width / 2), bounds.minX), max(bounds.minX, bounds.maxX - 1))
+        let rawY = view.isFlipped ? bounds.minY + 1 : bounds.maxY - 2
+        let anchorY = min(max(rawY, bounds.minY), max(bounds.minY, bounds.maxY - 1))
+        let anchor = NSRect(x: anchorX, y: anchorY, width: 1, height: 1)
         // On a flipped view (like WKWebView), .maxY opens downward into the pane; .minY opens upward.
         let edge: NSRectEdge = view.isFlipped ? .maxY : .minY
+        block = tab.beginAgentBlock(.extensionPopover)
+        popup = popover
+        popupTab = tab
+        popupContext = context
         popover.show(relativeTo: anchor, of: view, preferredEdge: edge)
-        if !popover.isShown { dismissPopup(for: tab); return false }
+        guard popover.isShown else {
+            dismissPopup()
+            return false
+        }
+        closeObservation = NotificationCenter.default.publisher(for: NSPopover.didCloseNotification, object: popover)
+            .sink { [weak self, weak tab] _ in
+                if let tab { self?.dismissPopup(for: tab) }
+            }
         return true
     }
 
     func dismissPopup(for tab: PCodeBrowserTab) {
-        guard active === tab, let block else { return }
-        self.block = nil
+        if pendingPopupTab === tab {
+            pendingPopupContext = nil
+            pendingPopupTab = nil
+        }
+        guard popupTab === tab else { return }
+        dismissPopup()
+    }
+
+    func dismissPopup(matching context: WKWebExtensionContext? = nil) {
+        if context == nil || pendingPopupContext === context {
+            pendingPopupContext = nil
+            pendingPopupTab = nil
+        }
+        guard popup != nil || block != nil else { return }
+        if let context, let activeContext = popupContext, activeContext !== context { return }
+        let existingBlock = block
+        let existingTab = popupTab
+        let existingPopup = popup
+        block = nil
         closeObservation = nil
-        popupContext = nil
-        popup?.close()
         popup = nil
-        tab.endAgentBlock(block)
+        popupTab = nil
+        popupContext = nil
+        existingPopup?.close()
+        if let existingBlock { existingTab?.endAgentBlock(existingBlock) }
     }
 }
 

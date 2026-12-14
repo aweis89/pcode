@@ -171,7 +171,15 @@ struct PCodeBrowserExtensionTests {
         settings.extensionHost = host
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
         let first = store.activeTab
-        let panel = NSPanel(contentRect: NSRect(x: 200, y: 650, width: 700, height: 600),
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let panelHeight = min(600, max(400, screen.height - 80))
+        let panelRect = NSRect(
+            x: screen.minX + 100,
+            y: max(screen.minY, screen.maxY - panelHeight - 40),
+            width: min(700, screen.width - 120),
+            height: panelHeight
+        )
+        let panel = NSPanel(contentRect: panelRect,
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = first.webView
         panel.orderFront(nil)
@@ -217,7 +225,8 @@ struct PCodeBrowserExtensionTests {
         let popover = try #require(context.action(for: first)?.popupPopover)
         #expect(popover.isShown)
         #expect(popover.contentSize.width > 60 && popover.contentSize.height > 60)
-        if let popoverWindow = popover.contentViewController?.view.window {
+        let popoverWindow = try #require(popover.contentViewController?.view.window)
+        if panel.frame.height >= 580 {
             // Opens downward into the browser pane rather than upward above the window's title bar.
             #expect(popoverWindow.frame.maxY <= panel.frame.maxY,
                     "popover \(popoverWindow.frame) should open downward below top of \(panel.frame)")
@@ -239,6 +248,77 @@ struct PCodeBrowserExtensionTests {
         store.closeTab(second.id)
         #expect(context.openTabs.count == 1)
         #expect(window.activeTab(for: context) === first)
+    }
+
+    @Test func extensionPopoverLifecycleSizingReplacementAndUnload() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionTests.makeHost()
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer { store.teardown() }
+        let tab = store.activeTab
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let panelRect = NSRect(
+            x: screen.minX + 100,
+            y: max(screen.minY, screen.maxY - 560),
+            width: min(700, screen.width - 120),
+            height: min(500, screen.height - 60)
+        )
+        let panel = NSPanel(contentRect: panelRect,
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = tab.webView
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+
+        // Extension A with an explicitly sized compact popup (300×48) must NOT be inflated to 380×540.
+        let extA = try Self.makeFakeVault()
+        let compactHTML = "<!doctype html><html><body style='margin:0;width:300px;height:48px'>Compact</body></html>"
+        try compactHTML.write(to: extA.appendingPathComponent("popup.html"), atomically: true, encoding: .utf8)
+        let extB = try Self.makeFakeVault()
+        let contextA = try await host.load(extA, into: controller, identifier: "ext-a")
+        let contextB = try await host.load(extB, into: controller, identifier: "ext-b")
+        let window = try #require(tab.window(for: contextA) as? PCodeBrowserExtensionWindow)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<p>Host</p>")
+
+        tab.performExtensionAction(contextA)
+        try await waitUntil { tab.isAgentBlocked(for: .extensionPopover) }
+        let popA = try #require(contextA.action(for: tab)?.popupPopover)
+        #expect(popA.isShown)
+        #expect(popA.contentSize.width >= 280 && popA.contentSize.width <= 320, "compact width preserved: \(popA.contentSize)")
+        #expect(popA.contentSize.height <= 80, "compact height not inflated to 540: \(popA.contentSize)")
+        let popAWin = try #require(popA.contentViewController?.view.window)
+        #expect(popAWin.frame.maxY <= panel.frame.maxY, "compact popover opens downward into pane")
+
+        // External close (e.g. clicking outside / Escape) releases the agent block.
+        popA.close()
+        try await waitUntil { !tab.isAgentBlocked(for: .extensionPopover) }
+        #expect(!tab.isAgentBlocked(for: .extensionPopover))
+
+        // Clicking a second extension replaces the open popover cleanly.
+        tab.performExtensionAction(contextA)
+        try await waitUntil { window.isPresentingPopup(for: contextA) }
+        tab.performExtensionAction(contextB)
+        try await waitUntil { window.isPresentingPopup(for: contextB) }
+        #expect(!popA.isShown)
+        #expect(tab.isAgentBlocked(for: .extensionPopover))
+
+        // Detaching the webView from its window dismisses the popover and lifts the block.
+        tab.webView.removeFromSuperview()
+        #expect(!window.isPresentingPopup)
+        #expect(!tab.isAgentBlocked(for: .extensionPopover))
+
+        // Re-attach and verify deactivating extensions dismisses an open popover and lifts the block.
+        panel.contentView = tab.webView
+        tab.performExtensionAction(contextB)
+        try await waitUntil { window.isPresentingPopup(for: contextB) }
+        let popB = try #require(contextB.action(for: tab)?.popupPopover)
+        #expect(popB.isShown)
+        host.deactivate()
+        #expect(!popB.isShown)
+        #expect(!window.isPresentingPopup)
+        #expect(!tab.isAgentBlocked(for: .extensionPopover))
     }
 
     /// An MV3 extension whose background touches WebKit-omitted APIs at startup (`notifications`,
