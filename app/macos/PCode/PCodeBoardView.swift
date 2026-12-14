@@ -247,6 +247,7 @@ struct PCodeBoardView: View {
     @State private var showingJiraPicker = false
     @State private var completionTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     @State private var dropTargetColumn: PCodeTaskColumn?
+    @State private var headerWidth: CGFloat = 0
 
     private var activeProjectPath: String {
         workspace.effectiveBoardProjectPath
@@ -364,14 +365,44 @@ struct PCodeBoardView: View {
         return out
     }
 
+    private var compactActionLabels: Bool {
+        headerWidth > 0 && headerWidth < 520
+    }
+
     private func boardHeader(columns: [PCodeTaskColumn: [PCodeBoardCard]]) -> some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "rectangle.split.3x1")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                Text("Board")
-                    .font(.system(size: 14, weight: .semibold))
+        let runningCount = columns[.running]?.count ?? 0
+        let needsYouCount = columns[.needsYou]?.count ?? 0
+
+        return PCodeBoardHeaderLayout(horizontalSpacing: 12, verticalSpacing: 8) {
+            boardHeaderIdentity(runningCount: runningCount, needsYouCount: needsYouCount)
+            boardHeaderControls
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(headerWidth - width) > 0.5 {
+                headerWidth = width
+            }
+        }
+    }
+
+    private func boardHeaderIdentity(runningCount: Int, needsYouCount: Int) -> some View {
+        PCodeBoardHeaderLayout(
+            horizontalSpacing: 10,
+            verticalSpacing: 6,
+            alignTrailingToTrailingEdge: false
+        ) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.split.3x1")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("Board")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .fixedSize()
+                .layoutPriority(2)
 
                 if !projectChoices.isEmpty {
                     Menu {
@@ -387,16 +418,22 @@ struct PCodeBoardView: View {
                             }
                         }
                     } label: {
-                        Label(projectDisplayName(activeProjectPath), systemImage: "folder")
-                            .font(.system(size: 12.5, weight: .medium))
+                        Label {
+                            Text(projectDisplayName(activeProjectPath))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 200, alignment: .leading)
+                        } icon: {
+                            Image(systemName: "folder")
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
+                    .layoutPriority(1)
                 }
             }
 
-            let runningCount = columns[.running]?.count ?? 0
-            let needsYouCount = columns[.needsYou]?.count ?? 0
             if runningCount > 0 || needsYouCount > 0 {
                 HStack(spacing: 6) {
                     if runningCount > 0 {
@@ -406,41 +443,56 @@ struct PCodeBoardView: View {
                         statusSummaryPill(text: "\(needsYouCount) needs you", color: .orange)
                     }
                 }
+                .fixedSize()
             }
+        }
+    }
 
+    private var boardHeaderControls: some View {
+        HStack(spacing: 0) {
+            boardSearchField
             Spacer(minLength: 8)
+            boardActionButtons
+        }
+    }
 
-            HStack(spacing: 5) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                ZStack(alignment: .leading) {
-                    if workspace.boardSearch.isEmpty {
-                        Text("Filter cards…")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .allowsHitTesting(false)
-                    }
-                    TextField("", text: $workspace.boardSearch)
-                        .textFieldStyle(.plain)
+    private var boardSearchField: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            ZStack(alignment: .leading) {
+                if workspace.boardSearch.isEmpty {
+                    Text("Filter cards…")
                         .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
                 }
-                .frame(width: 140)
-                if !workspace.boardSearch.isEmpty {
-                    Button {
-                        workspace.boardSearch = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
+                TextField("", text: $workspace.boardSearch)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+            .frame(minWidth: 96, idealWidth: 140, maxWidth: 220)
+            if !workspace.boardSearch.isEmpty {
+                Button {
+                    workspace.boardSearch = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+    }
 
+    private var boardActionButtons: some View {
+        let compact = compactActionLabels
+        return HStack(spacing: 6) {
             Button {
                 showingCompletionSettings = true
             } label: {
@@ -448,6 +500,7 @@ struct PCodeBoardView: View {
                     .labelStyle(.iconOnly)
             }
             .controlSize(.small)
+            .fixedSize()
             .disabled(activeProjectPath.isEmpty)
             .help("Choose when cards move to Done for this project")
             .popover(isPresented: $showingCompletionSettings) {
@@ -461,18 +514,31 @@ struct PCodeBoardView: View {
                     projectPath: activeProjectPath
                 )
             } label: {
-                Label("Summarize Inbox", systemImage: PCodeConductor.summarizeInboxSystemImage)
-                    .font(.caption.weight(.medium))
+                if compact {
+                    Label("Summarize Inbox", systemImage: PCodeConductor.summarizeInboxSystemImage)
+                        .labelStyle(.iconOnly)
+                } else {
+                    Label("Summarize Inbox", systemImage: PCodeConductor.summarizeInboxSystemImage)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
             }
             .controlSize(.small)
+            .fixedSize()
             .disabled(activeProjectPath.isEmpty || workspace.isConductorRunning)
             .help("Ask Conductor to inspect Inbox sessions and report what is done vs needs you")
 
             Menu {
                 Button("Jira…") { showingJiraPicker = true }
             } label: {
-                Label("Import", systemImage: "square.and.arrow.down")
-                    .font(.caption.weight(.medium))
+                if compact {
+                    Label("Import", systemImage: "square.and.arrow.down")
+                        .labelStyle(.iconOnly)
+                } else {
+                    Label("Import", systemImage: "square.and.arrow.down")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                }
             }
             .controlSize(.small)
             .fixedSize()
@@ -484,22 +550,29 @@ struct PCodeBoardView: View {
             } label: {
                 Label("New Task", systemImage: "plus")
                     .font(.caption.weight(.medium))
+                    .lineLimit(1)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
+            .fixedSize()
             .help("Add a task to Backlog (⌘⇧T)")
 
             Button {
                 workspace.closeBoard()
             } label: {
-                Label("Sessions", systemImage: "bubble.left.and.bubble.right")
-                    .font(.caption)
+                if compact {
+                    Label("Sessions", systemImage: "bubble.left.and.bubble.right")
+                        .labelStyle(.iconOnly)
+                } else {
+                    Label("Sessions", systemImage: "bubble.left.and.bubble.right")
+                        .font(.caption)
+                        .lineLimit(1)
+                }
             }
             .controlSize(.small)
+            .fixedSize()
             .help("Return to session view (⌥⌘B)")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
     }
 
     private func statusSummaryPill(text: String, color: Color) -> some View {
@@ -508,7 +581,9 @@ struct PCodeBoardView: View {
             Text(text)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
+        .fixedSize()
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
         .background(color.opacity(0.11), in: Capsule())
@@ -1208,6 +1283,167 @@ struct PCodeSidebarBacklogSection: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Responsive Header Layout
+
+/// Places a leading and trailing header group on one row when they fit together,
+/// or stacks them cleanly on two rows when the board is narrower so labels never
+/// wrap vertically or clip off-screen.
+struct PCodeBoardHeaderLayout: Layout {
+    var horizontalSpacing: CGFloat = 12
+    var verticalSpacing: CGFloat = 8
+    var alignTrailingToTrailingEdge: Bool = true
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        if subviews.count == 1 {
+            let size = subviews[0].sizeThatFits(proposal)
+            if alignTrailingToTrailingEdge, let width = proposal.width, width.isFinite, width > 0 {
+                return CGSize(width: width, height: size.height)
+            }
+            return size
+        }
+        let leading = subviews[0]
+        let trailing = subviews[1]
+
+        guard let proposedWidth = proposal.width else {
+            let l = leading.sizeThatFits(.unspecified)
+            let t = trailing.sizeThatFits(.unspecified)
+            return CGSize(
+                width: l.width + horizontalSpacing + t.width,
+                height: max(l.height, t.height)
+            )
+        }
+
+        // Report stacked minimum width so opening the board never inflates window minSize.
+        if proposedWidth == 0 {
+            let l = leading.sizeThatFits(.zero)
+            let t = trailing.sizeThatFits(.zero)
+            return CGSize(
+                width: max(l.width, t.width),
+                height: l.height + verticalSpacing + t.height
+            )
+        }
+
+        if proposedWidth.isInfinite {
+            let l = leading.sizeThatFits(.unspecified)
+            let t = trailing.sizeThatFits(.unspecified)
+            return CGSize(
+                width: l.width + horizontalSpacing + t.width,
+                height: max(l.height, t.height)
+            )
+        }
+
+        if let singleRow = singleRowSizes(
+            availableWidth: proposedWidth,
+            leading: leading,
+            trailing: trailing
+        ) {
+            let width = alignTrailingToTrailingEdge
+                ? proposedWidth
+                : singleRow.leading.width + horizontalSpacing + singleRow.trailing.width
+            return CGSize(
+                width: width,
+                height: max(singleRow.leading.height, singleRow.trailing.height)
+            )
+        }
+
+        let rowProposal = ProposedViewSize(width: proposedWidth, height: nil)
+        let l = leading.sizeThatFits(rowProposal)
+        let t = trailing.sizeThatFits(rowProposal)
+        return CGSize(
+            width: alignTrailingToTrailingEdge ? proposedWidth : max(l.width, t.width),
+            height: l.height + verticalSpacing + t.height
+        )
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard !subviews.isEmpty else { return }
+        if subviews.count == 1 {
+            subviews[0].place(
+                at: CGPoint(x: bounds.minX, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+            )
+            return
+        }
+        let leading = subviews[0]
+        let trailing = subviews[1]
+
+        if let singleRow = singleRowSizes(
+            availableWidth: bounds.width,
+            leading: leading,
+            trailing: trailing
+        ) {
+            leading.place(
+                at: CGPoint(x: bounds.minX, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(singleRow.leading)
+            )
+            if alignTrailingToTrailingEdge {
+                trailing.place(
+                    at: CGPoint(x: bounds.maxX, y: bounds.midY),
+                    anchor: .trailing,
+                    proposal: ProposedViewSize(singleRow.trailing)
+                )
+            } else {
+                trailing.place(
+                    at: CGPoint(x: bounds.minX + singleRow.leading.width + horizontalSpacing, y: bounds.midY),
+                    anchor: .leading,
+                    proposal: ProposedViewSize(singleRow.trailing)
+                )
+            }
+            return
+        }
+
+        let rowProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let l = leading.sizeThatFits(rowProposal)
+        let t = trailing.sizeThatFits(rowProposal)
+        leading.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: l.height)
+        )
+        trailing.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY + l.height + verticalSpacing),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: t.height)
+        )
+    }
+
+    private func singleRowSizes(
+        availableWidth: CGFloat,
+        leading: LayoutSubview,
+        trailing: LayoutSubview
+    ) -> (leading: CGSize, trailing: CGSize)? {
+        let leadingIdeal = leading.sizeThatFits(.unspecified)
+        let trailingIdeal = trailing.sizeThatFits(.unspecified)
+
+        if leadingIdeal.width + horizontalSpacing + trailingIdeal.width <= availableWidth + 0.5 {
+            return (leadingIdeal, trailingIdeal)
+        }
+
+        // Allow flexible trailing controls (such as the search field) to narrow gently
+        // before stacking onto a second row, as long as nothing overflows or wraps.
+        let remaining = availableWidth - leadingIdeal.width - horizontalSpacing
+        guard remaining > 0 else { return nil }
+        let trailingFitted = trailing.sizeThatFits(ProposedViewSize(width: remaining, height: nil))
+        if trailingFitted.width <= remaining + 0.5,
+           trailingFitted.height <= trailingIdeal.height + 1 {
+            return (leadingIdeal, trailingFitted)
+        }
+        return nil
     }
 }
 
