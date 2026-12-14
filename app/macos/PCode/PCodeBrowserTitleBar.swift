@@ -410,7 +410,6 @@ private struct PCodeBrowserTitleBarTabChrome: View {
         .frame(width: PCodeChromeStyle.titleBarIconWidth, height: PCodeChromeStyle.titleBarControlHeight)
         .pcodeTitleBarMenuChrome(
             active: tab.isConsoleOpen,
-            accented: tab.errorCount > 0 && !tab.isConsoleOpen,
             cornerRadius: PCodeChromeStyle.titleBarCornerRadius
         )
         .fixedSize()

@@ -10258,7 +10258,8 @@ private struct PCodeWorkspaceDestinations: View {
             VStack(spacing: 3) {
                 Image(systemName: symbol)
                     .font(compact ? PCodeChromeStyle.titleBarIconFont : .system(size: 13, weight: .medium))
-                    .frame(width: compact ? PCodeDestinationLayout.toggleWidth : nil, height: compact ? 26 : 16)
+                    .frame(width: compact ? PCodeDestinationLayout.toggleWidth : nil,
+                           height: compact ? PCodeChromeStyle.titleBarControlHeight : 16)
                     .overlay(alignment: .topTrailing) {
                         if unread && !active {
                             Circle().fill(Color.accentColor)
@@ -10282,15 +10283,32 @@ private struct PCodeWorkspaceDestinations: View {
                     Text(title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
                 }
             }
-            .foregroundStyle(active || running ? Color.accentColor : (compact ? Color.secondary : Color.primary.opacity(0.78)))
             .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? nil : 40)
             .contentShape(Rectangle())
         }
-        .buttonStyle(PCodeChromeToggleStyle(active: active))
+        .modifier(DestinationStyle(compact: compact, active: active, running: running))
         .help(value.isEmpty ? help : "\(help) — \(value)")
         .accessibilityLabel(title)
         .accessibilityValue(value)
         .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    /// Compact copies sit beside the title bar's own buttons, so they share its style;
+    /// the labelled sidebar copies keep the sidebar's.
+    private struct DestinationStyle: ViewModifier {
+        let compact: Bool
+        let active: Bool
+        let running: Bool
+
+        func body(content: Content) -> some View {
+            if compact {
+                content.buttonStyle(PCodeTitleBarButtonStyle(active: active, accented: running))
+            } else {
+                content
+                    .foregroundStyle(active || running ? Color.accentColor : Color.primary.opacity(0.78))
+                    .buttonStyle(PCodeChromeToggleStyle(active: active))
+            }
+        }
     }
 }
 
@@ -14113,10 +14131,10 @@ enum PCodeDestinationLayout {
 
 /// Pure layout metrics for the window title bar's trailing window zone.
 enum PCodeWindowTitleBarMetrics {
-    static let toggleWidth: CGFloat = PCodeChromeStyle.titleBarIconWidth
+    static let toggleWidth = PCodeDestinationLayout.toggleWidth
     static let toggleSpacing: CGFloat = 2
     static let trailingInset: CGFloat = 12
-    static let dividerWidth: CGFloat = PCodeChromeStyle.titleBarDividerWidth
+    static let dividerWidth = PCodeDestinationLayout.dividerWidth
 
     /// Width reserved on the trailing edge before centre/browser content must end:
     /// compact destinations (collapsed sidebar only), the bell, and Shell + Inspector
@@ -14185,10 +14203,9 @@ private struct PCodeWindowTitleBar: View {
         let effectiveSidebar = titleBarWidth > 0
             ? workspace.effectiveSidebarWidth(in: titleBarWidth)
             : workspace.sidebarWidth
-        let sidebarVisible = !workspace.sidebarAutoHide || workspace.sidebarRevealed
         return PCodeBrowserTitleBarLayout.browserLeadingClearance(
             baseLeading: baseLeading,
-            sidebarVisible: sidebarVisible,
+            sidebarVisible: workspace.sidebarVisible,
             sidebarWidth: effectiveSidebar
         )
     }
@@ -14256,20 +14273,8 @@ private struct PCodeWindowTitleBar: View {
                 if showingBrowserToolbar {
                     PCodeTitleBarDivider()
                 }
-                if !workspace.sidebarVisible {
-                    PCodeWorkspaceDestinations(
-                        workspace: workspace, registry: workspace.browserRegistry,
-                        boardEnabled: taskBoard.enabled, compact: true
-                    )
-                    Rectangle()
-                        .fill(Color.secondary.opacity(0.22))
-                        .frame(width: 1, height: 14)
-                        .frame(width: PCodeDestinationLayout.dividerWidth)
-                        .accessibilityHidden(true)
-                }
-                // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
-                PCodeNotificationBell(watcher: workspace.notificationWatcher)
-                    .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
+                // Session-only toggles sit leftmost so the destinations and bell stay put
+                // when switching to Browser or Board removes them.
                 if sessionVisible {
                     if let pane = workspace.selectedPane {
                         PaneToggles(
@@ -14282,6 +14287,16 @@ private struct PCodeWindowTitleBar: View {
                         trailingToggles(false, false)
                     }
                 }
+                if !workspace.sidebarVisible {
+                    PCodeWorkspaceDestinations(
+                        workspace: workspace, registry: workspace.browserRegistry,
+                        boardEnabled: taskBoard.enabled, compact: true
+                    )
+                    PCodeTitleBarDivider()
+                }
+                // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
+                PCodeNotificationBell(watcher: workspace.notificationWatcher)
+                    .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
             }
             .padding(.trailing, Self.trailingInset - 4)
             .opacity(controlActiveState == .inactive ? 0.55 : 1)

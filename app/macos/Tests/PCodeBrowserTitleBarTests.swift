@@ -252,5 +252,11 @@ struct PCodeBrowserTitleBarTests {
         let destinations = PCodeDestinationLayout.compactWidth(sidebarVisible: false, boardEnabled: false)
         #expect(destinations == 2 * toggle + divider)
         #expect(collapsed == rightPad + 3 * toggle + destinations + 4)
+
+        // Board with a collapsed sidebar: only the destinations and bell remain.
+        let board = Metrics.trailingClearance(
+            sidebarVisible: false, boardEnabled: true, sessionVisible: false, showingBrowserToolbar: false)
+        let boardDestinations = PCodeDestinationLayout.compactWidth(sidebarVisible: false, boardEnabled: true)
+        #expect(board == rightPad + toggle + boardDestinations + 4)
     }
 }

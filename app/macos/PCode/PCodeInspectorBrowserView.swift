@@ -289,7 +289,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         .frame(width: 24, height: 22)
         .pcodeTitleBarMenuChrome(
             active: tab.isConsoleOpen,
-            accented: tab.errorCount > 0 && !tab.isConsoleOpen,
             cornerRadius: 5
         )
         .fixedSize()
