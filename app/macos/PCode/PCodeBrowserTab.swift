@@ -752,7 +752,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Ensures `_webView` is configured for `url`, swapping between an ordinary web view and
     /// an extension context's `webViewConfiguration` when crossing that boundary.
     func prepareWebView(for url: URL) {
-        guard !isClosed, #available(macOS 15.4, *) else { return }
+        guard !isClosed, !Self.isExternalAppURL(url), #available(macOS 15.4, *) else { return }
         let required = requiredExtensionContext(for: url)
         if _webView != nil {
             guard extensionPageContext !== required else { return }
@@ -771,9 +771,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     private func makeWebView(_ config: WKWebViewConfiguration) -> WKWebView {
         config.websiteDataStore = dataStore
+        let isExtensionPageView = extensionPageContext != nil
         // Keep the controller's extension runtime UA on extension-page tabs (so pop-outs and
         // onboarding pages match their background/popup), while ordinary web tabs stay Safari.
-        if extensionPageContext == nil {
+        if !isExtensionPageView {
             config.applicationNameForUserAgent = Self.safariUserAgentSuffix
         }
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
@@ -782,90 +783,95 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         // Native `<video>` PiP controls, right-click "Enter Picture in Picture", and `requestPictureInPicture()`.
         Self.enablePictureInPicture(on: config.preferences)
 
-        // Extension-page configurations are fresh copies from WebKit; keep their controller in
-        // case WebKit attached internal scripts, while window.open popups get a clean one.
-        let controller = extensionPageContext != nil ? config.userContentController : WKUserContentController()
-        let proxy = ScriptMessageProxy { [weak self] message in
-            // WebKit delivers script messages on the main thread. The handler lives in the page
-            // world, which every frame and every popup (they share this configuration) can
-            // reach, so only this tab's own top document may log here.
-            MainActor.assumeIsolated {
-                guard let self, self.acceptsConsoleMessage(from: message), !self.isAuthBlocked else { return }
-                let body = message.body
-                let epoch = self.consoleEpoch
-                // Read now, while WebKit's view of the poster still matches this message.
-                let localDev = self.postsFromLocalDevPage(message)
-                Task { @MainActor [weak self] in
-                    guard let self, epoch == self.consoleEpoch, !self.isAuthBlocked else { return }
-                    self.handleConsoleMessage(body, localDev: localDev)
+        // Extension-page views stay free of Pcode's console/frame handlers and agent bridge
+        // scripts, matching extension popups so vault/onboarding pages can't leak console output
+        // or fetch metadata into tab diagnostics.
+        if !isExtensionPageView {
+            let controller = WKUserContentController()
+            let proxy = ScriptMessageProxy { [weak self] message in
+                // WebKit delivers script messages on the main thread. The handler lives in the page
+                // world, which every frame and every popup (they share this configuration) can
+                // reach, so only this tab's own top document may log here.
+                MainActor.assumeIsolated {
+                    guard let self, self.acceptsConsoleMessage(from: message), !self.isAuthBlocked else { return }
+                    let body = message.body
+                    let epoch = self.consoleEpoch
+                    // Read now, while WebKit's view of the poster still matches this message.
+                    let localDev = self.postsFromLocalDevPage(message)
+                    Task { @MainActor [weak self] in
+                        guard let self, epoch == self.consoleEpoch, !self.isAuthBlocked else { return }
+                        self.handleConsoleMessage(body, localDev: localDev)
+                    }
                 }
             }
-        }
-        self.messageProxy = proxy
-        controller.add(proxy, name: Self.consoleHandlerName)
+            self.messageProxy = proxy
+            controller.add(proxy, name: Self.consoleHandlerName)
 
-        // Registered in the agent world only, so page scripts can't post to it. WebKit delivers
-        // script messages on the main thread.
-        let frameProxy = ScriptMessageProxy { [weak self] message in
-            MainActor.assumeIsolated {
-                self?.handleFrameMessage(message)
+            // Registered in the agent world only, so page scripts can't post to it. WebKit delivers
+            // script messages on the main thread.
+            let frameProxy = ScriptMessageProxy { [weak self] message in
+                MainActor.assumeIsolated {
+                    self?.handleFrameMessage(message)
+                }
             }
-        }
-        self.frameMessageProxy = frameProxy
-        controller.add(frameProxy, contentWorld: PCodeInspectorBrowserStore.agentWorld, name: Self.frameHandlerName)
+            self.frameMessageProxy = frameProxy
+            controller.add(frameProxy, contentWorld: PCodeInspectorBrowserStore.agentWorld, name: Self.frameHandlerName)
 
-        // Page-world hook: console output, uncaught errors, validation and fetch/XHR metadata.
-        let consoleScript = WKUserScript(
-            source: PCodeInspectorBrowserStore.consoleHookJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true,
-            in: .page
-        )
-        controller.addUserScript(consoleScript)
+            // Page-world hook: console output, uncaught errors, validation and fetch/XHR metadata.
+            let consoleScript = WKUserScript(
+                source: PCodeInspectorBrowserStore.consoleHookJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: .page
+            )
+            controller.addUserScript(consoleScript)
 
-        // Extensions can write into fields without any event the bridge could see, so a tab
-        // that runs them treats every editable value the agent didn't type as private.
-        if attachWebExtensions(to: config) {
+            // Extensions can write into fields without any event the bridge could see, so a tab
+            // that runs them treats every editable value the agent didn't type as private.
+            if attachWebExtensions(to: config) {
+                controller.addUserScript(WKUserScript(
+                    source: PCodeBrowserExtensions.privateValuesJS,
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: false,
+                    in: PCodeInspectorBrowserStore.agentWorld
+                ))
+            }
+
+            // Private content-world bridge: page scripts cannot see or tamper with DOM refs or tainting.
+            // It also runs in subframes: embedded-login fill, and agent actions Swift routes to a
+            // registered frame (`PCodeBrowserAgentReach`).
             controller.addUserScript(WKUserScript(
-                source: PCodeBrowserExtensions.privateValuesJS,
+                source: PCodeBrowserAgentReach.shadowAccessJS,
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: false,
                 in: PCodeInspectorBrowserStore.agentWorld
             ))
+            let bridgeScript = WKUserScript(
+                source: PCodeInspectorBrowserStore.agentBridgeJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false,
+                in: PCodeInspectorBrowserStore.agentWorld
+            )
+            controller.addUserScript(bridgeScript)
+            controller.addUserScript(WKUserScript(
+                source: PCodeBrowserAgentReach.extensionJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false,
+                in: PCodeInspectorBrowserStore.agentWorld
+            ))
+
+            // The user's page tools (link peek) get their own world, apart from the agent's.
+            controller.addUserScript(WKUserScript(
+                source: PCodeBrowserSelection.contextLinkTrackerJS,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true,
+                in: PCodeBrowserSelection.world
+            ))
+
+            config.userContentController = controller
+        } else {
+            _ = attachWebExtensions(to: config)
         }
-
-        // Private content-world bridge: page scripts cannot see or tamper with DOM refs or tainting.
-        // It also runs in subframes: embedded-login fill, and agent actions Swift routes to a
-        // registered frame (`PCodeBrowserAgentReach`).
-        controller.addUserScript(WKUserScript(
-            source: PCodeBrowserAgentReach.shadowAccessJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false,
-            in: PCodeInspectorBrowserStore.agentWorld
-        ))
-        let bridgeScript = WKUserScript(
-            source: PCodeInspectorBrowserStore.agentBridgeJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false,
-            in: PCodeInspectorBrowserStore.agentWorld
-        )
-        controller.addUserScript(bridgeScript)
-        controller.addUserScript(WKUserScript(
-            source: PCodeBrowserAgentReach.extensionJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: false,
-            in: PCodeInspectorBrowserStore.agentWorld
-        ))
-
-        // The user's page tools (link peek) get their own world, apart from the agent's.
-        controller.addUserScript(WKUserScript(
-            source: PCodeBrowserSelection.contextLinkTrackerJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true,
-            in: PCodeBrowserSelection.world
-        ))
-
-        config.userContentController = controller
 
         let view = PCodeBrowserWebView(frame: .zero, configuration: config)
         humanInputTracker.installIfNeeded()
@@ -880,7 +886,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.titleDidChange() }
         }
         self._webView = view
-        setupContentBlocking()
+        if !isExtensionPageView {
+            setupContentBlocking()
+        }
         if #available(macOS 15.4, *), config.webExtensionController != nil {
             extensionPane?.syncExtensionWindows()
         }
@@ -984,11 +992,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             if let ruleList = attachedContentRuleList {
                 view.configuration.userContentController.remove(ruleList)
             }
-            view.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
-            view.configuration.userContentController.removeScriptMessageHandler(
-                forName: Self.frameHandlerName,
-                contentWorld: PCodeInspectorBrowserStore.agentWorld
-            )
+            if messageProxy != nil {
+                view.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
+            }
+            if frameMessageProxy != nil {
+                view.configuration.userContentController.removeScriptMessageHandler(
+                    forName: Self.frameHandlerName,
+                    contentWorld: PCodeInspectorBrowserStore.agentWorld
+                )
+            }
             view.removeFromSuperview()
             _webView = nil
         }

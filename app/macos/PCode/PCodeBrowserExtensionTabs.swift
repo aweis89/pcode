@@ -83,6 +83,9 @@ extension PCodeBrowserExtensionHost {
             return tab.window?(for: context)
         }
         let urls = configuration.tabURLs.isEmpty ? [nil] : configuration.tabURLs.map(Optional.some)
+        for url in configuration.tabURLs {
+            try validateExtensionURL(url, in: controller)
+        }
         var window: PCodeBrowserExtensionWindow?
         for (index, url) in urls.enumerated() {
             let tab = try openTab(url, controller, context, in: window, activate: index == 0 && configuration.shouldBeFocused)
@@ -118,6 +121,16 @@ extension PCodeBrowserExtensionHost {
             && pane.activeTab.activeAgentBlockReasons.isSubset(of: [.extensionPopover])
     }
 
+    private func validateExtensionURL(_ url: URL, in controller: WKWebExtensionController) throws {
+        guard url.scheme?.lowercased() != "javascript" else {
+            throw PCodeBrowserExtensions.error("Can't load a javascript: URL in a tab.")
+        }
+        if PCodeBrowserExtensions.isExtensionPage(url),
+           controller.extensionContext(for: url) == nil {
+            throw PCodeBrowserExtensions.error("Unknown extension URL.")
+        }
+    }
+
     /// Opens a tab in the extension's profile, in `window`'s pane or the focused one. Only
     /// switches to it when the pane isn't busy with the agent, a handoff, or a fill, since
     /// untargeted agent actions land on the active tab.
@@ -129,6 +142,7 @@ extension PCodeBrowserExtensionHost {
               let profileID = profileID(for: controller) else {
             throw PCodeBrowserExtensions.error("Extensions are turned off.")
         }
+        if let url { try validateExtensionURL(url, in: controller) }
         let target = window ?? focusedWindow(controller)
             ?? windows.allObjects.first { $0.controller === controller && $0.pane != nil }
         guard let pane = target?.pane, !pane.retired else {
@@ -277,6 +291,9 @@ extension PCodeBrowserTab {
 
     func close(for context: WKWebExtensionContext) async throws {
         _ = try checkedWindow(context)
+        guard !isAgentDriving, activeAgentBlockReasons.isSubset(of: [.extensionPopover]) else {
+            throw PCodeBrowserExtensions.error("This tab is currently busy.")
+        }
         guard let pane = extensionPane, pane.tab(withID: id) === self else {
             throw PCodeBrowserExtensions.error("The tab is no longer available.")
         }
@@ -288,7 +305,9 @@ extension PCodeBrowserTab {
 
 @available(macOS 15.4, *)
 extension PCodeBrowserExtensionWindow {
-    private var nsWindow: NSWindow? { active?.extensionView?.window }
+    private var nsWindow: NSWindow? {
+        active?.extensionView?.window ?? pane?.activeTab.extensionView?.window
+    }
 
     func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType {
         .normal

@@ -54,7 +54,11 @@ extension PCodeBrowserTab: WKNavigationDelegate {
                 self.expectHandoffNavigation(navigationAction)
                 let byUser = self.takeUserLoad(navigationAction)
                     || (self.userLoadInFlight && navigationAction.navigationType == .other)
-                if webView === self._webView, !self.isClosed, let url, self.needsWebViewSwap(for: url) {
+                if webView === self._webView, !self.isClosed, let url, !isExternal, self.needsWebViewSwap(for: url) {
+                    if PCodeBrowserExtensions.isExtensionPage(url), self.requiredExtensionContext(for: url) == nil {
+                        decisionHandler(.cancel)
+                        return
+                    }
                     // Crossing between an extension's own pages and ordinary pages requires
                     // swapping the web view. Never swap for an agent-driven navigation.
                     let maySwap = self.extensionPageContext != nil

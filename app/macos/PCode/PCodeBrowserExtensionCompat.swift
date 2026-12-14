@@ -129,19 +129,51 @@ enum PCodeBrowserExtensionCompat {
               let data = FileManager.default.contents(atPath: manifestURL.path),
               let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let permissions = manifest["permissions"] as? [Any],
-              permissions.contains(where: { ($0 as? String).map(shimmedPermissions.contains) == true }),
-              let background = manifest["background"] as? [String: Any]
+              permissions.contains(where: { ($0 as? String).map(shimmedPermissions.contains) == true })
         else { return }
         try shimSource.write(to: folder.appendingPathComponent(shimFile), atomically: true, encoding: .utf8)
-        if let worker = background["service_worker"] as? String {
-            let isModule = (background["type"] as? String) == "module"
-            let line = isModule ? "import \"/\(shimFile)\";" : "importScripts(\"/\(shimFile)\");"
-            try prepend(scriptMarker + " " + line + "\n", to: try resolve(worker, in: folder), marker: scriptMarker)
-        } else if let scripts = background["scripts"] as? [String], let first = scripts.first {
-            try prependBlock(shimSource, to: try resolve(first, in: folder))
-        } else if let page = background["page"] as? String {
-            try insertScriptTag(into: try resolve(page, in: folder))
+        if let background = manifest["background"] as? [String: Any] {
+            if let worker = background["service_worker"] as? String {
+                let isModule = (background["type"] as? String) == "module"
+                let line = isModule ? "import \"/\(shimFile)\";" : "importScripts(\"/\(shimFile)\");"
+                try prepend(scriptMarker + " " + line + "\n", to: try resolve(worker, in: folder), marker: scriptMarker)
+            } else if let scripts = background["scripts"] as? [String], let first = scripts.first {
+                try prependBlock(shimSource, to: try resolve(first, in: folder))
+            } else if let page = background["page"] as? String {
+                try insertScriptTag(into: try resolve(page, in: folder))
+            }
         }
+        // Popups, options pages, and onboarding tabs (e.g. Bitwarden's Angular popup or
+        // 1Password's onboarding tab) can touch the same missing APIs during bootstrap.
+        let sandboxed = sandboxPagePaths(in: manifest, folder: folder)
+        for htmlURL in extensionHTMLFiles(in: folder) where !sandboxed.contains(htmlURL.path) {
+            try insertScriptTagIfScripted(into: htmlURL)
+        }
+    }
+
+    private static func sandboxPagePaths(in manifest: [String: Any], folder: URL) -> Set<String> {
+        guard let sandbox = manifest["sandbox"] as? [String: Any],
+              let pages = sandbox["pages"] as? [String] else { return [] }
+        return Set(pages.compactMap { try? resolve($0, in: folder).path })
+    }
+
+    private static func extensionHTMLFiles(in folder: URL) -> [URL] {
+        let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        guard let enumerator = FileManager.default.enumerator(
+            at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        var result: [URL] = []
+        for case let url as URL in enumerator {
+            let ext = url.pathExtension.lowercased()
+            guard ext == "html" || ext == "htm" else { continue }
+            let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values?.isRegularFile == true, values?.isSymbolicLink != true else { continue }
+            let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+            guard resolved.path.hasPrefix(root + "/") else { continue }
+            result.append(resolved)
+        }
+        return result
     }
 
     /// A path from the manifest, refused if it leaves the extension's folder.
@@ -173,13 +205,29 @@ enum PCodeBrowserExtensionCompat {
         try (block + original).write(to: url, atomically: true, encoding: .utf8)
     }
 
+    private static func insertScriptTagIfScripted(into url: URL) throws {
+        let original = try String(contentsOf: url, encoding: .utf8)
+        guard !original.contains(pageMarker),
+              original.range(of: "<script\\b", options: [.regularExpression, .caseInsensitive]) != nil
+        else { return }
+        try writeWithScriptTag(original, to: url)
+    }
+
     private static func insertScriptTag(into url: URL) throws {
         let original = try String(contentsOf: url, encoding: .utf8)
         guard !original.contains(pageMarker) else { return }
+        try writeWithScriptTag(original, to: url)
+    }
+
+    private static func writeWithScriptTag(_ original: String, to url: URL) throws {
         let tag = "\(pageMarker)<script src=\"/\(shimFile)\"></script>"
         var patched = original
         if let head = original.range(of: "<head[^>]*>", options: [.regularExpression, .caseInsensitive]) {
             patched.insert(contentsOf: tag, at: head.upperBound)
+        } else if let html = original.range(of: "<html[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+            patched.insert(contentsOf: tag, at: html.upperBound)
+        } else if let doctype = original.range(of: "<!doctype[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+            patched.insert(contentsOf: tag, at: doctype.upperBound)
         } else {
             patched = tag + original
         }

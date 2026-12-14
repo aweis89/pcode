@@ -298,6 +298,18 @@ struct PCodeBrowserExtensionTests {
             try await options.webView.callAsyncJavaScript(script, contentWorld: .page)
         }
 
+        // Extension-page tabs carry none of Pcode's console/frame handlers or agent bridge scripts.
+        #expect(!options.webView.configuration.userContentController.userScripts.contains {
+            $0.source == PCodeInspectorBrowserStore.agentBridgeJS || $0.source == PCodeInspectorBrowserStore.consoleHookJS
+        })
+        for world in [WKContentWorld.page, PCodeInspectorBrowserStore.agentWorld] {
+            let reachable = try await options.webView.callAsyncJavaScript(
+                "const h = window.webkit && window.webkit.messageHandlers; return !!(h && (h.pcodeConsole || h.pcodeFrame));",
+                contentWorld: world
+            ) as? Bool
+            #expect(reachable == false)
+        }
+
         // Extension pages get the extension runtime UA (with Chrome/ so cross-browser extensions
         // don't spin on Safari-only native app loops); ordinary web tabs stay Safari.
         let extUA = try await run("return navigator.userAgent;") as? String
@@ -337,13 +349,19 @@ struct PCodeBrowserExtensionTests {
         try await waitUntil { !first.isAgentBlocked(for: .extensionPopover) }
         #expect(first.activeAgentBlockReasons.isEmpty)
 
-        // Unknown extension URLs are refused cleanly.
+        // Unknown extension URLs are refused cleanly by both tabs.update and tabs.create.
         let refused = try await run("""
             try { await browser.tabs.update(\(firstID ?? -1), {url: 'webkit-extension://00000000-0000-0000-0000-000000000000/page.html'}); return 'loaded'; }
             catch (error) { return 'refused'; }
             """) as? String
         #expect(refused == "refused")
         #expect(!first.isAgentBlocked(for: .extensionPopover))
+        let refusedCreate = try await run("""
+            try { await browser.tabs.create({url: 'webkit-extension://00000000-0000-0000-0000-000000000000/page.html'}); return 'opened'; }
+            catch (error) { return 'refused'; }
+            """) as? String
+        #expect(refusedCreate == "refused")
+        #expect(store.tabs.count == 3)
 
         // Tab metadata & zoom hooks, window close refusal.
         #expect(first.indexInWindow(for: context) == 0)
@@ -462,6 +480,18 @@ struct PCodeBrowserExtensionTests {
         #expect(!bg.contains("old();"))
         #expect(bg.components(separatedBy: PCodeBrowserExtensionCompat.scriptMarker).count == 2)
 
+        // Scripted extension HTML pages (popups, options) also receive the compat tag;
+        // static pages without <script> and sandboxed pages are left alone.
+        try "<html><head><script src=\"popup.js\"></script></head></html>"
+            .write(to: classic.appendingPathComponent("page.html"), atomically: true, encoding: .utf8)
+        try "<html><head><title>Credits</title></head><body>Plain</body></html>"
+            .write(to: classic.appendingPathComponent("credits.html"), atomically: true, encoding: .utf8)
+        try PCodeBrowserExtensionCompat.patch(classic)
+        let patchedPopup = try String(contentsOf: classic.appendingPathComponent("page.html"), encoding: .utf8)
+        #expect(patchedPopup.contains("\(PCodeBrowserExtensionCompat.pageMarker)<script src=\"/__pcode_compat.js\"></script>"))
+        let untouchedCredits = try String(contentsOf: classic.appendingPathComponent("credits.html"), encoding: .utf8)
+        #expect(!untouchedCredits.contains(PCodeBrowserExtensionCompat.pageMarker))
+
         // No shimmed permission: untouched. A path outside the folder: refused.
         let fake = try Self.makeFakeVault()
         let before = try Data(contentsOf: fake.appendingPathComponent("manifest.json"))
@@ -545,6 +575,30 @@ struct PCodeBrowserExtensionTests {
                 loadedState = "none"
             }
             log("action click tabs \(tabsBefore)->\(store.tabs.count) popupNow=\(action.presentsPopup) openedPath=\(opened?.webView.url?.path ?? "none") gated=\(opened?.isAgentBlocked(for: .extensionPopover) ?? false) state=\(loadedState)")
+            if let opened {
+                if FileManager.default.fileExists(atPath: copy.appendingPathComponent("build.info").path) {
+                    log("opened build.info=\(await Self.evaluate("""
+                        try {
+                          const r = await fetch(chrome.runtime.getURL('./build.info'));
+                          return 'status=' + r.status + ' ok=' + r.ok;
+                        } catch (e) { return 'err:' + e; }
+                        """, in: opened.webView))")
+                }
+                if let wasmPath = Self.firstWasmRelativePath(in: copy) {
+                    log("opened wasm-probe (\(wasmPath))=\(await Self.evaluate("""
+                        try {
+                          const res = await fetch('/\(wasmPath)');
+                          const ct = res.headers.get('Content-Type');
+                          const buf = await res.arrayBuffer();
+                          let compiled = 'no';
+                          try { await WebAssembly.compile(buf); compiled = 'ok'; } catch (e) { compiled = 'compile-err:' + e; }
+                          return 'status=' + res.status + ' type=' + res.type + ' ct=' + ct + ' bytes=' + buf.byteLength + ' compile=' + compiled;
+                        } catch (e) {
+                          return 'fetch-err:' + e;
+                        }
+                        """, in: opened.webView))")
+                }
+            }
         }
         if let action, action.presentsPopup {
             log("action enabled=\(action.isEnabled) anchor=\(tab.webView.visibleRect) attached=\(tab.webView.window != nil)")
