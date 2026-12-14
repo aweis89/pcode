@@ -385,9 +385,9 @@ final class PCodeBrowserPopupWindow {
         observations.forEach { $0.invalidate() }
         observations.removeAll()
         webView.stopLoading()
-        webView.closeAllMediaPresentations(completionHandler: nil)
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        webView.closeAllMediaPresentations(completionHandler: nil)
         if closeWindow {
             window.close()
         }

@@ -616,7 +616,7 @@ struct PCodeBrowserPageMenuItems: View {
                 systemImage: tab.isPictureInPictureActive ? "pip.exit" : "pip.enter"
             )
         }
-        .disabled(tab.pdfDocument != nil || (!tab.hasWebView && !tab.isPictureInPictureActive))
+        .disabled(tab.pdfDocument != nil || (!tab.isPictureInPictureActive && tab.currentURLString.isEmpty))
 
         Button {
             tab.openInDefaultBrowser()

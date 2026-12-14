@@ -640,12 +640,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         titleObservation = nil
         if let view = _webView {
             view.stopLoading()
-            // Dismisses both element fullscreen and Picture-in-Picture (`fullscreenState` stays
-            // `.notInFullscreen` while PiP is active).
-            view.closeAllMediaPresentations(completionHandler: nil)
             view.navigationDelegate = nil
             view.uiDelegate = nil
             (view as? PCodeBrowserWebView)?.browserTab = nil
+            // Dismisses both element fullscreen and Picture-in-Picture (`fullscreenState` stays
+            // `.notInFullscreen` while PiP is active). Called after clearing delegates so teardown
+            // never triggers re-entrant delegate callbacks.
+            view.closeAllMediaPresentations(completionHandler: nil)
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
             view.configuration.userContentController.removeScriptMessageHandler(
                 forName: Self.frameHandlerName,
@@ -770,9 +771,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             if (root.nodeType === 9) docs.push(root);
             const elements = root.querySelectorAll ? root.querySelectorAll('*') : [];
             for (const el of elements) {
-              if (el.tagName === 'VIDEO') videos.push(el);
+              const name = el.localName;
+              if (name === 'video') videos.push(el);
               if (el.shadowRoot) walk(el.shadowRoot);
-              if (el.tagName === 'IFRAME') {
+              if (name === 'iframe') {
                 try {
                   if (el.contentDocument) walk(el.contentDocument);
                 } catch (_) {}
@@ -797,25 +799,38 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
               } catch (_) {}
             }
           }
-          const score = (v) => {
+          const metrics = (v) => {
             const r = v.getBoundingClientRect();
             const rendered = Math.max(0, r.width) * Math.max(0, r.height);
-            return rendered > 0 ? rendered : (v.videoWidth * v.videoHeight);
+            const win = v.ownerDocument && v.ownerDocument.defaultView;
+            const style = win ? win.getComputedStyle(v) : null;
+            const visible = rendered > 0
+              && (!style || (style.display !== 'none'
+                && style.visibility !== 'hidden'
+                && parseFloat(style.opacity || '1') > 0));
+            return {
+              playing: (!v.paused && !v.ended) ? 1 : 0,
+              visible: visible ? 1 : 0,
+              area: visible ? rendered : (v.videoWidth * v.videoHeight),
+            };
           };
           const candidates = videos
-            .filter((v) => v.readyState >= 1 && v.videoWidth > 0 && v.videoHeight > 0)
+            .filter((v) => v.readyState >= 1 && v.videoWidth > 0 && v.videoHeight > 0 && !v.disablePictureInPicture)
+            .map((v) => ({ v, m: metrics(v) }))
             .sort((a, b) => {
-              const aPlaying = (!a.paused && !a.ended) ? 1 : 0;
-              const bPlaying = (!b.paused && !b.ended) ? 1 : 0;
-              if (aPlaying !== bPlaying) return bPlaying - aPlaying;
-              return score(b) - score(a);
-            });
+              if (a.m.playing !== b.m.playing) return b.m.playing - a.m.playing;
+              if (a.m.visible !== b.m.visible) return b.m.visible - a.m.visible;
+              return b.m.area - a.m.area;
+            })
+            .map((entry) => entry.v);
           for (const v of candidates) {
-            if (typeof v.requestPictureInPicture === 'function' && !v.disablePictureInPicture) {
+            if (typeof v.requestPictureInPicture === 'function') {
               try {
                 await v.requestPictureInPicture();
                 return true;
-              } catch (_) {}
+              } catch (_) {
+                continue;
+              }
             }
             if (typeof v.webkitSupportsPresentationMode === 'function'
                 && v.webkitSupportsPresentationMode('picture-in-picture')
@@ -2954,8 +2969,8 @@ extension PCodeBrowserTab: WKUIDelegate {
     /// leaves Picture-in-Picture. Scoped to this tab's own view so popup PiP doesn't clobber it.
     @objc(_webView:hasVideoInPictureInPictureDidChange:)
     nonisolated func _webView(_ webView: WKWebView, hasVideoInPictureInPictureDidChange hasVideo: Bool) {
-        MainActor.assumeIsolated {
-            guard webView === self._webView else { return }
+        Task { @MainActor [weak self] in
+            guard let self, webView === self._webView, self.isPictureInPictureActive != hasVideo else { return }
             self.isPictureInPictureActive = hasVideo
         }
     }
