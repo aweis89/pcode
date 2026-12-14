@@ -8,12 +8,14 @@ dev/development.md#session-hosts.
 import asyncio
 import inspect
 import io
+import json
 import threading
 from collections.abc import Callable
 from contextlib import aclosing, suppress
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
@@ -47,6 +49,7 @@ from pcode.preferences import (
     apply_effort,
     apply_thinking,
     canonical,
+    config_dir,
     effort_for,
     effort_setting,
     effort_unavailable,
@@ -83,7 +86,6 @@ TERMINAL_COMMANDS = frozenset(
         "/copy",
         "/paste-image",
         "/tree",
-        "/agents",
         "/resume",
         "/todo",
         "/attach",
@@ -137,10 +139,20 @@ def background_prompt(text: str) -> str | None:
     return parts[1] if len(parts) == 2 and parts[0] == "/new" else None
 
 
+def bare_agents(text: str) -> bool:
+    """Whether `text` is bare `/agents` (no arguments), which opens the terminal viewer.
+
+    Bare `/agents` opens the terminal's live sub-agent browser; `/agents ...`
+    with arguments runs in the session controller (status and policy overrides).
+    """
+    parts = text.strip().split(maxsplit=1)
+    return len(parts) == 1 and parts[0] == "/agents"
+
+
 def runs_in_terminal(text: str) -> bool:
     """Whether the terminal handles this command line itself, never the session."""
     name = text.strip().split(maxsplit=1)[0]
-    return name in TERMINAL_COMMANDS or background_prompt(text) is not None
+    return name in TERMINAL_COMMANDS or background_prompt(text) is not None or bare_agents(text)
 
 
 # The tag of the `/detach` a terminal queues to move its session into a host
@@ -160,6 +172,48 @@ WORKTREE_ACTIONS = {
     "list": "Every worktree of this repository",
     "clean": "Delete every other worktree with nothing uncommitted or unmerged",
 }
+
+AGENTS_ACTIONS = {
+    "off": "Disable sub-agent delegation for this session",
+    "auto": "Let the model delegate when useful (session override)",
+    "prefer": "Prefer delegating implementation and exploration (session override)",
+    "inherit": "Clear this session's usage override and inherit global settings",
+    "model": "Show or override the worker model: same | auto | inherit | MODEL",
+    "status": "Show effective sub-agent policy, overrides, and routing",
+}
+AGENTS_USAGE = (
+    "Usage: /agents [off | auto | prefer | inherit | model [same|auto|inherit|MODEL] | status]"
+)
+AGENTS_MODEL_USAGE = "Usage: /agents model [same | auto | inherit | MODEL]"
+AGENTS_POLICY_KEYS = ("usage", "model", "max_concurrent", "token_budget", "allowed_models")
+_DEFAULT_AGENT_POLICY = SimpleNamespace(
+    usage="auto",
+    model="same",
+    max_concurrent=3,
+    token_budget=0,
+    allowed_models=(),
+)
+
+
+def _read_agents_json(path: Path) -> dict:
+    """Read raw keys from an `agents.json` file for override provenance; `{}` on any failure."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _load_agent_policy(directory: Path | None):
+    """Load effective sub-agent policy via `pcode.agent_policy`, falling back to defaults."""
+    try:
+        import pcode.agent_policy as agent_policy
+    except ImportError:
+        return _DEFAULT_AGENT_POLICY
+    try:
+        return agent_policy.load_policy(directory)
+    except OSError, ValueError:
+        return _DEFAULT_AGENT_POLICY
 
 
 # The fields of `Activity` the session sets. Everything else in it is derived
@@ -947,6 +1001,17 @@ class SessionController:
                 argument_completer=self.aside_completions,
                 group="Inspect",
             ),
+            Command(
+                "/agents",
+                "Follow sub-agents (bare), or set session policy: off / auto / prefer / inherit / "
+                "model [same|auto|inherit|MODEL] / status",
+                self.manage_agents,
+                tuple(AGENTS_ACTIONS),
+                free_arguments=True,
+                argument_descriptions=AGENTS_ACTIONS,
+                argument_completer=self.agents_completions,
+                group="Inspect",
+            ),
         )
 
     def _model_commands(self) -> tuple[Command, ...]:
@@ -1247,6 +1312,8 @@ class SessionController:
     def session_state(self) -> dict:
         """What a terminal attached to a host shows of the session, beyond the live panel."""
         saved = getattr(self.runtime, "session", None)
+        if saved is None and self.startup_pending:
+            saved = getattr(self, "_saved_session", None)
         commands = []
         arguments = {}
         for command in self.registry.commands:
@@ -1306,6 +1373,8 @@ class SessionController:
             "browser_external": self._browser_external_state(),
             # Folder trust state for the footer indicator and hosted terminals.
             "trust": self._trust_state(),
+            # Per-session sub-agent policy snapshot for Pcode.app and hosted terminals.
+            "agents": self._agents_state(),
             # For `/btw $MODEL` completion, which cannot wait on a query per key.
             # Not while starting: the first scan imports provider SDKs.
             "models": [] if self.startup_pending else list(self.model_suggestions()),
@@ -1460,6 +1529,103 @@ class SessionController:
             "decision": status.decision,
             "session_only": status.session_only,
         }
+
+    def _session_directory_for_policy(self, *, create: bool = False) -> Path | None:
+        """Directory holding this session's `agents.json`, creating the session if asked."""
+        saved = getattr(self.runtime, "session", None)
+        if saved is None and self.startup_pending:
+            saved = getattr(self, "_saved_session", None)
+        if saved is not None:
+            return saved.directory
+        if not create:
+            return None
+        open_session = getattr(self.runtime, "_open_session", None)
+        if callable(open_session):
+            saved = open_session()
+        elif (factory := getattr(self.runtime, "session_factory", None)) is not None:
+            saved = factory()
+            self.runtime.session = saved
+        return saved.directory if saved is not None else None
+
+    def _agents_routing_target(self) -> str | None:
+        """Worker model currently chosen by `implementation-routing.json`, or None."""
+        from pcode import implementation_routing as routing
+
+        resolved = getattr(getattr(self.runtime, "agent", None), "model", None)
+        decision = routing.select_route(SimpleNamespace(model=resolved or self.model))
+        return decision.worker if decision is not None else None
+
+    @staticmethod
+    def _agents_source(key: str, session_raw: dict, global_raw: dict) -> str:
+        if key in session_raw and session_raw[key] is not None:
+            return "session override"
+        if key in global_raw and global_raw[key] is not None:
+            return "global"
+        return "default"
+
+    def _agents_state(self) -> dict:
+        """Per-session sub-agent policy snapshot for Pcode.app and hosted terminals."""
+        directory = self._session_directory_for_policy(create=False)
+        policy = _load_agent_policy(directory)
+        session_raw = _read_agents_json(directory / "agents.json") if directory else {}
+        global_path = config_dir() / "agents.json"
+        global_raw = _read_agents_json(global_path)
+        return {
+            "usage": policy.usage,
+            "model": policy.model,
+            "max_concurrent": policy.max_concurrent,
+            "token_budget": policy.token_budget,
+            "allowed_models": list(policy.allowed_models or ()),
+            "session_overrides": {
+                key: session_raw[key]
+                for key in AGENTS_POLICY_KEYS
+                if key in session_raw and session_raw[key] is not None
+            },
+            "global_configured": bool(global_raw),
+            "session_directory": str(directory) if directory is not None else "",
+            "session_path": str(directory / "agents.json") if directory is not None else "",
+            "global_path": str(global_path),
+            "saving": directory is not None
+            or getattr(self.runtime, "session_factory", None) is not None,
+        }
+
+    def _agents_model_detail(self, policy, source: str) -> str:
+        """Human-readable detail for the effective worker model in `/agents status` and `model`."""
+        if policy.model == "auto":
+            if route := self._agents_routing_target():
+                allowed = tuple(policy.allowed_models or ())
+                if allowed and route not in allowed:
+                    return f"{source}; route {route} blocked by allowed_models, falls back to same"
+                return f"{source}; implementation routing -> {route}"
+            return f"{source}; no active route, falls back to same"
+        if policy.model == "same" and self.model:
+            return f"{source}; {self.model}"
+        return source
+
+    def _agents_overview_value(self) -> str:
+        """One-line summary of effective sub-agent policy for `/status`."""
+        directory = self._session_directory_for_policy(create=False)
+        policy = _load_agent_policy(directory)
+        session_raw = _read_agents_json(directory / "agents.json") if directory else {}
+        usage_tag = " (session)" if session_raw.get("usage") is not None else ""
+        model_tag = " (session)" if session_raw.get("model") is not None else ""
+        parts = [f"{policy.usage}{usage_tag}"]
+        if policy.usage != "off":
+            allowed = tuple(policy.allowed_models or ())
+            model_text = f"model: {policy.model}{model_tag}"
+            if policy.model == "auto" and (route := self._agents_routing_target()):
+                if not allowed or route in allowed:
+                    model_text += f" -> {route}"
+            parts.append(model_text)
+            if policy.max_concurrent == 0:
+                parts.append("max: unlimited")
+            else:
+                parts.append(f"max: {policy.max_concurrent}")
+            if policy.token_budget > 0:
+                parts.append(f"budget: {policy.token_budget:,}")
+            if allowed:
+                parts.append(f"allowed: {len(allowed)}")
+        return " · ".join(parts)
 
     def manage_trust(self, argument: str) -> None:
         """`/trust` shows status, scope, and assets; `yes`/`no` sets folder trust."""
@@ -2457,8 +2623,10 @@ class SessionController:
         """
         name = text.split(maxsplit=1)[0]
         before_queue = name in MODEL_COMMANDS and idle and not self.working()
-        # `/new PROMPT` leaves this conversation alone, so it never waits for it.
+        # `/new PROMPT` leaves this conversation alone, and bare `/agents` opens
+        # the terminal's worker viewer, so neither runs on the session controller.
         background = background_prompt(text) is not None
+        terminal_only = background or bare_agents(text)
         if (
             name in IDLE_COMMANDS
             and (self.activity.busy or self.activity.queued)
@@ -2477,7 +2645,7 @@ class SessionController:
                     f"{name} is unavailable while working. "
                     "Cancel with Ctrl+C or wait for the run to finish, then retry."
                 )
-        elif background or self.registry.find(name) is None:
+        elif terminal_only or self.registry.find(name) is None:
             await self.view.run_command(text, idle=idle, tag=tag)
         else:
             # The terminal needs the tag for any popup the command opens.
@@ -4270,6 +4438,246 @@ class SessionController:
         lines.append("Turn one on or off with /extensions on|off NAME. Ask pcode to write one.")
         self.view.note("\n".join(lines))
 
+    def _set_session_agent_policy(self, key: str, value: str | None) -> Path | None:
+        """Write or clear one key in this session's `agents.json` via `pcode.agent_policy`."""
+        try:
+            import pcode.agent_policy as agent_policy
+        except ImportError as error:
+            raise ValueError(
+                "Sub-agent policy module (pcode.agent_policy) is not available."
+            ) from error
+        directory = self._session_directory_for_policy(create=value is not None)
+        if directory is None:
+            if value is None:
+                return None
+            raise ValueError(
+                "Session sub-agent overrides require a saved session "
+                "(saving is disabled; edit global agents.json instead)."
+            )
+        try:
+            agent_policy.set_session(directory, key, value)
+        except OSError as error:
+            raise ValueError(f"Could not save sub-agent settings: {error}") from error
+        self.view.session_changed()
+        return directory
+
+    def _show_agents_model(self) -> None:
+        """Show current worker model policy, active routing/team context, and options."""
+        directory = self._session_directory_for_policy(create=False)
+        policy = _load_agent_policy(directory)
+        global_policy = _load_agent_policy(None)
+        session_raw = _read_agents_json(directory / "agents.json") if directory else {}
+        global_raw = _read_agents_json(config_dir() / "agents.json")
+        source = self._agents_source("model", session_raw, global_raw)
+        detail = self._agents_model_detail(policy, source)
+        lines = [f"Sub-agent worker model: {policy.model} ({detail})"]
+        if self.team is not None:
+            lines.append(
+                f"  Active team: {self.team.spec} ({self.team.lead} -> {self.team.worker})"
+            )
+        if allowed := tuple(policy.allowed_models or ()):
+            lines.append(f"  Allowed models: {', '.join(allowed)}")
+        same_detail = f" ({self.model})" if self.model else ""
+        lines.extend(
+            [
+                "  Options:",
+                f"    same     Use this session's model{same_detail}",
+                "    auto     Use implementation routing when configured, else same",
+                f"    inherit  Follow global agents.json (currently: {global_policy.model})",
+                "    MODEL    Pin an explicit worker model "
+                "(PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, or chain:NAME)",
+                f"  {AGENTS_MODEL_USAGE}",
+            ]
+        )
+        self.view.note("\n".join(lines))
+
+    def _show_agents_status(self) -> None:
+        """Show effective sub-agent policy, overrides, routing, and config paths."""
+        directory = self._session_directory_for_policy(create=False)
+        policy = _load_agent_policy(directory)
+        global_path = config_dir() / "agents.json"
+        session_path = directory / "agents.json" if directory is not None else None
+        session_raw = _read_agents_json(session_path) if session_path is not None else {}
+        global_raw = _read_agents_json(global_path)
+        usage_src = self._agents_source("usage", session_raw, global_raw)
+        model_src = self._agents_source("model", session_raw, global_raw)
+        model_detail = self._agents_model_detail(policy, model_src)
+        concurrent_text = "unlimited" if policy.max_concurrent == 0 else str(policy.max_concurrent)
+        concurrent_src = self._agents_source("max_concurrent", session_raw, global_raw)
+        budget_text = "unlimited" if policy.token_budget == 0 else f"{policy.token_budget:,}"
+        budget_src = self._agents_source("token_budget", session_raw, global_raw)
+        allowed = tuple(policy.allowed_models or ())
+        allowed_src = self._agents_source("allowed_models", session_raw, global_raw)
+        lines = [
+            "Sub-agent policy:",
+            f"  Usage: {policy.usage} ({usage_src})",
+            f"  Worker model: {policy.model} ({model_detail})",
+            f"  Max concurrent: {concurrent_text} ({concurrent_src})",
+            f"  Token budget: {budget_text} ({budget_src})",
+            f"  Allowed models: {', '.join(allowed) if allowed else 'any'} ({allowed_src})",
+        ]
+        if self.team is not None:
+            lines.append(
+                f"  Active team: {self.team.spec} ({self.team.lead} -> {self.team.worker})"
+            )
+        if legacy := subagent_models():
+            lines.append(f"  Legacy /subagents list: {', '.join(legacy)}")
+        lines.append(f"  Global config: {global_path}")
+        lines.append(
+            f"  Session config: {session_path}"
+            if session_path is not None
+            else "  Session config: (not saved yet)"
+        )
+        lines.append(
+            "  Overrides: /agents off|auto|prefer|inherit · /agents model same|auto|inherit|MODEL"
+        )
+        self.view.note("\n".join(lines))
+
+    async def manage_agents(self, argument: str) -> None:
+        """`/agents` sub-agent policy controls (`off|auto|prefer|inherit`, `model ...`, `status`).
+
+        Bare `/agents` is routed to the terminal's worker viewer before reaching here;
+        calling this with an empty argument directly falls back to `status`.
+        """
+        from pcode.fallback_chains import (
+            get_chain,
+            is_chain_spec,
+            parse_chain_name,
+            validate_model_member,
+        )
+
+        tokens = argument.split()
+        if not tokens:
+            self._show_agents_status()
+            return
+        action = tokens[0].lower()
+        if action == "status":
+            if len(tokens) != 1:
+                raise ValueError("Usage: /agents status")
+            self._show_agents_status()
+            return
+        if action in ("off", "auto", "prefer"):
+            if len(tokens) != 1:
+                raise ValueError(AGENTS_USAGE)
+            self._set_session_agent_policy("usage", action)
+            descriptions = {
+                "off": "delegation disabled",
+                "auto": "delegate when useful",
+                "prefer": "prefer delegating implementation and exploration",
+            }
+            self.view.note(
+                f"Sub-agents for this session: {action} ({descriptions[action]}). "
+                "Use /agents inherit to follow global settings."
+            )
+            return
+        if action == "inherit":
+            if len(tokens) != 1:
+                raise ValueError("Usage: /agents inherit")
+            directory = self._set_session_agent_policy("usage", None)
+            effective = _load_agent_policy(directory)
+            self.view.note(f"Sub-agents for this session: inherit (effective: {effective.usage}).")
+            return
+        if action == "model":
+            if len(tokens) == 1:
+                self._show_agents_model()
+                return
+            if len(tokens) != 2:
+                raise ValueError(AGENTS_MODEL_USAGE)
+            raw = tokens[1]
+            lower = raw.lower()
+            if lower == "inherit":
+                directory = self._set_session_agent_policy("model", None)
+                effective = _load_agent_policy(directory)
+                self.view.note(
+                    "Sub-agent worker model for this session: "
+                    f"inherit (effective: {effective.model})."
+                )
+                return
+            if lower in ("same", "auto"):
+                self._set_session_agent_policy("model", lower)
+                if lower == "same":
+                    target = f" ({self.model})" if self.model else ""
+                    self.view.note(f"Sub-agent worker model for this session: same{target}.")
+                else:
+                    route = self._agents_routing_target()
+                    suffix = (
+                        f" (currently routes to {route})"
+                        if route
+                        else " (follows implementation routing, else session model)"
+                    )
+                    self.view.note(f"Sub-agent worker model for this session: auto{suffix}.")
+                return
+            spec = validate_model_member(raw)
+            if is_chain_spec(spec):
+                chain_name = parse_chain_name(spec) or ""
+                if get_chain(chain_name) is None:
+                    raise ValueError(f"Unknown fallback chain: {spec}. List with /chain.")
+            current_policy = _load_agent_policy(self._session_directory_for_policy(create=False))
+            allowed = tuple(current_policy.allowed_models or ())
+            if allowed and spec not in allowed:
+                raise ValueError(
+                    f"{spec} is not permitted by allowed_models ({', '.join(allowed)})."
+                )
+            self._set_session_agent_policy("model", spec)
+            if not is_chain_spec(spec) and "@" not in spec and self.model:
+                known = set(await asyncio.to_thread(self.model_suggestions))
+                if known and spec not in known:
+                    self.view.warning(f"Not in the /model catalog, so check the spelling: {spec}")
+            self.view.note(f"Sub-agent worker model for this session: {spec}.")
+            return
+        raise ValueError(AGENTS_USAGE)
+
+    def agents_completions(self, argument: str):
+        """Tab completions for `/agents model ...` (top-level actions come from arguments)."""
+        from prompt_toolkit.completion import Completion
+
+        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
+        from pcode.models import latest_models
+        from pcode.teams import single_models
+
+        if not argument or " " not in argument:
+            return
+        trailing = argument[-1].isspace()
+        words = argument.split()
+        if not words or words[0].lower() != "model":
+            return
+        fragment = "" if trailing else words[-1]
+        completed = words[1:] if trailing else words[1:-1]
+        if completed:
+            return
+        needle = fragment.casefold()
+        for option, meta in (
+            ("same", "Use this session's model for workers"),
+            ("auto", "Use implementation routing when configured, else same"),
+            ("inherit", "Clear this session's worker model override"),
+        ):
+            if option.startswith(needle):
+                yield Completion(option, start_position=-len(fragment), display_meta=meta)
+        allowed: tuple[str, ...] = ()
+        state = getattr(self, "state", None)
+        if isinstance(state, dict) and isinstance(state.get("agents"), dict):
+            raw_allowed = state["agents"].get("allowed_models") or ()
+            allowed = tuple(str(m) for m in raw_allowed if isinstance(m, str) and m)
+        elif hasattr(self, "_session_directory_for_policy"):
+            policy = _load_agent_policy(self._session_directory_for_policy(create=False))
+            allowed = tuple(policy.allowed_models or ())
+        if allowed:
+            for spec in allowed:
+                if needle in spec.casefold():
+                    yield Completion(
+                        spec, start_position=-len(fragment), display_meta="Allowed worker model"
+                    )
+            return
+        for name, members in list_chains().items():
+            entry = f"{CHAIN_PREFIX}{name}"
+            if needle in entry.casefold():
+                yield Completion(
+                    entry, start_position=-len(fragment), display_meta=" -> ".join(members)
+                )
+        for model in latest_models(single_models(self.model_suggestions()), keep=self.model):
+            if not model.startswith(CHAIN_PREFIX) and needle in model.casefold():
+                yield Completion(model, start_position=-len(fragment))
+
     async def subagents(self, argument: str) -> None:
         """`/subagents` lists the models delegate_task may pick; `MODEL ...` or `off` sets them."""
         from pcode.agent import subagent_menu
@@ -5252,6 +5660,7 @@ class SessionController:
             ),
             ("Effort", self.current_effort()),
             *([("Advisor", self.advisor.name)] if self.advisor.name else []),
+            ("Sub-agents", self._agents_overview_value()),
             ("Workspace", str(self.workspace)),
             *(
                 [("Trust", "untrusted (authority=none · /trust yes)")]
