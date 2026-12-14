@@ -290,27 +290,50 @@ struct PCodeBrowserExtensionTests {
             destination.teardown()
         }
 
+        let placeholder = destination.activeTab
+        _ = placeholder.webView
         let tab = source.activeTab
         let controller = try #require(tab.webView.configuration.webExtensionController)
         let context = try await host.load(Self.makeFakeVault(), into: controller)
         let originalWindow = try #require(tab.window(for: context) as? PCodeBrowserExtensionWindow)
+        let destinationWindow = try #require(placeholder.window(for: context) as? PCodeBrowserExtensionWindow)
+        let remaining = source.newTab(profileID: tab.historyProfileID, activate: false)
+        _ = remaining.webView
+        #expect(destinationWindow !== originalWindow)
+        #expect(context.focusedWindow === originalWindow)
         #expect(context.openTabs.contains(tab))
-        #expect(context.openTabs.count == 1)
+        #expect(context.openTabs.contains(remaining))
+        #expect(context.openTabs.contains(placeholder))
+        #expect(context.openTabs.count == 3)
 
         #expect(source.transferTab(tab.id, to: destination) === tab)
 
         let transferredWindow = try #require(tab.window(for: context) as? PCodeBrowserExtensionWindow)
+        #expect(transferredWindow === destinationWindow)
         #expect(transferredWindow !== originalWindow)
-        #expect(originalWindow.tabs(for: context).isEmpty)
+        #expect(placeholder.window(for: context) == nil)
+        #expect(originalWindow.tabs(for: context).count == 1)
+        #expect(originalWindow.activeTab(for: context) === remaining)
+        #expect(transferredWindow.tabs(for: context).count == 1)
         #expect(transferredWindow.activeTab(for: context) === tab)
         #expect(context.focusedWindow === transferredWindow)
         #expect(context.openTabs.contains(tab))
-        #expect(context.openTabs.count == 1)
+        #expect(context.openTabs.contains(remaining))
+        #expect(!context.openTabs.contains(placeholder))
+        #expect(context.openTabs.count == 2)
 
         destination.teardown()
         #expect(tab.window(for: context) == nil)
         #expect(transferredWindow.tabs(for: context).isEmpty)
+        #expect(context.focusedWindow === originalWindow)
         #expect(!context.openTabs.contains(tab))
+        #expect(context.openTabs.contains(remaining))
+        #expect(context.openTabs.count == 1)
+
+        source.teardown()
+        #expect(remaining.window(for: context) == nil)
+        #expect(originalWindow.tabs(for: context).isEmpty)
+        #expect(context.focusedWindow == nil)
         #expect(context.openTabs.isEmpty)
     }
 

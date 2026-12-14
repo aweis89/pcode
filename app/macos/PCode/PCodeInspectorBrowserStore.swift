@@ -516,7 +516,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     private func receiveTabs(_ incoming: [PCodeBrowserTab], preferredActiveID: UUID?) {
         guard !incoming.isEmpty else { return }
-        if isPristineBlank, let placeholder = tabs.first {
+        let placeholder = isPristineBlank ? tabs.first : nil
+        if let placeholder {
             tabs.removeAll()
             agentScopes[placeholder.id] = nil
             agentPageApproved[placeholder.id] = nil
@@ -524,7 +525,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             tabHostRevision[placeholder.id] = nil
             closedTabIDs.insert(placeholder.id)
             withdrawTrustPrompts(for: placeholder.id)
-            placeholder.teardown()
         }
         for tab in incoming {
             closedTabIDs.remove(tab.id)
@@ -543,6 +543,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             activeTabID = incoming[0].id
         }
         observeActiveTab()
+        placeholder?.teardown()
         invalidateFill()
         objectWillChange.send()
     }
