@@ -45,17 +45,85 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoForward: Bool = false
     /// True while an agent action runs on this tab (drives the tab/sidebar dot).
     @Published private(set) var isAgentDriving: Bool = false
+    /// Independent, overlapping reasons why agent access to this tab is blocked.
+    /// Releasing one reason never clears another; every active block must clear
+    /// before agent reads or actions may proceed.
+    enum AgentBlockReason: String, Hashable, CaseIterable, Sendable {
+        case humanControl = "human_control"
+        case authentication = "authentication"
+        case extensionPopover = "extension_popover"
+        case permissionPrompt = "permission_prompt"
+    }
+
+    struct AgentBlockToken: Hashable, Sendable {
+        let id: UUID
+        let reason: AgentBlockReason
+    }
+
+    private struct AgentBlockEntry {
+        let token: AgentBlockToken
+        let ownerID: UUID?
+    }
+
+    /// Overlapping per-tab agent blocks. Every active entry blocks agent reads/actions.
+    private var agentBlocks: [UUID: AgentBlockEntry] = [:]
+    /// Token tracking `isPausedByUser` / `takeControl()`.
+    private var userPauseBlockToken: AgentBlockToken?
+    /// Token tracking `isWaitingForHuman` / `requestHumanHandoff(...)`.
+    private var handoffBlockToken: AgentBlockToken?
+    /// True when the user explicitly clicked Resume while a non-user block (e.g. popover) remained open.
+    private var userResumedWhileBlocked = false
+    /// Set whenever an `.authentication` block was entered; cleared after post-auth cleanup on resume.
+    private var needsPostAuthCleanup = false
+    /// Monotonic epoch bumped on auth boundaries so in-flight console tasks from auth are dropped.
+    private var consoleEpoch: UInt64 = 0
+    /// Monotonic epoch bumped on every block enter/exit so screenshots discard if a transient block occurred mid-capture.
+    private var agentBlockEpoch: UInt64 = 0
+    /// Serializes post-auth JS bridge resets so the next agent action cannot race ahead of clearing refs.
+    private var pendingBridgeResetTask: Task<Void, Never>?
+
     /// Per-tab human-handoff and user-pause state, isolating auth walls to this tab.
     @Published var isWaitingForHuman: Bool = false {
         didSet {
-            if !isWaitingForHuman { handoff = nil }
-            if oldValue != isWaitingForHuman { refreshAgentControl() }
+            if !isWaitingForHuman {
+                handoff = nil
+                if let token = handoffBlockToken {
+                    handoffBlockToken = nil
+                    agentBlocks.removeValue(forKey: token.id)
+                }
+            } else if handoffBlockToken == nil {
+                let reason: AgentBlockReason = handoff?.kind == .login ? .authentication : .humanControl
+                let token = AgentBlockToken(id: UUID(), reason: reason)
+                handoffBlockToken = token
+                agentBlocks[token.id] = AgentBlockEntry(token: token, ownerID: humanHandoffOwnerID)
+                if reason == .authentication {
+                    needsPostAuthCleanup = true
+                    consoleEpoch &+= 1
+                }
+            }
+            if oldValue != isWaitingForHuman {
+                agentBlockEpoch &+= 1
+                refreshAgentControl()
+            }
         }
     }
     @Published var isPausedByUser: Bool = false {
         didSet {
-            if isPausedByUser { handoff?.armedAt = nil }
-            if oldValue != isPausedByUser { refreshAgentControl() }
+            if isPausedByUser {
+                handoff?.armedAt = nil
+                if userPauseBlockToken == nil {
+                    let token = AgentBlockToken(id: UUID(), reason: .humanControl)
+                    userPauseBlockToken = token
+                    agentBlocks[token.id] = AgentBlockEntry(token: token, ownerID: nil)
+                }
+            } else if let token = userPauseBlockToken {
+                userPauseBlockToken = nil
+                agentBlocks.removeValue(forKey: token.id)
+            }
+            if oldValue != isPausedByUser {
+                agentBlockEpoch &+= 1
+                refreshAgentControl()
+            }
         }
     }
     /// What the page overlay draws around the web view: unlike `isAgentDriving`, it stays
@@ -114,7 +182,22 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var activity = PCodeBrowserDiagnostics()
     @Published var pageHasLoginForm = false
 
-    var isPausedOrWaiting: Bool { isWaitingForHuman || isPausedByUser }
+    var activeAgentBlockReasons: Set<AgentBlockReason> {
+        var reasons = Set(agentBlocks.values.map(\.token.reason))
+        if isPausedByUser { reasons.insert(.humanControl) }
+        if isWaitingForHuman { reasons.insert(handoff?.kind == .login ? .authentication : .humanControl) }
+        return reasons
+    }
+
+    var isAgentBlocked: Bool { !agentBlocks.isEmpty || isWaitingForHuman || isPausedByUser }
+
+    func isAgentBlocked(for reason: AgentBlockReason) -> Bool {
+        activeAgentBlockReasons.contains(reason)
+    }
+
+    var isAuthBlocked: Bool { isAgentBlocked(for: .authentication) }
+
+    var isPausedOrWaiting: Bool { isAgentBlocked }
 
     /// True when this tab is an untouched blank placeholder (no URL, navigation, or console state),
     /// so receiving transferred tabs can replace it instead of leaving a stray "New Tab" pill.
@@ -184,6 +267,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Set by the store: whether an agent action's scope is open on this tab. The scope
     /// outlasts the action itself until the page it set off settles.
     var isInAgentScope: () -> Bool = { false }
+    /// Set by the store: verifies store-level agent access is still valid (used to revalidate
+    /// screenshots after capture).
+    var validateAgentAccess: (@MainActor () -> Bool)?
+    /// Optional test hook overriding `WKWebView.takeSnapshot(configuration:)`.
+    var screenshotCapturer: (@MainActor (WKWebView, WKSnapshotConfiguration) async throws -> NSImage)?
     /// Trusted-sites prompts still waiting for the user on this tab.
     private(set) var pendingNavigationChecks = 0
 
@@ -422,10 +510,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             // world, which every frame and every popup (they share this configuration) can
             // reach, so only this tab's own top document may log here.
             MainActor.assumeIsolated {
-                guard let self, self.acceptsConsoleMessage(from: message) else { return }
+                guard let self, self.acceptsConsoleMessage(from: message), !self.isAuthBlocked else { return }
                 let body = message.body
+                let epoch = self.consoleEpoch
                 Task { @MainActor [weak self] in
-                    self?.handleConsoleMessage(body)
+                    guard let self, epoch == self.consoleEpoch, !self.isAuthBlocked else { return }
+                    self.handleConsoleMessage(body)
                 }
             }
         }
@@ -513,6 +603,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         for entry in waiters {
             entry.cont.resume(returning: false)
         }
+        agentBlocks.removeAll()
+        userPauseBlockToken = nil
+        handoffBlockToken = nil
+        userResumedWhileBlocked = false
+        needsPostAuthCleanup = false
+        pendingBridgeResetTask?.cancel()
+        pendingBridgeResetTask = nil
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
@@ -558,6 +655,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         downloads.cancelAll()
         onDocumentCommitted = nil
         openInNewTab = nil
+        validateAgentAccess = nil
+        screenshotCapturer = nil
         pendingUserLoad = nil
         recordedURL = nil
         onAskAgent = nil
@@ -753,8 +852,121 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return await body()
     }
 
+    /// Begins an independent agent block for `reason` and returns a token that releases only
+    /// this entry when passed to `endAgentBlock(_:)`. Releasing one reason never clears others.
+    @discardableResult
+    func beginAgentBlock(_ reason: AgentBlockReason, ownerID: UUID? = nil) -> AgentBlockToken {
+        let token = AgentBlockToken(id: UUID(), reason: reason)
+        guard !isClosed else { return token }
+        agentBlocks[token.id] = AgentBlockEntry(token: token, ownerID: ownerID)
+        agentBlockEpoch &+= 1
+        userResumedWhileBlocked = false
+        if reason == .authentication {
+            needsPostAuthCleanup = true
+            consoleEpoch &+= 1
+            handoff?.armedAt = nil
+        } else if reason == .humanControl {
+            handoff?.armedAt = nil
+        }
+        refreshAgentControl()
+        objectWillChange.send()
+        return token
+    }
+
+    /// Releases only the block represented by `token`; all other active blocks remain in force.
+    func endAgentBlock(_ token: AgentBlockToken) {
+        guard let removed = agentBlocks.removeValue(forKey: token.id) else { return }
+        agentBlockEpoch &+= 1
+        if userPauseBlockToken == token {
+            userPauseBlockToken = nil
+            isPausedByUser = false
+        }
+        if handoffBlockToken == token {
+            handoffBlockToken = nil
+        }
+        if removed.token.reason == .authentication, !isAuthBlocked {
+            performPostAuthCleanup()
+        }
+        drainPauseWaitersIfUnblocked()
+        refreshAgentControl()
+        objectWillChange.send()
+    }
+
+    private func drainPauseWaitersIfUnblocked() {
+        guard !isAgentBlocked, userResumedWhileBlocked else { return }
+        userResumedWhileBlocked = false
+        let waiters = pauseWaiters
+        pauseWaiters.removeAll()
+        for entry in waiters {
+            entry.cont.resume(returning: true)
+        }
+    }
+
+    /// Whether an incoming RPC action from `ownerID` must be refused immediately rather than
+    /// waiting for a same-session user pause to resume.
+    func shouldRefuseImmediately(for ownerID: UUID, action: String, isSecondarySession: Bool) -> Bool {
+        guard isAgentBlocked else { return false }
+        if isAuthBlocked || isAgentBlocked(for: .extensionPopover) || isAgentBlocked(for: .permissionPrompt) {
+            return true
+        }
+        if isSecondarySession {
+            return true
+        }
+        if let handoffOwner = humanHandoffOwnerID, handoffOwner != ownerID {
+            return true
+        }
+        if agentBlocks.values.contains(where: { $0.ownerID != nil && $0.ownerID != ownerID }) {
+            return true
+        }
+        return false
+    }
+
+    func agentBlockedResult(for action: String? = nil) -> [String: Any] {
+        let reasons = activeAgentBlockReasons.map(\.rawValue).sorted()
+        let reasonList = reasons.isEmpty ? "paused" : reasons.joined(separator: ", ")
+        let verb = action.map { "Refused `\($0)`: " } ?? ""
+        return [
+            "ok": false,
+            "blocked": true,
+            "block_reasons": reasons,
+            "error": "\(verb)Tab is blocked for agent access (\(reasonList)).",
+        ]
+    }
+
+    private func performPostAuthCleanup() {
+        needsPostAuthCleanup = false
+        consoleEpoch &+= 1
+        clearConsole()
+        activity.clear()
+        scheduleBridgeStateReset()
+    }
+
+    private func scheduleBridgeStateReset() {
+        guard !isClosed, _webView != nil else { return }
+        let previous = pendingBridgeResetTask
+        pendingBridgeResetTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, !self.isClosed else { return }
+            _ = await self.evalBridge(
+                "window.__pcodeBrowser && window.__pcodeBrowser.resetAgentState ? window.__pcodeBrowser.resetAgentState() : {ok: true}",
+                arguments: [:]
+            )
+        }
+    }
+
+    func awaitPendingBridgeStateReset() async {
+        while let task = pendingBridgeResetTask {
+            await task.value
+            if pendingBridgeResetTask == task {
+                pendingBridgeResetTask = nil
+                break
+            }
+        }
+    }
+
     func takeControl(reason: String? = nil) {
         guard !isClosed else { return }
+        userResumedWhileBlocked = false
         isPausedByUser = true
         if let reason {
             humanHandoffReason = reason
@@ -763,28 +975,61 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    /// Pauses for credential fill: holds both user-control and authentication blocks so
+    /// console output during fill is suppressed and post-auth cleanup runs when resumed.
+    func beginAuthControl(reason: String) {
+        guard !isClosed else { return }
+        takeControl(reason: reason)
+        if !isAuthBlocked {
+            _ = beginAgentBlock(.authentication)
+        }
+    }
+
     func resumeAgent() {
+        let wasAuth = isAuthBlocked || needsPostAuthCleanup
+        let hadBlocks = isAgentBlocked
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
+        // Explicit Resume clears human-control and auth blocks, but never clears independent
+        // non-user blocks such as an open extension popover or permission prompt.
+        agentBlocks = agentBlocks.filter { _, entry in
+            entry.token.reason != .humanControl && entry.token.reason != .authentication
+        }
+        userPauseBlockToken = nil
+        handoffBlockToken = nil
+        if hadBlocks { agentBlockEpoch &+= 1 }
+        if wasAuth {
+            performPostAuthCleanup()
+        }
         if let cont = humanContinuation {
             humanContinuation = nil
             humanHandoffOwnerID = nil
             cont.resume(returning: "resumed")
         }
-        let waiters = pauseWaiters
-        pauseWaiters.removeAll()
-        for entry in waiters {
-            entry.cont.resume(returning: true)
-        }
+        userResumedWhileBlocked = true
+        drainPauseWaitersIfUnblocked()
+        refreshAgentControl()
+        objectWillChange.send()
     }
 
     /// Fail-closed reset of all pause/handoff state when a tab leaves a store (e.g., detaching
     /// to Global Browser): any lingering handoff/waiter is cancelled, never resumed.
     func clearPauseState() {
+        let wasAuth = isAuthBlocked || needsPostAuthCleanup
+        let hadBlocks = isAgentBlocked
+        agentBlocks.removeAll()
+        userPauseBlockToken = nil
+        handoffBlockToken = nil
+        userResumedWhileBlocked = false
+        needsPostAuthCleanup = false
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
+        if hadBlocks { agentBlockEpoch &+= 1 }
+        if wasAuth {
+            performPostAuthCleanup()
+        }
         if let cont = humanContinuation {
             humanContinuation = nil
             humanHandoffOwnerID = nil
@@ -795,12 +1040,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         for entry in waiters {
             entry.cont.resume(returning: false)
         }
+        refreshAgentControl()
+        objectWillChange.send()
     }
 
     func cancelHumanHandoff() {
+        let wasAuth = isAuthBlocked
         let wasWaitingForHuman = isWaitingForHuman
         isWaitingForHuman = false
-        // Rejecting an agent-initiated handoff must not silently clear an explicit user pause.
+        // Rejecting an agent-initiated handoff must not silently clear an explicit user pause
+        // or independent blocks held by other owners (e.g. extension popover, permission prompt).
         if !wasWaitingForHuman {
             isPausedByUser = false
             humanHandoffReason = nil
@@ -809,24 +1058,32 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         } else {
             humanHandoffReason = "Paused by you. Interact with the page, then click Resume Agent."
         }
+        if wasAuth && !isAuthBlocked {
+            performPostAuthCleanup()
+        }
         if let cont = humanContinuation {
             humanContinuation = nil
             humanHandoffOwnerID = nil
             cont.resume(returning: "cancelled")
         }
-        if !isPausedByUser {
+        if !isAgentBlocked {
+            userResumedWhileBlocked = false
             let waiters = pauseWaiters
             pauseWaiters.removeAll()
             for entry in waiters {
                 entry.cont.resume(returning: false)
             }
         }
+        refreshAgentControl()
+        objectWillChange.send()
     }
 
     /// Cancels only the handoff and pause waiters belonging to `ownerID` (e.g., when a
     /// session disables `/browser off` or closes), never clearing `isPausedByUser` or
-    /// another session's handoff on a shared pinned tab.
+    /// another session's handoff or independent block on a shared pinned tab.
     func cancelOwnedHandoffs(ownerID: UUID) {
+        let wasAuth = isAuthBlocked
+        let beforeCount = agentBlocks.count
         if humanHandoffOwnerID == ownerID {
             isWaitingForHuman = false
             humanHandoffOwnerID = nil
@@ -837,6 +1094,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 humanContinuation = nil
                 cont.resume(returning: "cancelled")
             }
+        }
+        agentBlocks = agentBlocks.filter { _, entry in entry.ownerID != ownerID }
+        if agentBlocks.count != beforeCount { agentBlockEpoch &+= 1 }
+        if wasAuth && !isAuthBlocked {
+            performPostAuthCleanup()
         }
         var remaining: [(ownerID: UUID?, cont: CheckedContinuation<Bool, Never>)] = []
         var cancelled: [CheckedContinuation<Bool, Never>] = []
@@ -851,6 +1113,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         for cont in cancelled {
             cont.resume(returning: false)
         }
+        drainPauseWaitersIfUnblocked()
+        refreshAgentControl()
+        objectWillChange.send()
     }
 
     /// Suspends until this tab is resumed (`true`) or cancelled/closed (`false`).
@@ -871,17 +1136,36 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             humanHandoffOwnerID = nil
             existing.resume(returning: "superseded")
         }
+        if let oldToken = handoffBlockToken {
+            handoffBlockToken = nil
+            agentBlocks.removeValue(forKey: oldToken.id)
+        }
+        userResumedWhileBlocked = false
+        let blockReason: AgentBlockReason = details.kind == .login ? .authentication : .humanControl
+        let token = AgentBlockToken(id: UUID(), reason: blockReason)
+        handoffBlockToken = token
+        agentBlocks[token.id] = AgentBlockEntry(token: token, ownerID: ownerID)
+        agentBlockEpoch &+= 1
+        if blockReason == .authentication {
+            needsPostAuthCleanup = true
+            consoleEpoch &+= 1
+        }
         handoff = details
         isWaitingForHuman = true
         humanHandoffOwnerID = ownerID
         humanHandoffReason = reason
+        refreshAgentControl()
+        objectWillChange.send()
         return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
             self.humanContinuation = cont
         }
     }
 
     var canOfferNavigationResume: Bool {
-        isWaitingForHuman && !isPausedByUser && !pageHasLoginForm && handoff?.resumeOnNavigation == true
+        isWaitingForHuman && !isPausedByUser && !isAuthBlocked
+            && !isAgentBlocked(for: .extensionPopover) && !isAgentBlocked(for: .permissionPrompt)
+            && agentBlocks.keys.allSatisfy { $0 == handoffBlockToken?.id }
+            && !pageHasLoginForm && handoff?.resumeOnNavigation == true
     }
 
     var resumeOnNavigation: Bool {
@@ -924,10 +1208,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     // MARK: - Agent Actions
 
-    /// Runs one page-level agent action on this tab. The pane gate and auth-wall pause are the
-    /// store's job; this only marks the tab as agent-driven while the action runs.
+    /// Runs one page-level agent action on this tab. Refuses immediately while any access-gate
+    /// block is active, and flushes any pending post-auth bridge state reset first.
     func performAgentAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: action) }
+        await awaitPendingBridgeStateReset()
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: action) }
         markUsed()
         activeAgentActions += 1
         isAgentDriving = true
@@ -942,6 +1230,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             endAgentMark(markSerial)
         }
         guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: action) }
 
         switch action {
         case "navigate":
@@ -1011,7 +1300,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         case "console_logs":
             let clear = (params["clear"] as? Bool) ?? false
             let payload: [[String: Any]] = consoleEntries.map { entry in
-                ["level": entry.level, "message": entry.message]
+                ["level": entry.level, "message": PCodeInspectorBrowserStore.sanitizeAgentText(entry.message)]
             }
             if clear {
                 consoleEntries.removeAll()
@@ -1168,12 +1457,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             )
             return [
                 "ok": true,
-                "url": currentURLString,
-                "title": pageTitle,
+                "url": PCodeInspectorBrowserStore.agentFacingURL(currentURLString),
+                "title": PCodeInspectorBrowserStore.sanitizeAgentText(pageTitle),
                 "has_password_field": (authCheck["has_password_field"] as? Bool) ?? false,
             ]
         case .failure(let error):
-            return ["ok": false, "error": error.localizedDescription]
+            return ["ok": false, "error": PCodeInspectorBrowserStore.sanitizeAgentText(error.localizedDescription)]
         }
     }
 
@@ -1187,24 +1476,157 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         if let targets = result.removeValue(forKey: "destinations") as? [String: String] {
             result["target_ids"] = targets.mapValues { Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString() }
         }
-        if result["url"] == nil {
-            result["url"] = currentURLString
-        }
-        if result["title"] == nil {
-            result["title"] = pageTitle
+        let rawURL = (result["url"] as? String) ?? currentURLString
+        result["url"] = PCodeInspectorBrowserStore.agentFacingURL(rawURL)
+        let rawTitle = (result["title"] as? String) ?? pageTitle
+        result["title"] = PCodeInspectorBrowserStore.sanitizeAgentText(rawTitle)
+        if let err = result["error"] as? String {
+            result["error"] = PCodeInspectorBrowserStore.sanitizeAgentText(err)
         }
         return result
     }
 
+    private struct ScreenshotValidationSnapshot {
+        let accessVersion: UUID
+        let blockEpoch: UInt64
+        let documentSerial: Int
+        let committedURL: URL?
+        let webViewURL: URL?
+        let boundsSize: CGSize
+        let pageZoom: CGFloat
+        let magnification: CGFloat
+        let windowID: ObjectIdentifier?
+    }
+
+    private func captureValidationSnapshot(for view: WKWebView) -> ScreenshotValidationSnapshot {
+        ScreenshotValidationSnapshot(
+            accessVersion: agentAccessVersion,
+            blockEpoch: agentBlockEpoch,
+            documentSerial: documentSerial,
+            committedURL: committedURL,
+            webViewURL: view.url,
+            boundsSize: view.bounds.size,
+            pageZoom: view.pageZoom,
+            magnification: view.magnification,
+            windowID: view.window.map(ObjectIdentifier.init)
+        )
+    }
+
+    private func isScreenshotStillValid(_ start: ScreenshotValidationSnapshot, for view: WKWebView) -> Bool {
+        guard !isClosed, !agentActionRevoked, !isAgentBlocked,
+              validateAgentAccess?() ?? true,
+              _webView === view,
+              agentAccessVersion == start.accessVersion,
+              agentBlockEpoch == start.blockEpoch,
+              documentSerial == start.documentSerial,
+              committedURL == start.committedURL,
+              view.url == start.webViewURL,
+              view.bounds.size == start.boundsSize,
+              view.pageZoom == start.pageZoom,
+              view.magnification == start.magnification,
+              view.window.map(ObjectIdentifier.init) == start.windowID
+        else { return false }
+        return true
+    }
+
+    /// Parses viewport CSS rects returned by `setSensitiveMask(true)`. Returns nil if malformed
+    /// so callers fail closed.
+    nonisolated static func parseMaskRects(_ raw: Any?) -> [CGRect]? {
+        guard let list = raw as? [[String: Any]] else { return nil }
+        var rects: [CGRect] = []
+        rects.reserveCapacity(list.count)
+        for item in list {
+            guard let x = (item["x"] as? NSNumber)?.doubleValue,
+                  let y = (item["y"] as? NSNumber)?.doubleValue,
+                  let w = (item["width"] as? NSNumber)?.doubleValue,
+                  let h = (item["height"] as? NSNumber)?.doubleValue,
+                  x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0
+            else { return nil }
+            rects.append(CGRect(x: x, y: y, width: w, height: h))
+        }
+        return rects
+    }
+
+    /// Paints opaque black rects over every mask-target CSS rect in Swift on the captured image
+    /// and encodes it as PNG. Fails closed (returns nil) if image/context creation or mapping fails.
+    nonisolated static func encodeRedactedScreenshotPNG(
+        _ image: NSImage,
+        cssRects: [CGRect],
+        viewportSize: CGSize
+    ) -> Data? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return nil
+        }
+        let pixelW = cgImage.width
+        let pixelH = cgImage.height
+        guard pixelW > 0, pixelH > 0 else { return nil }
+        if cssRects.isEmpty {
+            return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
+        }
+        guard viewportSize.width > 0, viewportSize.height > 0,
+              viewportSize.width.isFinite, viewportSize.height.isFinite
+        else { return nil }
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelW,
+            height: pixelH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        let imageRect = CGRect(x: 0, y: 0, width: CGFloat(pixelW), height: CGFloat(pixelH))
+        ctx.draw(cgImage, in: imageRect)
+
+        let scaleX = CGFloat(pixelW) / viewportSize.width
+        let scaleY = CGFloat(pixelH) / viewportSize.height
+        // Small padding covers subpixel antialiasing / focus rings around masked controls.
+        let padX = max(2, ceil(scaleX))
+        let padY = max(2, ceil(scaleY))
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        for rect in cssRects {
+            let pxX = rect.origin.x * scaleX
+            let pxW = rect.size.width * scaleX
+            let pxTop = rect.origin.y * scaleY
+            let pxH = rect.size.height * scaleY
+            // Flip from top-left CSS viewport origin to CoreGraphics bottom-left origin.
+            let cgY = CGFloat(pixelH) - (pxTop + pxH)
+            let padded = CGRect(x: pxX - padX, y: cgY - padY, width: pxW + padX * 2, height: pxH + padY * 2)
+                .intersection(imageRect)
+            if !padded.isNull && padded.width > 0 && padded.height > 0 {
+                ctx.fill(padded)
+            }
+        }
+
+        guard let redacted = ctx.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: redacted).representation(using: .png, properties: [:])
+    }
+
     private func takeScreenshot(annotate: Bool) async -> [String: Any] {
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: "screenshot") }
+        guard validateAgentAccess?() ?? true else {
+            return ["ok": false, "error": "Tab unavailable for agent control."]
+        }
+
         let view = webView
         // If the Browser tab was just opened by this RPC call, give SwiftUI a brief moment to lay out.
         for _ in 0..<6 where view.bounds.width <= 0 || view.bounds.height <= 0 {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
+        guard !isClosed, !agentActionRevoked else { return Self.closedResult }
+        guard !isAgentBlocked else { return agentBlockedResult(for: "screenshot") }
+        guard validateAgentAccess?() ?? true else {
+            return ["ok": false, "error": "Tab unavailable for agent control."]
+        }
         guard view.bounds.width > 0, view.bounds.height > 0 else {
             return ["ok": false, "error": "Browser view is not laid out yet."]
         }
+
+        let startState = captureValidationSnapshot(for: view)
 
         // Install labels before recording layout: adding them after masking invalidates the hit map.
         if annotate {
@@ -1216,7 +1638,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(true) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: [:]
         )
-        guard (maskResult["ok"] as? Bool) == true else {
+        guard (maskResult["ok"] as? Bool) == true,
+              let maskRects = Self.parseMaskRects(maskResult["rects"]),
+              ((maskResult["unresolved_target_count"] as? NSNumber)?.intValue ?? 1) == 0
+        else {
+            if (maskResult["ok"] as? Bool) == true {
+                _ = await evalBridge(
+                    "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
+                    arguments: [:]
+                )
+            }
             if annotate {
                 _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:false})", arguments: [:])
             }
@@ -1225,42 +1656,87 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 "error": (maskResult["error"] as? String) ?? "Could not mask sensitive fields before screenshot.",
             ]
         }
+
+        let viewportW = (maskResult["viewport_width"] as? NSNumber)?.doubleValue ?? 0
+        let viewportH = (maskResult["viewport_height"] as? NSNumber)?.doubleValue ?? 0
+        let viewportSize = CGSize(width: viewportW, height: viewportH)
+        // Fail closed if mask rects exist but cannot be mapped reliably onto the snapshot.
+        if !maskRects.isEmpty && (startState.magnification != 1 || viewportSize.width <= 0 || viewportSize.height <= 0) {
+            _ = await evalBridge(
+                "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
+                arguments: [:]
+            )
+            if annotate {
+                _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:false})", arguments: [:])
+            }
+            return ["ok": false, "error": "Could not map sensitive field masks onto screenshot."]
+        }
+
         screenshotMaskDepth += 1
 
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = true
 
-        let output: [String: Any]
-        do {
-            let image = try await view.takeSnapshot(configuration: config)
-            if let tiff = image.tiffRepresentation,
-               let bitmap = NSBitmapImageRep(data: tiff),
-               let png = bitmap.representation(using: .png, properties: [:])
-            {
-                output = [
-                    "ok": true,
-                    "url": currentURLString,
-                    "title": pageTitle,
-                    "png_base64": png.base64EncodedString(),
-                ]
-            } else {
-                output = ["ok": false, "error": "Could not encode screenshot PNG."]
+        var capturedImage: NSImage?
+        var captureError: String?
+        if isScreenshotStillValid(startState, for: view) {
+            do {
+                if let capturer = screenshotCapturer {
+                    capturedImage = try await capturer(view, config)
+                } else {
+                    capturedImage = try await view.takeSnapshot(configuration: config)
+                }
+            } catch {
+                captureError = "Screenshot failed: \(error.localizedDescription)"
             }
-        } catch {
-            output = ["ok": false, "error": "Screenshot failed: \(error.localizedDescription)"]
         }
 
         if annotate {
             _ = await evalBridge("window.__pcodeBrowser.interact('annotate', {enabled:false})", arguments: [:])
         }
+        var unmaskResult: [String: Any] = ["ok": true, "new_unmasked_targets": 0, "layout_or_masks_changed": false]
         screenshotMaskDepth = max(0, screenshotMaskDepth - 1)
         if screenshotMaskDepth == 0 {
-            _ = await evalBridge(
+            unmaskResult = await evalBridge(
                 "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
                 arguments: [:]
             )
         }
-        return output
+
+        if let captureError {
+            return ["ok": false, "error": PCodeInspectorBrowserStore.sanitizeAgentText(captureError)]
+        }
+
+        let newUnmasked = (unmaskResult["new_unmasked_targets"] as? NSNumber)?.intValue ?? 1
+        let layoutOrMasksChanged = (unmaskResult["layout_or_masks_changed"] as? Bool) ?? true
+        // Post-capture revalidation: discard the captured image if the tab, document, access
+        // gate, block epoch, scroll/layout, or sensitive mask set changed while capture was in flight.
+        guard isScreenshotStillValid(startState, for: view),
+              newUnmasked == 0,
+              !layoutOrMasksChanged,
+              let image = capturedImage
+        else {
+            return [
+                "ok": false,
+                "discarded": true,
+                "error": "Screenshot discarded because tab state or access changed during capture.",
+            ]
+        }
+
+        guard let png = Self.encodeRedactedScreenshotPNG(
+            image,
+            cssRects: maskRects,
+            viewportSize: viewportSize
+        ) else {
+            return ["ok": false, "error": "Could not encode redacted screenshot PNG."]
+        }
+
+        return [
+            "ok": true,
+            "url": PCodeInspectorBrowserStore.agentFacingURL(currentURLString),
+            "title": PCodeInspectorBrowserStore.sanitizeAgentText(pageTitle),
+            "png_base64": png.base64EncodedString(),
+        ]
     }
 
     // MARK: - Login Forms
@@ -1680,12 +2156,18 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 in: frame,
                 contentWorld: PCodeInspectorBrowserStore.agentWorld
             )
-            if let dict = raw as? [String: Any] {
+            if var dict = raw as? [String: Any] {
+                if let err = dict["error"] as? String {
+                    dict["error"] = PCodeInspectorBrowserStore.sanitizeAgentText(err)
+                }
                 return dict
             }
             return ["ok": true, "value": raw ?? NSNull()]
         } catch {
-            return ["ok": false, "error": "Browser script error: \(error.localizedDescription)"]
+            return [
+                "ok": false,
+                "error": PCodeInspectorBrowserStore.sanitizeAgentText("Browser script error: \(error.localizedDescription)"),
+            ]
         }
     }
 
@@ -1703,7 +2185,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func handleConsoleMessage(_ body: Any) {
-        guard let dict = body as? [String: Any] else { return }
+        guard !isAuthBlocked, let dict = body as? [String: Any] else { return }
         if dict["kind"] != nil {
             if let failure = activity.receive(dict) {
                 appendConsoleEntry(level: "network", message: failure)
@@ -1717,7 +2199,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func appendConsoleEntry(level: String, message: String) {
-        let trimmed = message.count > 1_000 ? String(message.prefix(1_000)) + "…" : message
+        guard !isAuthBlocked else { return }
+        let sanitized = PCodeInspectorBrowserStore.sanitizeAgentText(message)
+        let trimmed = sanitized.count > 1_000 ? String(sanitized.prefix(1_000)) + "…" : sanitized
         consoleEntries.append(PCodeBrowserConsoleEntry(timestamp: Date(), level: level, message: trimmed))
         if consoleEntries.count > Self.maxConsoleEntries {
             consoleEntries.removeFirst(consoleEntries.count - Self.maxConsoleEntries)
@@ -2062,7 +2546,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
         MainActor.assumeIsolated {
-            if webView === self._webView { self.activity.redirect() }
+            if webView === self._webView, !self.isAuthBlocked { self.activity.redirect() }
         }
     }
 
@@ -2091,7 +2575,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             }
             let byAgent = self.mainFrameNavigationByAgent
                 || (self.agentIsActing && !self.mainFrameNavigationByUser)
-            self.activity.navigation(byAgent: byAgent)
+            if !self.isAuthBlocked { self.activity.navigation(byAgent: byAgent) }
             return (webView.url, byAgent)
         }
         Task { @MainActor in
@@ -2394,6 +2878,8 @@ extension PCodeBrowserTab: WKUIDelegate {
             }()
 
             let choice: ExternalAppChoice
+            let promptBlock = self.beginAgentBlock(.permissionPrompt)
+            defer { self.endAgentBlock(promptBlock) }
             if let customPrompt = self.externalAppPrompt {
                 choice = await customPrompt(url, appName, source.display, targetWindow)
             } else if let targetWindow {

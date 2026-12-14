@@ -106,6 +106,12 @@ struct PCodeBrowserDiagnostics {
         }
     }
 
+    mutating func clear() {
+        network.removeAll()
+        timeline.removeAll()
+        actions.removeAll()
+    }
+
     mutating func read(_ action: String, params: [String: Any]) -> [String: Any] {
         let requests = action == "network"
         let events = requests ? network : timeline

@@ -57,6 +57,8 @@ from pcode.browser import (
     _format_tab,
     _FormField,
     _head,
+    _sanitize_agent_text,
+    _sanitize_agent_url,
     _SnapshotScope,
     _WaitState,
     _WaitTimeout,
@@ -125,12 +127,13 @@ class TabScope:
 
 
 def _error(result: dict[str, Any]) -> str:
+    err = _sanitize_agent_text(str(result.get("error") or ""))
     if result.get("tab_closed"):
         return (
-            f"Error: {result.get('error') or 'That tab was closed.'} "
+            f"Error: {err or 'That tab was closed.'} "
             "Call `browser_tabs` to see which shared tabs are still open."
         )
-    return f"Error: {result.get('error') or 'Side-pane browser action failed.'}"
+    return f"Error: {err or 'Side-pane browser action failed.'}"
 
 
 def _result(result: dict[str, Any], message: str) -> str:
@@ -188,8 +191,10 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
         if isinstance(result, str):
             return result
         if not result.get("ok") or result.get("auth_wall"):
-            return _result(result, f"Loaded {url}.")
-        note = f"Loaded {result.get('url') or url} — {result.get('title') or '(untitled)'}"
+            return _result(result, f"Loaded {_sanitize_agent_url(url)}.")
+        final_url = _sanitize_agent_url(str(result.get("url") or url))
+        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
+        note = f"Loaded {final_url} — {title}"
         if result.get("has_password_field"):
             note += (
                 "\nNote: this page contains a password/sign-in field. "
@@ -222,7 +227,9 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
             return result
         if not result.get("ok"):
             return _error(result)
-        parts = [f"URL: {result.get('url') or ''}", f"Title: {result.get('title') or '(untitled)'}"]
+        url = _sanitize_agent_url(str(result.get("url") or ""))
+        title = _sanitize_agent_text(str(result.get("title") or "")) or "(untitled)"
+        parts = [f"URL: {url}", f"Title: {title}"]
         if result.get("elements"):
             parts.append(f"Interactive elements:\n{result['elements']}")
         if result.get("text"):
@@ -253,8 +260,9 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
             png = base64.b64decode(encoded, validate=True)
         except ValueError as error:
             return f"Error: invalid screenshot data ({error})."
+        safe_url = _sanitize_agent_url(str(result.get("url") or ""))
         return ToolReturn(
-            f"Screenshot of tab {tabs.resolve(tab_id)}. URL: {result.get('url') or ''}",
+            f"Screenshot of tab {tabs.resolve(tab_id)}. URL: {safe_url}",
             content=[BinaryContent(data=png, media_type="image/png")],
         )
 
@@ -363,12 +371,14 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
         entries = result.get("entries") or []
         if not entries:
             return "No console messages or errors recorded."
-        lines = [
-            f"[{str(e.get('level') or 'log').upper()}] {e.get('message') or ''}"
-            if isinstance(e, dict)
-            else str(e)
-            for e in entries
-        ]
+        lines = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                level = str(entry.get("level") or "log").upper()
+                msg = _sanitize_agent_text(str(entry.get("message") or ""))
+                lines.append(f"[{level}] {msg}")
+            else:
+                lines.append(_sanitize_agent_text(str(entry)))
         return _head("\n".join(lines), 12_000)
 
     async def browser_network(
@@ -407,7 +417,8 @@ def scoped_browser_capability(request: BrowserRequest, tabs: TabScope):
             return _error(result)
         return (
             f"Human handoff {result.get('status') or 'resumed'}. "
-            f"Current page: {result.get('url') or ''} — {result.get('title') or '(untitled)'}"
+            f"Current page: {_sanitize_agent_url(str(result.get('url') or ''))} — "
+            f"{_sanitize_agent_text(str(result.get('title') or '')) or '(untitled)'}"
         )
 
     shared = ", ".join(f"`{t}`" for t in tabs.ids)

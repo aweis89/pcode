@@ -801,3 +801,88 @@ def test_pane_browser_capability_blocks_actions_when_disabled_mid_turn(fresh_sta
 
     asyncio.run(scenario())
     fake_action.assert_not_called()
+
+
+def test_pane_browser_redacts_sensitive_urls_console_and_errors(fresh_state):
+    fresh_state.enabled = True
+    fresh_state.pane = True
+    png_bytes = b"\x89PNG\r\n\x1a\nfakepng"
+    fake_action = AsyncMock(
+        side_effect=[
+            {
+                "ok": True,
+                "url": "https://user:pw@app.test/cb?code=secret1&accessToken=tok2&page=2#id_token=frag3",
+                "title": "Done https://auth.test/?password=pw4&ok=1",
+            },
+            {
+                "ok": True,
+                "url": "https://app.test/cb?otp=999111&page=2",
+                "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+            },
+            {
+                "ok": True,
+                "entries": [
+                    {
+                        "level": "log",
+                        "message": "redirect https://app.test/cb?api_key=k5&totp=888777&page=3#sec",
+                    },
+                    {"level": "error", "message": "failed with Bearer eyJsecret.token"},
+                ],
+            },
+            {
+                "ok": False,
+                "error": "Failed to open https://app.test/cb?reset_token=rst6&view=list",
+            },
+        ]
+    )
+    ui = ExtensionUI(browser_action=fake_action)
+    tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
+
+    async def scenario():
+        snap = await tools["browser_snapshot"].function()
+        assert "https://app.test/cb?page=2" in snap
+        for leaked in ("user:pw", "secret1", "tok2", "frag3", "pw4"):
+            assert leaked not in snap
+        assert "ok=1" in snap
+
+        shot = await tools["browser_screenshot"].function()
+        assert isinstance(shot, ToolReturn)
+        assert "999111" not in shot.return_value
+        assert "page=2" in shot.return_value
+
+        logs = await tools["browser_console_logs"].function(False)
+        for leaked in ("k5", "888777", "#sec", "eyJsecret.token"):
+            assert leaked not in logs
+        assert "page=3" in logs
+        assert "[REDACTED_TOKEN]" in logs
+
+        nav_err = await tools["browser_navigate"].function("https://app.test/cb?reset_token=rst6")
+        assert "rst6" not in nav_err
+        assert "view=list" in nav_err
+
+    asyncio.run(scenario())
+
+
+def test_python_redaction_covers_schemeless_urls_acronyms_nested_and_json():
+    from pcode.browser import _sanitize_agent_text, _sanitize_agent_url
+
+    # Scheme-less URLs with userinfo, sensitive params, and fragments are still scrubbed.
+    bare = _sanitize_agent_url("user:pw@app.test/cb?OTPToken=a1&MFACode=b2&page=2#id_token=c3")
+    for leaked in ("user:pw", "a1", "b2", "c3"):
+        assert leaked not in bare
+    assert "page=2" in bare
+
+    # Nested redirect URLs and PKCE/SAML params are redacted.
+    nested = _sanitize_agent_url(
+        "https://app.test/cb?code_verifier=v1&SAMLResponse=s2"
+        "&next=https%3A%2F%2Fapp.test%2Fin%3Ftoken%3Dt3%26ok%3D1&tab=home"
+    )
+    for leaked in ("v1", "s2", "t3"):
+        assert leaked not in nested
+    assert "tab=home" in nested
+
+    # Inline JSON and key=value secrets in console/errors are redacted.
+    scrubbed = _sanitize_agent_text('{"password": "pw1", "token": "tk2"} otp=123456 msg=ok')
+    for leaked in ("pw1", "tk2", "123456"):
+        assert leaked not in scrubbed
+    assert "msg=ok" in scrubbed
