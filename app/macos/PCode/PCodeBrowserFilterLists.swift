@@ -88,7 +88,11 @@ final class PCodeBrowserFilterListStore: ObservableObject {
     private weak var blocker: PCodeBrowserContentBlocker?
     private weak var settings: PCodeBrowserSettingsStore?
     private var cancellables: Set<AnyCancellable> = []
-    private var refreshLoop: Task<Void, Never>?
+    nonisolated(unsafe) private var refreshLoop: Task<Void, Never>?
+
+    deinit {
+        refreshLoop?.cancel()
+    }
 
     init(
         directory: URL = PCodeBrowserFilterListStore.defaultDirectory,
@@ -112,26 +116,33 @@ final class PCodeBrowserFilterListStore: ObservableObject {
     /// Wires this store to `blocker`: recompiles when subscriptions or custom rules change,
     /// downloads missing or stale lists, and keeps checking while the app runs.
     func attach(to blocker: PCodeBrowserContentBlocker, settings: PCodeBrowserSettingsStore) {
+        cancellables.removeAll()
+        refreshLoop?.cancel()
+        refreshLoop = nil
         self.blocker = blocker
         self.settings = settings
         blocker.onLoadFinished = { [weak self] error in
             self?.compileError = error
         }
         settings.$settings
-            .map { RuleInputs($0.contentBlocking) }
-            .removeDuplicates()
+            .map(\.contentBlocking)
+            .removeDuplicates { RuleInputs($0) == RuleInputs($1) }
             .dropFirst()
-            .sink { [weak self, weak blocker] _ in
+            .sink { [weak self, weak blocker] next in
                 MainActor.assumeIsolated {
                     blocker?.reload()
-                    self?.refreshStale()
+                    self?.refreshStale(for: next)
                 }
             }
             .store(in: &cancellables)
         guard autoRefresh else { return }
         refreshLoop = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                self?.refreshStale()
+                if let store = self {
+                    store.refreshStale()
+                } else {
+                    break
+                }
                 try? await Task.sleep(nanoseconds: UInt64(Self.checkInterval * 1_000_000_000))
             }
         }
@@ -153,7 +164,12 @@ final class PCodeBrowserFilterListStore: ObservableObject {
 
     /// Downloads subscribed lists that are missing or older than `maxAge`.
     func refreshStale() {
-        guard let policy = settings?.contentBlocking, policy.enabled else { return }
+        guard let policy = settings?.contentBlocking else { return }
+        refreshStale(for: policy)
+    }
+
+    private func refreshStale(for policy: PCodeBrowserContentBlocking) {
+        guard policy.enabled else { return }
         let stale = policy.filterLists.filter { list in
             guard let status = status[list], !status.isUpdating else { return false }
             guard let updated = status.lastUpdated else { return true }
@@ -172,7 +188,8 @@ final class PCodeBrowserFilterListStore: ObservableObject {
     /// list. Returns whether any cached list changed.
     @discardableResult
     func update(_ lists: [PCodeBrowserFilterList]) async -> Bool {
-        let pending = lists.filter { status[$0]?.isUpdating != true }
+        var seen: Set<PCodeBrowserFilterList> = []
+        let pending = lists.filter { seen.insert($0).inserted && status[$0]?.isUpdating != true }
         for list in pending {
             status[list, default: Status()].isUpdating = true
         }

@@ -55,7 +55,9 @@ extension PCodeBrowserTab {
                     guard let self, !self.isClosed else { return }
                     // Only tabs with blocking attached swap; new rules apply from the next load.
                     if self.attachedContentRuleList != nil {
-                        self.syncContentBlocking(for: self.contentBlockingURL, reloadIfChanged: false)
+                        let targetURL = (self._webView?.isLoading == true ? self._webView?.url : nil)
+                            ?? self.contentBlockingURL
+                        self.syncContentBlocking(for: targetURL, reloadIfChanged: false)
                     }
                     for popup in self.popups
                     where self.popupAttachedRuleLists[ObjectIdentifier(popup.webView)] != nil {

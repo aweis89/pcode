@@ -338,22 +338,25 @@ final class PCodeBrowserContentBlocker {
     func reload() {
         if loadTask != nil {
             reloadPending = true
-        } else if compiledRuleList != nil {
+        } else if compiledRuleList != nil || lastError != nil || !registrations.isEmpty {
             _ = startLoadTask()
         }
     }
 
     /// Looks up the cached compiled list by identifier, compiling and caching it on a miss.
-    /// Concurrent callers share a single in-flight task.
+    /// Concurrent callers share a single in-flight task; if a reload is queued mid-compile,
+    /// callers receive the latest list once the reload settles.
     @discardableResult
     func loadRuleList() async -> WKContentRuleList? {
-        if let existing = compiledRuleList, loadTask == nil {
+        if loadTask == nil, let existing = compiledRuleList {
             return existing
         }
-        if let inFlight = loadTask {
-            return await inFlight.value
+        var task = loadTask ?? startLoadTask()
+        while true {
+            let result = await task.value
+            guard let next = loadTask else { return result }
+            task = next
         }
-        return await startLoadTask().value
     }
 
     /// Waits up to `timeout` seconds for the compiled rule list to become ready, without
@@ -406,38 +409,51 @@ final class PCodeBrowserContentBlocker {
     private func startLoadTask() -> Task<WKContentRuleList?, Never> {
         let store = ruleListStore
         let cleanupPrefix = self.cleanupPrefix
-        let source = sourceProvider()
-        let current = compiledRuleList
 
         let task = Task<WKContentRuleList?, Never> { @MainActor [weak self] in
+            // Read the source on the next MainActor turn so a `reload()` fired from a
+            // `@Published` `willSet` observer sees the newly assigned settings.
+            guard let source = self?.sourceProvider() else { return nil }
+            let current = self?.compiledRuleList
             let prepared = await Task.detached(priority: .utility) { source.prepare() }.value
             if let current, current.identifier == prepared.identifier {
                 self?.finishLoading(current, error: nil)
                 return current
             }
 
-            var error: String?
+            var fallbackReason: String?
+            var lastFailure: String?
             var candidates = [prepared]
             if let fallback = source.fallback, fallback.identifier != prepared.identifier {
                 candidates.append(fallback)
             }
-            for candidate in candidates {
+            for (index, candidate) in candidates.enumerated() {
                 do {
                     let (list, compiled) = try await Self.lookUpOrCompile(candidate, in: store)
                     if compiled {
                         self?.compileCount += 1
                     }
-                    self?.finishLoading(list, error: error)
+                    // Prune before `finishLoading` starts any queued reload so we can't
+                    // delete a newer list compiled by the next task.
                     if compiled, let cleanupPrefix {
                         await Self.pruneOldVersions(in: store, prefix: cleanupPrefix, keeping: list.identifier)
                     }
+                    let error = index > 0
+                        ? fallbackReason.map { "Filter rules failed to compile (\($0)); using the built-in rules." }
+                        : nil
+                    self?.finishLoading(list, error: error)
                     return list
                 } catch let failure {
                     NSLog("PCodeBrowserContentBlocker: failed to compile %@: %@", candidate.identifier, "\(failure)")
-                    error = "Filter rules failed to compile (\(failure.localizedDescription)); using the built-in rules."
+                    if index == 0 {
+                        fallbackReason = failure.localizedDescription
+                    }
+                    lastFailure = failure.localizedDescription
                 }
             }
-            self?.finishLoadingFailed(error: error ?? "Content-blocking rules failed to compile.")
+            let message = lastFailure.map { "Content-blocking rules failed to compile (\($0))." }
+                ?? "Content-blocking rules failed to compile."
+            self?.finishLoadingFailed(error: message)
             return nil
         }
         loadTask = task
@@ -461,6 +477,8 @@ final class PCodeBrowserContentBlocker {
 
     private func finishLoading(_ ruleList: WKContentRuleList, error: String?) {
         let previous = compiledRuleList
+        let shouldReload = reloadPending
+        reloadPending = false
         compiledRuleList = ruleList
         lastError = error
         loadTask = nil
@@ -478,10 +496,14 @@ final class PCodeBrowserContentBlocker {
             ruleListChanged.send(ruleList)
         }
         onLoadFinished?(error)
-        startPendingReload()
+        if shouldReload, loadTask == nil {
+            _ = startLoadTask()
+        }
     }
 
     private func finishLoadingFailed(error: String) {
+        let shouldReload = reloadPending
+        reloadPending = false
         loadTask = nil
         lastError = error
         let waiters = readyWaiters
@@ -490,13 +512,9 @@ final class PCodeBrowserContentBlocker {
             waiter.resume(compiledRuleList)
         }
         onLoadFinished?(error)
-        startPendingReload()
-    }
-
-    private func startPendingReload() {
-        guard reloadPending else { return }
-        reloadPending = false
-        _ = startLoadTask()
+        if shouldReload, loadTask == nil {
+            _ = startLoadTask()
+        }
     }
 
     static func lookUp(in store: WKContentRuleListStore, identifier: String) async -> WKContentRuleList? {
@@ -1193,18 +1211,21 @@ enum PCodeBrowserContentBlockingRules {
         let safeguards = loopbackSafeguards()
         var listBlocks = lists.flatMap(\.blocks)
         var listHides = lists.flatMap(\.hides)
-        let listExceptions = lists.flatMap(\.exceptions)
-        let fixedCount = bundled.count + listExceptions.count + custom.ruleCount + safeguards.count
-        var overflow = fixedCount + listBlocks.count + listHides.count - maxRuleCount
-        if overflow > 0 {
-            let trimmedHides = min(overflow, listHides.count)
-            listHides.removeLast(trimmedHides)
-            overflow -= trimmedHides
+        var listExceptions = lists.flatMap(\.exceptions)
+        var customRules = custom.ordered
+        var overflow = bundled.count + listBlocks.count + listHides.count + listExceptions.count
+            + customRules.count + safeguards.count - maxRuleCount
+        func trim(_ rules: inout [Rule]) {
+            guard overflow > 0 else { return }
+            let trimmed = min(overflow, rules.count)
+            rules.removeLast(trimmed)
+            overflow -= trimmed
         }
-        if overflow > 0 {
-            listBlocks.removeLast(min(overflow, listBlocks.count))
-        }
-        return bundled + listBlocks + listHides + listExceptions + custom.ordered + safeguards
+        trim(&listHides)
+        trim(&listBlocks)
+        trim(&listExceptions)
+        trim(&customRules)
+        return bundled + listBlocks + listHides + listExceptions + customRules + safeguards
     }
 
     /// JSON for a WebKit content-blocker rule list.

@@ -97,6 +97,18 @@ struct PCodeBrowserFilterListTests {
         #expect(output.skipped == 8)
     }
 
+    @Test func skipsUnsupportedOptionValuesAndScopedDocumentExceptions() {
+        let list = """
+            ||example.com^$removeparam=/^utm_$/
+            ||example.com^$domain=/^example\\./
+            ||example.com^$permissions=interest-cohort=()
+            @@||example.com^$document,third-party
+            """
+        let output = Converter.convert(list)
+        #expect(output.ruleCount == 0)
+        #expect(output.skipped == 4)
+    }
+
     @Test func convertsElementHidingAndGroupsGenericSelectors() throws {
         let output = Converter.convert(Self.sampleList)
         let hides = output.hides
@@ -178,6 +190,17 @@ struct PCodeBrowserFilterListTests {
         #expect(rules.contains(custom.blocks[0]))
     }
 
+    @Test func assemblyCapsOversizedCustomRulesToWebKitLimit() {
+        let cap = PCodeBrowserContentBlockingRules.maxRuleCount
+        var huge = Converter.Output()
+        let block = PCodeContentRule(trigger: PCodeContentRuleTrigger(urlFilter: "x"), action: .block)
+        huge.blocks = Array(repeating: block, count: cap + 500)
+        let rules = PCodeBrowserContentBlockingRules.assembledRules(lists: [], custom: huge)
+        #expect(rules.count == cap)
+        let safeguards = PCodeBrowserContentBlockingRules.loopbackSafeguards()
+        #expect(Array(rules.suffix(safeguards.count)) == safeguards)
+    }
+
     // MARK: - Settings
 
     @Test @MainActor
@@ -229,6 +252,61 @@ struct PCodeBrowserFilterListTests {
 
         // Same content again: fresh, but nothing changed so nothing recompiles.
         #expect(await store.update([.easyList]) == false)
+    }
+
+    @Test @MainActor
+    func updateDeduplicatesLists() async throws {
+        let dir = try Self.makeTempDirectory("filter-dedup")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let calls = Box(0)
+        let store = PCodeBrowserFilterListStore(directory: dir, autoRefresh: false) { _ in
+            calls.value += 1
+            return Data("[Adblock Plus 2.0]\n||ads.example^\n".utf8)
+        }
+        #expect(await store.update([.easyList, .easyList]))
+        #expect(calls.value == 1)
+    }
+
+    @Test @MainActor
+    func attachReactsToSettingsChangesDespitePublishedWillSet() async throws {
+        let scratch = PCodeScratchDefaults("filter-list-attach")
+        defer { scratch.remove() }
+        let listDir = try Self.makeTempDirectory("filter-attach-lists")
+        defer { try? FileManager.default.removeItem(at: listDir) }
+        let ruleDir = try Self.makeTempDirectory("filter-attach-rules")
+        defer { try? FileManager.default.removeItem(at: ruleDir) }
+        let ruleStore = try #require(WKContentRuleListStore(url: ruleDir))
+
+        let settings = PCodeBrowserSettingsStore(defaults: scratch.defaults)
+        settings.setFilterList(.easyList, enabled: false)
+        settings.setFilterList(.easyPrivacy, enabled: false)
+
+        let fetched = Box<[URL]>([])
+        let filterLists = PCodeBrowserFilterListStore(directory: listDir, autoRefresh: false) { url in
+            fetched.value.append(url)
+            return Data("[Adblock Plus 2.0]\n||cookie-banner.example^\n".utf8)
+        }
+        let blocker = PCodeBrowserContentBlocker(store: ruleStore, cleanupPrefix: nil) {
+            filterLists.ruleSource(for: settings.contentBlocking)
+        }
+        filterLists.attach(to: blocker, settings: settings)
+
+        let initial = try #require(await blocker.loadRuleList())
+        #expect(initial.identifier == PCodeBrowserContentBlocker.defaultIdentifier)
+
+        // Editing custom rules must recompile with the new rules, not the pre-willSet state.
+        settings.setCustomContentRules("custom-block.example")
+        let afterCustom = try #require(await blocker.loadRuleList())
+        #expect(afterCustom.identifier != initial.identifier)
+
+        // Enabling a filter list must trigger a download and subsequent recompile.
+        settings.setFilterList(.cookieNotices, enabled: true)
+        let downloaded = await Self.waitUntil {
+            filterLists.status[.cookieNotices]?.lastUpdated != nil
+                && blocker.compiledRuleList?.identifier != afterCustom.identifier
+        }
+        #expect(downloaded)
+        #expect(fetched.value == [PCodeBrowserFilterList.cookieNotices.url])
     }
 
     @Test @MainActor
@@ -326,5 +404,31 @@ struct PCodeBrowserFilterListTests {
         #expect(list.identifier == "test.fallback")
         #expect(blocker.lastError != nil)
         #expect(errors.value.count == 1 && errors.value[0] != nil)
+    }
+
+    @Test @MainActor
+    func reloadRecoversAfterTotalCompileFailure() async throws {
+        let dir = try Self.makeTempDirectory("filter-fail-recover")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ruleStore = try #require(WKContentRuleListStore(url: dir))
+        let broken = Box(true)
+        let blocker = PCodeBrowserContentBlocker(store: ruleStore, cleanupPrefix: nil) {
+            if broken.value {
+                return .fixed(identifier: "test.broken-only") {
+                    #"[{"trigger":{"url-filter":"(("},"action":{"type":"block"}}]"#
+                }
+            }
+            return .fixed(identifier: "test.recovered") { PCodeBrowserContentBlockingRules.json }
+        }
+
+        #expect(await blocker.loadRuleList() == nil)
+        let error = try #require(blocker.lastError)
+        #expect(!error.contains("built-in"))
+
+        broken.value = false
+        blocker.reload()
+        let recovered = try #require(await blocker.loadRuleList())
+        #expect(recovered.identifier == "test.recovered")
+        #expect(blocker.lastError == nil)
     }
 }

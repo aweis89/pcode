@@ -17,6 +17,8 @@ struct PCodeBrowserSettingsPane: View {
     @State private var newAllowlistedSite = ""
     /// Unapplied edits to the custom rules; nil shows the saved rules.
     @State private var customRulesDraft: String?
+    /// Parsed rule/skipped counts for the custom-rules editor, updated off the main thread.
+    @State private var customRulesSummary: (ruleCount: Int, skipped: Int) = (0, 0)
 
     var body: some View {
         Form {
@@ -171,8 +173,7 @@ struct PCodeBrowserSettingsPane: View {
         } footer: {
             if let error = filterLists.compileError {
                 Text(error)
-                    .settingsFooter()
-                    .foregroundStyle(.red)
+                    .settingsFooter(color: .red)
             } else {
                 Text("Lists add to the built-in rules and also hide empty ad slots on the page.")
                     .settingsFooter()
@@ -198,19 +199,18 @@ struct PCodeBrowserSettingsPane: View {
     private var customRulesSection: some View {
         let saved = store.contentBlocking.customRules
         let text = customRulesDraft ?? saved
-        let converted = PCodeBrowserFilterRuleConverter.convert(text, bareHostsAsDomains: true)
         return Section {
             TextEditor(text: Binding(get: { text }, set: { customRulesDraft = $0 }))
                 .font(.callout.monospaced())
                 .frame(minHeight: 90)
                 .accessibilityLabel("Custom content-blocking rules")
             HStack {
-                if converted.skipped > 0 {
-                    Text("\(converted.ruleCount) rules, \(converted.skipped) not supported")
+                if customRulesSummary.skipped > 0 {
+                    Text("\(customRulesSummary.ruleCount) rules, \(customRulesSummary.skipped) not supported")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 } else {
-                    Text("\(converted.ruleCount) rules")
+                    Text("\(customRulesSummary.ruleCount) rules")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -229,6 +229,20 @@ struct PCodeBrowserSettingsPane: View {
             Text("Adblock Plus syntax, one rule per line: example.com or ||example.com^ blocks a domain, "
                 + "@@||example.com^ allows it, example.com##.banner hides elements on a site, ##.banner hides them everywhere.")
                 .settingsFooter()
+        }
+        .task(id: text) {
+            let snapshot = text
+            let isDraft = customRulesDraft != nil
+            if isDraft {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                if Task.isCancelled { return }
+            }
+            let summary = await Task.detached(priority: .utility) { () -> (Int, Int) in
+                let output = PCodeBrowserFilterRuleConverter.convert(snapshot, bareHostsAsDomains: true)
+                return (output.ruleCount, output.skipped)
+            }.value
+            guard !Task.isCancelled else { return }
+            customRulesSummary = (ruleCount: summary.0, skipped: summary.1)
         }
     }
 

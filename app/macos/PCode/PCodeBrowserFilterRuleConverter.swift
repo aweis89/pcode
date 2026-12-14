@@ -232,13 +232,10 @@ enum PCodeBrowserFilterRuleConverter {
         if isException { body.removeFirst(2) }
 
         var options: [String] = []
-        if let dollar = body.lastIndex(of: "$") {
+        if let dollar = optionListIndex(in: body) {
             let tail = body[body.index(after: dollar)...]
-            // Only treat `$...` as options if it looks like an option list, not part of a URL.
-            if !tail.isEmpty, tail.allSatisfy({ $0.isLetter || $0.isNumber || "~,=-_|.*:".contains($0) }) {
-                options = tail.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-                body = String(body[..<dollar])
-            }
+            options = tail.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            body = String(body[..<dollar])
         }
 
         var loadType: [String]?
@@ -286,7 +283,7 @@ enum PCodeBrowserFilterRuleConverter {
 
         if isDocumentException {
             // `@@||example.com^$document` turns blocking off on that site.
-            guard resourceType == nil, ifDomain == nil, unlessDomain == nil,
+            guard loadType == nil, resourceType == nil, ifDomain == nil, unlessDomain == nil,
                   let host = documentExceptionHost(body)
             else { return nil }
             let trigger = PCodeContentRuleTrigger(urlFilter: ".*", ifDomain: ["*" + host])
@@ -307,6 +304,39 @@ enum PCodeBrowserFilterRuleConverter {
             kind: isException ? .exception : .block,
             rule: PCodeContentRule(trigger: trigger, action: isException ? .ignorePreviousRules : .block)
         )
+    }
+
+    /// Index of the `$` introducing an ABP option list, or nil if none looks like options.
+    /// Scanning left-to-right handles option values that themselves contain `$` (such as
+    /// `$removeparam=/^utm_$/`), while ignoring `$` inside a URL path or `/.../` regex.
+    private static func optionListIndex(in body: String) -> String.Index? {
+        var index = body.startIndex
+        while index < body.endIndex {
+            if body[index] == "$" {
+                let tail = body[body.index(after: index)...]
+                if looksLikeOptionList(tail) {
+                    return index
+                }
+            }
+            index = body.index(after: index)
+        }
+        return nil
+    }
+
+    private static func looksLikeOptionList(_ tail: Substring) -> Bool {
+        guard !tail.isEmpty else { return false }
+        var name = tail.prefix { $0 != "," && $0 != "=" }
+        if name.hasPrefix("~") { name = name.dropFirst() }
+        guard !name.isEmpty else { return false }
+        var hasLetter = false
+        for ch in name {
+            if ch.isASCII && ch.isLetter {
+                hasLetter = true
+            } else if !(ch.isASCII && (ch.isNumber || ch == "-")) {
+                return false
+            }
+        }
+        return hasLetter
     }
 
     /// Host for a `||host^` document exception, or nil if the pattern is anything else.
