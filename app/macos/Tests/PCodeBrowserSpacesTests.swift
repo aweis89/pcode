@@ -589,4 +589,24 @@ struct PCodeBrowserSpacesTests {
         #expect(extEntry.spaceID == workSpace.id)
         #expect(extEntry.tab.profileID == work.id)
     }
+
+    @Test func faviconLinksAreRankedAndResolved() throws {
+        let base = try #require(URL(string: "https://chatgpt.com/"))
+        let html = """
+        <link rel="mask-icon" href="/mask.svg"><link rel="fluid-icon" href="/fluid.png">
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml"/>
+        <link rel="apple-touch-icon" href="/touch.png" sizes="180x180"/>
+        <LINK REL='shortcut icon' HREF='https://cdn.example/any.ico'>
+        <link href="/favicon-48x48.png" rel="icon" type="image/png" sizes="48x48"/>
+        <link rel="stylesheet" href="/site.css">
+        <link data-href="/wrong.png" rel="icon" href="http://insecure.example/i.png" sizes="32x32">
+        """
+        let urls = PCodeBrowserFavicons.iconURLs(in: html, base: base).map(\.absoluteString)
+        #expect(urls == [
+            "https://chatgpt.com/favicon-48x48.png",
+            "https://cdn.example/any.ico",
+            "https://chatgpt.com/touch.png",
+            "https://chatgpt.com/favicon.svg",
+        ])
+    }
 }

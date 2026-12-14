@@ -230,6 +230,10 @@ enum PCodeBrowserAutoArchive: String, Codable, CaseIterable, Identifiable, Senda
 /// Site icons for the Browser sidebar. Fetched without cookies or credentials (an ephemeral
 /// session with storage disabled, never any profile's website data), decoded off the main
 /// thread, cached for the process, and replaced by a neutral fallback when unavailable.
+///
+/// Many sites (gemini.google.com, chatgpt.com) 404 on `/favicon.ico` and declare their icon
+/// only in `<link rel="icon">`, so the home page's link tags are tried first and
+/// `/favicon.ico` is the last resort.
 @MainActor
 final class PCodeBrowserFavicons: ObservableObject {
     static let shared = PCodeBrowserFavicons()
@@ -329,29 +333,103 @@ final class PCodeBrowserFavicons: ObservableObject {
         retryAfter.removeValue(forKey: key)
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         inFlight.insert(key)
-        session.dataTask(with: faviconURL) { [weak self] data, response, error in
-            let httpStatus = (response as? HTTPURLResponse)?.statusCode
-            let decoded: NSImage? = if error == nil, let data, let httpStatus, (200..<300).contains(httpStatus) {
-                Self.decodeImage(from: data)
+        let session = session
+        Task { [weak self] in
+            let (decoded, isTransientError) = await Self.fetchIcon(favicon: faviconURL, session: session)
+            guard let self else { return }
+            self.inFlight.remove(key)
+            if let decoded {
+                self.store(decoded, for: key)
+                self.settled.insert(key)
+            } else if isTransientError {
+                self.retryAfter[key] = Date().addingTimeInterval(Self.transportRetryDelay)
             } else {
-                nil
+                self.settled.insert(key)
             }
-            let isTransientError = error != nil || (httpStatus.map { $0 >= 500 } ?? true)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.inFlight.remove(key)
-                    if let decoded {
-                        self.store(decoded, for: key)
-                        self.settled.insert(key)
-                    } else if isTransientError {
-                        self.retryAfter[key] = Date().addingTimeInterval(Self.transportRetryDelay)
-                    } else {
-                        self.settled.insert(key)
-                    }
-                }
+        }
+    }
+
+    /// Tries the home page's declared icons (at most five), then `/favicon.ico`. Transient only
+    /// when nothing decoded and some request hit a transport error or a 5xx.
+    private nonisolated static func fetchIcon(
+        favicon: URL, session: URLSession
+    ) async -> (image: NSImage?, transient: Bool) {
+        var transient = false
+        func get(_ url: URL) async -> (Data, URL)? {
+            guard let (data, response) = try? await session.data(from: url) else {
+                transient = true
+                return nil
             }
-        }.resume()
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status >= 500 { transient = true }
+            guard (200..<300).contains(status) else { return nil }
+            return (data, response.url ?? url)
+        }
+        var candidates: [URL] = []
+        if let home = URL(string: "/", relativeTo: favicon)?.absoluteURL,
+           let (data, finalURL) = await get(home) {
+            let head = data.prefix(512 * 1024)
+            if let html = String(data: head, encoding: .utf8) ?? String(data: head, encoding: .isoLatin1) {
+                candidates = Array(iconURLs(in: html, base: finalURL).prefix(5))
+            }
+        }
+        if !candidates.contains(favicon) { candidates.append(favicon) }
+        for url in candidates {
+            if let (data, _) = await get(url), let image = decodeImage(from: data) {
+                return (image, false)
+            }
+        }
+        return (nil, transient)
+    }
+
+    /// Icon URLs declared by `<link rel="…icon…">` tags, best first: sized raster icons
+    /// nearest 32px (but not below 16px), then unsized ones, apple-touch icons, and SVG last.
+    /// `mask-icon` and `fluid-icon` are skipped (monochrome or not favicons), as are non-https
+    /// and `data:` URLs.
+    nonisolated static func iconURLs(in html: String, base: URL) -> [URL] {
+        struct Candidate { let url: URL; let rank: Int; let order: Int }
+        let range = NSRange(html.startIndex..., in: html)
+        guard let linkTag = try? NSRegularExpression(pattern: "<link\\b[^>]*>", options: .caseInsensitive)
+        else { return [] }
+        var found: [Candidate] = []
+        for (order, match) in linkTag.matches(in: html, range: range).enumerated() {
+            guard let tagRange = Range(match.range, in: html) else { continue }
+            let tag = String(html[tagRange])
+            guard let rel = attribute("rel", in: tag)?.lowercased(),
+                  let href = attribute("href", in: tag), !href.isEmpty,
+                  let url = URL(string: href.replacingOccurrences(of: "&amp;", with: "&"), relativeTo: base)?
+                    .absoluteURL,
+                  url.scheme == "https" else { continue }
+            let rels = Set(rel.split(separator: " ").map(String.init))
+            let isTouch = rels.contains("apple-touch-icon") || rels.contains("apple-touch-icon-precomposed")
+            guard rels.contains("icon") || isTouch else { continue }
+            let type = attribute("type", in: tag)?.lowercased() ?? ""
+            let isSVG = type.contains("svg") || url.path.lowercased().hasSuffix(".svg")
+            let size = attribute("sizes", in: tag)
+                .flatMap { $0.lowercased().split(separator: "x").first.flatMap { Int($0) } }
+            let rank: Int
+            if isSVG { rank = 3000 }
+            else if isTouch { rank = 2000 }
+            else if let size { rank = size < 16 ? 1500 : abs(size - 32) }
+            else { rank = 1000 }
+            found.append(Candidate(url: url, rank: rank, order: order))
+        }
+        var seen = Set<URL>()
+        return found.sorted { ($0.rank, $0.order) < ($1.rank, $1.order) }
+            .map(\.url)
+            .filter { seen.insert($0).inserted }
+    }
+
+    private nonisolated static func attribute(_ name: String, in tag: String) -> String? {
+        // Not `\b`: that would also match `data-href=`.
+        let pattern = "(?<![\\w-])\(name)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = regex.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag))
+        else { return nil }
+        for group in 1...3 {
+            if let range = Range(match.range(at: group), in: tag) { return String(tag[range]) }
+        }
+        return nil
     }
 
     private func store(_ image: NSImage, for key: String) {
