@@ -27,7 +27,7 @@ struct PCodeGeneralSettingsPane: View {
                 Toggle(isOn: Binding(get: { taskBoard.enabled }, set: { taskBoard.set($0) })) {
                     PCodeSettingLabel(
                         "Show the Task Board",
-                        detail: "The board (⌥⌘B), its Backlog section in the sidebar, and /todo.")
+                        detail: PCodeShortcutAction.toggleBoard.help("The board") + ", its Backlog section in the sidebar, and /todo.")
                 }
             }
 
@@ -71,7 +71,7 @@ struct PCodeGeneralSettingsPane: View {
                 Text("Conductor")
             } footer: {
                 Text(
-                    "The global Conductor (⌥⌘K) keeps its own model and effort, separate from project "
+                    PCodeShortcutAction.toggleConductor.help("The global Conductor") + " keeps its own model and effort, separate from project "
                         + "sessions. Now: \(PCodeConductor.shortSummary).")
                     .settingsFooter()
             }

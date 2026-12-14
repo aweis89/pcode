@@ -555,7 +555,7 @@ struct PCodeBoardView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .fixedSize()
-            .help("Add a task to Backlog (⌘⇧T)")
+            .help(PCodeShortcutAction.quickAddTask.help("Add a task to Backlog"))
 
             Button {
                 workspace.closeBoard()
@@ -571,7 +571,7 @@ struct PCodeBoardView: View {
             }
             .controlSize(.small)
             .fixedSize()
-            .help("Return to session view (⌥⌘B)")
+            .help(PCodeShortcutAction.toggleBoard.help("Return to session view"))
         }
     }
 
@@ -614,7 +614,7 @@ struct PCodeBoardView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Quick add task to Backlog (⌘⇧T)")
+                    .help(PCodeShortcutAction.quickAddTask.help("Quick add task to Backlog"))
                 } else if column == .needsYou && !cards.isEmpty {
                     Button {
                         workspace.summarizeInbox(
@@ -707,7 +707,7 @@ struct PCodeBoardView: View {
 
     private func emptyColumnHint(_ column: PCodeTaskColumn) -> String {
         switch column {
-        case .backlog: return "Drop ideas here with ⌘⇧T or /todo."
+        case .backlog: return "Drop ideas here with " + (PCodeShortcutAction.quickAddTask.hint.map { "\($0) or " } ?? "") + "/todo."
         case .running: return "Drag a Backlog card here to start."
         case .needsYou: return "Nothing waiting on you."
         case .done: return "Completed work lands here."
@@ -1156,7 +1156,7 @@ struct PCodeSidebarBacklogSection: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Add task to Backlog (⌘⇧T)")
+                    .help(PCodeShortcutAction.quickAddTask.help("Add task to Backlog"))
 
                     Button {
                         workspace.openBoard(for: projectPath)
@@ -1166,7 +1166,7 @@ struct PCodeSidebarBacklogSection: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Open project task board (⌥⌘B)")
+                    .help(PCodeShortcutAction.toggleBoard.help("Open project task board"))
                 }
                 .padding(.leading, PCodeSidebarLayout.rowTitleInset)
                 .padding(.trailing, 8)
@@ -1459,8 +1459,8 @@ final class PCodeBoardMenu: NSObject, NSMenuItemValidation {
 
     func installInFileMenu(_ fileMenu: NSMenu) {
         guard !fileMenu.items.contains(where: { $0.action == #selector(quickAddTask(_:)) }) else { return }
-        let item = NSMenuItem(title: Self.quickAddTitle, action: #selector(quickAddTask(_:)), keyEquivalent: "t")
-        item.keyEquivalentModifierMask = [.command, .shift]
+        let item = NSMenuItem(title: Self.quickAddTitle, action: #selector(quickAddTask(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(item, to: .quickAddTask)
         item.target = self
         if let newIndex = fileMenu.items.firstIndex(where: { $0.action == Selector(("newTab:")) }) {
             fileMenu.insertItem(item, at: newIndex + 1)
@@ -1471,8 +1471,8 @@ final class PCodeBoardMenu: NSObject, NSMenuItemValidation {
 
     func installInViewMenu(_ viewMenu: NSMenu) {
         guard !viewMenu.items.contains(where: { $0.action == #selector(toggleBoard(_:)) }) else { return }
-        let item = NSMenuItem(title: Self.boardTitle, action: #selector(toggleBoard(_:)), keyEquivalent: "b")
-        item.keyEquivalentModifierMask = [.command, .option]
+        let item = NSMenuItem(title: Self.boardTitle, action: #selector(toggleBoard(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(item, to: .toggleBoard)
         item.target = self
         viewMenu.insertItem(item, at: 0)
     }

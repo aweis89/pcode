@@ -1919,7 +1919,11 @@ struct PCodeConductorEmptyView: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
 
     static let columnWidth: CGFloat = 440
-    static let keyHints = "⌥⌘K toggle  ·  ⌘L model  ·  ⌥⌘N/P effort"
+    static var keyHints: String {
+        [PCodeShortcutAction.toggleConductor.chip("toggle"), PCodeShortcutAction.modelPicker.chip("model"),
+         PCodeShortcutAction.effortHint.map { "\($0) effort" }]
+            .compactMap { $0 }.joined(separator: "  ·  ")
+    }
 
     private var primary: Color {
         Color(nsColor: theme.foreground).opacity(theme.isDark ? 0.72 : 0.78)
@@ -2503,6 +2507,7 @@ private struct PCodeConductorCardBody: View {
 private struct PCodeConductorWindowView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
 
     private var isDark: Bool {
         !NSColor(ghostty.config.backgroundColor).isLightColor
@@ -2525,15 +2530,15 @@ private struct PCodeConductorWindowView: View {
         .background(
             Group {
                 Button("") { workspace.conductorPane?.composer?.openModelPicker() }
-                    .keyboardShortcut("l", modifiers: .command)
+                    .pcodeShortcut(.modelPicker, store: shortcuts)
                 Button("") { workspace.conductorPane?.composer?.adjustEffort(1) }
-                    .keyboardShortcut("n", modifiers: [.command, .option])
+                    .pcodeShortcut(.effortUp, store: shortcuts)
                 Button("") { workspace.conductorPane?.composer?.adjustEffort(-1) }
-                    .keyboardShortcut("p", modifiers: [.command, .option])
+                    .pcodeShortcut(.effortDown, store: shortcuts)
                 Button("") { workspace.toggleConductor() }
-                    .keyboardShortcut("k", modifiers: [.command, .option])
+                    .pcodeShortcut(.toggleConductor, store: shortcuts)
                 Button("") { workspace.conductorPane?.composer?.togglePlan() }
-                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                    .pcodeShortcut(.togglePlan, store: shortcuts)
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -2676,8 +2681,8 @@ final class PCodeConductorMenu: NSObject, NSMenuItemValidation {
         guard !viewMenu.items.contains(where: { $0.action == #selector(toggleConductor(_:)) }) else {
             return
         }
-        let item = NSMenuItem(title: Self.title, action: #selector(toggleConductor(_:)), keyEquivalent: "k")
-        item.keyEquivalentModifierMask = [.command, .option]
+        let item = NSMenuItem(title: Self.title, action: #selector(toggleConductor(_:)), keyEquivalent: "")
+        PCodeShortcutStore.shared.bind(item, to: .toggleConductor)
         item.toolTip = "Conductor: \(PCodeConductor.shortSummary)"
         item.target = self
         if let browserIndex = viewMenu.items.firstIndex(where: { $0.title == PCodeGlobalBrowserMenu.title }) {

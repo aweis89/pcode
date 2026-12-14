@@ -826,7 +826,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     ? "arrow.down.right.and.arrow.up.left"
                     : "arrow.up.left.and.arrow.down.right",
                 label: inspectorState.isExpanded ? "Restore split" : "Expand to full width",
-                help: inspectorState.isExpanded ? "Restore split (⌘⇧F)" : "Expand full width (⌘⇧F)"
+                help: PCodeShortcutAction.expandInspector.help(inspectorState.isExpanded ? "Restore split" : "Expand full width")
             ) {
                 inspectorState.toggleExpanded()
             }
@@ -834,7 +834,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             PCodeInspectorIconButton(
                 systemImage: "xmark",
                 label: "Close inspector",
-                help: isOverlay ? "Close inspector (Esc / ⌘I)" : "Close inspector (⌘I)"
+                help: isOverlay
+                    ? "Close inspector (" + (["Esc"] + [PCodeShortcutAction.toggleInspector.hint].compactMap { $0 }).joined(separator: " / ") + ")"
+                    : PCodeShortcutAction.toggleInspector.help("Close inspector")
             ) {
                 inspectorState.setOpenByUser(false)
             }

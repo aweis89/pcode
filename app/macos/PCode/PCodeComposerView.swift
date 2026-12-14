@@ -78,7 +78,8 @@ final class PCodeComposerTextView: NSTextView {
     /// What `event` does in the composer, or nil for `NSTextView`'s own handling.
     static func action(
         keyCode: UInt16, characters: String?, modifiers: NSEvent.ModifierFlags,
-        onFirstLine: Bool, onLastLine: Bool, menuOpen: Bool = false
+        onFirstLine: Bool, onLastLine: Bool, menuOpen: Bool = false,
+        shortcutKey: String? = nil, shortcuts: PCodeShortcutStore = .shared
     ) -> Action? {
         let mods = modifiers.intersection([.shift, .control, .option, .command])
         if menuOpen {
@@ -98,8 +99,10 @@ final class PCodeComposerTextView: NSTextView {
                 }
             }
         }
-        if mods == [.command, .shift], characters?.lowercased() == "a" { return .openFilePicker }
-        if mods == [.command, .shift], characters?.lowercased() == "k" { return .showPlan }
+        // `characters` keeps Shift (`{` for ⇧[); shortcuts are saved unshifted.
+        let key = shortcutKey ?? characters
+        if shortcuts.matches(.insertFile, characters: key, modifiers: mods) { return .openFilePicker }
+        if shortcuts.matches(.togglePlan, characters: key, modifiers: mods) { return .showPlan }
         if keyCode == 48, mods.isEmpty { return .complete }
         if keyCode == 53, mods.isEmpty { return .escape }
         let isReturn = keyCode == 36 || keyCode == 76
@@ -243,7 +246,8 @@ final class PCodeComposerTextView: NSTextView {
                modifiers: event.modifierFlags,
                onFirstLine: caretOnFirstLine,
                onLastLine: caretOnLastLine,
-               menuOpen: isMenuOpen())
+               menuOpen: isMenuOpen(),
+               shortcutKey: PCodeShortcut.key(of: event))
         {
             if action == .newline {
                 insertNewlineIgnoringFieldEditor(nil)
@@ -259,14 +263,15 @@ final class PCodeComposerTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Ctrl+key chords (and Cmd+Shift+A) arrive here first when a menu item claims them.
+        // Ctrl+key chords (and the Insert File / plan shortcuts) arrive here first when a menu item claims them.
         let mods = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        let shortcuts = PCodeShortcutStore.shared
         if window?.firstResponder === self, !hasMarkedText(),
-           mods == .control || mods == [.command, .shift],
+           mods == .control || shortcuts.matches(.insertFile, event) || shortcuts.matches(.togglePlan, event),
            let action = Self.action(
                keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
                modifiers: event.modifierFlags, onFirstLine: false, onLastLine: false,
-               menuOpen: isMenuOpen()),
+               menuOpen: isMenuOpen(), shortcutKey: PCodeShortcut.key(of: event)),
            action != .newline
         {
             return onAction?(action) == true
@@ -729,6 +734,8 @@ private struct PCodeComposerControl: ViewModifier {
 /// send/stop), and a quiet activity row that appears only while work or a plan is active.
 struct PCodeNativeSessionPaneContent: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
     /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.
@@ -895,16 +902,16 @@ struct PCodeNativeSessionPaneContent: View {
         if let team {
             if isFallback {
                 let base = "Team \(team.spec) (\(team.lead) → \(team.worker)), now \(model), switched from \(rateLimitFallbackFrom) due to rate limit"
-                return interactive ? "\(base) — click to change model (⌘L / /model)" : base
+                return interactive ? "\(base) — click to change model (\(PCodeShortcutAction.modelHint))" : base
             }
             let base = "Team \(team.spec): \(team.lead) → \(team.worker)"
-            return interactive ? "\(base) — click to change model (⌘L / /model)" : base
+            return interactive ? "\(base) — click to change model (\(PCodeShortcutAction.modelHint))" : base
         }
         if isFallback {
             let base = "\(model) — switched from \(rateLimitFallbackFrom) due to rate limit"
-            return interactive ? "\(base) — click to change model (⌘L / /model)" : base
+            return interactive ? "\(base) — click to change model (\(PCodeShortcutAction.modelHint))" : base
         }
-        return interactive ? "Switch model (⌘L / /model) — \(model)" : model
+        return interactive ? "Switch model (\(PCodeShortcutAction.modelHint)) — \(model)" : model
     }
 
     private var activeEffort: String {
@@ -1233,7 +1240,7 @@ struct PCodeNativeSessionPaneContent: View {
                         }
                         .pickerPopover(session.filePicker, dismiss: { session.dismissFilePicker() }) { picker in
                             PCodeNativePickerView(
-                                picker: picker, title: "Insert File", icon: "at", shortcut: "⌘⇧A",
+                                picker: picker, title: "Insert File", icon: "at", shortcut: PCodeShortcutAction.insertFile.hint,
                                 placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
                                 .frame(width: 380)
                         }
@@ -1303,7 +1310,7 @@ struct PCodeNativeSessionPaneContent: View {
                         }
                         .pickerPopover(session.modelPopover, dismiss: { session.dismissModelPopover() }) { picker in
                             PCodeNativePickerView(
-                                picker: picker, title: "Model", icon: "cpu", shortcut: "⌘L",
+                                picker: picker, title: "Model", icon: "cpu", shortcut: PCodeShortcutAction.modelPicker.hint,
                                 placeholder: "Search, or provider:model-id", showsNote: false,
                                 rowText: PCodeNativePickerView.modelText)
                                 .frame(width: 300)
@@ -1444,7 +1451,7 @@ struct PCodeNativeSessionPaneContent: View {
         if interactive {
             Button { effortPopoverShown.toggle() } label: { pill }
                 .modifier(PCodeComposerControl())
-                .help("Thinking effort: \(effortLabel) (⌘⌥P / ⌘⌥N or /effort)")
+                .help("Thinking effort: \(effortLabel) (" + (PCodeShortcutAction.effortHint.map { "\($0) or " } ?? "") + "/effort)")
                 .floatingCard(isPresented: $effortPopoverShown) {
                     PCodeEffortPopover(
                         activeEffort: effortLabel,
@@ -1684,7 +1691,7 @@ private struct PCodeDraftProjectControls: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("\(workspace.projectPath(for: pane))\nChoose project (⌘⇧N)")
+            .help("\(workspace.projectPath(for: pane))\n" + PCodeShortcutAction.openProject.help("Choose project"))
             .layoutPriority(1)
             if session.canChooseWorktree {
                 Menu {
@@ -2281,6 +2288,7 @@ private struct PCodeMCPStripPill: View {
 /// for the plan card. It observes the session so the steps keep up while it is open.
 private struct PCodePlanPopover: View {
     @ObservedObject var session: PCodeComposerSession
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
     let onClose: () -> Void
 
     var body: some View {
@@ -2291,7 +2299,7 @@ private struct PCodePlanPopover: View {
             .padding(.vertical, 2)
             .background {
                 Button("") { onClose() }
-                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                    .pcodeShortcut(.togglePlan, store: shortcuts)
                     .opacity(0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -3024,7 +3032,7 @@ struct PCodeEffortPopover: View {
     var model: String = ""
     var reasoningDeadline: Date?
     /// The keys that step the effort, shown in the heading when it has them.
-    var shortcut: String? = "⌘⌥P / ⌘⌥N"
+    var shortcut: String? = PCodeShortcutAction.effortHint
     let onSelect: (String) -> Void
 
     @State private var focused: Int?
