@@ -119,7 +119,12 @@ OWN_HELPERS = {
         "_node",
         "_wait_step",
     },
-    "pcode.fallback_chains.FailoverModel": {"_unique_inner_models"},
+    "pcode.fallback_chains.FailoverModel": {
+        "_candidate_entries",
+        "_match_candidate",
+        "_notify_selected",
+        "_unique_inner_models",
+    },
     "pcode.filesystem.DisplayFileSystemToolset": {
         "_display_path",
         "_emit_change",
