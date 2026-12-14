@@ -415,6 +415,22 @@ struct PCodeMenuTests {
         Self.assertCleanSeparators(in: menu)
     }
 
+    @Test @MainActor
+    func mainMenuAddsCutBeforeCopyOnce() throws {
+        let menu = Self.makeMainMenu()
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+        PCodeMenu.configureMainMenu(menu, replacesTerminalWindows: true)
+
+        let edit = try #require(menu.items.first { $0.title == "Edit" }?.submenu)
+        let actions = edit.items.compactMap { $0.action.map(NSStringFromSelector) }
+        #expect(actions.filter { $0 == "cut:" }.count == 1)
+        let cutIndex = try #require(actions.firstIndex(of: "cut:"))
+        #expect(actions[cutIndex + 1] == "copy:")
+        let cut = try #require(edit.items.first { $0.action == #selector(NSText.cut(_:)) })
+        #expect(cut.keyEquivalent == "x")
+        #expect(cut.keyEquivalentModifierMask == .command)
+    }
+
     // MARK: - Dock menu tests
 
     @Test @MainActor
