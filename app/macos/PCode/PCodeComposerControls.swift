@@ -1,0 +1,691 @@
+import AppKit
+import Combine
+import SwiftUI
+
+/// The toolbar badge for a `/command` draft: what a recognized one does (truncating first
+/// when the toolbar is tight), or that an unknown one names nothing. Observes only the
+/// draft's command word, so typing redraws the badge rather than the whole pane.
+struct PCodeComposerCommandBadge: View {
+    @ObservedObject var draft: PCodeComposerDraftCommand
+    let recognized: Bool
+    let catalog: PCodeCommandCatalog
+    let accent: NSColor
+    let isDark: Bool
+
+    var body: some View {
+        let word = draft.word ?? "/"
+        if recognized {
+            let command = catalog.find(word)
+            // An alias shows what it runs (`/resume` → `/switch`); a router-answered
+            // terminal command has no entry, so it shows its own name.
+            let title = command.map { $0.name == word ? $0.description : "\($0.name) · \($0.description)" } ?? word
+            badge(icon: "checkmark.circle.fill", title: title.isEmpty ? word : title, tint: Color(nsColor: accent))
+                .frame(maxWidth: 260, alignment: .leading)
+                .help(command.map { "\($0.name): \($0.description)" } ?? word)
+                .accessibilityLabel("Command \(command?.name ?? word)")
+        } else {
+            let excluded = catalog.excludedCommands.contains(word)
+            badge(icon: "questionmark.circle", title: excluded ? "Not available here" : "Unknown command", tint: .red)
+                .fixedSize(horizontal: true, vertical: false)
+                .help(excluded
+                      ? "\(word) isn't available in this session."
+                      : "pcode has no \(word) command. Type / to see the ones it has.")
+                .accessibilityLabel(excluded ? "\(word) not available here" : "Unknown command \(word)")
+        }
+    }
+
+    private func badge(icon: String, title: String, tint: Color) -> some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: icon)
+                .font(.system(size: 9.5, weight: .semibold))
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(tint.opacity(0.95))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Capsule(style: .continuous).fill(tint.opacity(isDark ? 0.16 : 0.12)))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Display components for the composer toolbar's model pill.
+struct PCodeComposerModelPillDisplay: Equatable {
+    let provider: String?
+    let model: String
+    let isTeam: Bool
+    let worker: String?
+}
+
+/// Shared model pill label for both the live native composer and the dormant closed-session tray.
+struct PCodeComposerModelPillLabel: View {
+    let display: PCodeComposerModelPillDisplay
+    let isRateLimitFallback: Bool
+    let showsChevron: Bool
+    let isDark: Bool
+
+    var body: some View {
+        HStack(spacing: 3.5) {
+            if isRateLimitFallback {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(Color.orange.opacity(0.9))
+            }
+            if display.isTeam {
+                Image(systemName: "person.2")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary.opacity(0.75))
+            } else if let provider = display.provider {
+                Text(provider)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.65))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Text(display.model)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+            if let worker = display.worker {
+                Text("→")
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.55))
+                Text(worker)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            if showsChevron {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.secondary.opacity(0.5))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(
+                    isRateLimitFallback
+                        ? Color.orange.opacity(isDark ? 0.10 : 0.08)
+                        : Color.clear
+                )
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    isRateLimitFallback
+                        ? Color.orange.opacity(isDark ? 0.62 : 0.55)
+                        : Color.clear,
+                    lineWidth: isRateLimitFallback ? 0.85 : 0
+                )
+        )
+        .contentShape(Capsule())
+    }
+}
+
+/// Keep native button focus and press feedback. Hover changes only the fill, without motion.
+struct PCodeComposerControl: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .buttonStyle(.plain)
+            .background(Capsule().fill(Color.primary.opacity(enabled && hovering ? 0.09 : 0)))
+            .overlay {
+                if contrast == .increased {
+                    Capsule().strokeBorder(Color.secondary).allowsHitTesting(false)
+                }
+            }
+            .onHover { hovering = $0 }
+    }
+}
+
+/// Inline approval card above the composer with a scrollable, non-truncated command view.
+struct PCodeApprovalCard: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    let approval: PCodePendingApproval
+    let choose: (PCodePendingApproval.Choice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text(approval.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.92))
+                Spacer(minLength: 8)
+                if approval.mcpServer != nil {
+                    Button("Cancel") { choose(.cancel) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                Button(approval.denyLabel) { choose(.decline) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button(approval.allowLabel) { choose(.accept) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.small)
+            }
+
+            if !approval.message.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let server = approval.mcpServer {
+                            Text(verbatim: "Server: \(server)").bold()
+                            Divider()
+                        }
+                        Text(verbatim: approval.message)
+                    }
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ghostty.config.foregroundColor.opacity(0.9))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.06)))
+            }
+
+            if !approval.detail.isEmpty {
+                Text(approval.detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 9)
+                .fill(ghostty.config.backgroundColor)
+                .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 3))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1))
+    }
+}
+
+/// Popover anchored to the composer toolbar's sandbox pill.
+struct PCodeSandboxPopover: View {
+    @ObservedObject var session: PCodeComposerSession
+    @State private var grantPath = ""
+    @State private var grantScope: PCodeSandboxGrantScope = .session
+    @State private var cachedSuggestions: [String] = []
+    @Environment(\.pcodeCardStyle) private var cardStyle
+
+    private var sandbox: PCodeSandboxState { session.sandboxState }
+
+    private var backendBadge: String? {
+        guard sandbox.enabled else { return nil }
+        if sandbox.locked { return "Locked" }
+        if !sandbox.shellSandbox { return "Files only" }
+        switch sandbox.backend {
+        case "seatbelt": return "Seatbelt"
+        case "bwrap": return "bwrap"
+        case "": return nil
+        default: return sandbox.backend
+        }
+    }
+
+    private func displayPath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    private func refreshSuggestions(for raw: String) {
+        let noNewlines = raw.replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        guard let firstNonSpace = noNewlines.firstIndex(where: { !$0.isWhitespace }) else {
+            cachedSuggestions = []
+            return
+        }
+        // Preserve trailing spaces so directories with spaces complete accurately.
+        let cleaned = String(noNewlines[firstNonSpace...])
+        let preserveTilde = cleaned.hasPrefix("~")
+        let query: String
+        if PCodePathCompleter.isPathQuery(cleaned) {
+            query = cleaned
+        } else {
+            let base = session.state.workspace.isEmpty ? session.directory : session.state.workspace
+            let prefix = base.hasSuffix("/") ? base : base + "/"
+            query = prefix + cleaned
+        }
+        let matches = PCodePathCompleter.directorySuggestions(for: query, limit: 6)
+        cachedSuggestions = matches.map {
+            PCodePathCompleter.formatPath($0, preserveTilde: preserveTilde)
+        }
+    }
+
+    private func grantBadge(
+        for root: String,
+        sessionGrants: Set<String>,
+        projectGrants: Set<String>,
+        globalGrants: Set<String>
+    ) -> (label: String, color: Color)? {
+        if sessionGrants.contains(root) { return ("session", .green) }
+        if projectGrants.contains(root) { return ("project", .blue) }
+        if globalGrants.contains(root) { return ("global", .purple) }
+        return nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            PCodeCardHeader(
+                icon: sandbox.locked
+                    ? "lock.shield.fill"
+                    : (sandbox.enabled ? "checkmark.shield.fill" : "shield.slash"),
+                iconColor: sandbox.enabled ? .green : nil,
+                title: sandbox.enabled ? "Sandbox Active" : "Full Access"
+            ) {
+                if let badge = backendBadge {
+                    PCodeCardBadge(text: badge)
+                }
+            }
+
+            Text(
+                sandbox.enabled
+                    ? "Writes limited to workspace, caches & temp; credential files unreadable; network open."
+                    : "File tools and shell commands run without filesystem restrictions."
+            )
+            .cardFont(.body)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if !sandbox.configError.isEmpty {
+                Text("Policy error: \(sandbox.configError)")
+                    .cardFont(.body)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            PCodeCardDivider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Sandbox this session")
+                            .cardFont(.body, weight: .medium)
+                        if sandbox.locked {
+                            Text("Locked on by remote profile")
+                                .cardFont(.detail)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: Binding(
+                        get: { sandbox.enabled },
+                        set: { session.setSandboxEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(sandbox.locked)
+                    .accessibilityLabel("Sandbox this session")
+                }
+
+                HStack(alignment: .center, spacing: 8) {
+                    Text("Default for new sessions")
+                        .cardFont(.body)
+                    Spacer(minLength: 8)
+                    Toggle("", isOn: Binding(
+                        get: { sandbox.defaultEnabled },
+                        set: { session.setSandboxDefault($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .accessibilityLabel("Default for new sessions")
+                }
+            }
+
+            if sandbox.enabled {
+                PCodeCardDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Writable roots")
+                        .cardFont(.detail, weight: .semibold)
+                        .foregroundStyle(.secondary)
+
+                    if !sandbox.writable.isEmpty {
+                        let sGrants = Set(sandbox.sessionGrants)
+                        let pGrants = Set(sandbox.projectGrants)
+                        let gGrants = Set(sandbox.globalGrants)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(sandbox.writable, id: \.self) { root in
+                                    HStack(spacing: 4) {
+                                        Text(displayPath(root))
+                                            .cardFont(.mono)
+                                            .foregroundStyle(.primary.opacity(0.85))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if let badge = grantBadge(
+                                            for: root,
+                                            sessionGrants: sGrants,
+                                            projectGrants: pGrants,
+                                            globalGrants: gGrants
+                                        ) {
+                                            Text(badge.label)
+                                                .cardFont(.caption, weight: .medium)
+                                                .foregroundStyle(badge.color)
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(
+                                                    Capsule(style: .continuous)
+                                                        .fill(badge.color.opacity(0.14)))
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 96)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: PCodeFloatingCard.rowRadius, style: .continuous)
+                                .fill(cardStyle?.palette.field ?? Color.primary.opacity(0.06)))
+                    }
+
+                    Picker("", selection: $grantScope) {
+                        ForEach(PCodeSandboxGrantScope.allCases) { scope in
+                            Text(scope.label).tag(scope)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+
+                    HStack(spacing: 6) {
+                        TextField("Allow path (~/… or /…)", text: $grantPath)
+                            .textFieldStyle(.roundedBorder)
+                            .cardFont(.body)
+                            .onSubmit(submitGrant)
+                            .onChange(of: grantPath) { newValue in
+                                refreshSuggestions(for: newValue)
+                            }
+                        Button("Allow", action: submitGrant)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(grantPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if !cachedSuggestions.isEmpty {
+                        VStack(alignment: .leading, spacing: 1) {
+                            ForEach(cachedSuggestions, id: \.self) { suggestion in
+                                Button {
+                                    grantPath = suggestion.hasSuffix("/") ? suggestion : suggestion + "/"
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "folder")
+                                            .cardFont(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text(suggestion)
+                                            .cardFont(.mono)
+                                            .foregroundStyle(.primary.opacity(0.9))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(3)
+                        .background(
+                            RoundedRectangle(cornerRadius: PCodeFloatingCard.rowRadius, style: .continuous)
+                                .fill(.primary.opacity(0.06)))
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 320)
+    }
+
+    private func submitGrant() {
+        let trimmed = grantPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        session.allowSandboxWrite(trimmed, scope: grantScope)
+        grantPath = ""
+    }
+}
+
+/// Popover anchored to the composer toolbar's (or `/btw` side chat's) thinking effort pill.
+struct PCodeEffortPopover: View {
+    let activeEffort: String
+    /// Only the main session can opt in to persistent reasoning, not a `/btw` target.
+    var model: String = ""
+    var reasoningDeadline: Date?
+    /// The keys that step the effort, shown in the heading when it has them.
+    var shortcut: String? = PCodeShortcutAction.effortHint
+    let onSelect: (String) -> Void
+
+    @State private var focused: Int?
+    @Namespace private var highlightNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let standardOptions: [(id: String, title: String, subtitle: String)] = [
+        ("default", "Default", "Model's provider default"),
+        ("low", "Low", "Fastest, minimal thinking"),
+        ("medium", "Medium", "Balanced speed and depth"),
+        ("high", "High", "Deeper reasoning"),
+        ("xhigh", "XHigh", "Maximum reasoning effort"),
+    ]
+
+    var options: [(id: String, title: String, subtitle: String)] {
+        guard PCodeSessionSeed.supportsPersistentEffort(model: model) else { return Self.standardOptions }
+        return Self.standardOptions + [("persistent", "∞ Persistent", "Extended reasoning for this session only")]
+    }
+
+    private var normalizedActive: String {
+        activeEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            PCodeCardHeader(icon: "brain", title: "Thinking Effort", shortcut: shortcut)
+            if let reasoningDeadline {
+                Text("Reasoning deadline: \(reasoningDeadline.formatted(date: .abbreviated, time: .shortened))")
+                    .cardFont(.detail)
+                    .foregroundStyle(.secondary)
+            }
+            PCodeCardDivider()
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                    Button {
+                        onSelect(option.id)
+                    } label: {
+                        PCodeCardRow(
+                            highlighted: focused == index,
+                            current: normalizedActive == option.id,
+                            showsCheck: true,
+                            namespace: highlightNamespace
+                        ) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(option.title)
+                                    .cardFont(.body, weight: .medium)
+                                Text(option.subtitle)
+                                    .cardFont(.detail)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { inside in
+                        if inside { focused = index } else if focused == index { focused = nil }
+                    }
+                    .accessibilityLabel("\(option.title), \(option.subtitle)")
+                    .accessibilityAddTraits(normalizedActive == option.id ? .isSelected : [])
+                }
+            }
+            .animation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion), value: focused)
+        }
+        .padding(PCodeFloatingCard.padding)
+        .frame(width: 250)
+        .cardMenuKeyboard(
+            count: options.count,
+            focused: $focused,
+            start: options.firstIndex { $0.id == normalizedActive },
+            onAccept: { onSelect(options[$0].id) })
+    }
+}
+
+/// Scoped Agents toolbar button that observes `agentsStore` directly so live worker
+/// state updates only redraw this pill instead of the entire composer pane.
+struct PCodeComposerAgentsButton: View {
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var session: PCodeComposerSession
+    @ObservedObject var agentsStore: PCodeInspectorAgentsStore
+    let interactive: Bool
+    let canOpenInspector: Bool
+    let accent: NSColor
+    let isDark: Bool
+    let workspace: PCodeWorkspace?
+    @Binding var popoverShown: Bool
+
+    @State private var policy = PCodeSessionAgentPolicySnapshot.default
+
+    private var activeSessionID: String? {
+        if !session.state.sessionID.isEmpty { return session.state.sessionID }
+        if let sid = pane.sessionID, !sid.isEmpty { return sid }
+        return session.resumeSessionID
+    }
+
+    private var savedSessionDirectory: URL? {
+        if session.connection == .attached && !session.state.saving { return nil }
+        return PCodeSavedSessionDirectory.resolve(
+            reportedDirectory: session.state.sessionDirectory,
+            sessionID: activeSessionID
+        )
+    }
+
+    private var activeCount: Int {
+        max(session.activeAgentCount, agentsStore.activeCount)
+    }
+
+    private var waitingCount: Int {
+        agentsStore.agents.reduce(0) { $0 + (PCodeSessionAgents.isWaiting($1) ? 1 : 0) }
+    }
+
+    var body: some View {
+        let display = PCodeSessionAgentsPillDisplay.make(
+            policy: policy,
+            activeCount: activeCount,
+            waitingCount: waitingCount,
+            interactive: interactive
+        )
+        let pill = PCodeSessionAgentsPillLabel(
+            display: display,
+            accent: accent,
+            isDark: isDark
+        )
+
+        Group {
+            if interactive {
+                Button {
+                    if !popoverShown {
+                        pane.flushDeferredInspectorEvents()
+                        refreshPolicy()
+                    }
+                    popoverShown.toggle()
+                } label: {
+                    pill
+                }
+                .modifier(PCodeComposerControl())
+                .help(display.tooltip)
+                .accessibilityLabel(display.accessibilityLabel)
+                .floatingCard(isPresented: $popoverShown) {
+                    PCodeSessionAgentsPopover(
+                        session: session,
+                        agentsStore: agentsStore,
+                        savedSessionDirectory: savedSessionDirectory,
+                        activeSessionID: activeSessionID,
+                        policy: policy,
+                        canOpenInspector: canOpenInspector,
+                        onPolicyDidChange: {
+                            refreshPolicy()
+                        },
+                        onInspectAgent: { callID in
+                            popoverShown = false
+                            workspace?.dismissDockedConductorIfNeeded()
+                            pane.flushDeferredInspectorEvents()
+                            if callID == nil {
+                                pane.inspectorState.activityFilter = .agents
+                            }
+                            pane.inspectorState.openAgent(callID: callID)
+                        },
+                        onPrefillComposer: { text in
+                            popoverShown = false
+                            session.insert(text)
+                        },
+                        onOpenSettings: {
+                            popoverShown = false
+                            PCodeSettingsController.shared.show(tab: PCodeAgentsSettingsPane.tab)
+                        }
+                    )
+                }
+            } else {
+                pill
+                    .help(display.tooltip)
+                    .accessibilityLabel(display.accessibilityLabel)
+            }
+        }
+        .onAppear {
+            refreshPolicy()
+        }
+        .onChange(of: savedSessionDirectory) { _, _ in
+            refreshPolicy()
+        }
+        .onChange(of: session.agentsPolicyRefreshToken) { _, _ in
+            refreshPolicy()
+        }
+        .onChange(of: popoverShown) { _, shown in
+            if shown { pane.flushDeferredInspectorEvents() }
+            refreshPolicy()
+        }
+        .onChange(of: session.activeAgentCount) { _, _ in
+            if popoverShown { pane.flushDeferredInspectorEvents() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            refreshPolicy()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: PCodeAgentSettings.didChange)
+                .receive(on: RunLoop.main)
+        ) { notification in
+            if PCodeSessionAgents.didChangeAffects(notification: notification, sessionDirectory: savedSessionDirectory) {
+                refreshPolicy()
+            }
+        }
+    }
+
+    private func refreshPolicy() {
+        policy = PCodeSessionAgents.loadPolicy(sessionDirectory: savedSessionDirectory)
+    }
+}

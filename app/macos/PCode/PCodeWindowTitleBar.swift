@@ -1,0 +1,837 @@
+import AppKit
+import Combine
+import GhosttyKit
+import QuartzCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Pure layout metrics for the window title bar's trailing window zone.
+enum PCodeWindowTitleBarMetrics {
+    static let toggleWidth = PCodeDestinationLayout.toggleWidth
+    static let toggleSpacing: CGFloat = 2
+    static let trailingInset: CGFloat = 12
+    static let dividerWidth = PCodeDestinationLayout.dividerWidth
+
+    /// Width reserved on the trailing edge before centre/browser content must end:
+    /// compact destinations (collapsed sidebar only), the bell, and Shell + Inspector
+    /// while a session is on screen. A hairline divider separates the browser toolbar.
+    static func trailingClearance(
+        sidebarVisible: Bool,
+        boardEnabled: Bool,
+        sessionVisible: Bool,
+        showingBrowserToolbar: Bool
+    ) -> CGFloat {
+        let toggles = CGFloat(sessionVisible ? 3 : 1) * toggleWidth
+        let destinations = PCodeDestinationLayout.compactWidth(sidebarVisible: sidebarVisible, boardEnabled: boardEnabled)
+        let leadingGap = showingBrowserToolbar ? dividerWidth : 4
+        return (trailingInset - 4) + toggles + destinations + leadingGap
+    }
+}
+
+/// Custom opaque top title bar that sits in the window's traffic-light strip
+/// (`.fullSizeContentView` + hidden system title, no NSToolbar / no glass).
+/// Uses a three-zone layout: project/worktree pill on the left, centered active
+/// session title + activity indicator, and model + telemetry pills on the right.
+struct PCodeWindowTitleBar: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject var workspace: PCodeWorkspace
+    /// Redraw the hints that name a shortcut when the user rebinds it.
+    @ObservedObject private var shortcuts = PCodeShortcutStore.shared
+    @ObservedObject private var taskBoard = PCodeTaskBoardVisibility.shared
+    @Environment(\.controlActiveState) private var controlActiveState
+    @AppStorage(PCodeNotificationSettings.badgeKey) private var showBadge = true
+    @State private var titleBarWidth: CGFloat = 0
+
+    private var leadingClearance: CGFloat {
+        workspace.isFullScreen ? 16 : workspace.trafficLightClearance
+    }
+
+    private var titlebarColorScheme: ColorScheme {
+        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+    }
+
+    private static let toggleWidth: CGFloat = PCodeWindowTitleBarMetrics.toggleWidth
+    private static let toggleSpacing: CGFloat = PCodeWindowTitleBarMetrics.toggleSpacing
+    private static let trailingInset: CGFloat = PCodeWindowTitleBarMetrics.trailingInset
+
+    private var sessionVisible: Bool {
+        !workspace.isGlobalBrowserFullWidth && !workspace.showingBoard
+    }
+
+    /// Where the trailing titlebar content ends before the window-level controls.
+    private var trailingClearance: CGFloat {
+        PCodeWindowTitleBarMetrics.trailingClearance(
+            sidebarVisible: workspace.sidebarVisible,
+            boardEnabled: taskBoard.enabled,
+            sessionVisible: sessionVisible,
+            showingBrowserToolbar: showingBrowserToolbar
+        )
+    }
+
+    private var showingGlobalBrowserTitle: Bool {
+        workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut && !workspace.showingBoard
+    }
+
+    private var showingBrowserToolbar: Bool {
+        showingGlobalBrowserTitle && workspace.globalBrowserSplitTabIDs.isEmpty
+    }
+
+    private var browserLeadingClearance: CGFloat {
+        let baseLeading = leadingClearance - 4 + Self.toggleWidth + 8
+        let effectiveSidebar = titleBarWidth > 0
+            ? workspace.effectiveSidebarWidth(in: titleBarWidth)
+            : workspace.sidebarWidth
+        return PCodeBrowserTitleBarLayout.browserLeadingClearance(
+            baseLeading: baseLeading,
+            sidebarVisible: workspace.sidebarVisible,
+            sidebarWidth: effectiveSidebar
+        )
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            PCodeChromeStyle.frameBackground(for: NSColor(ghostty.config.backgroundColor))
+                .allowsHitTesting(false)
+
+            Group {
+                let leading = leadingClearance - 4 + 3 * Self.toggleWidth + 2 * Self.toggleSpacing + 8
+                let trailing = trailingClearance
+                if showingBrowserToolbar {
+                    PCodeBrowserTitleBarChrome(
+                        workspace: workspace,
+                        store: workspace.displayedBrowserStore,
+                        leadingClearance: browserLeadingClearance,
+                        trailingClearance: trailing
+                    )
+                } else if showingGlobalBrowserTitle {
+                    PCodeGlobalBrowserTitleContent(
+                        store: workspace.displayedBrowserStore,
+                        leadingClearance: leading,
+                        trailingClearance: trailing
+                    )
+                } else if let pane = workspace.selectedPane {
+                    PCodeActiveSessionTitleContent(
+                        pane: pane,
+                        workspace: workspace,
+                        usageStore: workspace.usageStore,
+                        leadingClearance: leading,
+                        trailingClearance: trailing
+                    )
+                    .id(pane.id)
+                } else {
+                    PCodeEmptyTitleContent(
+                        workspace: workspace,
+                        usageStore: workspace.usageStore,
+                        leadingClearance: leading,
+                        trailingClearance: trailing
+                    )
+                }
+            }
+            .opacity(controlActiveState == .inactive ? 0.55 : 1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 0) {
+                HStack(spacing: Self.toggleSpacing) {
+                    titleBarToggle(
+                        "sidebar.left",
+                        active: workspace.sidebarAutoHide,
+                        help: PCodeShortcutAction.toggleSidebarAutoHide.help(
+                            workspace.sidebarAutoHide ? "Keep sidebar visible" : "Auto-hide sidebar")
+                    ) { workspace.toggleSidebarAutoHide() }
+                    // Browser supplies page history here; avoid two indistinguishable arrow pairs.
+                    if !showingBrowserToolbar {
+                        titleBarToggle("chevron.left", help: PCodeShortcutAction.navigateBack.help("Back"), action: { workspace.navigateBack() })
+                            .disabled(!workspace.canNavigateBack)
+                        titleBarToggle("chevron.right", help: PCodeShortcutAction.navigateForward.help("Forward"), action: { workspace.navigateForward() })
+                            .disabled(!workspace.canNavigateForward)
+                    }
+                }
+                .padding(.leading, leadingClearance - 4)
+
+                Spacer(minLength: 0)
+                if showingBrowserToolbar {
+                    PCodeTitleBarDivider()
+                }
+                // Session-only toggles sit leftmost so the destinations and bell stay put
+                // when switching to Browser or Board removes them.
+                if sessionVisible {
+                    if let pane = workspace.selectedPane {
+                        PaneToggles(
+                            pane: pane,
+                            inspector: pane.inspectorState,
+                            drawer: pane.composer?.btwDrawer ?? .empty,
+                            content: trailingToggles
+                        )
+                    } else {
+                        trailingToggles(false, false)
+                    }
+                }
+                if !workspace.sidebarVisible {
+                    PCodeWorkspaceDestinations(
+                        workspace: workspace, registry: workspace.browserRegistry,
+                        boardEnabled: taskBoard.enabled, compact: true
+                    )
+                    PCodeTitleBarDivider()
+                }
+                // Keep Bell outside `if let pane` so its popover identity survives 0 <-> 1+ pane transitions.
+                PCodeNotificationBell(watcher: workspace.notificationWatcher)
+                    .onChange(of: showBadge, initial: true) { workspace.updateDockBadge() }
+            }
+            .padding(.trailing, Self.trailingInset - 4)
+            .opacity(controlActiveState == .inactive ? 0.55 : 1)
+            .frame(maxHeight: .infinity)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { next in
+            guard next.isFinite, abs(next - titleBarWidth) >= 1 else { return }
+            titleBarWidth = next
+        }
+        .environment(\.colorScheme, titlebarColorScheme)
+        .frame(height: workspace.titlebarHeight)
+    }
+
+    // These changes are published by the pane and its panels, not by the workspace.
+    private struct PaneToggles<Content: View>: View {
+        @ObservedObject var pane: PCodeSessionPane
+        @ObservedObject var inspector: PCodeInspectorState
+        @ObservedObject var drawer: PCodeDrawer
+        let content: (Bool, Bool) -> Content
+
+        var body: some View {
+            content(pane.shellVisible, inspector.isOpen && !drawer.isOpen)
+        }
+    }
+
+    /// Shell and Inspector act on the visible session, so they only appear with one.
+    @ViewBuilder
+    private func trailingToggles(_ shellOpen: Bool, _ inspectorOpen: Bool) -> some View {
+        let conductorDocked = workspace.showingConductor && !workspace.isConductorPoppedOut
+        titleBarToggle("terminal", active: shellOpen, help: PCodeShortcutAction.toggleShell.help("Toggle the shell under this session")) {
+            workspace.toggleShell()
+        }
+        .disabled(workspace.selectedPane == nil)
+        titleBarToggle("sidebar.right", active: inspectorOpen && !conductorDocked,
+                       help: PCodeShortcutAction.toggleInspector.help("Toggle Session Inspector")) {
+            workspace.toggleInspector()
+        }
+        .disabled(workspace.selectedPane == nil)
+    }
+
+    private func titleBarToggle(
+        _ systemName: String,
+        active: Bool = false,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(PCodeChromeStyle.titleBarIconFont)
+                .frame(width: Self.toggleWidth, height: PCodeChromeStyle.titleBarControlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PCodeTitleBarButtonStyle(active: active))
+        .help(help)
+        .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
+    }
+}
+
+/// Pure horizontal layout math for the three-zone window title bar:
+/// places leading and trailing pill clusters at the outer edges, centers the
+/// session title over the full window when there is room, and smoothly shifts
+/// it into the available gap when the window narrows.
+enum PCodeTitleBarGeometry {
+    struct Placement: Equatable {
+        let leadingX: CGFloat
+        let leadingWidth: CGFloat
+        let centerX: CGFloat
+        let centerWidth: CGFloat
+        let trailingX: CGFloat
+        let trailingWidth: CGFloat
+    }
+
+    static func resolve(
+        availableWidth: CGFloat,
+        leadingInset: CGFloat,
+        trailingInset: CGFloat,
+        leadingIdeal: CGFloat,
+        centerIdeal: CGFloat,
+        trailingIdeal: CGFloat,
+        leadingMin: CGFloat = 0,
+        trailingMin: CGFloat = 0,
+        spacing: CGFloat = 12
+    ) -> Placement {
+        let avail = max(0, availableWidth)
+        let hasLeading = leadingIdeal > 0
+        let hasCenter = centerIdeal > 0
+        let hasTrailing = trailingIdeal > 0
+
+        let minCenter = hasCenter ? min(centerIdeal, 180) : 0
+        let effectiveLeadingMin = hasLeading ? min(leadingIdeal, max(0, leadingMin)) : 0
+        let effectiveTrailingMin = hasTrailing ? min(trailingIdeal, max(0, trailingMin)) : 0
+        let reservedLeading = hasLeading ? max(effectiveLeadingMin, min(leadingIdeal, 80)) : 0
+
+        let gapForLeading: CGFloat = (hasLeading && hasCenter) ? spacing : 0
+        let gapForTrailing: CGFloat = (hasTrailing && (hasCenter || hasLeading)) ? spacing : 0
+
+        let trailingBudget = max(0, avail - minCenter - reservedLeading - gapForLeading - gapForTrailing)
+        let trailingWidth: CGFloat
+        if !hasTrailing || (effectiveTrailingMin > 0 && trailingBudget < effectiveTrailingMin) {
+            trailingWidth = 0
+        } else {
+            trailingWidth = min(trailingIdeal, trailingBudget)
+        }
+
+        let gapAfterTrailing: CGFloat = (trailingWidth > 0 && (hasCenter || hasLeading)) ? spacing : 0
+        let leadingBudget = max(0, avail - trailingWidth - minCenter - gapForLeading - gapAfterTrailing)
+        let leadingWidth: CGFloat
+        if !hasLeading || (effectiveLeadingMin > 0 && leadingBudget < effectiveLeadingMin) {
+            leadingWidth = 0
+        } else {
+            leadingWidth = min(leadingIdeal, leadingBudget)
+        }
+
+        let leftEdge = leadingWidth + (leadingWidth > 0 && hasCenter ? spacing : 0)
+        let rightEdge = avail - trailingWidth - (trailingWidth > 0 && hasCenter ? spacing : 0)
+        let centerSlotWidth = max(0, rightEdge - leftEdge)
+        let centerWidth = min(centerIdeal, centerSlotWidth)
+
+        // True geometric center of the full window expressed in content-bounds coordinates.
+        let totalWindowWidth = avail + leadingInset + trailingInset
+        let idealCenterX = (totalWindowWidth / 2) - leadingInset
+        let centeredX = idealCenterX - (centerWidth / 2)
+        let centerX = min(max(centeredX, leftEdge), max(leftEdge, rightEdge - centerWidth))
+
+        return Placement(
+            leadingX: 0,
+            leadingWidth: leadingWidth,
+            centerX: centerX,
+            centerWidth: centerWidth,
+            trailingX: avail - trailingWidth,
+            trailingWidth: trailingWidth
+        )
+    }
+}
+
+/// Three-zone horizontal SwiftUI Layout backed by `PCodeTitleBarGeometry`.
+private struct PCodeTitleBarLayout: Layout {
+    let leadingInset: CGFloat
+    let trailingInset: CGFloat
+    var spacing: CGFloat = 12
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let height = sizes.map(\.height).max() ?? 0
+        if let proposedWidth = proposal.width {
+            return CGSize(width: proposedWidth, height: height)
+        }
+        let nonEmptyWidths = sizes.map(\.width).filter { $0 > 0 }
+        let gaps = CGFloat(max(0, nonEmptyWidths.count - 1)) * spacing
+        return CGSize(width: nonEmptyWidths.reduce(0, +) + gaps, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let leading = subviews[0]
+        let center = subviews[1]
+        let trailing = subviews[2]
+
+        let leadingSize = leading.sizeThatFits(.unspecified)
+        let centerSize = center.sizeThatFits(.unspecified)
+        let trailingSize = trailing.sizeThatFits(.unspecified)
+        let leadingMinWidth = leading.sizeThatFits(.zero).width
+        let trailingMinWidth = trailing.sizeThatFits(.zero).width
+
+        let p = PCodeTitleBarGeometry.resolve(
+            availableWidth: bounds.width,
+            leadingInset: leadingInset,
+            trailingInset: trailingInset,
+            leadingIdeal: leadingSize.width,
+            centerIdeal: centerSize.width,
+            trailingIdeal: trailingSize.width,
+            leadingMin: leadingMinWidth,
+            trailingMin: trailingMinWidth,
+            spacing: spacing
+        )
+
+        leading.place(
+            at: CGPoint(x: bounds.minX + p.leadingX, y: bounds.midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(width: p.leadingWidth, height: bounds.height)
+        )
+        center.place(
+            at: CGPoint(x: bounds.minX + p.centerX + p.centerWidth / 2, y: bounds.midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: p.centerWidth, height: bounds.height)
+        )
+        trailing.place(
+            at: CGPoint(x: bounds.minX + p.trailingX + p.trailingWidth, y: bounds.midY),
+            anchor: .trailing,
+            proposal: ProposedViewSize(width: p.trailingWidth, height: bounds.height)
+        )
+    }
+}
+
+/// Mounts the non-modal right-margin Plan Usage panel inside `detailPane`.
+/// Observes the active pane (and its right-hand panel state + typography) and Peek so the
+/// panel fits cleanly inside empty right-side padding without stealing focus, blocking
+/// hover/clicks on the sidebar or conversation, or colliding with Peek controls.
+struct PCodeUsageCardHost: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var peek: PCodePeekController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let pane: PCodeSessionPane?
+    let detailSize: CGSize
+    let conductorVisible: Bool
+
+    init(
+        workspace: PCodeWorkspace,
+        pane: PCodeSessionPane?,
+        detailSize: CGSize,
+        conductorVisible: Bool
+    ) {
+        self.workspace = workspace
+        self.peek = workspace.peek
+        self.pane = pane
+        self.detailSize = detailSize
+        self.conductorVisible = conductorVisible
+    }
+
+    private var showingFullWidthOverlay: Bool {
+        workspace.showingBoard
+            || (workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut)
+    }
+
+    /// Yield temporarily while Peek is showing so Peek's header controls and hover tracking
+    /// stay unobstructed, without closing the user's pinned Usage panel.
+    private var visible: Bool {
+        workspace.usagePopoverShown && !peek.isShowing
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            if visible {
+                Group {
+                    if let pane {
+                        PCodeActivePaneUsageCard(
+                            workspace: workspace,
+                            pane: pane,
+                            detailSize: detailSize,
+                            conductorVisible: conductorVisible,
+                            showingFullWidthOverlay: showingFullWidthOverlay
+                        )
+                    } else {
+                        let hasRightPanel = conductorVisible || showingFullWidthOverlay
+                        let launcherRightPadding = hasRightPanel ? nil : max(0, (detailSize.width - 600) * 0.5)
+                        let placement = PCodeUsagePanelLayout.resolve(
+                            detailSize: detailSize,
+                            proseRightPadding: launcherRightPadding,
+                            hasRightSidePanel: hasRightPanel,
+                            hasRightPanelHeader: hasRightPanel
+                        )
+                        PCodeUsageCard(
+                            usageStore: workspace.usageStore,
+                            activeModel: "",
+                            directory: NSHomeDirectory(),
+                            width: placement.width,
+                            isDockedInMargin: placement.isDockedInMargin,
+                            maxBodyHeight: placement.maxBodyHeight,
+                            dismiss: { workspace.usagePopoverShown = false })
+                            .padding(.top, placement.topInset)
+                            .padding(.trailing, placement.trailingInset)
+                    }
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .allowsHitTesting(visible)
+        .animation(
+            PCodeMotion.panel(reduceMotion: reduceMotion),
+            value: visible
+        )
+    }
+}
+
+private struct PCodeActivePaneUsageCard: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var inspectorState: PCodeInspectorState
+    @ObservedObject var btwDrawer: PCodeDrawer
+    @ObservedObject private var typography = PCodeTypography.shared
+    let detailSize: CGSize
+    let conductorVisible: Bool
+    let showingFullWidthOverlay: Bool
+
+    init(
+        workspace: PCodeWorkspace,
+        pane: PCodeSessionPane,
+        detailSize: CGSize,
+        conductorVisible: Bool,
+        showingFullWidthOverlay: Bool
+    ) {
+        self.workspace = workspace
+        self.pane = pane
+        self.inspectorState = pane.inspectorState
+        self.btwDrawer = pane.composer?.btwDrawer ?? pane.surface?.pcodeDrawer ?? PCodeDrawer.empty
+        self.detailSize = detailSize
+        self.conductorVisible = conductorVisible
+        self.showingFullWidthOverlay = showingFullWidthOverlay
+    }
+
+    private var placement: PCodeUsagePanelLayout.Placement {
+        let inspectorOpen = inspectorState.isOpen && !conductorVisible
+        let btwOpen = (pane.composer != nil || pane.surface != nil) && btwDrawer.isOpen && !conductorVisible
+        let hasRightPanel = conductorVisible || showingFullWidthOverlay || inspectorOpen || btwOpen
+        let proseRightPadding: CGFloat?
+        if !hasRightPanel && pane.surface == nil {
+            let column = PCodeTranscriptDocumentView.columnMetrics(
+                forAvailableWidth: detailSize.width,
+                typography: typography.snapshot
+            )
+            proseRightPadding = max(0, detailSize.width - (column.originX + column.proseWidth))
+        } else {
+            proseRightPadding = nil
+        }
+        return PCodeUsagePanelLayout.resolve(
+            detailSize: detailSize,
+            proseRightPadding: proseRightPadding,
+            hasRightSidePanel: hasRightPanel,
+            hasRightPanelHeader: hasRightPanel
+        )
+    }
+
+    var body: some View {
+        let layout = placement
+        PCodeUsageCard(
+            usageStore: workspace.usageStore,
+            activeModel: pane.modelName,
+            directory: pane.projectPath,
+            width: layout.width,
+            isDockedInMargin: layout.isDockedInMargin,
+            maxBodyHeight: layout.maxBodyHeight,
+            dismiss: { workspace.usagePopoverShown = false })
+            .padding(.top, layout.topInset)
+            .padding(.trailing, layout.trailingInset)
+    }
+}
+
+/// Title bar content when no session pane is selected: keeps `"pcode"` geometrically
+/// centered while still showing and refreshing recent providers' usage on the right.
+private struct PCodeEmptyTitleContent: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var usageStore: PCodeUsageStore
+    @Environment(\.controlActiveState) private var controlActiveState
+    let leadingClearance: CGFloat
+    let trailingClearance: CGFloat
+
+    @State private var usageClock = Date()
+    private static let usageRefreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        PCodeTitleBarLayout(
+            leadingInset: leadingClearance,
+            trailingInset: trailingClearance,
+            spacing: 12
+        ) {
+            Color.clear.frame(width: 0, height: 1)
+                .allowsHitTesting(false)
+            Text("pcode")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .allowsHitTesting(false)
+            PCodeTitleBarUsageButton(
+                usageStore: usageStore,
+                activeModel: "",
+                clock: usageClock,
+                isPopoverPresented: $workspace.usagePopoverShown)
+        }
+        .padding(.leading, leadingClearance)
+        .padding(.trailing, trailingClearance)
+        .onAppear {
+            workspace.window?.title = "pcode"
+            usageClock = Date()
+            usageStore.refreshRecentIfNeeded(activeModel: "", directory: NSHomeDirectory())
+        }
+        .onChange(of: controlActiveState) { state in
+            if state != .inactive {
+                usageClock = Date()
+                usageStore.refreshRecentIfNeeded(activeModel: "", directory: NSHomeDirectory())
+            }
+        }
+        .onReceive(usageStore.$usageByProvider) { _ in
+            usageClock = Date()
+        }
+        .onReceive(Self.usageRefreshTimer) { _ in
+            guard workspace.windowVisible() else { return }
+            usageClock = Date()
+            usageStore.refreshRecentIfNeeded(activeModel: "", directory: NSHomeDirectory())
+        }
+    }
+}
+
+/// Observes the active pane directly so title (`/rename`, auto-title) and activity
+/// changes refresh the title bar without re-rendering the whole workspace.
+private struct PCodeActiveSessionTitleContent: View {
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var usageStore: PCodeUsageStore
+    @Environment(\.controlActiveState) private var controlActiveState
+    let leadingClearance: CGFloat
+    let trailingClearance: CGFloat
+
+    @State private var wasRunning = false
+    @State private var usageClock = Date()
+
+    private static let usageRefreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
+
+    private var savedInfo: PCodeSessionInfo? {
+        workspace.info(for: pane)
+    }
+
+    private var title: String {
+        workspace.displayTitle(for: pane)
+    }
+
+    private var projectName: String {
+        workspace.projectName(for: pane)
+    }
+
+    private var worktreeName: String? {
+        savedInfo?.worktreeName ?? pane.worktreeName
+    }
+
+    private var modelParts: (provider: String?, name: String) {
+        PCodeSessionMetadataDisplay.splitModel(pane.modelName)
+    }
+
+    private var effortLabel: String? {
+        PCodeSessionMetadataDisplay.normalizedEffort(pane.modelEffort)
+    }
+
+    private var contextRatio: Double? {
+        PCodeSessionMetadataDisplay.contextFillRatio(pane.contextUsage)
+    }
+
+    private var contextAccentColor: Color {
+        guard let ratio = contextRatio else { return .secondary }
+        if ratio >= 0.90 { return .red.opacity(0.9) }
+        if ratio >= 0.75 { return .orange.opacity(0.9) }
+        return .secondary
+    }
+
+    private var usesNativeComposer: Bool { pane.composer != nil }
+    private var hasContext: Bool { !pane.contextUsage.isEmpty }
+    private var showTitlebarModel: Bool { !usesNativeComposer && !modelParts.name.isEmpty }
+    private var showTitlebarContext: Bool { !usesNativeComposer && hasContext }
+
+    private var projectPill: some View {
+        HStack(spacing: 4.5) {
+            Text(projectName)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary.opacity(0.85))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let worktreeName, !worktreeName.isEmpty {
+                Text("/")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+                Text(worktreeName)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(.secondary.opacity(0.72))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, 4)
+        .allowsHitTesting(false)
+    }
+
+    private var titleCluster: some View {
+        let resolution = workspace.statusResolution(for: .pane(pane))
+        return HStack(spacing: 7) {
+            if resolution.activity != .idle {
+                PCodeActivityIndicator(
+                    activity: resolution.activity,
+                    failureHelp: resolution.failureReason,
+                    attention: resolution.attention
+                )
+                .frame(width: 10, height: 10)
+            }
+
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var trailingCluster: some View {
+        HStack(spacing: 6) {
+            PCodeSessionChangeStatsChip(changesStore: pane.changesStore) {
+                workspace.openInspectorChanges(in: pane)
+            }
+
+            if showTitlebarModel {
+                let isRateLimitFallback = !pane.rateLimitFallbackFrom.isEmpty
+                let activeTeam = pane.team
+                HStack(spacing: 4) {
+                    if isRateLimitFallback {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Color.orange.opacity(0.9))
+                    }
+                    if activeTeam != nil {
+                        Image(systemName: "person.2")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary.opacity(0.75))
+                    } else if let provider = modelParts.provider {
+                        Text(provider)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(.secondary.opacity(0.65))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Text(modelParts.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+                    if let activeTeam {
+                        Text("→")
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(.secondary.opacity(0.55))
+                        Text(activeTeam.shortWorker)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(.secondary.opacity(0.85))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if let effortLabel {
+                        Text("(\(effortLabel))")
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(.secondary.opacity(0.65))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(isRateLimitFallback ? Color.orange.opacity(0.10) : Color.primary.opacity(0.06))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isRateLimitFallback ? Color.orange.opacity(0.58) : Color.clear,
+                            lineWidth: isRateLimitFallback ? 0.85 : 0
+                        )
+                )
+                .help(
+                    isRateLimitFallback
+                        ? (activeTeam.map {
+                            "Team \($0.spec) (\($0.lead) → \($0.worker)) — switched from \(pane.rateLimitFallbackFrom) due to rate limit"
+                        } ?? "Switched from \(pane.rateLimitFallbackFrom) due to rate limit")
+                        : (activeTeam.map { "Team \($0.spec): \($0.lead) → \($0.worker)" } ?? pane.modelName)
+                )
+                .allowsHitTesting(isRateLimitFallback || activeTeam != nil)
+            }
+
+            if showTitlebarContext {
+                HStack(spacing: 5) {
+                    if let ratio = contextRatio {
+                        let barWidth: CGFloat = 24
+                        let fillWidth: CGFloat = ratio > 0 ? max(2, barWidth * ratio) : 0
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.10))
+                            if fillWidth > 0 {
+                                Capsule(style: .continuous)
+                                    .fill(contextAccentColor.opacity(0.8))
+                                    .frame(width: fillWidth)
+                            }
+                        }
+                        .frame(width: barWidth, height: 3.5)
+                    }
+                    Text(pane.contextUsage)
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(contextAccentColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+                .allowsHitTesting(false)
+            }
+
+            PCodeTitleBarUsageButton(
+                usageStore: usageStore,
+                activeModel: pane.modelName,
+                clock: usageClock,
+                isPopoverPresented: $workspace.usagePopoverShown)
+                .layoutPriority(1)
+        }
+    }
+
+    var body: some View {
+        PCodeTitleBarLayout(
+            leadingInset: leadingClearance,
+            trailingInset: trailingClearance,
+            spacing: 12
+        ) {
+            projectPill.clipped()
+            titleCluster.clipped()
+            trailingCluster.clipped()
+        }
+        .padding(.leading, leadingClearance)
+        .padding(.trailing, trailingClearance)
+        .onAppear {
+            syncWindowTitle()
+            wasRunning = pane.activity == .running
+            usageClock = Date()
+            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
+        }
+        .onChange(of: title) { _ in syncWindowTitle() }
+        .onChange(of: projectName) { _ in syncWindowTitle() }
+        .onChange(of: pane.modelName) { model in
+            usageClock = Date()
+            usageStore.refreshRecentIfNeeded(activeModel: model, directory: pane.projectPath)
+        }
+        .onChange(of: pane.activity) { activity in
+            if wasRunning, activity != .running {
+                usageClock = Date()
+                usageStore.refreshRecentIfNeeded(
+                    activeModel: pane.modelName,
+                    directory: pane.projectPath)
+            }
+            wasRunning = activity == .running
+        }
+        .onChange(of: controlActiveState) { state in
+            if state != .inactive {
+                usageClock = Date()
+                usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
+            }
+        }
+        .onReceive(usageStore.$usageByProvider) { _ in
+            usageClock = Date()
+        }
+        .onReceive(Self.usageRefreshTimer) { _ in
+            guard workspace.windowVisible() else { return }
+            usageClock = Date()
+            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
+        }
+    }
+
+    private func syncWindowTitle() {
+        let full = "\(projectName) — \(title)"
+        if workspace.window?.title != full {
+            workspace.window?.title = full
+        }
+    }
+}
