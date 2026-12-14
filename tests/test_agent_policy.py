@@ -716,6 +716,7 @@ def test_adaptive_lead_instructions_auto_and_prefer(tmp_path):
     asyncio.run(cap_auto.before_model_request(_ctx("run-auto", messages=req.messages), req))
     note = str(req.messages[0].parts[-1].content)
     assert note.startswith(REMINDER_TAG)
+    assert "default to working directly" in note.lower()
     assert "proportional" in note.lower()
     assert "run_in_background=True" in note
     assert "include_reports" in note
