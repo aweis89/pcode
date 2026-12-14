@@ -2351,6 +2351,126 @@ extension PCodeInspectorBrowserStore {
       var savedMasks = [];
       var maskedTargetSet = new WeakSet();
       var sensitiveRe = /(passw|passcode|otp|totp|2fa|mfa|pin|cvv|cvc|card.?num|secret|token|verification.?code|security.?code|auth.?code)/i;
+      var extensionSchemeRe = /(?:safari-web-extension|webkit-extension|chrome-extension):/i;
+      var shadowHostTags = {
+        div: 1, span: 1, aside: 1, section: 1, header: 1, footer: 1,
+        nav: 1, main: 1, article: 1, blockquote: 1
+      };
+      var loginAnchorCache = null;
+
+      function hasExtensionOrigin(el) {
+        if (!el || el.nodeType !== 1) return false;
+        try {
+          if (el.ownerDocument && extensionSchemeRe.test(String(el.ownerDocument.URL || ''))) return true;
+        } catch (_) {}
+        var attrs = ['src', 'href', 'data', 'action', 'formaction'];
+        for (var i = 0; i < attrs.length; i++) {
+          var val = el.getAttribute(attrs[i]);
+          if (val && extensionSchemeRe.test(val)) return true;
+        }
+        try {
+          var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+          var style = view.getComputedStyle(el);
+          if (style && style.backgroundImage && style.backgroundImage !== 'none' &&
+              extensionSchemeRe.test(style.backgroundImage)) {
+            return true;
+          }
+        } catch (_) {}
+        return false;
+      }
+
+      function loginAnchors() {
+        if (loginAnchorCache) return loginAnchorCache;
+        var anchors = [];
+        try {
+          var f = findLoginFields();
+          if (f.username) anchors.push(f.username);
+          if (f.password) anchors.push(f.password);
+          if (f.otp) anchors.push(f.otp);
+          for (var i = 0; i < f.otpBoxes.length; i++) {
+            if (anchors.indexOf(f.otpBoxes[i]) === -1) anchors.push(f.otpBoxes[i]);
+          }
+        } catch (_) {}
+        var extra = queryAllDeep(
+          document,
+          'input[type="password"], input[autocomplete*="password"], input[autocomplete*="one-time-code"], input[autocomplete*="username"]'
+        );
+        for (var j = 0; j < extra.length; j++) {
+          if (isVisible(extra[j]) && anchors.indexOf(extra[j]) === -1) anchors.push(extra[j]);
+        }
+        var out = [];
+        for (var k = 0; k < anchors.length; k++) {
+          var box = viewportBox(anchors[k]);
+          if (box && box.width > 0 && box.height > 0) {
+            out.push({ el: anchors[k], box: box });
+          }
+        }
+        loginAnchorCache = out;
+        queueMicrotask(function() { loginAnchorCache = null; });
+        return out;
+      }
+
+      function isNearLoginAnchor(el, box, margin) {
+        var anchors = loginAnchors();
+        if (!anchors.length) return false;
+        for (var i = 0; i < anchors.length; i++) {
+          var a = anchors[i];
+          if (a.el === el) continue;
+          if (el.parentElement && el.parentElement !== document.body &&
+              el.parentElement !== document.documentElement &&
+              a.el.parentElement === el.parentElement) {
+            return true;
+          }
+          if (box) {
+            var ab = a.box;
+            var horiz = box.left <= ab.left + ab.width + margin && box.left + box.width >= ab.left - margin;
+            var vert = box.top <= ab.top + ab.height + margin && box.top + box.height >= ab.top - margin;
+            if (horiz && vert) return true;
+          }
+        }
+        return false;
+      }
+
+      // Best-effort stripping of extension-injected UI (known extension schemes and closed/unknown
+      // shadow hosts next to login fields).
+      // Limits: WebKit's agent content world shares the DOM with content scripts and cannot
+      // distinguish plain first-party light DOM from light DOM injected without extension URLs;
+      // similarly, `el.shadowRoot` is null for both closed shadow hosts and shadow-less elements,
+      // so closed-shadow detection relies on valid shadow-host tags / custom elements with empty
+      // light DOM and rendered geometry adjacent to login fields. Hard isolation still relies on
+      // the per-tab access gate, private-values mode, narrow tainting, and screenshot masking.
+      function isClosedShadowHostNearLogin(el) {
+        if (!el || el.nodeType !== 1 || el.shadowRoot || el.isContentEditable) return false;
+        var tag = el.localName || '';
+        var isCustom = tag.indexOf('-') !== -1;
+        if (!isCustom && !shadowHostTags[tag]) return false;
+        if (el.childNodes.length !== 0) return false;
+        var box = viewportBox(el);
+        if (!box || box.width <= 0 || box.height <= 0) return false;
+        var margin = isCustom ? 64 : 40;
+        if (!isNearLoginAnchor(el, box, margin)) return false;
+        if (isCustom || el.matches(semanticSelector) || el.hasAttribute('aria-label')) return true;
+        var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        var style = view.getComputedStyle(el);
+        if (!style) return false;
+        var z = parseInt(style.zIndex, 10);
+        if (Number.isFinite(z) && z > 0) return true;
+        return style.backgroundColor === 'rgba(0, 0, 0, 0)' || style.backgroundColor === 'transparent';
+      }
+
+      function isExtensionElement(el) {
+        if (!el || el.nodeType !== 1) return false;
+        if (el === document.body || el === document.documentElement || el === annotations) return false;
+        if (hasExtensionOrigin(el)) return true;
+        return isClosedShadowHostNearLogin(el);
+      }
+
+      function isInsideExtensionUI(el) {
+        for (var node = el; node; node = node.parentElement || (node.getRootNode && node.getRootNode().host)) {
+          if (isExtensionElement(node)) return true;
+        }
+        return false;
+      }
 
       function isSensitive(el) {
         if (!el || el.nodeType !== 1) return false;
@@ -2586,6 +2706,7 @@ extension PCodeInspectorBrowserStore {
       var nodeRefs = new WeakMap();
       var nextRef = 1;
       function refFor(el) {
+        if (isInsideExtensionUI(el)) return null;
         var key = nodeRefs.get(el);
         if (!key) {
           key = '@e' + nextRef++;
@@ -2599,6 +2720,10 @@ extension PCodeInspectorBrowserStore {
         var key = String(raw || '').trim();
         if (!key.startsWith('@')) key = '@' + key;
         var el = refs.get(key);
+        if (el && isInsideExtensionUI(el)) {
+          refs.delete(key);
+          return null;
+        }
         try {
           // isConnected stays true in a detached frame's old document.
           for (var node = el; node && node.isConnected;) {
@@ -2678,6 +2803,7 @@ extension PCodeInspectorBrowserStore {
             continue;
           }
           if (el.nodeType !== 1 || el.matches('script,style,noscript,template,[aria-hidden=true]')) continue;
+          if (isExtensionElement(el)) continue;
           var style = el.ownerDocument.defaultView.getComputedStyle(el);
           if (style.display === 'none' || style.opacity === '0' || style.contentVisibility === 'hidden') continue;
           var visible = style.visibility === 'visible' && (scope !== 'viewport' || inViewport(el));
@@ -2772,7 +2898,10 @@ extension PCodeInspectorBrowserStore {
         var rows = new Map();
         page.controls.forEach(function(el) {
           var line = describe(el);
-          if (!query || containsText(line, query)) rows.set(refFor(el), line);
+          if (!query || containsText(line, query)) {
+            var ref = refFor(el);
+            if (ref) rows.set(ref, line);
+          }
         });
         var text = page.text;
         if (query) text = text.split('\n').filter(function(s) { return containsText(s, query); }).join('\n');
@@ -2854,6 +2983,15 @@ extension PCodeInspectorBrowserStore {
             }
           } else if (isSensitive(el) || hasPrivateValue(el)) {
             targets.push(el);
+          }
+        }
+        // Also mask visible extension-injected overlays/shadow hosts so inline vault popups
+        // never appear unmasked in screenshots.
+        var allEls = queryAllDeep(doc, '*');
+        for (var e = 0; e < allEls.length; e++) {
+          var node = allEls[e];
+          if (targets.indexOf(node) === -1 && isVisible(node) && isExtensionElement(node)) {
+            targets.push(node);
           }
         }
         return targets;
@@ -3057,9 +3195,9 @@ extension PCodeInspectorBrowserStore {
 
       function protectedTarget(el) {
         for (var node = el; node; node = node.parentElement || node.getRootNode().host) {
-          if (isSensitive(node) || node.type === 'file') return true;
+          if (isSensitive(node) || isExtensionElement(node) || node.type === 'file') return true;
           if (node.tagName === 'LABEL' && node.control &&
-              (isSensitive(node.control) || node.control.type === 'file')) return true;
+              (isSensitive(node.control) || isExtensionElement(node.control) || node.control.type === 'file')) return true;
         }
         return false;
       }
@@ -3124,6 +3262,7 @@ extension PCodeInspectorBrowserStore {
           var before = capture.boxes.get(el), now = el.getBoundingClientRect();
           if (!before || before.left !== now.left || before.top !== now.top ||
               before.width !== now.width || before.height !== now.height) return failure(stalePoint);
+          if (isInsideExtensionUI(el)) return failure('Refused to interact with browser extension UI.');
           if (protectedTarget(el)) return failure(privateField);
           if (el.tagName === 'IFRAME') {
             if (!el.contentDocument) return failure('Cannot click inside a cross-origin frame.');

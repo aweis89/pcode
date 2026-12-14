@@ -653,4 +653,128 @@ struct PCodeBrowserIsolationTests {
         #expect(freshText.contains("post-auth-public-log"))
         #expect(!freshText.contains("auth-handoff"))
     }
+
+    // MARK: - 5. Extension-UI Stripping (Best Effort)
+
+    @Test func extensionOriginElementsExcludedFromSnapshotsRefsFindAndClickAt() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <style>html,body{margin:0;padding:0;}</style>
+        <iframe id="ext-safari" title="Safari Vault"
+                src="safari-web-extension://11111111-2222-3333-4444-555555555555/popup.html"
+                style="position:fixed;left:20px;top:80px;width:120px;height:40px;border:0;"></iframe>
+        <iframe id="ext-webkit" title="WebKit Vault"
+                src="webkit-extension://abc/menu.html"
+                style="position:fixed;left:160px;top:80px;width:120px;height:40px;border:0;"></iframe>
+        <iframe id="ext-chrome" title="Chrome Vault"
+                src="chrome-extension://abcdef/menu.html"
+                style="position:fixed;left:300px;top:80px;width:120px;height:40px;border:0;"></iframe>
+        <img id="ext-img" role="button" tabindex="0" aria-label="Vault Icon"
+             src="safari-web-extension://11111111-2222-3333-4444-555555555555/icon.png"
+             style="position:fixed;left:20px;top:20px;width:40px;height:40px;">
+        <a id="ext-link" href="chrome-extension://abcdef/options.html"
+           style="position:fixed;left:160px;top:20px;">Extension Settings</a>
+        <div id="ext-bg" role="button" tabindex="0" aria-label="BG Vault"
+             style="position:fixed;left:80px;top:20px;width:40px;height:40px;background-image:url('webkit-extension://abc/key.svg');"></div>
+        <button id="real-btn" type="button"
+                style="position:fixed;left:20px;top:200px;width:120px;height:40px;"
+                onclick="this.dataset.clicked='1'">Continue</button>
+        """)
+
+        let snap = await store.performRPCAction("snapshot", params: [:])
+        #expect(snap["ok"] as? Bool == true)
+        let snapText = "\(snap)"
+        #expect(snapText.contains("Continue"))
+        for hidden in ["Safari Vault", "WebKit Vault", "Chrome Vault", "Vault Icon", "Extension Settings", "BG Vault"] {
+            #expect(!snapText.contains(hidden), "extension element leaked into snapshot: \(hidden)")
+        }
+
+        let findVault = await store.performRPCAction("snapshot", params: ["query": "Vault"])
+        #expect(((findVault["elements"] as? String) ?? "").isEmpty)
+        let findExt = await store.performRPCAction("snapshot", params: ["query": "Extension"])
+        #expect(((findExt["elements"] as? String) ?? "").isEmpty)
+
+        // Screenshot arms click_at layout; clicking extension-origin targets must be refused.
+        let shot = await store.performRPCAction("screenshot", params: [:])
+        #expect(shot["ok"] as? Bool == true)
+
+        let clickImg = await store.performRPCAction("click_at", params: ["x": 40, "y": 40])
+        #expect(clickImg["ok"] as? Bool == false, "expected click_at on extension img refused: \(clickImg)")
+
+        let clickBg = await store.performRPCAction("click_at", params: ["x": 100, "y": 40])
+        #expect(clickBg["ok"] as? Bool == false, "expected click_at on extension bg refused: \(clickBg)")
+
+        let clickFrame = await store.performRPCAction("click_at", params: ["x": 60, "y": 100])
+        #expect(clickFrame["ok"] as? Bool == false, "expected click_at on extension iframe refused: \(clickFrame)")
+
+        // Real page button remains clickable.
+        let clickReal = await store.performRPCAction("click_at", params: ["x": 80, "y": 220])
+        #expect(clickReal["ok"] as? Bool == true, "\(clickReal)")
+        let clicked = try await pageJS(tab, "return document.querySelector('#real-btn').dataset.clicked;") as? String
+        #expect(clicked == "1")
+    }
+
+    @Test func closedShadowHostsNextToLoginFieldsExcludedFromSnapshotsRefsFindAndClickAt() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        defer { store.teardown() }
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <style>html,body{margin:0;padding:0;}</style>
+        <form>
+          <input id="pw" type="password"
+                 style="position:fixed;left:20px;top:20px;width:200px;height:36px;">
+          <x-vault-badge id="ext-custom" tabindex="0" aria-label="Fill from Vault"
+                         style="position:fixed;left:228px;top:20px;width:32px;height:36px;"></x-vault-badge>
+          <div id="ext-closed" role="button" tabindex="0" aria-label="Saved Credentials"
+               style="position:fixed;left:20px;top:64px;width:200px;height:36px;"></div>
+          <button id="signin" type="button"
+                  style="position:fixed;left:20px;top:120px;width:120px;height:36px;"
+                  onclick="this.dataset.ok='1'">Sign in</button>
+        </form>
+        <script>
+        document.querySelector('#ext-custom').attachShadow({ mode: 'closed' }).innerHTML =
+          '<button style="width:32px;height:36px">Key</button>';
+        document.querySelector('#ext-closed').attachShadow({ mode: 'closed' }).innerHTML =
+          '<div style="width:200px;height:36px">alice@example.com</div>';
+        </script>
+        """)
+
+        let snap = await store.performRPCAction("snapshot", params: [:])
+        #expect(snap["ok"] as? Bool == true)
+        let elements = (snap["elements"] as? String) ?? ""
+        #expect(elements.contains("Sign in"))
+        #expect(elements.contains("input:password"))
+        #expect(!elements.contains("Fill from Vault"), "custom closed shadow host leaked: \(elements)")
+        #expect(!elements.contains("Saved Credentials"), "div closed shadow host leaked: \(elements)")
+
+        let findVault = await store.performRPCAction("snapshot", params: ["query": "Vault"])
+        #expect(((findVault["elements"] as? String) ?? "").isEmpty)
+        let findSaved = await store.performRPCAction("snapshot", params: ["query": "Saved"])
+        #expect(((findSaved["elements"] as? String) ?? "").isEmpty)
+
+        // Extension shadow hosts near login fields are also masked in screenshots.
+        let masked = try await tab.webView.callAsyncJavaScript(
+            "return window.__pcodeBrowser.maskTargets().map(el => el.id).sort().join(',');",
+            contentWorld: PCodeInspectorBrowserStore.agentWorld
+        ) as? String
+        #expect(masked == "ext-closed,ext-custom,pw", "unexpected maskTargets: \(masked ?? "nil")")
+
+        let shot = await store.performRPCAction("screenshot", params: [:])
+        #expect(shot["ok"] as? Bool == true)
+
+        let clickCustom = await store.performRPCAction("click_at", params: ["x": 244, "y": 38])
+        #expect(clickCustom["ok"] as? Bool == false, "expected click_at on closed custom host refused: \(clickCustom)")
+
+        let clickClosed = await store.performRPCAction("click_at", params: ["x": 100, "y": 82])
+        #expect(clickClosed["ok"] as? Bool == false, "expected click_at on closed div host refused: \(clickClosed)")
+
+        // First-party Sign in button next to the password field stays actionable (use tab action
+        // directly so the store's auth-wall pause on a password page doesn't wait for human input).
+        let clickSignIn = await tab.performAgentAction("click_at", params: ["x": 80, "y": 138])
+        #expect(clickSignIn["ok"] as? Bool == true, "\(clickSignIn)")
+        let ok = try await pageJS(tab, "return document.querySelector('#signin').dataset.ok;") as? String
+        #expect(ok == "1")
+    }
 }
