@@ -288,7 +288,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Whether this tab's console drawer is open. Per tab and unsaved, so opening it for one
     /// tab leaves the other split side and other windows alone.
     @Published var isConsoleOpen = false
-    /// The open console shows only errors (opened from the error footer).
+    /// Whether the open console drawer is filtered to errors only.
     @Published var consoleErrorsOnly = false
 
     /// Sidebar title: the page title, else the host, else "New Tab".
@@ -985,8 +985,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         consoleEntries.removeAll()
     }
 
-    /// When the current document committed; console entries older than this came from an
-    /// earlier page (the console isn't cleared on navigation).
+    /// When the current document committed; used to scope Fix-in-Project problems to this page.
     private(set) var documentCommittedAt: Date?
 
     // MARK: - Per-Tab Pause & Human Handoff
@@ -2424,7 +2423,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard !isAuthBlocked, let dict = body as? [String: Any] else { return }
         if dict["kind"] != nil {
             if let failure = activity.receive(dict) {
-                appendConsoleEntry(level: "network", message: failure)
+                let display = PCodeBrowserDiagnostics.consoleDisplaySummary(for: dict)
+                appendConsoleEntry(level: "network", message: failure, displayMessage: display)
             }
             return
         }
@@ -2434,11 +2434,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         appendConsoleEntry(level: level, message: message)
     }
 
-    private func appendConsoleEntry(level: String, message: String) {
+    private func appendConsoleEntry(level: String, message: String, displayMessage: String? = nil) {
         guard !isAuthBlocked else { return }
-        let sanitized = PCodeInspectorBrowserStore.sanitizeAgentText(message)
-        let trimmed = sanitized.count > 1_000 ? String(sanitized.prefix(1_000)) + "…" : sanitized
-        consoleEntries.append(PCodeBrowserConsoleEntry(timestamp: Date(), level: level, message: trimmed))
+        let sanitize: (String) -> String = { raw in
+            let sanitized = PCodeInspectorBrowserStore.sanitizeAgentText(raw)
+            return sanitized.count > 1_000 ? String(sanitized.prefix(1_000)) + "…" : sanitized
+        }
+        let trimmed = sanitize(message)
+        let trimmedDisplay = displayMessage.map(sanitize)
+        consoleEntries.append(PCodeBrowserConsoleEntry(
+            timestamp: Date(), level: level, message: trimmed, displayMessage: trimmedDisplay
+        ))
         if consoleEntries.count > Self.maxConsoleEntries {
             consoleEntries.removeFirst(consoleEntries.count - Self.maxConsoleEntries)
         }
@@ -2799,6 +2805,10 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.committedURL = webView.url
             self.documentCommittedAt = Date()
             if webView === self._webView {
+                self.consoleEpoch &+= 1
+                if !self.consoleEntries.isEmpty {
+                    self.consoleEntries.removeAll()
+                }
                 self.committedMainFrameResponse = self.pendingMainFrameResponse
                 self.pendingMainFrameResponse = nil
                 self.applySavedZoom(webView)
