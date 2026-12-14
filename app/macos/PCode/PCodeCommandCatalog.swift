@@ -230,9 +230,10 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         find(name) != nil || (overrideCommands == nil && Self.hiddenCommands.contains(name))
     }
 
-    /// Whether `fragment` could still become a command name or alias as typing continues.
+    /// Whether `fragment` could still become a name `recognizes` as typing continues.
     func hasCommand(startingWith fragment: String) -> Bool {
         commands.contains { ([$0.name] + $0.aliases).contains { $0.hasPrefix(fragment) } }
+            || (overrideCommands == nil && Self.hiddenCommands.contains { $0.hasPrefix(fragment) })
     }
 
     /// Before the host's catalog arrives only the app's own commands are known, so an

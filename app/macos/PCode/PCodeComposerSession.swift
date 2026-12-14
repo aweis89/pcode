@@ -276,8 +276,6 @@ final class PCodeComposerSession: ObservableObject {
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: PCodeComposerDraftMode = .normal
-    /// The draft's leading `/word` while `draftMode` is a command one, for the toolbar badge.
-    @Published private(set) var draftCommandWord: String?
     /// The user has sent something from this composer: a prompt, a `!command`, or a
     /// command queued before the host attached (`PCodeBlankPane`). Never reset.
     @Published private(set) var hasSentInput = false
@@ -288,6 +286,9 @@ final class PCodeComposerSession: ObservableObject {
     /// The draft's first line, for a blank pane's sidebar row. Its own object, so typing
     /// redraws only that row rather than everything observing this session.
     let draftTitle = PCodeComposerDraftTitle()
+    /// The draft's leading `/word` while `draftMode` is a command one, for the toolbar
+    /// badge. Its own object for the same reason as `draftTitle`.
+    let draftCommand = PCodeComposerDraftCommand()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
     /// Stabilized phase text shown by the status strip (debounced on entry, held briefly).
@@ -1947,13 +1948,7 @@ final class PCodeComposerSession: ObservableObject {
         if draftMode != mode { draftMode = mode }
         let word = mode.isCommand
             ? text.split(maxSplits: 1, whereSeparator: \.isWhitespace).first.map(String.init) : nil
-        if draftCommandWord != word { draftCommandWord = word }
-    }
-
-    /// The command a recognized `/command` draft runs (nil for terminal-only names).
-    var draftCommand: PCodeCommand? {
-        guard draftMode == .command, let draftCommandWord else { return nil }
-        return completion.catalog.find(draftCommandWord)
+        if draftCommand.word != word { draftCommand.word = word }
     }
 
     // MARK: Status strip

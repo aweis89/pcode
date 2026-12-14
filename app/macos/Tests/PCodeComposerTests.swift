@@ -653,6 +653,7 @@ struct PCodeComposerTests {
         #expect(PCodeComposerDraftMode.classify("/tmp/shot.png what is this?", catalog: cat) == .normal)
         #expect(PCodeComposerDraftMode.classify("/", catalog: cat) == .partialCommand)
         #expect(PCodeComposerDraftMode.classify("/comp", catalog: cat) == .partialCommand)
+        #expect(PCodeComposerDraftMode.classify("/them", catalog: cat) == .partialCommand)  // On the way to /theme.
         #expect(PCodeComposerDraftMode.classify("/comp ", catalog: cat) == .unknownCommand)
         #expect(PCodeComposerDraftMode.classify("/wrong", catalog: cat) == .unknownCommand)
         #expect(PCodeComposerDraftMode.classify("/wrong do it", catalog: cat) == .unknownCommand)
