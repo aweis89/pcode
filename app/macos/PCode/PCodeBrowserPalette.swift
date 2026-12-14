@@ -280,14 +280,10 @@ struct PCodeBrowserPaletteView: View {
     /// Where a new tab goes outside the full-width Browser (`newBrowserTab(projectPath:)`).
     var newTabProject: String? = nil
     let dismiss: () -> Void
-    @State private var query = ""
-    @State private var chosenMode: PCodeBrowserPalette.Mode?
-    @State private var selection: Int?
 
     private var store: PCodeInspectorBrowserStore { pane?.browserStore ?? workspace.displayedBrowserStore }
 
-    private var palette: PCodeBrowserPalette {
-        let current = chosenMode ?? mode
+    private func buildPalette(query: String, mode current: PCodeBrowserPalette.Mode) -> PCodeBrowserPalette {
         var entries = registry.entries
         if let pane {
             let order = PCodeBrowserTabOrder(sessionID: pane.id, projectPath: pane.projectPath)
@@ -313,112 +309,24 @@ struct PCodeBrowserPaletteView: View {
         } : []
         let history = current == .all ? store.history.suggestions(
             for: query, profileID: tab.historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit) : []
-        var palette = PCodeBrowserPalette(
+        return PCodeBrowserPalette(
             query: query, mode: current, tabs: visibleEntries.map { PCodeBrowserPalette.Tab($0) },
             favorites: favorites, history: history, engine: store.settings.searchEngine)
-        if let selection { palette.select(selection) }
-        return palette
     }
 
     var body: some View {
-        let palette = palette
-        let current = chosenMode ?? mode
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                PCodeBrowserSearchField(
-                    query: $query,
-                    placeholder: current == .tabs ? "Search open tabs…" : "Search, enter a URL, or ask anything…",
-                    move: { delta in
-                        var next = palette
-                        next.move(delta)
-                        selection = next.selection
-                    },
-                    submit: { flags in perform(palette, PCodeBrowserPalette.Modifiers(flags)) },
-                    cancel: dismiss)
-                // Beside a session it stays a tab list: loads would land in the session's tab.
-                if pane == nil {
-                    Picker("Show", selection: Binding(get: { current }, set: { chosenMode = $0; selection = nil })) {
-                        Text("All").tag(PCodeBrowserPalette.Mode.all)
-                        Text("Tabs").tag(PCodeBrowserPalette.Mode.tabs)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
-                }
-            }
-            .padding(12)
-            .onChange(of: query) { _, _ in selection = nil }
-            Divider()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(palette.items.enumerated()), id: \.offset) { index, item in
-                            if let section = item.section,
-                               index == 0 || palette.items[index - 1].section != section {
-                                Text(section)
-                                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 8).padding(.top, index == 0 ? 2 : 8).padding(.bottom, 2)
-                            }
-                            PaletteRow(item: item, selected: index == palette.selection)
-                                .id(index)
-                                .onTapGesture {
-                                    var picked = palette
-                                    picked.select(index)
-                                    perform(picked, Self.clickModifiers)
-                                }
-                        }
-                    }
-                    .padding(6)
-                }
-                .onChange(of: palette.selection) { _, index in
-                    if let index { proxy.scrollTo(index) }
-                }
-            }
-            .frame(height: 320)
-            Divider()
-            HStack(spacing: 14) {
-                hint("↩", "Open")
-                hint("⌘↩", "New Tab")
-                if current == .all { hint("⇧↩", "Ask Agent") }
-                if pane == nil, workspace.selectedPane != nil, palette.selectedItem.map(Self.isTab) == true {
-                    hint("⌥↩", "Beside Session")
-                }
-                Spacer()
-                hint("esc", "Close")
-            }
-            .font(.system(size: 10.5))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12).padding(.vertical, 7)
-        }
-        .frame(width: pane == nil ? 580 : 440)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .background {
-            // The field editor doesn't see Cmd-Return in a sheet: key equivalents reach these first.
-            Button("") { perform(palette, .command) }.keyboardShortcut(.return, modifiers: .command).hidden()
-            Button("") { perform(palette, .option) }.keyboardShortcut(.return, modifiers: .option).hidden()
-            Button("") { perform(palette, .shift) }.keyboardShortcut(.return, modifiers: .shift).hidden()
-            // Esc also closes once Tab has moved focus off the field.
-            Button("", action: dismiss).keyboardShortcut(.cancelAction).hidden()
-        }
+        PCodeBrowserPaletteContent(
+            mode: mode,
+            showsModePicker: pane == nil,
+            showsBesideSessionHint: pane == nil && workspace.selectedPane != nil,
+            width: pane == nil ? 580 : 440,
+            buildPalette: buildPalette,
+            onAction: perform,
+            dismiss: dismiss
+        )
     }
 
-    private static func isTab(_ item: PCodeBrowserPalette.Item) -> Bool {
-        if case .tab = item { return true }
-        return false
-    }
-
-    /// A click opens like Return, Cmd-click in a new tab; Shift never turns a click into Ask.
-    private static var clickModifiers: PCodeBrowserPalette.Modifiers {
-        PCodeBrowserPalette.Modifiers(NSEvent.modifierFlags).subtracting(.shift)
-    }
-
-    private func hint(_ key: String, _ label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(key).font(.system(size: 10.5, weight: .semibold, design: .rounded))
-            Text(label)
-        }
-    }
-
-    private func perform(_ palette: PCodeBrowserPalette, _ modifiers: PCodeBrowserPalette.Modifiers) {
-        guard let action = palette.action(modifiers) else { return }
+    private func perform(_ action: PCodeBrowserPalette.Action) {
         let current = store.activeTab
         dismiss()
         switch action {
@@ -444,6 +352,141 @@ struct PCodeBrowserPaletteView: View {
             workspace.newBrowserTab(projectPath: newTabProject, url: url)
         } else {
             workspace.newContextualBrowserTab(beside: pane, url: url)
+        }
+    }
+}
+
+/// The palette's interactive sheet body, split out so its keyboard shortcuts and field
+/// wiring can be exercised in an `NSWindow` without a full workspace.
+@MainActor
+struct PCodeBrowserPaletteContent: View {
+    let mode: PCodeBrowserPalette.Mode
+    let showsModePicker: Bool
+    let showsBesideSessionHint: Bool
+    let width: CGFloat
+    let buildPalette: (_ query: String, _ mode: PCodeBrowserPalette.Mode) -> PCodeBrowserPalette
+    let onAction: (PCodeBrowserPalette.Action) -> Void
+    let dismiss: () -> Void
+
+    @State private var query = ""
+    @State private var chosenMode: PCodeBrowserPalette.Mode?
+    @State private var selection: Int?
+
+    private var palette: PCodeBrowserPalette {
+        var palette = buildPalette(query, chosenMode ?? mode)
+        if let selection { palette.select(selection) }
+        return palette
+    }
+
+    var body: some View {
+        let palette = palette
+        let current = chosenMode ?? mode
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                PCodeBrowserSearchField(
+                    query: Binding(
+                        get: { query },
+                        set: {
+                            if query != $0 {
+                                query = $0
+                                selection = nil
+                            }
+                        }
+                    ),
+                    placeholder: current == .tabs ? "Search open tabs…" : "Search, enter a URL, or ask anything…",
+                    move: { delta in
+                        var next = self.palette
+                        next.move(delta)
+                        selection = next.selection
+                    },
+                    submit: { flags in submit(PCodeBrowserPalette.Modifiers(flags)) },
+                    cancel: dismiss)
+                // Beside a session it stays a tab list: loads would land in the session's tab.
+                if showsModePicker {
+                    Picker("Show", selection: Binding(get: { chosenMode ?? mode }, set: { chosenMode = $0; selection = nil })) {
+                        Text("All").tag(PCodeBrowserPalette.Mode.all)
+                        Text("Tabs").tag(PCodeBrowserPalette.Mode.tabs)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
+                }
+            }
+            .padding(12)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(palette.items.enumerated()), id: \.offset) { index, item in
+                            if let section = item.section,
+                               index == 0 || palette.items[index - 1].section != section {
+                                Text(section)
+                                    .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8).padding(.top, index == 0 ? 2 : 8).padding(.bottom, 2)
+                            }
+                            PaletteRow(item: item, selected: index == palette.selection)
+                                .id(index)
+                                .onTapGesture {
+                                    var picked = self.palette
+                                    picked.select(index)
+                                    if let action = picked.action(Self.clickModifiers) { onAction(action) }
+                                }
+                        }
+                    }
+                    .padding(6)
+                }
+                .onChange(of: palette.selection) { _, index in
+                    if let index { proxy.scrollTo(index) }
+                }
+            }
+            .frame(height: 320)
+            Divider()
+            HStack(spacing: 14) {
+                hint("↩", "Open")
+                hint("⌘↩", "New Tab")
+                if current == .all { hint("⇧↩", "Ask Agent") }
+                if showsBesideSessionHint, palette.selectedItem.map(Self.isTab) == true {
+                    hint("⌥↩", "Beside Session")
+                }
+                Spacer()
+                hint("esc", "Close")
+            }
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+        }
+        .frame(width: width)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .background {
+            // The field editor doesn't see Cmd-Return in a sheet: key equivalents reach these first.
+            // Call `submit(_:)` so each shortcut reads `self.palette` at keypress time: SwiftUI
+            // reuses a shortcut button's initial closure across body updates, so capturing the
+            // local `let palette` snapshot freezes the opening (empty) query.
+            Button("") { submit(.command) }.keyboardShortcut(.return, modifiers: .command).hidden()
+            Button("") { submit(.option) }.keyboardShortcut(.return, modifiers: .option).hidden()
+            Button("") { submit(.shift) }.keyboardShortcut(.return, modifiers: .shift).hidden()
+            // Esc also closes once Tab has moved focus off the field.
+            Button("", action: dismiss).keyboardShortcut(.cancelAction).hidden()
+        }
+    }
+
+    private func submit(_ modifiers: PCodeBrowserPalette.Modifiers) {
+        guard let action = palette.action(modifiers) else { return }
+        onAction(action)
+    }
+
+    private static func isTab(_ item: PCodeBrowserPalette.Item) -> Bool {
+        if case .tab = item { return true }
+        return false
+    }
+
+    /// A click opens like Return, Cmd-click in a new tab; Shift never turns a click into Ask.
+    private static var clickModifiers: PCodeBrowserPalette.Modifiers {
+        PCodeBrowserPalette.Modifiers(NSEvent.modifierFlags).subtracting(.shift)
+    }
+
+    private func hint(_ key: String, _ label: String) -> some View {
+        HStack(spacing: 4) {
+            Text(key).font(.system(size: 10.5, weight: .semibold, design: .rounded))
+            Text(label)
         }
     }
 }
