@@ -396,6 +396,7 @@ struct PCodeBrowserNavigator: View {
                     organizeItems([entry.id])
                     Divider()
                     Button("Copy URL") { copyURLs([entry.id]) }.disabled(entry.url.isEmpty)
+                    PCodeBrowserMuteMenuItem(tab: entry.tab)
                     if entry.sessionID == nil && !entry.pinned {
                         Button("Archive Tab") { registry.archive([entry.id]) }
                     }
@@ -601,6 +602,7 @@ private struct PCodeBrowserListRow: View {
                     }
                     .lineLimit(1)
                     Spacer(minLength: 0)
+                    PCodeBrowserAudioButton(tab: entry.tab)
                     if entry.sessionID != nil {
                         Image(systemName: "link").foregroundStyle(Color.accentColor)
                             .help(entry.sessionName ?? "Connected to session")

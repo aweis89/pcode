@@ -204,7 +204,7 @@ struct PCodeBrowserFavoritesGrid: View {
                 let entry = open[favorite.id]
                 PCodeBrowserFavoriteTile(
                     favorite: favorite, title: entry?.title ?? favorite.title, isOpen: entry != nil,
-                    selected: entry != nil && entry?.id == selectedID
+                    selected: entry != nil && entry?.id == selectedID, tab: entry?.tab
                 ) { workspace.openBrowserFavorite(favorite.id) }
                     .contextMenu { menu(favorite, entry: entry) }
             }
@@ -224,6 +224,7 @@ struct PCodeBrowserFavoritesGrid: View {
             Button("Go Back to Saved Address") { registry.resetFavorite(favorite.id) }
                 .disabled(PCodeBrowserRegistry.safeURL(entry.url) == favorite.url)
             Button("Close Tab") { workspace.closeBrowserTabs([entry.id]) }
+            PCodeBrowserMuteMenuItem(tab: entry.tab)
         }
         Divider()
         Button("Rename…") {
@@ -247,11 +248,19 @@ private struct PCodeBrowserFavoriteTile: View {
     let title: String
     let isOpen: Bool
     let selected: Bool
+    /// The favourite's open tab, for its audio indicator.
+    var tab: PCodeBrowserTab? = nil
     let open: () -> Void
     @ObservedObject private var icons = PCodeBrowserFavicons.shared
     @State private var hovered = false
 
     var body: some View {
+        tile.overlay(alignment: .topTrailing) {
+            if let tab { PCodeBrowserAudioButton(tab: tab, size: 8).padding(2) }
+        }
+    }
+
+    private var tile: some View {
         Button(action: open) {
             ZStack {
                 if let image = icons.cachedImage(forURL: favorite.url) {
