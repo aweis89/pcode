@@ -49,6 +49,20 @@ extension PCodeBrowserTab {
                     }
                 }
             }
+        contentRuleListSubscription = contentBlocker.ruleListChanged
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isClosed else { return }
+                    // Only tabs with blocking attached swap; new rules apply from the next load.
+                    if self.attachedContentRuleList != nil {
+                        self.syncContentBlocking(for: self.contentBlockingURL, reloadIfChanged: false)
+                    }
+                    for popup in self.popups
+                    where self.popupAttachedRuleLists[ObjectIdentifier(popup.webView)] != nil {
+                        self.syncPopupContentBlocking(popup, for: popup.webView.url, reloadIfChanged: false)
+                    }
+                }
+            }
     }
 
     /// Attaches or detaches the compiled content-blocker rule list on this tab's
