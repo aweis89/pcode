@@ -1750,7 +1750,7 @@ struct PCodeTodoPickerSheet: View {
                     onDismiss()
                     workspace.openBoard(for: projectPath)
                 } label: {
-                    Label("Open Board", systemImage: "rectangle.3.group")
+                    Label("Open Board", systemImage: "rectangle.split.3x1")
                         .font(.caption)
                 }
                 .controlSize(.small)

@@ -357,7 +357,7 @@ struct PCodeBoardView: View {
     private func boardHeader(columns: [PCodeTaskColumn: [PCodeBoardCard]]) -> some View {
         HStack(spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: "rectangle.3.group")
+                Image(systemName: "rectangle.split.3x1")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
                 Text("Board")
@@ -1060,7 +1060,7 @@ struct PCodeSidebarBacklogSection: View {
                     Button {
                         workspace.openBoard(for: projectPath)
                     } label: {
-                        Image(systemName: "rectangle.3.group")
+                        Image(systemName: "rectangle.split.3x1")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                     }
