@@ -7,7 +7,7 @@ extension PCodeInspectorBrowserStore {
     static let agentBridgeJS = agentBridgeJSHead + "\n\n" + agentBridgeJSTail
 
     /// First half of `agentBridgeJS`: bridge setup, ref-based snapshots, and masking.
-    static let agentBridgeJSHead = #"""
+    private static let agentBridgeJSHead = #"""
     (function() {
       // Once per document, not per window: when a same-origin page replaces an iframe's initial
       // about:blank, WebKit keeps the window (and anything set on it), but the new document

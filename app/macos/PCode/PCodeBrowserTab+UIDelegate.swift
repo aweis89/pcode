@@ -173,7 +173,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         )
     }
 
-    func handleExternalAppURL(
+    private func handleExternalAppURL(
         _ url: URL,
         source: (key: String?, display: String),
         webView: WKWebView?,
