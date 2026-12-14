@@ -171,7 +171,7 @@ struct PCodeBrowserExtensionTests {
         settings.extensionHost = host
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
         let first = store.activeTab
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+        let panel = NSPanel(contentRect: NSRect(x: 200, y: 650, width: 700, height: 600),
                             styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = first.webView
         panel.orderFront(nil)
@@ -210,7 +210,25 @@ struct PCodeBrowserExtensionTests {
         }
         window.dismissPopup(for: first)
         #expect(first.activeAgentBlockReasons == [.permissionPrompt])
+        // Overflow menu path goes through WebKit's `performAction` so popups preload and size cleanly.
         first.performExtensionAction(context)
+        try await waitUntil { first.isAgentBlocked(for: .extensionPopover) }
+        #expect(first.isAgentBlocked(for: .extensionPopover))
+        let popover = try #require(context.action(for: first)?.popupPopover)
+        #expect(popover.isShown)
+        #expect(popover.contentSize.width > 60 && popover.contentSize.height > 60)
+        if let popoverWindow = popover.contentViewController?.view.window {
+            // Opens downward into the browser pane rather than upward above the window's title bar.
+            #expect(popoverWindow.frame.maxY <= panel.frame.maxY,
+                    "popover \(popoverWindow.frame) should open downward below top of \(panel.frame)")
+        }
+        // Clicking the same extension action again toggles the popover closed.
+        first.performExtensionAction(context)
+        #expect(first.activeAgentBlockReasons == [.permissionPrompt])
+        #expect(!popover.isShown)
+        // Re-open so switching tabs proves tab switch also dismisses the popover.
+        first.performExtensionAction(context)
+        try await waitUntil { first.isAgentBlocked(for: .extensionPopover) }
         #expect(first.isAgentBlocked(for: .extensionPopover))
         let second = store.newTab(profileID: first.historyProfileID)
         _ = second.webView

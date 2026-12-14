@@ -606,17 +606,16 @@ extension PCodeBrowserTab: WKWebExtensionTab {
         // A different pane may have become active since this tab was selected.
         window.focus()
         guard let action = context.action(for: self), action.isEnabled else { return }
-        guard action.presentsPopup else {
-            context.performAction(for: self)
-            return
+        if window.isPresentingPopup {
+            let sameExtension = window.isPresentingPopup(for: context)
+            window.dismissPopup(for: self)
+            if sameExtension { return }
         }
-        // Some managers never finish background startup. Don't wait for their scripts
-        // to become ready before showing (and gating) the user-requested popup.
-        context.userGesturePerformed(in: self)
-        guard let popup = action.popupPopover, window.present(popup, for: self) else {
-            context.clearUserGesture(in: self)
-            return
-        }
+        // Let WebKit drive both popup and non-popup actions: for popups it preloads the
+        // popup web view, waits for its intrinsic size to stabilize (up to WebKit's short
+        // timeout), and invokes `presentActionPopup` asynchronously on the main queue —
+        // which also avoids racing with SwiftUI Menu dismissal.
+        context.performAction(for: self)
     }
 
     var extensionActions: [WKWebExtensionContext] {
@@ -637,6 +636,7 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
     private var movedActiveTab = false
     private var observations: [UUID: Set<AnyCancellable>] = [:]
     private var popup: NSPopover?
+    private weak var popupContext: WKWebExtensionContext?
     private var closeObservation: AnyCancellable?
     private var block: PCodeBrowserTab.AgentBlockToken?
 
@@ -727,27 +727,43 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         controller.didChangeTabProperties([.URL, .title, .loading], for: tab)
     }
 
-    func present(_ popover: NSPopover, for tab: PCodeBrowserTab) -> Bool {
+    /// Whether a popup popover is currently open in this window.
+    var isPresentingPopup: Bool { popup != nil }
+
+    func isPresentingPopup(for context: WKWebExtensionContext) -> Bool {
+        popup != nil && popupContext === context
+    }
+
+    func present(_ popover: NSPopover, for tab: PCodeBrowserTab, context: WKWebExtensionContext? = nil) -> Bool {
         guard active === tab, !tab.isClosed, popup == nil,
               let view = tab.extensionView, view.window != nil, !view.visibleRect.isEmpty else { return false }
         block = tab.beginAgentBlock(.extensionPopover)
         popup = popover
+        popupContext = context
         closeObservation = NotificationCenter.default.publisher(for: NSPopover.didCloseNotification, object: popover)
             .sink { [weak self, weak tab] _ in
                 if let tab { self?.dismissPopup(for: tab) }
             }
-        popover.behavior = .transient
+        // Match WebKit's default (.semitransient): clicking elsewhere in Pcode closes the popup,
+        // while switching to another app (e.g. an authenticator for a 2FA code) keeps it open.
+        popover.behavior = .semitransient
         popover.animates = false
-        // WebKit can return a popup before its document has reported an intrinsic size.
-        if popover.contentSize.width <= 0 || popover.contentSize.height <= 0 {
-            popover.contentSize = NSSize(width: 360, height: 480)
+        // WebKit initializes its popup popover to a 50×50 minimum before the document reports
+        // an intrinsic size; give it a usable default if the document hasn't sized itself yet.
+        let currentSize = popover.contentViewController?.preferredContentSize ?? popover.contentSize
+        if currentSize.width <= 60 || currentSize.height <= 60 {
+            let fallback = NSSize(width: 380, height: 540)
+            popover.contentViewController?.preferredContentSize = fallback
+            popover.contentSize = fallback
         }
         // A titled window can report a visibleRect extending into its title bar.
         let bounds = view.visibleRect.intersection(view.bounds)
         guard !bounds.isEmpty else { dismissPopup(for: tab); return false }
         let anchor = NSRect(x: bounds.maxX - min(20, bounds.width / 2),
                             y: view.isFlipped ? bounds.minY + 1 : bounds.maxY - 2, width: 1, height: 1)
-        popover.show(relativeTo: anchor, of: view, preferredEdge: .minY)
+        // On a flipped view (like WKWebView), .maxY opens downward into the pane; .minY opens upward.
+        let edge: NSRectEdge = view.isFlipped ? .maxY : .minY
+        popover.show(relativeTo: anchor, of: view, preferredEdge: edge)
         if !popover.isShown { dismissPopup(for: tab); return false }
         return true
     }
@@ -756,6 +772,7 @@ final class PCodeBrowserExtensionWindow: NSObject, WKWebExtensionWindow {
         guard active === tab, let block else { return }
         self.block = nil
         closeObservation = nil
+        popupContext = nil
         popup?.close()
         popup = nil
         tab.endAgentBlock(block)
@@ -811,7 +828,7 @@ extension PCodeBrowserExtensionHost {
         guard controller === context.webExtensionController, action.webExtensionContext === context, action.presentsPopup,
               let tab = (action.associatedTab ?? context.focusedWindow?.activeTab?(for: context)) as? PCodeBrowserTab,
               let window = tab.window(for: context) as? PCodeBrowserExtensionWindow,
-              let popup = action.popupPopover, window.present(popup, for: tab) else {
+              let popup = action.popupPopover, window.present(popup, for: tab, context: context) else {
             throw CocoaError(.userCancelled)
         }
     }
