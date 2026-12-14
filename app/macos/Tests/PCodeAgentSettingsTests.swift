@@ -252,7 +252,7 @@ struct PCodeAgentSettingsTests {
         #expect(!store.settings.hasAnyExplicitSetting)
         #expect(store.settings.usage == .auto)
         #expect(store.settings.model == .same)
-        #expect(store.settings.maxConcurrent == 3)
+        #expect(store.settings.maxConcurrent == PCodeAgentSettings.defaultMaxConcurrent)
         #expect(store.settings.tokenBudget == 0)
         #expect(store.settings.allowedModels.isEmpty)
 
