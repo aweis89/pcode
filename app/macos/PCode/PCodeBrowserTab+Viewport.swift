@@ -13,10 +13,13 @@ extension PCodeBrowserTab {
     }
 
     /// The web view's frame, in points, that lays a page out at `viewport`'s CSS size:
-    /// page zoom makes one CSS px `pageZoom` points wide.
+    /// page zoom makes one CSS px `pageZoom` points wide. Rounded up to whole points so
+    /// pixel snapping never leaves the page a CSS px short of a breakpoint.
     nonisolated static func viewportFrameSize(_ viewport: PCodeBrowserViewport, pageZoom: CGFloat) -> CGSize {
         let zoom = pageZoom.isFinite && pageZoom > 0 ? pageZoom : 1
-        return CGSize(width: CGFloat(viewport.width) * zoom, height: CGFloat(viewport.height) * zoom)
+        // The epsilon keeps float noise (1000 × 1.1 = 1100.0000000000002) from adding a point.
+        func points(_ css: Int) -> CGFloat { (CGFloat(css) * zoom - 0.001).rounded(.up) }
+        return CGSize(width: points(viewport.width), height: points(viewport.height))
     }
 
     /// The agent's `resize_viewport`: applies `params` (a `preset`, or `width` and `height`)

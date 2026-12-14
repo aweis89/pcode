@@ -1432,8 +1432,11 @@ final class PCodeBrowserAssistant: ObservableObject {
         case "history":
             return "Go \(params["direction"] as? String ?? params["action"] as? String ?? "back")"
         case "screenshot":
-            let viewport = params["viewport"].map { clip(String(describing: $0), 60) } ?? ""
-            return "Resize the viewport (\(viewport)) and take a screenshot"
+            switch PCodeBrowserViewport.parseScreenshotParam(params["viewport"]) {
+            case .set(let viewport?): return "Resize the viewport to \(viewport.label) and take a screenshot"
+            case .set(nil): return "Reset the viewport to responsive and take a screenshot"
+            default: return "Take a screenshot"
+            }
         case "select":
             return "Choose \(clip(String(describing: params["value"] ?? params["values"] ?? "an option"), 60))" + (target.map { " in \($0)" } ?? "")
         default:

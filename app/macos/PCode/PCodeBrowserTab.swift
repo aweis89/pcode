@@ -1007,6 +1007,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.dismissPasskeyFallbackIfRouteChanged() }
         }
         self._webView = view
+        setPageZoom(view.pageZoom, on: view) // a fresh view starts at 100%
         applyViewportUserAgent(to: view)
         if find.isVisible { find.webView = view }
         startAudioTracking(view)

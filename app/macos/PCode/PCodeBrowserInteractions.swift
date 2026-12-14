@@ -469,6 +469,11 @@ extension PCodeBrowserTab {
     func setPageZoom(_ zoom: CGFloat, on view: WKWebView) {
         if abs(view.pageZoom - zoom) > 0.001 { view.pageZoom = zoom }
         if abs(pageZoom - view.pageZoom) > 0.001 { pageZoom = view.pageZoom }
+        // A windowless view has no SwiftUI frame to follow the zoom: resize it here.
+        if view.window == nil, let viewport {
+            let size = Self.viewportFrameSize(viewport, pageZoom: view.pageZoom)
+            if view.frame.size != size { view.setFrameSize(size) }
+        }
     }
 }
 

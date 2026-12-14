@@ -111,6 +111,8 @@ struct PCodeBrowserViewportTests {
         #expect(PCodeBrowserTab.viewportFrameSize(mobile, pageZoom: 1) == CGSize(width: 390, height: 844))
         #expect(PCodeBrowserTab.viewportFrameSize(mobile, pageZoom: 1.5) == CGSize(width: 585, height: 1266))
         #expect(PCodeBrowserTab.viewportFrameSize(mobile, pageZoom: 0) == CGSize(width: 390, height: 844))
+        // 390 × 1.15 = 448.5: rounded up so the page is never narrower than 390 CSS px.
+        #expect(PCodeBrowserTab.viewportFrameSize(mobile, pageZoom: 1.15) == CGSize(width: 449, height: 971))
     }
 
     @Test
