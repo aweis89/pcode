@@ -15,7 +15,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                 set: { store.setExtensionsEnabled($0) }
             ))
             .toggleStyle(.checkbox)
-            Text("Runs web extensions (unpacked folders or ZIPs) in non-private tabs. Each one asks before it gets any permission or site access. The agent never sees what an extension fills in.")
+            Text("Runs web extensions (unpacked folders, ZIPs or CRX files) in non-private tabs. Each one asks before it gets any permission or site access. The agent never sees what an extension fills in.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -59,7 +59,7 @@ struct PCodeBrowserExtensionsSettingsView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Install from Folder or ZIP…") { install(host, profile.id) }
+                        Button("Install from Folder, ZIP or CRX…") { install(host, profile.id) }
                             .controlSize(.small)
                             .disabled(model.busy)
                         Button {
@@ -151,12 +151,12 @@ struct PCodeBrowserExtensionsSettingsView: View {
     private func install(_ host: PCodeBrowserExtensionHost, _ profileID: UUID) {
         let panel = NSOpenPanel()
         panel.title = "Install Browser Extension"
-        panel.message = "Choose an unpacked extension folder (with a manifest.json) or a ZIP of one."
+        panel.message = "Choose an unpacked extension folder (with a manifest.json), a ZIP of one, or a .crx file."
         panel.prompt = "Install"
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.folder, .zip]
+        panel.allowedContentTypes = [.folder, .zip] + [UTType(filenameExtension: "crx")].compactMap { $0 }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         run { _ = try await host.install(from: url, profileID: profileID, window: NSApp.keyWindow) }
     }

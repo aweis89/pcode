@@ -211,7 +211,7 @@ extension PCodeInspectorBrowserStore {
     nonisolated static let assistantActions: Set<String> = [
         "navigate", "snapshot", "screenshot", "click", "type", "press", "select", "check", "hover",
         "drag", "scroll_to", "fill_form", "click_at", "history", "wait_for", "scroll", "console_logs",
-        "network", "timeline", "request_human",
+        "network", "timeline", "request_human", "resize_viewport",
     ]
 
     /// Runs a browser-assistant action on one of this store's tabs, authorized by `grant`
