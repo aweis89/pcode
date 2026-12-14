@@ -59,7 +59,7 @@ struct PCodeBrowserSettingsPane: View {
                 }
             }
 
-            Section("Tab Archive") {
+            Section("Idle Tabs") {
                 Picker(selection: Binding(get: { store.autoArchive }, set: { store.setAutoArchive($0) })) {
                     ForEach(PCodeBrowserAutoArchive.allCases) { Text($0.label).tag($0) }
                 } label: {
@@ -69,6 +69,18 @@ struct PCodeBrowserSettingsPane: View {
                             ? "Browser tabs stay open until you close them."
                             : "Unpinned Browser tabs you haven't used for this long close into the Archive. "
                                 + "Favourites, pinned tabs and tabs a session or agent is using are never archived.")
+                }
+                .pickerStyle(.menu)
+                Picker(selection: Binding(get: { store.autoUnload }, set: { store.setAutoUnload($0) })) {
+                    ForEach(PCodeBrowserAutoUnload.allCases) { Text($0.label).tag($0) }
+                } label: {
+                    PCodeSettingLabel(
+                        "Unload idle tabs",
+                        detail: store.autoUnload == .never
+                            ? "Tabs keep their pages in memory until you close or unload them."
+                            : "Tabs you haven't used for this long, and background tabs when macOS runs low "
+                                + "on memory, free their pages and reload when you go back. Tabs that are "
+                                + "playing, downloading, on screen or in use by a session are left alone.")
                 }
                 .pickerStyle(.menu)
             }

@@ -224,6 +224,8 @@ struct PCodeBrowserFavoritesGrid: View {
             Button("Go Back to Saved Address") { registry.resetFavorite(favorite.id) }
                 .disabled(PCodeBrowserRegistry.safeURL(entry.url) == favorite.url)
             Button("Close Tab") { workspace.closeBrowserTabs([entry.id]) }
+            Button("Unload Tab") { registry.unload([entry.id]) }
+                .disabled(!registry.canUnload(entry))
             PCodeBrowserMuteMenuItem(tab: entry.tab)
         }
         Divider()

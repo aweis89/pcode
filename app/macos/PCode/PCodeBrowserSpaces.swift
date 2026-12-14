@@ -263,6 +263,32 @@ enum PCodeBrowserAutoArchive: String, Codable, CaseIterable, Identifiable, Senda
     }
 }
 
+/// When idle Browser tabs give back their memory. An unloaded tab keeps its place and
+/// address and reloads when you go back to it.
+enum PCodeBrowserAutoUnload: String, Codable, CaseIterable, Identifiable, Sendable {
+    case thirtyMinutes, hour, fourHours, never
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .thirtyMinutes: return "After 30 Minutes"
+        case .hour: return "After 1 Hour"
+        case .fourHours: return "After 4 Hours"
+        case .never: return "Never"
+        }
+    }
+
+    var interval: TimeInterval? {
+        switch self {
+        case .thirtyMinutes: return 30 * 60
+        case .hour: return 3600
+        case .fourHours: return 4 * 3600
+        case .never: return nil
+        }
+    }
+}
+
 /// Site icons for the Browser sidebar. Fetched without cookies or credentials (an ephemeral
 /// session with storage disabled, never any profile's website data), decoded off the main
 /// thread, cached for the process, and replaced by a neutral fallback when unavailable.

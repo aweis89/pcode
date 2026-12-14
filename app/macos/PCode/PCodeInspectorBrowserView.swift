@@ -670,6 +670,7 @@ struct PCodeBrowserPageMenuItems: View {
         }
 
         PCodeBrowserSitePermissionItems(tab: tab)
+        PCodeBrowserClearSiteDataItem(tab: tab)
         PCodeBrowserContentBlockingMenuItem(tab: tab, settings: tab.settings)
 
         Button {
@@ -1056,6 +1057,8 @@ private struct PCodeBrowserTabPill: View {
             Divider()
             PCodeBrowserConnectionActions(workspace: workspace, store: store, tab: tab)
             Divider()
+            Button("Unload Tab") { tab.unload() }
+                .disabled(isActive || !store.canTransferTab(tab.id) || !tab.canUnload)
             Button(role: .destructive, action: close) {
                 Label("Close Tab", systemImage: "xmark")
             }
