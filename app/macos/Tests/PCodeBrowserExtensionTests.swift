@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import WebKit
@@ -5,6 +6,7 @@ import WebKit
 
 /// A real `WKWebExtension` content script fills a login the way a password manager does
 /// (silent `.value` writes, no events), and the agent's tools must not read any of it back.
+@Suite(.serialized)
 @MainActor
 struct PCodeBrowserExtensionTests {
     static let user = "alice-vault-user"
@@ -18,11 +20,22 @@ struct PCodeBrowserExtensionTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let manifest = """
         {"manifest_version": 3, "name": "Fake Vault", "version": "1.0", "description": "Test filler.",
+         "background": {"service_worker": "worker.js"},
+         "action": {"default_popup": "popup.html"},
          "host_permissions": ["http://localhost/*"],
          "content_scripts": [{"matches": ["http://localhost/*"], "js": ["fill.js"],
                               "run_at": "document_idle", "all_frames": true}]}
         """
+        let worker = """
+        browser.runtime.onMessage.addListener((message, sender, reply) => {
+          reply(Number.isInteger(sender.tab?.id) && Number.isInteger(sender.tab?.windowId));
+        });
+        """
+        try worker.write(to: dir.appendingPathComponent("worker.js"), atomically: true, encoding: .utf8)
+        try "<body>Vault</body>".write(to: dir.appendingPathComponent("popup.html"), atomically: true, encoding: .utf8)
         let fill = """
+        browser.runtime.sendMessage('identify').then(known => {
+        if (!known) return;
         (function fill() {
           const user = document.querySelector('#user');
           if (!user) return setTimeout(fill, 20);
@@ -34,6 +47,7 @@ struct PCodeBrowserExtensionTests {
           document.querySelector('#exp').value = '11';
           document.body.dataset.filled = '1';
         })();
+        });
         """
         try manifest.write(to: dir.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
         try fill.write(to: dir.appendingPathComponent("fill.js"), atomically: true, encoding: .utf8)
@@ -84,8 +98,11 @@ struct PCodeBrowserExtensionTests {
         let pageSees = try await pageJS(tab, "return document.querySelector('#note').value;") as? String
         #expect(pageSees == Self.note, "the fill really landed in the DOM")
 
-        try await Task.sleep(nanoseconds: 200_000_000)  // let the page's echo run
-        let echoed = try await pageJS(tab, "return document.querySelector('#chip').textContent;") as? String
+        var echoed: String?
+        for _ in 0..<100 where echoed != "Continue as " + Self.user {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            echoed = try await pageJS(tab, "return document.querySelector('#chip').textContent;") as? String
+        }
         #expect(echoed == "Continue as " + Self.user)
         let secrets = [Self.user, Self.password, Self.note]
         let snapshot = await store.performRPCAction("snapshot", params: [:])
@@ -117,6 +134,50 @@ struct PCodeBrowserExtensionTests {
         #expect(!afterRewrite.contains("rewritten-secret"))
     }
 
+    @Test func extensionTracksTabsAndPopupBlocksOnlyItsOwner() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        settings.extensionHost = host
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        let first = store.activeTab
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = first.webView
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        let controller = try #require(first.webView.configuration.webExtensionController)
+        let context = try await host.load(Self.makeFakeVault(), into: controller)
+        let window = try #require(first.window(for: context) as? PCodeBrowserExtensionWindow)
+        #expect(context.focusedWindow === window)
+        #expect(context.openTabs.contains(first))
+        let other = try #require(host.controller(for: UUID(), dataStore: .default()))
+        let foreign = try await host.load(Self.makeFakeVault(), into: other)
+        #expect(first.webView(for: foreign) == nil)
+        #expect(window.tabs(for: foreign).isEmpty)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(first, "<p>Test</p>")
+        let pause = first.beginAgentBlock(.permissionPrompt)
+        // Exercise WebKit's delegate path as well as the overflow menu's direct presentation.
+        context.performAction(for: first)
+        for _ in 0..<100 where !first.isAgentBlocked(for: .extensionPopover) {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(first.isAgentBlocked(for: .extensionPopover))
+        window.dismissPopup(for: first)
+        #expect(first.activeAgentBlockReasons == [.permissionPrompt])
+        first.performExtensionAction(context)
+        #expect(first.isAgentBlocked(for: .extensionPopover))
+        let second = store.newTab(profileID: first.historyProfileID)
+        _ = second.webView
+        #expect(first.activeAgentBlockReasons == [.permissionPrompt])
+        first.endAgentBlock(pause)
+        #expect(window.activeTab(for: context) === second)
+        #expect(context.openTabs.count == 2)
+        store.closeTab(second.id)
+        #expect(context.openTabs.count == 1)
+        #expect(window.activeTab(for: context) === first)
+    }
+
     /// Manual compatibility probe for a real extension build: run with
     /// `TEST_RUNNER_PCODE_EXTENSION_PROBE=/path/to/unpacked make app-test ONLY=PCodeBrowserExtensionTests`.
     /// Loads a copy (never the original folder), starts its background content, and writes what
@@ -132,13 +193,20 @@ struct PCodeBrowserExtensionTests {
         }
         let copy = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-extension-probe-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: copy) }
         try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: copy)
         let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
         let settings = PCodeBrowserProfileTrustTests.makeSettings()
         settings.extensionHost = host
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
         let tab = store.activeTab
-        let controller = try #require(host.controller(for: tab.historyProfileID, dataStore: tab.dataStore))
+        defer { store.teardown() }
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                            styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = tab.webView
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        let controller = try #require(tab.webView.configuration.webExtensionController)
         log("loading \(copy.path)")
         let context = try await host.load(copy, into: controller)
         let ext = context.webExtension
@@ -158,7 +226,37 @@ struct PCodeBrowserExtensionTests {
         """, base: "https://example.com/login")
         try await Task.sleep(nanoseconds: 3_000_000_000)
         log("context errors=\(context.errors.map(\.localizedDescription))")
-        log("action=\(context.action(for: nil)?.label ?? "none") popup=\(context.action(for: nil)?.presentsPopup ?? false)")
+        #expect(context.openTabs.contains(tab))
+        log("registered=\(context.openTabs.contains(tab)) active=\(context.focusedWindow?.activeTab?(for: context) === tab)")
+        let action = context.action(for: tab)
+        log("action=\(action?.label ?? "none") popup=\(action?.presentsPopup ?? false)")
+        if let action, action.presentsPopup {
+            log("action enabled=\(action.isEnabled) anchor=\(tab.webView.visibleRect) attached=\(tab.webView.window != nil)")
+            tab.performExtensionAction(context)
+            for _ in 0..<100 where !tab.isAgentBlocked(for: .extensionPopover) {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            log("popover gated=\(tab.isAgentBlocked(for: .extensionPopover))")
+            guard let popup = action.popupWebView else { log("popup unavailable"); return }
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            let status: String = await withCheckedContinuation { done in
+                let once = ResumeOnce(done)
+                // Return only capability flags, never page text or an extension's account data.
+                popup.callAsyncJavaScript("""
+                    const tabs = await browser.tabs.query({active: true});
+                    return [document.readyState, document.body?.childElementCount, navigator.userAgent,
+                            typeof browser, typeof chrome, 'found test tab=' + tabs.some(t => t.url === 'https://example.com/login')].join('|');
+                    """, in: nil, in: .page) { result in
+                    switch result {
+                    case .success(let value): once.finish(value as? String ?? "unavailable")
+                    case .failure(let error): once.finish(error.localizedDescription)
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { once.finish("no answer after 5s") }
+            }
+            log("popup status=\(status)")
+            log("popup errors=\(context.errors.map(\.localizedDescription))")
+        }
         let injected = try await tab.webView.callAsyncJavaScript(
             "return Array.from(document.documentElement.querySelectorAll('*')).filter(e => !/^(HTML|HEAD|BODY|FORM|LABEL|INPUT|BUTTON|META|TITLE)$/.test(e.tagName)).map(e => e.tagName.toLowerCase()).join(',');",
             contentWorld: .page
@@ -178,6 +276,42 @@ struct PCodeBrowserExtensionTests {
             lock.unlock()
             pending?.resume(returning: value)
         }
+    }
+
+    @Test func transferringAndTearingDownTabsUpdatesExtensionWindows() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let host = PCodeBrowserExtensionHost(directory: nil, persistent: false)
+        settings.extensionHost = host
+        let (source, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        let (destination, _, _) = PCodeBrowserProfileTrustTests.makeStore(settings: settings)
+        defer {
+            source.teardown()
+            destination.teardown()
+        }
+
+        let tab = source.activeTab
+        let controller = try #require(tab.webView.configuration.webExtensionController)
+        let context = try await host.load(Self.makeFakeVault(), into: controller)
+        let originalWindow = try #require(tab.window(for: context) as? PCodeBrowserExtensionWindow)
+        #expect(context.openTabs.contains(tab))
+        #expect(context.openTabs.count == 1)
+
+        #expect(source.transferTab(tab.id, to: destination) === tab)
+
+        let transferredWindow = try #require(tab.window(for: context) as? PCodeBrowserExtensionWindow)
+        #expect(transferredWindow !== originalWindow)
+        #expect(originalWindow.tabs(for: context).isEmpty)
+        #expect(transferredWindow.activeTab(for: context) === tab)
+        #expect(context.focusedWindow === transferredWindow)
+        #expect(context.openTabs.contains(tab))
+        #expect(context.openTabs.count == 1)
+
+        destination.teardown()
+        #expect(tab.window(for: context) == nil)
+        #expect(transferredWindow.tabs(for: context).isEmpty)
+        #expect(!context.openTabs.contains(tab))
+        #expect(context.openTabs.isEmpty)
     }
 
     @Test func deletingAProfileReleasesItsController() throws {

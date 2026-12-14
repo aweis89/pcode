@@ -301,6 +301,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private var _webView: WKWebView?
+    weak var extensionPane: PCodeInspectorBrowserStore?
+    weak var extensionWindow: AnyObject?
+    var extensionView: WKWebView? { _webView }
     /// Whether this tab has built its web view (tests check a closed tab never rebuilds one).
     var hasWebView: Bool { _webView != nil }
     private var messageProxy: ScriptMessageProxy?
@@ -588,6 +591,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             Task { @MainActor [weak self] in self?.titleDidChange() }
         }
         self._webView = view
+        if #available(macOS 15.4, *), config.webExtensionController != nil {
+            extensionPane?.syncExtensionWindows()
+        }
         return view
     }
 
@@ -1037,6 +1043,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Fail-closed reset of all pause/handoff state when a tab leaves a store (e.g., detaching
     /// to Global Browser): any lingering handoff/waiter is cancelled, never resumed.
     func clearPauseState() {
+        if #available(macOS 15.4, *) {
+            (extensionWindow as? PCodeBrowserExtensionWindow)?.dismissPopup(for: self)
+        }
         let wasAuth = isAuthBlocked || needsPostAuthCleanup
         let hadBlocks = isAgentBlocked
         agentBlocks.removeAll()
