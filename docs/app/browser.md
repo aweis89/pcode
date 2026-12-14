@@ -1,6 +1,6 @@
 # The built-in browser
 
-Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens it in a new tab.
+Choose **Browser** in the sidebar (`⌥⌘G`) to see every open tab, including pages opened inside sessions. Press `⌃⌘G` to find a tab without leaving your conversation. Search by title, URL, project, folder, profile, or session. Return opens the result in Browser, Option-Return shows it beside the current session, and Command-Return opens a new blank tab.
 
 ## One field for tabs, history, the web, and the agent
 

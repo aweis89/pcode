@@ -232,7 +232,7 @@ struct PCodeBrowserPalette: Equatable {
 
     /// Label for the `⌘↩` footer hint, or nil when `⌘↩` has no distinct action.
     var commandReturnHintLabel: String? {
-        if mode == .tabs { return "New Tab" }
+        if mode == .tabs { return selectedItem == .newBlankTab ? nil : "New Tab" }
         switch selectedItem {
         case .history, .open, .search: return "Current Tab"
         case .tab: return selectedItem?.url == nil ? nil : "New Tab"
@@ -249,9 +249,12 @@ struct PCodeBrowserPalette: Equatable {
         in store: PCodeInspectorBrowserStore,
         registry: PCodeBrowserRegistry,
         isGlobalBrowser: Bool,
-        hasExplicitProject: Bool
+        hasExplicitProject: Bool,
+        isAssistantScoped: Bool = false
     ) -> Bool {
-        guard tab.isPristineBlank, !tab.agentActionLockHeld, !store.hasActiveAgentScope(for: tab.id) else {
+        guard tab.isPristineBlank, !tab.agentActionLockHeld, !store.hasActiveAgentScope(for: tab.id),
+              !store.isAgentAllowed(tab), !isAssistantScoped
+        else {
             return false
         }
         guard isGlobalBrowser else { return true }
@@ -259,13 +262,17 @@ struct PCodeBrowserPalette: Equatable {
         if let spaceProfile = registry.activeSpaceProfileID, tab.historyProfileID != spaceProfile {
             return false
         }
+        registry.refresh()
         if let entry = registry.entries.first(where: { $0.id == tab.id }) {
-            guard entry.favoriteID == nil, entry.belongs(to: registry.activeSpaceID) else { return false }
+            guard entry.favoriteID == nil, !entry.pinned, entry.customTitle == nil,
+                  entry.belongs(to: registry.activeSpaceID)
+            else { return false }
             if let spaceProject = registry.activeSpace.projectPath, entry.projectPath != spaceProject {
                 return false
             }
+            return true
         }
-        return true
+        return tab.isPlaceholder
     }
 
     /// Lower is better, nil if a term matches nothing: per term 0 for a URL prefix (scheme
@@ -385,30 +392,24 @@ struct PCodeBrowserPaletteView: View {
         case .openFavorite(let id, let newTab):
             workspace.openBrowserFavorite(id, newTab: newTab)
         case .load(let url, newTab: false):
-            current.open(url)
-            registry.refresh()
-            workspace.showBrowserTab(current.id, beside: pane)
+            loadInCurrentTab(current, url: url)
         case .load(let url, newTab: true):
+            let assistantScoped = workspace.browserAssistant.isTabScoped(current.id)
             let canReuse: Bool
             if let pane {
-                canReuse = store === pane.browserStore
+                canReuse = pane.browserPreviewID == nil
                     && PCodeBrowserPalette.canReuseBlankTab(
-                        current, in: store, registry: registry, isGlobalBrowser: false, hasExplicitProject: false)
+                        current, in: store, registry: registry, isGlobalBrowser: false,
+                        hasExplicitProject: false, isAssistantScoped: assistantScoped)
             } else {
                 canReuse = (workspace.isGlobalBrowserFullWidth || workspace.isGlobalBrowserPoppedOut)
                     && store === workspace.globalBrowserStore
                     && PCodeBrowserPalette.canReuseBlankTab(
                         current, in: store, registry: registry, isGlobalBrowser: true,
-                        hasExplicitProject: newTabProject != nil)
+                        hasExplicitProject: newTabProject != nil, isAssistantScoped: assistantScoped)
             }
             if canReuse {
-                let wasPlaceholder = current.isPlaceholder
-                current.open(url)
-                registry.refresh()
-                if wasPlaceholder, pane == nil, let project = registry.activeSpace.projectPath {
-                    registry.assign(current.id, projectPath: project)
-                }
-                workspace.showBrowserTab(current.id, beside: pane)
+                loadInCurrentTab(current, url: url)
             } else {
                 newTab(url: url)
             }
@@ -417,6 +418,17 @@ struct PCodeBrowserPaletteView: View {
         case .newBlankTab:
             newTab(url: nil)
         }
+    }
+
+    private func loadInCurrentTab(_ tab: PCodeBrowserTab, url: URL) {
+        let wasPlaceholder = tab.isPlaceholder
+        tab.open(url)
+        registry.refresh()
+        if wasPlaceholder, pane == nil, store === workspace.globalBrowserStore,
+           let project = registry.activeSpace.projectPath {
+            registry.assign(tab.id, projectPath: project)
+        }
+        workspace.showBrowserTab(tab.id, beside: pane)
     }
 
     private func newTab(url: URL?) {
@@ -516,7 +528,7 @@ struct PCodeBrowserPaletteContent: View {
                 if let commandLabel = palette.commandReturnHintLabel {
                     hint("⌘↩", commandLabel)
                 }
-                if current == .all { hint("⇧↩", "Ask Agent") }
+                if current == .all, !Self.isAsk(palette.selectedItem) { hint("⇧↩", "Ask Agent") }
                 if showsBesideSessionHint, palette.selectedItem.map(Self.isTab) == true {
                     hint("⌥↩", "Beside Session")
                 }
@@ -549,6 +561,11 @@ struct PCodeBrowserPaletteContent: View {
 
     private static func isTab(_ item: PCodeBrowserPalette.Item) -> Bool {
         if case .tab = item { return true }
+        return false
+    }
+
+    private static func isAsk(_ item: PCodeBrowserPalette.Item?) -> Bool {
+        if case .ask = item { return true }
         return false
     }
 

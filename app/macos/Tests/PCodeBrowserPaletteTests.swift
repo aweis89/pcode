@@ -267,6 +267,22 @@ struct PCodeBrowserPaletteTests {
         let tabsMode = Palette(query: "", mode: .tabs, tabs: [docs], history: [], engine: engine)
         #expect(tabsMode.returnHintLabel == "Switch")
         #expect(tabsMode.commandReturnHintLabel == "New Tab")
+
+        let tabsModeBlank = Palette(query: "no-match", mode: .tabs, tabs: [docs], history: [], engine: engine)
+        #expect(tabsModeBlank.selectedItem == .newBlankTab)
+        #expect(tabsModeBlank.returnHintLabel == "New Tab")
+        #expect(tabsModeBlank.commandReturnHintLabel == nil)
+
+        let blankTab = Palette.Tab(id: UUID(), title: "", url: "")
+        var blankTabPalette = Palette(query: "", mode: .all, tabs: [blankTab], history: [], engine: engine)
+        blankTabPalette.move(1)
+        #expect(blankTabPalette.selectedItem == .tab(blankTab))
+        #expect(blankTabPalette.returnHintLabel == "Switch")
+        #expect(blankTabPalette.commandReturnHintLabel == nil)
+
+        let searchPalette = Palette(query: "rust", mode: .all, tabs: [], history: [], engine: engine)
+        #expect(searchPalette.returnHintLabel == "New Tab")
+        #expect(searchPalette.commandReturnHintLabel == "Current Tab")
     }
 
     @Test
@@ -279,26 +295,59 @@ struct PCodeBrowserPaletteTests {
         defer { registry.stop(); store.teardown() }
         registry.sync(global: store, sessions: [])
 
-        // Initial pristine blank placeholder is reusable in the global browser, unless a different project is forced.
+        // Initial pristine blank placeholder is reusable in the global browser, unless a different project is forced
+        // or the browser assistant has scoped it.
         let blank = store.activeTab
         #expect(Palette.canReuseBlankTab(blank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
         #expect(!Palette.canReuseBlankTab(blank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: true))
+        #expect(!Palette.canReuseBlankTab(
+            blank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false,
+            isAssistantScoped: true))
 
-        // Typing into the address bar or loading makes it non-blank.
+        // Typing into the address bar makes it non-blank.
         blank.addressBarText = "https://example.com"
         #expect(!Palette.canReuseBlankTab(blank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
 
-        // A fresh blank tab in a space with a mismatched profile is not reused.
-        let fresh = store.newTab()
+        // Pinned or renamed blank tabs are not reused.
+        let pinnedBlank = store.newTab()
         registry.refresh()
-        #expect(Palette.canReuseBlankTab(fresh, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
-        _ = registry.addSpace(name: "Work", profileID: workProfile.id, projectPath: "/work")
-        #expect(!Palette.canReuseBlankTab(fresh, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+        #expect(Palette.canReuseBlankTab(pinnedBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+        registry.setPinned([pinnedBlank.id], true)
+        #expect(!Palette.canReuseBlankTab(pinnedBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
 
-        // A blank tab created in that space with its profile and project is reusable.
+        let renamedBlank = store.newTab()
+        registry.refresh()
+        registry.rename(renamedBlank.id, to: "Scratch")
+        #expect(!Palette.canReuseBlankTab(renamedBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+
+        // Space mismatch (same profile, no project) blocks reuse.
+        let personalBlank = store.newTab()
+        registry.refresh()
+        _ = registry.addSpace(name: "Other")
+        #expect(!Palette.canReuseBlankTab(personalBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+
+        // Project mismatch (same space, same profile) blocks reuse.
+        _ = registry.addSpace(name: "Project", projectPath: "/repo")
+        let wrongProjectBlank = store.newTab()
+        registry.assign(wrongProjectBlank.id, projectPath: "/other")
+        #expect(!Palette.canReuseBlankTab(wrongProjectBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+
+        // Profile mismatch (same space, no project) blocks reuse; matching profile+space+project allows reuse.
+        _ = registry.addSpace(name: "Work", profileID: workProfile.id, projectPath: "/work")
+        let defaultProfileBlank = store.newTab()
+        registry.assign(defaultProfileBlank.id, projectPath: "/work")
+        #expect(!Palette.canReuseBlankTab(defaultProfileBlank, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+
         let workTab = store.newTab(profileID: workProfile.id)
         registry.assign(workTab.id, projectPath: "/work")
-        registry.refresh()
         #expect(Palette.canReuseBlankTab(workTab, in: store, registry: registry, isGlobalBrowser: true, hasExplicitProject: false))
+
+        // Session store blank tabs shared with the agent are never reused.
+        let sessionStore = PCodeInspectorBrowserStore(requiresTabConsent: true, settings: settings)
+        defer { sessionStore.teardown() }
+        let sharedBlank = sessionStore.newTab()
+        #expect(Palette.canReuseBlankTab(sharedBlank, in: sessionStore, registry: registry, isGlobalBrowser: false, hasExplicitProject: false))
+        sessionStore.setAgentAllowed(true, for: sharedBlank)
+        #expect(!Palette.canReuseBlankTab(sharedBlank, in: sessionStore, registry: registry, isGlobalBrowser: false, hasExplicitProject: false))
     }
 }
